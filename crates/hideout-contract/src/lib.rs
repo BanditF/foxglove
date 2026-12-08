@@ -69,7 +69,8 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// declares changes);
 /// 1.14 since spec v1.37 (`hosted` and `address` on `[[launch]]`, `[[launch]]` in a `service`
 /// app file, the `[ribbon] added` and `start_with_hideout` keys of `hideout.toml` and the facts
-/// `module.<id>.launch.<entry>`).
+/// `module.<id>.launch.<entry>`). Spec v1.38 stays 1.14: a row's `action` is ignored by an
+/// older hub, which never sends `ui.child.action`, so no app needs to ask for it.
 pub const HUB_VERSION: Version = Version {
     major: 1,
     minor: 14,
@@ -77,7 +78,7 @@ pub const HUB_VERSION: Version = Version {
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.37";
+pub const SPEC_VERSION: &str = "1.38";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -243,6 +244,8 @@ fn type_schemas() -> serde_json::Map<String, serde_json::Value> {
         messages::UiChildOpen,
         messages::ChildOpened,
         messages::UiChildSet,
+        messages::UiChildAction,
+        messages::UiChildGone,
         messages::ActionInvoke,
         messages::SettingsSet,
         messages::HubNotify,

@@ -8,11 +8,12 @@ use std::time::Instant;
 use hideout_contract::children::{KEPT_CLOSED, OPEN_PAGES};
 use hideout_contract::error::ErrorId;
 use hideout_contract::messages::{
-    ChildOpened, Mark, UiBadge, UiChildSet, UiChildren, UiPatch, Visibility,
+    ChildOpened, Mark, UiBadge, UiChildGone, UiChildSet, UiChildren, UiPatch, Visibility,
 };
 use hideout_contract::panel::Register;
 use hideout_panels::{
-    ChildError, ChildPhase, ChildTab, PanelHost, PanelKey, PanelState, CHILD_NO_ANSWER,
+    ChildError, ChildPhase, ChildTab, PanelHost, PanelKey, PanelState, CHILD_ACT_FAILED,
+    CHILD_NO_ANSWER,
 };
 use serde_json::{json, Value};
 
@@ -230,17 +231,13 @@ fn transcript_child_open_gone() {
     replay(&mut host, "child-open-gone", |host, _| {
         assert!(host.open_child(&child("study-9"), "Old study"));
     });
-    assert_eq!(
-        *phase(&host, &key),
-        ChildPhase::Gone("This study was deleted. Close the tab.".into())
-    );
+    // (v1.38) Gone closes the page and its tab at once, with no click, and forgets them.
+    assert!(host.panel(&key).is_none());
+    assert_eq!(host.take_child_tabs(), [ChildTab::Gone(key)]);
     let refused = host
         .patch(M, &set_words("art.study-9", "late"), Instant::now())
         .unwrap_err();
     assert_eq!(refused.id.id(), ErrorId::UiUndeclared.id());
-    host.close_child_tab(&key);
-    assert!(host.panel(&key).is_none());
-    assert_eq!(host.take_child_tabs(), [ChildTab::Close(key)]);
 }
 
 #[test]
@@ -528,7 +525,7 @@ fn a_page_without_a_tree_takes_its_rows_title() {
     assert!(host.open_child(&a, ""));
     host.set_children(M, list);
     assert_eq!(host.panel(&a).unwrap().title, "Blue study");
-    // With the list there, from the start; kept when the app says it is gone.
+    // With the list there, from the start; kept when the app refuses.
     let b = child("b");
     assert!(host.open_child(&b, ""));
     assert_eq!(host.panel(&b).unwrap().title, "Red study");
@@ -539,13 +536,166 @@ fn a_page_without_a_tree_takes_its_rows_title() {
     let c = child("c");
     assert!(host.open_child(&c, ""));
     let call = host.take_child_calls().pop().unwrap();
-    host.child_result(
-        M,
-        call.seq,
-        Err(ChildError {
-            id: Some(ErrorId::UiGone.id().into()),
-            reason: String::new(),
-        }),
-    );
+    // (A gone one closes at once since v1.38, so this is a refusal.)
+    host.child_result(M, call.seq, Err(ChildError::default()));
     assert_eq!(host.panel(&c).unwrap().title, "Art");
+}
+
+// ---- a row's action (v1.38) ----
+
+/// A list whose first two rows offer Delete; the third offers nothing.
+fn acted_list() -> UiChildren {
+    let delete = json!({"label": "Delete", "ask": "Delete this for good?",
+                        "confirm": "Delete forever"});
+    serde_json::from_value(
+        json!({"panel": "art", "groups": [{"id": "all", "title": "All",
+        "rows": [{"id": "a", "title": "A", "action": delete},
+                 {"id": "b", "title": "B", "action": delete},
+                 {"id": "c", "title": "C"}]}]}),
+    )
+    .unwrap()
+}
+
+fn row_ids(host: &PanelHost) -> Vec<String> {
+    let list = host.children(&art()).unwrap();
+    list.groups[0].rows.iter().map(|r| r.id.clone()).collect()
+}
+
+#[test]
+fn a_confirmed_row_action_is_sent_once_and_only_for_a_row_that_has_one() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    assert_eq!(
+        host.row_action(&child("a")).unwrap().confirm,
+        "Delete forever"
+    );
+    assert!(host.row_action(&child("c")).is_none());
+    // Nothing goes out until the user confirms; a row with no action sends nothing.
+    assert!(host.take_child_actions().is_empty());
+    host.act_on_child(&child("c"));
+    assert!(host.take_child_actions().is_empty());
+    host.act_on_child(&child("a"));
+    host.act_on_child(&child("a"));
+    let calls = host.take_child_actions();
+    assert_eq!(calls.len(), 1, "one call while one is in flight");
+    assert_eq!(
+        (calls[0].module.as_str(), calls[0].params.panel.as_str()),
+        (M, "art.a")
+    );
+}
+
+#[test]
+fn a_thing_the_app_says_is_gone_loses_its_page_its_tab_and_its_row() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    open_ready(&mut host, &child("a"), "A");
+    host.take_child_tabs();
+    host.act_on_child(&child("a"));
+    let seq = host.take_child_actions()[0].seq;
+    // Another app's answer is not this one's.
+    host.child_acted("foxglove.other", seq, Ok(()));
+    assert!(host.panel(&child("a")).is_some());
+    host.child_acted(M, seq, Ok(()));
+    assert!(host.panel(&child("a")).is_none());
+    assert_eq!(host.take_child_tabs(), vec![ChildTab::Gone(child("a"))]);
+    assert_eq!(row_ids(&host), ["b", "c"]);
+    // A tab the window holds without a page (not shown yet) is closed too.
+    host.act_on_child(&child("b"));
+    let seq = host.take_child_actions()[0].seq;
+    host.child_acted(M, seq, Ok(()));
+    assert_eq!(host.take_child_tabs(), vec![ChildTab::Gone(child("b"))]);
+    assert_eq!(row_ids(&host), ["c"]);
+}
+
+#[test]
+fn a_refused_row_action_says_why_on_the_parent_page_and_closes_nothing() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    open_ready(&mut host, &child("a"), "A");
+    host.take_child_tabs();
+    for (reason, said) in [
+        (
+            "It is still running. Stop it, then try again.",
+            "It is still running. Stop it, then try again.",
+        ),
+        ("", CHILD_ACT_FAILED),
+    ] {
+        host.act_on_child(&child("a"));
+        let seq = host.take_child_actions()[0].seq;
+        let e = ChildError {
+            id: None,
+            reason: reason.into(),
+        };
+        host.child_acted(M, seq, Err(e));
+        assert_eq!(host.panel(&art()).unwrap().notice.as_deref(), Some(said));
+        assert!(host.panel(&child("a")).is_some());
+        assert!(host.take_child_tabs().is_empty());
+        assert_eq!(row_ids(&host), ["a", "b", "c"]);
+    }
+    // While the app is away nothing is sent, and the parent page says what to do.
+    host.module_gone(M, "stopped");
+    host.act_on_child(&child("b"));
+    assert!(host.take_child_actions().is_empty());
+    let notice = host.panel(&art()).unwrap().notice.clone().unwrap();
+    assert!(notice.ends_with("Start it, then try again."), "{notice}");
+}
+
+#[test]
+fn the_apps_gone_signal_closes_and_forgets_a_child_however_it_went() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    assert_eq!(host.take_listed(), [art()]);
+    open_ready(&mut host, &child("a"), "A");
+    host.take_child_tabs();
+    let gone = |panel: &str| UiChildGone {
+        panel: panel.into(),
+    };
+    host.child_reported_gone(M, &gone("art.a"));
+    assert!(host.panel(&child("a")).is_none());
+    assert_eq!(host.take_child_tabs(), [ChildTab::Gone(child("a"))]);
+    assert_eq!(row_ids(&host), ["b", "c"]);
+    // A child with no page open still has its tab (restored, not shown) closed.
+    host.child_reported_gone(M, &gone("art.b"));
+    assert_eq!(host.take_child_tabs(), [ChildTab::Gone(child("b"))]);
+    // A name that is no child is ignored.
+    host.child_reported_gone(M, &gone("art"));
+    assert!(host.take_child_tabs().is_empty());
+    assert!(host.panel(&art()).is_some());
+}
+
+#[test]
+fn a_whole_list_says_which_restored_children_are_gone() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    assert!(!host.unlisted(&child("a")));
+    assert!(host.unlisted(&child("zz")), "a full list without it");
+    assert_eq!(host.listed_title(&child("b")).as_deref(), Some("B"));
+    assert_eq!(host.listed_title(&child("zz")), None);
+    // A list with more to come says nothing about rows it doesn't hold.
+    let mut part = acted_list();
+    part.more = Some("Show more".into());
+    host.set_children(M, part);
+    assert!(!host.unlisted(&child("zz")));
+}
+
+#[test]
+fn a_gone_page_never_keeps_its_old_title() {
+    let mut host = host();
+    host.set_children(M, acted_list());
+    assert!(host.open_child(&child("a"), "Old secret title"));
+    let call = host.take_child_calls().pop().unwrap();
+    let e = ChildError {
+        id: Some(ErrorId::UiGone.id().into()),
+        reason: "This was deleted.".into(),
+    };
+    host.child_result(M, call.seq, Err(e));
+    assert!(
+        host.panel(&child("a")).is_none(),
+        "closed, so no title is left to show"
+    );
+    assert_eq!(host.take_child_tabs(), [ChildTab::Gone(child("a"))]);
+    assert!(host.children(&art()).unwrap().groups[0]
+        .rows
+        .iter()
+        .all(|r| r.id != "a"));
 }

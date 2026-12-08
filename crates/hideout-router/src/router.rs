@@ -168,6 +168,8 @@ pub enum Out {
     Children { module: String, params: Value },
     /// `ui.child.set` from a module (v1.33, §5.10), for the panel host: a child page's tree.
     ChildSet { module: String, params: Value },
+    /// `ui.child.gone` from a module (v1.38, §5.10), for the panel host: a child's thing is gone.
+    ChildGone { module: String, params: Value },
     /// An Allow gave this app permissions it didn't have: the panel host asks again for the
     /// previews that were not allowed.
     Widened(String),
@@ -4823,6 +4825,7 @@ impl Router {
             "ui.badge" => out.push(Out::Badge { module, params }),
             "ui.children" => out.push(Out::Children { module, params }),
             "ui.child.set" => out.push(Out::ChildSet { module, params }),
+            "ui.child.gone" => out.push(Out::ChildGone { module, params }),
             // A hub-owned name (§8.3: `net.*`, `audio.inputs.*`, `facts.*`, `channel.*` …) is the
             // hub's to send, never a module's: a module can't forge another stream's
             // `net.data`, nor a `facts.changed` for `mic.*` (v1.12, #1107 review).

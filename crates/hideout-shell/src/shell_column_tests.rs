@@ -5,7 +5,7 @@
 use super::*;
 use eframe::egui::accesskit::{Action as Ak, ActionRequest, NodeId, Role};
 use hideout_contract::messages::{ChildOpened, UiChildren};
-use hideout_panels::ChildCall;
+use hideout_panels::{ChildActionCall, ChildCall, ChildError};
 use serde_json::{json, Value};
 
 const M: &str = "m.example-art";
@@ -669,5 +669,382 @@ fn a_stopped_apps_group_new_is_greyed_and_says_what_to_do() {
     assert_eq!(w.greyed("+ New here").as_deref(), Some(ART_STOPPED));
     w.press(Role::Button, "+ New here");
     assert!(w.calls().is_empty());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+// ---- a row's action and its confirm (v1.38) ----
+
+const ASK: &str = "Delete this conversation and everything in it? This can't be undone.";
+const DELETE_TAX: &str = "Delete Tax notes";
+const FOREVER: &str = "Delete forever";
+
+/// Three rows: the first two offer Delete, the last nothing.
+fn acted_rows() -> Value {
+    let delete = json!({"label": "Delete", "ask": ASK, "confirm": FOREVER});
+    json!({"panel": "chat", "new": "New conversation", "groups": [
+        {"id": "all", "title": "All", "rows": [
+            {"id": "c2", "title": "Tax notes", "action": delete},
+            {"id": "c1", "title": "Weekend menu plan", "action": delete},
+            {"id": "c3", "title": "Old thing"}]}]})
+}
+
+impl Win {
+    /// The rows of [`acted_rows`] listed, and the entry's own page on screen.
+    fn acted(name: &str) -> Self {
+        let mut w = Self::bare(name);
+        w.router.push(list(acted_rows()));
+        w.hub.open(TabId::panel(M, "chat"));
+        w.frames(vec![]);
+        w.router.take();
+        w
+    }
+
+    fn actions(&mut self) -> Vec<ChildActionCall> {
+        self.router
+            .take()
+            .into_iter()
+            .filter_map(|o| match o {
+                Outbound::ChildAction(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Keyboard focus on the node `label` of `role`, as a screen reader or Tab would put it.
+    fn focus_on(&mut self, role: Role, label: &str) {
+        let target = self.id(role, label);
+        self.frames(vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Ak::Focus,
+            target,
+            data: None,
+        })]);
+    }
+
+    fn focused(&self) -> Option<String> {
+        focused_label(&self.out)
+    }
+
+    fn asking(&self) -> bool {
+        self.has(Role::AlertDialog, DELETE_TAX)
+    }
+
+    /// Hovers Tax notes and presses its Delete: the confirm opens.
+    fn ask_delete(&mut self) {
+        self.hover(Role::ListItem, "Tax notes");
+        self.press(Role::Button, DELETE_TAX);
+        assert!(self.asking(), "{:?}", node_labels(&self.out));
+    }
+}
+
+#[test]
+fn a_rows_action_shows_only_on_hover_or_keyboard_focus() {
+    let mut w = Win::acted("column-act-shows");
+    assert!(!w.has(Role::Button, DELETE_TAX), "not until hover or focus");
+    w.hover(Role::ListItem, "Tax notes");
+    assert!(
+        w.has(Role::Button, DELETE_TAX),
+        "{:?}",
+        w.names(Role::Button)
+    );
+    assert!(
+        !w.has(Role::Button, "Delete Weekend menu plan"),
+        "only on its own row"
+    );
+    w.frames(vec![Event::PointerGone]);
+    assert!(!w.has(Role::Button, DELETE_TAX));
+    w.focus_on(Role::ListItem, "Tax notes");
+    assert_eq!(w.focused().as_deref(), Some("Tax notes"));
+    assert!(
+        w.has(Role::Button, DELETE_TAX),
+        "keyboard focus shows it too"
+    );
+    // A row with no action never has one, hovered or focused.
+    w.hover(Role::ListItem, "Old thing");
+    w.focus_on(Role::ListItem, "Old thing");
+    assert!(!w
+        .names(Role::Button)
+        .iter()
+        .any(|b| b.ends_with("Old thing")));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_confirm_is_the_hubs_own_and_only_its_button_sends() {
+    let mut w = Win::acted("column-act-confirm");
+    w.ask_delete();
+    assert!(w.actions().is_empty(), "the trash only asks");
+    assert!(w.said(ASK), "{:?}", node_labels(&w.out));
+    assert!(w.has(Role::Button, column::ASK_CANCEL) && w.has(Role::Button, FOREVER));
+    // The safe choice has the focus when it opens.
+    assert_eq!(w.focused().as_deref(), Some(column::ASK_CANCEL));
+    w.press(Role::Button, FOREVER);
+    let sent = w.actions();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].params.panel, "chat.c2");
+    assert!(!w.asking());
+    // The focus goes back to the list: the row after it.
+    assert_eq!(w.focused().as_deref(), Some("Weekend menu plan"));
+    w.frames(vec![]);
+    assert!(w.actions().is_empty(), "sent once");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn cancel_and_escape_send_nothing_and_give_the_row_its_focus_back() {
+    let mut w = Win::acted("column-act-cancel");
+    w.ask_delete();
+    w.press(Role::Button, column::ASK_CANCEL);
+    assert!(!w.asking());
+    assert_eq!(w.focused().as_deref(), Some("Tax notes"));
+    w.ask_delete();
+    w.frames(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!w.asking());
+    assert_eq!(w.focused().as_deref(), Some("Tax notes"));
+    // Enter on the opening focus is Cancel: it never deletes.
+    w.ask_delete();
+    w.frames(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!w.asking());
+    assert!(w.actions().is_empty());
+    // Escape on the confirm leaves a narrow window's list where it is.
+    w.width = NARROW;
+    w.frames(vec![]);
+    w.press(Role::Button, column::SHOW_LIST);
+    w.ask_delete();
+    w.frames(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!w.asking() && w.column_shown());
+    assert!(w.actions().is_empty());
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn the_tab_closes_when_the_app_says_the_thing_is_gone() {
+    let mut w = Win::acted("column-act-gone");
+    w.open_row("Tax notes", "Tax notes");
+    assert!(w.hub.tabs.is_open(&child("c2")));
+    w.ask_delete();
+    w.press(Role::Button, FOREVER);
+    let seq = w.actions().pop().expect("sent").seq;
+    // Until the app answers, the page stays.
+    assert!(w.hub.tabs.is_open(&child("c2")));
+    w.router.push(Inbound::ChildActed {
+        module: M.into(),
+        seq,
+        result: Ok(()),
+    });
+    w.frames(vec![]);
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    assert!(!w.has(Role::ListItem, "Tax notes"), "its row goes too");
+    assert!(w.has(Role::ListItem, "Weekend menu plan"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_refused_delete_says_why_and_keeps_the_tab() {
+    let mut w = Win::acted("column-act-refused");
+    w.open_row("Tax notes", "Tax notes");
+    w.ask_delete();
+    w.press(Role::Button, FOREVER);
+    let seq = w.actions().pop().expect("sent").seq;
+    w.router.push(Inbound::ChildActed {
+        module: M.into(),
+        seq,
+        result: Err(ChildError::default()),
+    });
+    w.frames(vec![]);
+    assert!(w.hub.tabs.is_open(&child("c2")));
+    assert!(
+        w.said(hideout_panels::CHILD_ACT_FAILED),
+        "{:?}",
+        node_labels(&w.out)
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+// ---- a thing gone for good leaves no tab and no title (v1.38) ----
+
+impl Win {
+    /// What the hub saved of its tabs.
+    fn saved_tabs(&self) -> String {
+        std::fs::read_to_string(self.dir.join("tabs.toml")).unwrap_or_default()
+    }
+
+    /// Whether `words` shows anywhere: a tab, the window's title, any drawn text or name.
+    fn shows(&self, words: &str) -> bool {
+        self.hub.title.contains(words)
+            || self.names(Role::Tab).iter().any(|t| t.contains(words))
+            || node_labels(&self.out).iter().any(|l| l.contains(words))
+            || drawn(&self.out).iter().any(|l| l.contains(words))
+    }
+
+    fn gone_signal(&mut self, panel: &str) {
+        self.router.push(Inbound::ChildGone {
+            module: M.into(),
+            gone: serde_json::from_value(json!({ "panel": panel })).unwrap(),
+        });
+        self.frames(vec![]);
+    }
+}
+
+#[test]
+fn the_apps_gone_signal_closes_the_tab_at_once_and_forgets_it() {
+    let mut w = Win::acted("column-gone-signal");
+    w.open_row("Weekend menu plan", "Weekend menu plan");
+    w.open_row("Tax notes", "Tax notes");
+    assert!(w.hub.title.contains("Tax notes"));
+    // Deleted outside Hideout: the app says so, and no click is needed.
+    w.gone_signal("chat.c2");
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    assert!(
+        !w.shows("Tax notes"),
+        "{:?} {}",
+        w.names(Role::Tab),
+        w.hub.title
+    );
+    assert!(!w.saved_tabs().contains("chat.c2"), "{}", w.saved_tabs());
+    // Ctrl+Shift+T can't bring it back.
+    w.frames(vec![key(Key::T, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_gone_answer_closes_the_tab_with_no_click() {
+    let mut w = Win::acted("column-gone-answer");
+    w.open_row("Weekend menu plan", "Weekend menu plan");
+    w.press(Role::ListItem, "Tax notes");
+    let call = w.calls().pop().expect("asked for");
+    w.router.push(Inbound::ChildOpened {
+        module: M.into(),
+        seq: call.seq,
+        result: Err(ChildError {
+            id: Some("ui.gone".into()),
+            reason: "This conversation is gone. Close this tab.".into(),
+        }),
+    });
+    w.frames(vec![]);
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    assert!(!w.shows("Tax notes"));
+    assert!(!w.shows("Close this tab"));
+    assert!(!w.saved_tabs().contains("chat.c2"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_confirmed_delete_leaves_nothing_saved() {
+    let mut w = Win::acted("column-gone-saved");
+    w.open_row("Tax notes", "Tax notes");
+    assert!(w.saved_tabs().contains("chat.c2"));
+    w.ask_delete();
+    w.press(Role::Button, FOREVER);
+    let seq = w.actions().pop().expect("sent").seq;
+    w.router.push(Inbound::ChildActed {
+        module: M.into(),
+        seq,
+        result: Ok(()),
+    });
+    w.frames(vec![]);
+    assert!(!w.saved_tabs().contains("chat.c2"), "{}", w.saved_tabs());
+    assert!(!w.shows("Tax notes"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_child_pages_title_is_never_saved_nor_shown_from_before() {
+    let mut first = Win::acted("column-gone-restore");
+    first.open_row("Weekend menu plan", "Weekend menu plan");
+    first.open_row("Tax notes", "Tax notes");
+    first.frames(vec![]);
+    let saved = first.saved_tabs();
+    assert!(
+        saved.contains("chat.c2") && saved.contains("chat.c1"),
+        "{saved}"
+    );
+    assert!(
+        !saved.contains("Tax notes") && !saved.contains("Weekend"),
+        "{saved}"
+    );
+    let dir = first.dir.clone();
+    drop(first);
+
+    // Both were deleted while Hideout was closed. Before the app runs, no old title shows.
+    let mut w = Win::at(dir, false);
+    assert!(w.hub.tabs.is_open(&child("c1")) && w.hub.tabs.is_open(&child("c2")));
+    assert!(
+        !w.shows("Tax notes") && !w.shows("Weekend"),
+        "{:?}",
+        w.names(Role::Tab)
+    );
+    // The app starts and lists everything it has: the tab not on screen goes unseen.
+    w.router.push(register(M, "Art", "chat", ENTRY));
+    w.router.push(list(json!({"panel": "chat", "groups": [
+        {"id": "all", "title": "All", "rows": [{"id": "c3", "title": "Old thing"}]}]})));
+    w.frames(vec![]);
+    assert!(!w.hub.tabs.is_open(&child("c1")), "not listed: gone");
+    // The one on screen is asked for, and the app says it is gone.
+    let call = w.calls().into_iter().find(|c| c.params.panel == "chat.c2");
+    if let Some(call) = call {
+        w.router.push(Inbound::ChildOpened {
+            module: M.into(),
+            seq: call.seq,
+            result: Err(ChildError {
+                id: Some("ui.gone".into()),
+                reason: String::new(),
+            }),
+        });
+        w.frames(vec![]);
+    }
+    assert!(!w.hub.tabs.is_open(&child("c2")));
+    assert!(!w.shows("Tax notes") && !w.shows("Weekend"));
+    let saved = w.saved_tabs();
+    assert!(
+        !saved.contains("chat.c1") && !saved.contains("chat.c2"),
+        "{saved}"
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn an_older_files_child_titles_never_show_and_leave_the_file() {
+    let dir = temp_dir("column-gone-old-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = format!(
+        "active = 0\n\n[[tab]]\nmodule = \"{M}\"\npanel = \"chat.c9\"\ntitle = \"Secret plans\"\n"
+    );
+    std::fs::write(dir.join("tabs.toml"), old).unwrap();
+    let mut w = Win::at(dir, false);
+    assert!(w.hub.tabs.is_open(&child("c9")));
+    assert!(
+        !w.shows("Secret plans"),
+        "{:?} {}",
+        w.names(Role::Tab),
+        w.hub.title
+    );
+    w.frames(vec![]);
+    assert!(
+        !w.saved_tabs().contains("Secret plans"),
+        "{}",
+        w.saved_tabs()
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// The drop writes `tabs.toml` there and then: no frame end, no exit and no save call after it,
+/// so a Hideout killed right after a delete still has the tab gone on its next start.
+#[test]
+fn a_dropped_tab_is_gone_from_the_file_before_anything_else_runs() {
+    let mut w = Win::acted("column-gone-sync");
+    w.open_row("Tax notes", "Tax notes");
+    assert!(w.saved_tabs().contains("chat.c2"));
+    let gone = serde_json::from_value(json!({"panel": "chat.c2"})).unwrap();
+    w.hub.panels.child_reported_gone(M, &gone);
+    assert!(w.hub.drain_child_tabs());
+    // Read straight away: nothing else has run.
+    assert!(!w.saved_tabs().contains("chat.c2"), "{}", w.saved_tabs());
+    assert!(!w.dir.join("tabs.toml.tmp").exists(), "renamed into place");
+    // And a hub started on that folder (as after a kill) doesn't bring it back.
+    let dir = w.dir.clone();
+    drop(w);
+    let w = Win::at(dir, false);
+    assert!(!w.hub.tabs.is_open(&child("c2")));
     let _ = std::fs::remove_dir_all(&w.dir);
 }

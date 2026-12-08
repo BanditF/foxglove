@@ -37,6 +37,12 @@ impl TabId {
             TabId::Page { .. } => None,
         }
     }
+
+    /// A child page of an app's list (`<panel>.<child>`, contract §5.10): its title is the app's
+    /// to give each run and is never kept (v1.38), so a deleted item's name can't outlive it.
+    pub fn is_child(&self) -> bool {
+        matches!(self, TabId::Panel { panel, .. } if panel.contains('.'))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +57,7 @@ pub struct Tab {
     #[serde(skip)]
     pub popout_shown: bool,
     /// The title last seen, so a restored tab has a name before its module registers again.
+    /// Never kept for a child page ([`TabId::is_child`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
 }
@@ -227,7 +234,12 @@ impl Tabs {
         for id in ids {
             let Some(i) = self.position(id) else { continue };
             let t = self.tabs.remove(i);
-            self.closed.push((t.id, i, t.title));
+            let title = if t.id.is_child() {
+                String::new()
+            } else {
+                t.title
+            };
+            self.closed.push((t.id, i, title));
             if self.closed.len() > REOPEN_DEPTH {
                 self.closed.remove(0);
             }
@@ -239,6 +251,18 @@ impl Tabs {
             };
             self.changed = true;
         }
+    }
+
+    /// The things of `ids` are gone for good (v1.38): their tabs close and are forgotten, so
+    /// Ctrl+Shift+T can't bring them back. Returns whether any tab was open or remembered.
+    pub fn forget(&mut self, ids: &[TabId]) -> bool {
+        let open = ids.iter().any(|id| self.is_open(id));
+        self.close_now(ids);
+        let before = self.closed.len();
+        self.closed.retain(|(id, ..)| !ids.contains(id));
+        let any = open || self.closed.len() != before;
+        self.changed |= any;
+        any
     }
 
     /// A closed tab is remembered (it may be gone by now: [`Self::reopen_closed`] checks).
@@ -273,9 +297,10 @@ impl Tabs {
         ids.len()
     }
 
-    /// Remembers tab `i`'s title for the next start (saved with the next change).
+    /// Remembers tab `i`'s title for the next start (saved with the next change). A child page's
+    /// title is never remembered (v1.38).
     pub fn set_title(&mut self, i: usize, title: &str) {
-        if let Some(t) = self.tabs.get_mut(i) {
+        if let Some(t) = self.tabs.get_mut(i).filter(|t| !t.id.is_child()) {
             if t.title != title {
                 t.title = title.to_string();
             }
@@ -370,7 +395,14 @@ impl Tabs {
             .and_then(|i| saved.tab.get(i))
             .map(|t| t.id.clone());
         let mut tabs: Vec<Tab> = Vec::new();
-        for t in saved.tab {
+        // A child page's title from an older file is dropped, and the file written again
+        // without it (v1.38).
+        let mut purged = false;
+        for mut t in saved.tab {
+            if t.id.is_child() && !t.title.is_empty() {
+                t.title.clear();
+                purged = true;
+            }
             if exists(&t.id) && !tabs.iter().any(|o| o.id == t.id) {
                 tabs.push(t);
             }
@@ -382,7 +414,7 @@ impl Tabs {
             tabs,
             active,
             closed: Vec::new(),
-            changed: false,
+            changed: purged,
         })
     }
 
@@ -397,13 +429,19 @@ impl Tabs {
         }
     }
 
-    /// Writes atomically: a temp file next to `path`, then a rename over it.
+    /// Writes atomically and at once: a temp file next to `path`, flushed to the disk, then a
+    /// rename over it. A process killed right after still leaves the new file, or the old one
+    /// whole (v1.38: a deleted thing's tab must not come back).
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        use std::io::Write;
         if let Some(dir) = path.parent() {
             hideout_acl::create_private_dir_all(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, self.to_toml())?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(self.to_toml().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, path)
     }
 }
@@ -790,5 +828,63 @@ mod tests {
         l.popped = true;
         assert!(l.muted());
         assert_eq!(l.accessible_name(), "Chat, in its own window");
+    }
+
+    fn child(id: &str) -> TabId {
+        TabId::panel("m.example", format!("workbench.{id}"))
+    }
+
+    #[test]
+    fn a_child_pages_title_is_never_kept() {
+        let mut t = Tabs::default();
+        t.open(child("c1"));
+        t.open(TabId::panel("m.example", "workbench"));
+        t.set_title(0, "Secret plans");
+        t.set_title(1, "Workbench");
+        assert_eq!(t.tabs()[0].title, "");
+        assert!(!t.to_toml().contains("Secret plans"), "{}", t.to_toml());
+        assert!(t.to_toml().contains("Workbench"));
+        t.close_now(&[child("c1")]);
+        assert_eq!(t.reopen_closed(|_| true), Some(child("c1")));
+        assert_eq!(t.tabs()[t.position(&child("c1")).unwrap()].title, "");
+    }
+
+    #[test]
+    fn an_older_files_child_titles_are_dropped_and_written_again() {
+        let text = r#"
+active = 0
+
+[[tab]]
+module = "m.example"
+panel = "workbench.c1"
+title = "Secret plans"
+
+[[tab]]
+page = "home"
+title = "Home"
+"#;
+        let mut t = Tabs::parse(text, |_| true).unwrap();
+        assert_eq!(t.tabs()[0].title, "");
+        assert_eq!(t.tabs()[1].title, "Home");
+        assert!(
+            t.take_changed(),
+            "saved again so the old title leaves the file"
+        );
+        assert!(!t.to_toml().contains("Secret plans"));
+    }
+
+    #[test]
+    fn a_forgotten_tab_closes_and_cant_come_back() {
+        let mut t = Tabs::default();
+        t.open(TabId::page("home"));
+        t.open(child("c1"));
+        t.open(child("c2"));
+        t.close_now(&[child("c2")]);
+        t.take_changed();
+        assert!(t.forget(&[child("c1"), child("c2")]));
+        assert!(!t.is_open(&child("c1")));
+        assert!(t.take_changed());
+        assert_eq!(t.reopen_closed(|_| true), None);
+        assert!(!t.forget(&[child("c1")]), "nothing left to forget");
     }
 }
