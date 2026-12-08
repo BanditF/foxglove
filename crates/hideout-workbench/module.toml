@@ -9,10 +9,10 @@ name = "Workbench"
 version = "0.1.0"
 kind = "service"
 family = "hideout"
-hub = "1.14"
+hub = "1.15"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
-permissions = ["files", "facts.read:gpu.reserved"]
+permissions = ["files", "facts.read:gpu.reserved", "local.service:lm-studio"]
 
 [activation]
 on = ["open"]
@@ -25,3 +25,18 @@ icon = "chat"
 
 [limits]
 memory_mb = 6144
+
+# The local route's model server (A3 S2b, #1762; contract §4.12): the hub starts it for the
+# Workbench, apart from every job, when the local route needs it and nothing answers; it stops it
+# only if the hub started it. The same commands as On-call's local-test-route.ps1 (headless, never
+# the LM Studio window). routes/local.toml [service] names it; a test keeps the two the same.
+[[local_service]]
+id = "lm-studio"
+name = "LM Studio"
+start = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "up"],
+         ['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "start", "--port", "1234"]]
+stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"],
+        ['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "down"]]
+health = "http://127.0.0.1:1234/api/v1/models"
+start_s = 90
+stop_s = 60

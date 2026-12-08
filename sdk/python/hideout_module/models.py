@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.14'
-SPEC = '1.38'
+HUB = '1.15'
+SPEC = '1.39'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -274,6 +274,30 @@ class Manifest(Model):
         'secrets': ('secrets', ('list', ('ref', 'SecretDecl'))),
         'settings': ('settings', ('list', ('ref', 'SettingDecl'))),
         'version': ('version', 'str'),
+    }
+    CLOSED: ClassVar[bool] = True
+
+
+@dataclass(kw_only=True)
+class LocalService(Model):
+    """One `[[local_service]]`."""
+
+    health: str
+    id: str
+    name: str
+    start: list[list[str]]
+    start_s: int = 90
+    stop: list[list[str]] = field(default_factory=lambda: [])
+    stop_s: int = 60
+
+    FIELDS: ClassVar[dict] = {
+        'health': ('health', 'str'),
+        'id': ('id', 'str'),
+        'name': ('name', 'str'),
+        'start': ('start', ('list', ('list', 'str'))),
+        'start_s': ('start_s', 'int'),
+        'stop': ('stop', ('list', ('list', 'str'))),
+        'stop_s': ('stop_s', 'int'),
     }
     CLOSED: ClassVar[bool] = True
 
@@ -1215,6 +1239,42 @@ class AppsWatch(Model):
     }
 
 
+@dataclass(kw_only=True)
+class LocalServiceAsk(Model):
+    """`local.service.start` and `local.service.stop` (M → H, §8.13): the id of one of the caller's
+own `[[local_service]]`."""
+
+    service: str
+
+    FIELDS: ClassVar[dict] = {
+        'service': ('service', 'str'),
+    }
+    CLOSED: ClassVar[bool] = True
+
+
+LocalServiceStatus = Literal['running', 'starting', 'failed', 'stopped']
+LOCALSERVICESTATUS_SPEC = ('enum', ('running', 'starting', 'failed', 'stopped'))
+
+
+@dataclass(kw_only=True)
+class LocalServiceState(Model):
+    """`local.service.start`'s and `local.service.stop`'s result, and `local.service.state`'s params
+(§8.13). `ours`: the hub started it and has a record of that, so only then may a stop stop
+it. `reason`: plain words for the log, on `failed` and on a stop that stopped nothing."""
+
+    ours: bool
+    reason: Optional[str] = None
+    service: str
+    state: LocalServiceStatus
+
+    FIELDS: ClassVar[dict] = {
+        'ours': ('ours', 'bool'),
+        'reason': ('reason', ('opt', 'str')),
+        'service': ('service', 'str'),
+        'state': ('state', ('ref', 'LocalServiceStatus')),
+    }
+
+
 MicState = Any
 MICSTATE_SPEC = 'any'
 
@@ -1323,6 +1383,7 @@ TYPES = {
     'lease.LeaseEnd': LeaseEnd,
     'lease.LeaseHolders': LeaseHolders,
     'legacy.Manifest': Manifest,
+    'local_service.LocalService': LocalService,
     'messages.ActionInvoke': ActionInvoke,
     'messages.ChannelClosed': ChannelClosed,
     'messages.ChannelCreate': ChannelCreate,
@@ -1374,6 +1435,9 @@ TYPES = {
     'release.HubRelease': HubRelease,
     'services.AppWindows': AppWindows,
     'services.AppsWatch': AppsWatch,
+    'services.LocalServiceAsk': LocalServiceAsk,
+    'services.LocalServiceState': LocalServiceState,
+    'services.LocalServiceStatus': LocalServiceStatus,
     'services.MicState': MicState,
     'services.NetAccepted': NetAccepted,
     'services.NetClosed': NetClosed,

@@ -118,6 +118,8 @@ pub fn direct(raw: &str) -> bool {
         "audio.",
         "apps.watch:",
         "secrets.ref:",
+        // (v1.39) An app running as an ordinary program can start the program itself.
+        "local.service:",
     ];
     matches!(
         Capability::parse(raw),

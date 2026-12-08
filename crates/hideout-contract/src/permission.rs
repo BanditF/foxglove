@@ -61,6 +61,39 @@ pub enum Permission {
     /// Be told when a program's windows open and close (`apps.watch:<name>.exe`, API 1.3), so a
     /// plugin waits for an app instead of polling for it (#277).
     AppsWatch(String),
+    /// Have Hideout start a program on this PC that the app uses but doesn't own, such as a
+    /// model server, declared in the app's `[[local_service]]` (`local.service:<id>`, spec
+    /// v1.39, hub 1.15): started apart from every app's job, and stopped only if Hideout
+    /// started it.
+    LocalService(String),
+}
+
+/// The longest `[[local_service]]` id (spec v1.39).
+pub const LOCAL_SERVICE_ID_MAX: usize = 32;
+
+/// Whether `id` can name a `[[local_service]]`: lowercase letters, digits and `-`, at most
+/// [`LOCAL_SERVICE_ID_MAX`].
+pub fn local_service_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= LOCAL_SERVICE_ID_MAX
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The permission line for a `[[local_service]]` called `name` whose start and stop commands
+/// run the program `files`, asked by the app `app` (spec v1.39): what runs, every file of it,
+/// and that it runs outside the app's limits and may outlive it.
+pub fn local_service_words(name: &str, files: &[&str], app: &str) -> String {
+    let what = match files {
+        [] => name.to_string(),
+        [one] => format!("{name} ({one})"),
+        [rest @ .., last] => format!("{name} ({} and {last})", rest.join(", ")),
+    };
+    format!(
+        "start {what} on this PC when it needs it. It runs outside {app}'s limits and can keep \
+         running after {app} closes. Hideout stops it only if Hideout started it"
+    )
 }
 
 impl Permission {
@@ -117,6 +150,9 @@ impl Permission {
             }
             Permission::AppWindows => "open and close Foxglove's tray panel and overlay".into(),
             Permission::WallpaperControl => "pause and resume your live wallpaper".into(),
+            Permission::LocalService(id) => {
+                local_service_words(&format!("\u{201c}{id}\u{201d}"), &[], "the app")
+            }
         }
     }
 }
@@ -720,6 +756,14 @@ impl TryFrom<String> for Permission {
                 }
                 Permission::AppsWatch(exe)
             }
+            Some(("local.service", id)) => {
+                if !local_service_id_ok(id) {
+                    return Err(format!(
+                        "{text:?}: write local.service:<id>, the id of one of the app's [[local_service]]"
+                    ));
+                }
+                Permission::LocalService(id.to_string())
+            }
             Some(_) => return Err(format!("unknown permission {text:?}")),
             None => match text.as_str() {
                 "devices.read" => Permission::DevicesRead,
@@ -774,6 +818,7 @@ impl From<Permission> for String {
             Permission::AppsWatch(exe) => format!("apps.watch:{exe}"),
             Permission::AppWindows => "app.windows".into(),
             Permission::WallpaperControl => "wallpaper.control".into(),
+            Permission::LocalService(id) => format!("local.service:{id}"),
         }
     }
 }

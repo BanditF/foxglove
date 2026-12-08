@@ -265,6 +265,7 @@ fn fixture_listing(left_out: &[&str], stand_in_listed: bool) -> Fixture {
     hub.set_services(Arc::new(HostServices {
         net: Some(Broker::default()),
         mic: None,
+        local: None,
     }));
     hub.act(|r| r.publish("apps.running.obs64", json!(true)));
     let hideout = Hideout {

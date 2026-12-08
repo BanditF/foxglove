@@ -58,6 +58,7 @@ error_ids! {
     ManifestSecrets => "manifest.secrets",
     ManifestLimits => "manifest.limits",
     ManifestLaunch => "manifest.launch",
+    ManifestLocalService => "manifest.local-service",
     PermissionUnknown => "permission.unknown",
     PermissionArgument => "permission.argument",
     PermissionNever => "permission.never",

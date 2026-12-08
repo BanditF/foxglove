@@ -601,6 +601,9 @@ pub struct Router {
     /// Each module's `[[launch]]` ids, as `actions`: a button's `launch` must name one
     /// (`ui.launch`, spec v1.29). The hub never starts anything from here.
     launches: HashMap<String, Vec<String>>,
+    /// Each module's `[[local_service]]` (spec v1.39): the only services its
+    /// `local.service.start` and `local.service.stop` may name.
+    local_services: HashMap<String, Vec<hideout_contract::local_service::LocalService>>,
     /// Fact key prefixes the hub's panel host watches (`""` = every fact).
     hub_watch: Vec<String>,
     /// Each module's `[[settings]]` from its manifest, for the settings a v1 plugin keeps in
@@ -794,6 +797,7 @@ impl Router {
             queue: VecDeque::new(),
             actions: HashMap::new(),
             launches: HashMap::new(),
+            local_services: HashMap::new(),
             hub_watch: Vec::new(),
             settings_decl: HashMap::new(),
             secrets_decl: HashMap::new(),
@@ -1004,6 +1008,8 @@ impl Router {
         self.set_actions(&m.id, actions);
         let launches = m.launches.iter().map(|l| l.id.clone()).collect();
         self.launches.insert(m.id.clone(), launches);
+        self.local_services
+            .insert(m.id.clone(), m.local_services.clone());
         self.settings_decl.insert(m.id.clone(), m.settings.clone());
         let secrets = m.secrets.iter().map(|s| s.name.clone()).collect();
         self.secrets_decl.insert(m.id.clone(), secrets);
@@ -2970,6 +2976,7 @@ impl Router {
         self.faults.remove(id);
         self.actions.remove(id);
         self.launches.remove(id);
+        self.local_services.remove(id);
         self.settings_decl.remove(id);
         self.secrets_decl.remove(id);
         self.secrets_told.remove(id);

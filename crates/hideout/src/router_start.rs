@@ -386,7 +386,13 @@ pub fn start(
     // may not touch the real one (#1526: a folder of its own or lab mode; the services say why).
     // Its first facts are in before any module starts.
     let mic = !mic_disabled(lab_switch("HIDEOUT_DISABLE").as_deref());
-    let mic = hideout_services::start(&hub, mic, lab).mic.is_some();
+    // (v1.39) Local services an app declares, started apart from every job; the record of
+    // what the hub started is in its folder. Never on a lab hub (#1765 review): it would start
+    // and stop the user's real programs, such as LM Studio, from a record of its own.
+    let local = (!lab).then(|| crate::local_runner::local_services(home));
+    let mic = hideout_services::start_with_local(&hub, mic, lab, local)
+        .mic
+        .is_some();
     log::info!(
         "router: host services: net{}",
         if mic { ", mic" } else { " (mic off)" }

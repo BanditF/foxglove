@@ -23,6 +23,10 @@ const HUB_1_14: Version = Version {
     major: 1,
     minor: 14,
 };
+const HUB_1_15: Version = Version {
+    major: 1,
+    minor: 15,
+};
 
 /// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
 pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
@@ -502,6 +506,8 @@ pub struct Module {
     pub actions: Vec<ModuleAction>,
     /// `[[launch]]` (spec v1.29).
     pub launches: Vec<ModuleLaunch>,
+    /// `[[local_service]]` (spec v1.39): programs the hub starts for the app when asked.
+    pub local_services: Vec<crate::local_service::LocalService>,
     pub secrets: Vec<SecretDecl>,
     pub mcp_tools: Vec<McpTool>,
     pub pin: Vec<Pin>,
@@ -560,6 +566,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "settings",
             "actions",
             "launch",
+            "local_service",
             "secrets",
             "mcp",
             "pin",
@@ -581,6 +588,10 @@ const SCHEMA: &[(&str, &[&str])] = &[
     ),
     ("actions", &["id", "name", "when", "hint"]),
     ("launch", &["id", "run", "label", "hosted", "address"]),
+    (
+        "local_service",
+        &["id", "name", "start", "stop", "health", "start_s", "stop_s"],
+    ),
     ("secrets", &["name", "label"]),
     ("mcp", &["tools"]),
     (
@@ -701,6 +712,8 @@ struct Raw {
     actions: Vec<toml::Value>,
     #[serde(default)]
     launch: Vec<toml::Value>,
+    #[serde(default)]
+    local_service: Vec<toml::Value>,
     #[serde(default)]
     secrets: Vec<SecretDecl>,
     #[serde(default)]
@@ -878,6 +891,16 @@ impl Module {
             )
             .chain(self.name.split_whitespace())
             .collect();
+        // A local service reads with the name its `[[local_service]]` gives it (spec v1.39).
+        if let crate::permission::Permission::LocalService(id) = p {
+            if let Some(s) = self.local_services.iter().find(|s| &s.id == id) {
+                return crate::permission::local_service_words(
+                    &s.name,
+                    &crate::local_service::program_files(s),
+                    &self.name,
+                );
+            }
+        }
         p.describe_spelled(&names)
     }
 
@@ -1433,6 +1456,47 @@ impl Module {
             );
         }
         check_launches(kind, ctx.app_file, raw.run.as_deref(), &launches)?;
+        // `[[local_service]]` is new in hub 1.15 (spec v1.39); each one is named by its
+        // `local.service:<id>` permission, and each such permission names one.
+        let local_services: Vec<crate::local_service::LocalService> = raw
+            .local_service
+            .into_iter()
+            .map(|v| part(v, ManifestLocalService))
+            .collect::<Result<_, _>>()?;
+        if !local_services.is_empty() && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_15) {
+            return fail(ManifestHub, "[[local_service]] needs hub = \"1.15\"");
+        }
+        crate::local_service::check(&local_services)?;
+        let asked: Vec<&str> = permissions
+            .iter()
+            .filter_map(|c| match c {
+                Capability::Kept(crate::permission::Permission::LocalService(id)) => {
+                    Some(id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(id) = asked
+            .iter()
+            .find(|id| !local_services.iter().any(|s| s.id == **id))
+        {
+            return fail(
+                ManifestLocalService,
+                format!("permission local.service:{id} names no [[local_service]]"),
+            );
+        }
+        if let Some(s) = local_services
+            .iter()
+            .find(|s| !asked.contains(&s.id.as_str()))
+        {
+            return fail(
+                ManifestLocalService,
+                format!(
+                    "local_service {}: add local.service:{} to permissions",
+                    s.id, s.id
+                ),
+            );
+        }
         whens(
             panels
                 .iter()
@@ -1550,6 +1614,7 @@ impl Module {
             settings,
             actions,
             launches,
+            local_services,
             secrets: raw.secrets,
             mcp_tools,
             pin,
@@ -1614,6 +1679,7 @@ impl Module {
                 })
                 .collect(),
             launches: vec![],
+            local_services: vec![],
             secrets: m.secrets,
             mcp_tools: vec![],
             pin: vec![],
@@ -2227,7 +2293,7 @@ name = "Kiln"
 version = "2.0.0"
 kind = "service"
 family = "third-party"
-hub = "1.15"
+hub = "1.16"
 run = ["kiln.exe"]
 glaze = { colour = "blue" }
 
@@ -2249,17 +2315,17 @@ anything = true
             h.hub,
             Version {
                 major: 1,
-                minor: 15
+                minor: 16
             }
         );
         assert!(h.needs_newer_hub());
         // A newer major needs a newer hub too; an older major or a served hub doesn't.
-        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.15\"", hub)).unwrap();
+        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.16\"", hub)).unwrap();
         assert!(with("\"2.0\"").needs_newer_hub());
         assert!(!with("\"0.9\"").needs_newer_hub());
         assert!(!with(&format!("\"{HUB_VERSION}\"")).needs_newer_hub());
         // An unknown key in a manifest this reader serves is still refused as one.
-        let served = NEWER.replace("\"1.15\"", &format!("\"{HUB_VERSION}\""));
+        let served = NEWER.replace("\"1.16\"", &format!("\"{HUB_VERSION}\""));
         assert_eq!(
             Module::parse(&served, &Context::default()).unwrap_err().id,
             ErrorId::ManifestUnknownKey
@@ -2276,7 +2342,7 @@ anything = true
             ErrorId::ManifestId
         );
         assert_eq!(bad("\"2.0.0\"", "\"2.0\""), ErrorId::ManifestVersion);
-        assert_eq!(bad("\"1.15\"", "\"1.15.1\""), ErrorId::ManifestHub);
+        assert_eq!(bad("\"1.16\"", "\"1.15.1\""), ErrorId::ManifestHub);
         assert_eq!(bad("name = \"Kiln\"", "name = 3"), ErrorId::ManifestSyntax);
         assert_eq!(bad("name = \"Kiln\"\n", ""), ErrorId::ManifestMissingKey);
         assert_eq!(
@@ -2345,7 +2411,7 @@ anything = true
         let newer = NEWER.replace("name = \"Kiln\"", &format!("name = \"{escaped}\""));
         assert_eq!(Head::parse(&newer).unwrap().name, "Kiln Glaze");
         let served = newer
-            .replace("\"1.15\"", &format!("\"{HUB_VERSION}\""))
+            .replace("\"1.16\"", &format!("\"{HUB_VERSION}\""))
             .replace("glaze = { colour = \"blue\" }\n", "")
             .replace("\n[future_table]\nanything = true\n", "");
         assert_eq!(

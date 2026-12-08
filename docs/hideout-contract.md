@@ -1,6 +1,9 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.38** (v1.37 plus a row's one `action` in a child list, a
+Status: spec, contract version **1.39** (v1.38 plus `[[local_service]]`, a program on this PC an app
+uses but does not own, which the hub starts for it apart from every job when the app asks
+(`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
+permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
 button Hideout draws on the row with a confirm of its own, `ui.child.action`, the confirmed
 press, and `ui.child.gone`, a thing gone however it went, whose tabs close at once; v1.37 was v1.36 plus `hosted` and `address` on a `[[launch]]`
 entry, a program of the app that Hideout keeps for the user, `[[launch]]` in a `service` app file,
@@ -40,6 +43,17 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.39** (#1762, A3 S2b: a local service the hub starts for an app), hub **1.15**:
+  - the manifest table `[[local_service]]` (§4.12): `id`, `name`, `start` (commands), `stop`
+    (commands), `health` (an address on this PC), `start_s`, `stop_s`;
+  - the permission `local.service:<id>` (§6.1), which names one of them; each needs the other;
+  - the calls `local.service.start {service}` and `local.service.stop {service}` and the event
+    `local.service.state` (§8.13). The hub starts the commands apart from every job, hidden; a
+    service that answers already is never the hub's; the hub stops only what its record says it
+    started;
+  - new error ids `manifest.local-service`, `local.denied` and `local.argument` (§15).
+  A manifest that declares `[[local_service]]` says `hub = "1.15"`, so an older hub reads it as
+  needing a newer Hideout. Nothing else changes for an app that doesn't declare one.
 - **1.38** (a row's one action, such as Delete, and things gone for good), hub stays 1.14:
   `action {label, ask, confirm}` on a row of `ui.children`, the call `ui.child.action {panel}`
   and the notification `ui.child.gone {panel}` (§5.10). Hideout draws the row's button and its
@@ -1369,6 +1383,55 @@ What holds for a hosted entry, in every build, with no environment variable chan
   `permission.caller`, §6.4).
 - The user's choices about it (§7.3) allow nothing.
 
+### 4.12 `[[local_service]]` (v1.39, hub 1.15)
+
+A program on this PC that an app uses but doesn't own, such as a model server that other tools
+use too. The app can't start it itself without the program landing in the app's job (no
+breakaway, §7.7), and it must outlive the app. So the hub starts it, when the app asks
+(§8.13), apart from every job, and stops it only if the hub started it.
+
+```toml
+permissions = ["local.service:lm-studio"]
+
+[[local_service]]
+id = "lm-studio"
+name = "LM Studio"
+start = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "up"],
+         ['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "start", "--port", "1234"]]
+stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"]]
+health = "http://127.0.0.1:1234/api/v1/models"
+start_s = 90
+stop_s = 60
+```
+
+- `id`: lowercase letters, digits and `-`, at most 32 characters, unique in the file.
+- `name`: plain text, 1 to 40 characters. The permission dialog names it with the file of every
+  program its start and stop commands run, each once ("(a.exe and b.exe)"), and says what Allow
+  means: "start {name} ({files}) on this PC when it needs it. It runs outside {app}'s limits and
+  can keep running after {app} closes. Hideout stops it only if Hideout started it". A grant is
+  for these commands: an update that changes a start or stop command, its program or only its
+  arguments, asks again.
+- `start`: one to four commands, run in order. `stop`: at most four. Each command is a program
+  and at most 15 fixed arguments, each word at most 260 bytes with no control character, and no
+  argument has a `%` in it. The program is an absolute path to an `.exe`, `C:\...\x.exe`, or one
+  that starts with `%USERPROFILE%`, `%LOCALAPPDATA%` or `%PROGRAMFILES%` and a `\`; no `..`, no
+  `/`, no other `%`. The hub expands the variable from its own environment. Never a shell or
+  script host (`cmd`, `powershell`, `pwsh`, `wscript`, `cscript`, `mshta`, `rundll32`,
+  `regsvr32`, `wsl`, `bash`), never in Windows' own folder (`X:\Windows\...`, whose programs
+  such as `conhost`, `forfiles`, `schtasks` and `msiexec` start others from their arguments), and
+  never under `%LOCALAPPDATA%\Hideout` or `%LOCALAPPDATA%\Packages` (folders an app can write).
+  Before each start and stop the hub reads the program's real path, links resolved, and refuses
+  (`failed`) a program whose real path it can't read, or that is under `%SystemRoot%`, its own
+  folder or `%LOCALAPPDATA%\Packages`; it never runs a path as written instead.
+- `health`: where it answers once it is up, written as a `[[launch]]` `address` is (§4.11): this
+  PC, a port of 1024 or more, a plain path. Up means a `2xx` answer to one GET.
+- `start_s`: 1 to 300, default 90: the longest a start may take, its commands and the wait for
+  `health` together. `stop_s`: 1 to 120, default 60.
+- At most four per file. Each needs `local.service:<id>` in `permissions`, and each such
+  permission names one. Anything else is `manifest.local-service`.
+- The file needs `hub = "1.15"`. A changed `[[local_service]]` counts as a changed program line:
+  a dev folder's app with one waits for the user's press (§7.3).
+
 ## 5. Panels across the process boundary
 
 Pick B. Design §4.3.
@@ -1961,6 +2024,10 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   `profiles.write`, `focus.write`, `net`, `net.connect:<host>:<port|*>`,
   `net.listen:udp|tcp:127.0.0.1:<port>`, `files`, `audio.inputs.read`, `audio.inputs.mute`,
   `secrets`, `app.windows`, `wallpaper.control`, `apps.watch:<name>.exe`.
+- **(v1.39)** `local.service:<id>`: have the hub start the app's `[[local_service]]` `<id>`
+  (§4.12, §8.13). The user allows it with the app, as any permission; with the containment
+  setting it is marked as something an app running as an ordinary program can do on its own.
+  A program outside Hideout is never served it.
 - **New:**
 
 | Permission | Lets the holder |
@@ -3970,6 +4037,64 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   exits and window creation (§4.6); nothing in the call or its events runs on a timer.
 - Only the hub sends `app.window.*`: a module's notification with that name is dropped (§8.3).
 
+### 8.13 Local services (v1.39, hub 1.15, #1762)
+
+`local.service.start` and `local.service.stop` start and stop an app's own `[[local_service]]`
+(§4.12). The hub answers them itself; no module may provide them, and only the hub sends
+`local.service.state` (`local.service.*` is hub-owned, §8.3).
+
+- **Who may ask.** An app, on its own connection, for an `id` its manifest declares, holding
+  `local.service:<id>`. Anything else is error 5 with `data.id` `local.denied` and plain words
+  in `data.reason` that say what to do next: a program outside Hideout ("Hideout starts programs
+  on this PC only for an app you allowed in Hideout ... Open the app in Hideout and use it
+  there."), an id the app doesn't list ("Update
+  {app}"), a missing permission ("Allow it in Hideout's permissions for {app}"), a withdrawn
+  version. Params that aren't `{service}`: −32602 `local.argument`. The app names only the id;
+  the hub takes the commands from the manifest it holds.
+- **`local.service.start {service}`** answers `{service, state, ours, reason?}`, well within the
+  call's 30 s:
+  - one GET of `health` (at most 3 s). When it answers, nothing runs: `running`, with `ours`
+    true only while the hub's record says the hub started it and the process listening on the
+    `health` port is the one the record names (pid and creation time); otherwise the record's
+    line goes. A service already running is never the hub's: the user's, another tool's or a
+    queue's.
+  - Otherwise a line of the record for it goes (what answered is gone), and each command's
+    program is expanded and must be a file outside the folders an app can write (§4.12). If
+    one isn't: `failed`, `ours` false, and nothing runs.
+  - Otherwise the hub writes its record, answers `starting` with `ours` true, and runs the
+    commands in order. Each starts apart from the hub and every job (`CREATE_BREAKAWAY_FROM_JOB`
+    and a check that it left), with no window and no inherited handle, and with the hub's
+    environment minus every `HIDEOUT_` variable (as a `[[launch]]` button's start, §4.11). The
+    hub waits for each to end or for `health` to answer, reading `health` at growing gaps of
+    250 ms up to 2 s, and stops waiting at `start_s`. It never ends a command it started.
+  - Then the record's line names the process listening on the `health` port, and
+    `local.service.state {service, state, ours}` goes to each connection that asked: `running`
+    (`ours` true; false, and no line, when that process can't be read), or `failed` (`ours`
+    false, `reason`). A failed start runs the stop commands (what it started is the hub's) and
+    takes its line out of the record, so a program that comes up later is not the hub's.
+  - While a start of the same service for the same app runs, another start answers `starting`
+    and that caller is told too.
+- **`local.service.stop {service}`** stops only what the hub started:
+  - without the hub's record, nothing runs: `running` (as far as the hub knows), `ours`
+    false, and a `reason`;
+  - while a start of it runs: `starting`, nothing stops;
+  - with the record but the service down, or another process listening on its port than the
+    one the record names: the line goes, nothing runs, `ours` false and a `reason`;
+  - with the record and its process answering: the record goes first, the answer is `stopped`
+    with `ours` true and
+    `reason` "stopping", the stop commands run in order as the start commands do, within
+    `stop_s` together, and `local.service.state {state: "stopped"}` follows.
+- **The record** is `local-services.json` in the hub's folder: the app and service ids the hub
+  started, the process that answered for each (pid and creation time), and the boot it was
+  written in. A record from another boot is dropped at hub start.
+  It is the hub's only proof of what it started; the app's word never counts.
+- **No lifetime of its own.** The hub never stops a service on its own: not when the app stops,
+  not when the hub quits. The app asks, and only then.
+- **No polling.** Nothing runs between calls. A start's health reads stop at `start_s`.
+- **Lab hubs** serve none of this: the calls are not served (−32601), so a lab hub never starts
+  or stops the user's real programs.
+- **Clean-up.** A connection that ends is told nothing more; what it started keeps running.
+
 ## 9. The MCP bridge
 
 Design §4.7.
@@ -4330,6 +4455,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `manifest.limits` | (v1.10) a `[limits]` value of the wrong type or out of range |
 | `manifest.ui` | a bad `[[ui.panels]]` or `[[ui.windows]]` entry |
 | `manifest.launch` | (v1.29) a bad `[[launch]]` entry (§4.11), (v1.37) a bad `address` included |
+| `manifest.local-service` | (v1.39) a bad `[[local_service]]` (§4.12), or a `local.service:<id>` permission and its entry that don't name each other |
 | `manifest.mcp` | a bad `[[mcp.tools]]` entry |
 | `manifest.mcp-method` | (v1.1) an `[[mcp.tools]]` `method` the module doesn't provide |
 | `manifest.window-missing` | (v1.1) `[[ui.windows]]` without the `ui.window` permission |
@@ -4388,6 +4514,8 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `audio.backend` | (v1.12) Core Audio refused the change or can't be reached: error 6 (§8.11) |
 | `apps.denied` | (v1.13) `apps.watch` without `apps.watch:<name>.exe` for that app, or from a tool: error 5 (§8.12) |
 | `apps.argument` | (v1.13) `apps.watch` with an `exe` that isn't a program's file name `<name>.exe`: −32602 (§8.12) |
+| `local.denied` | (v1.39) `local.service.start` or `.stop` from a program outside Hideout, for an id the app's manifest doesn't declare, without `local.service:<id>`, or from a withdrawn version: error 5 (§8.13) |
+| `local.argument` | (v1.39) `local.service.start` or `.stop` whose params aren't `{service}`: −32602 (§8.13) |
 | `lease.unknown` | (v1.14) a routed call whose params carry a string `lease` the calling connection doesn't hold at that provider: −32602, not forwarded (§8.5) |
 | `lease.reused` | (v1.14) a provider's result names a lease another connection holds: error 6 to the caller, the first holder keeps it (§8.5) |
 | `lease.limit` | (v1.15) a provider's result would give its caller more than 16 live leases at that provider: error 8 to the caller, `lease.closed {reason: "revoked"}` to the provider (§8.5) |

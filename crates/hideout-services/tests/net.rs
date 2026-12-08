@@ -49,6 +49,7 @@ fn hub(modules: &[(&str, Vec<String>)], caps: Caps) -> (Hub, Broker, Receiver<Ou
     hub.set_services(Arc::new(HostServices {
         net: Some(broker.clone()),
         mic: None,
+        local: None,
     }));
     (hub, broker, rx)
 }
@@ -630,6 +631,7 @@ fn hub_with(modules: &[(&str, Vec<String>)], settings: Settings, broker: Broker)
     hub.set_services(Arc::new(HostServices {
         net: Some(broker),
         mic: None,
+        local: None,
     }));
     hub
 }
@@ -1058,6 +1060,7 @@ fn a_permission_lost_before_the_broker_has_the_open_refuses_it() {
         inner: HostServices {
             net: Some(broker.clone()),
             mic: None,
+            local: None,
         },
         hub: Default::default(),
         id: ID,
@@ -1105,6 +1108,7 @@ fn tell_late(hub: &Hub, broker: &Broker) -> (Receiver<()>, mpsc::Sender<()>) {
         inner: HostServices {
             net: Some(broker.clone()),
             mic: None,
+            local: None,
         },
         reached: Mutex::new(reached_tx),
         go: Mutex::new(go_rx),

@@ -6,9 +6,11 @@
 //! 1. **Reservation.** While the GPU is set aside for a game (the `gpu.reserved` fact, or
 //!    Thicket's reservation file) nothing starts.
 //! 2. **Server.** One read of the model list. The server is shared (Hub, 12/08) and the
-//!    Workbench never starts or stops it (Hub, option c; a hub-side start is #1762): when
-//!    nothing answers, Send is refused with what to do in the server. No started-record is
-//!    written, so nothing of Thicket's stops it on our behalf either.
+//!    Workbench never starts or stops it itself. When nothing answers, [`warm`] asks the hub to
+//!    start it (`local.service.start`, A3 S2b, #1762), which runs it apart from every job and
+//!    stops it again only if the hub started it; when the hub can't, Send is refused with what
+//!    to do in the server (S2's words, with Retry). No started-record is written here, so
+//!    nothing of Thicket's stops it on our behalf either.
 //! 3. **Model.** The first `[[model]]` that is on this PC and fits the free graphics memory (a
 //!    measured `vram_mib`, else its size and GPU share plus `reserve_mib`); an unknown reading
 //!    counts as fitting. One already loaded is used as it is.
@@ -29,6 +31,7 @@ pub mod lock;
 pub mod real;
 pub mod tool;
 pub mod vram;
+pub mod warm;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -73,10 +76,26 @@ pub struct LocalSpec {
     /// The name each load of ours is given (`{pid}`, `{n}` filled in), so only that instance
     /// is ever unloaded.
     pub identifier: String,
+    /// The server as the hub starts it (A3 S2b): the manifest's `[[local_service]]`.
+    pub service: ServiceSpec,
     pub list: ListSpec,
     pub commands: Commands,
     pub env: BTreeMap<String, String>,
     pub model: Vec<ModelSpec>,
+}
+
+/// The server as the hub starts it (`[service]`, A3 S2b): the id of the Workbench manifest's
+/// `[[local_service]]` and the same commands, which are the hub's to run (a test keeps the two
+/// the same; nothing here runs them).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSpec {
+    pub id: String,
+    /// The manifest's `start_s`: the longest the hub's start takes.
+    pub start_s: u64,
+    pub start: Vec<Vec<String>>,
+    pub stop: Vec<Vec<String>>,
+    pub health: String,
 }
 
 /// How the server lists its models.
@@ -142,7 +161,22 @@ impl LocalSpec {
         if [&c.load, &c.unload].iter().any(|v| v.is_empty()) {
             return bad("every command needs its words");
         }
-        if [s.ttl_s, s.check_s, s.load_s, s.unload_s, s.lock_wait_s].contains(&0) {
+        if s.service.id.is_empty() || s.service.start.is_empty() {
+            return bad("the route's server needs its id and start commands");
+        }
+        if !s.service.health.starts_with(&s.address) {
+            return bad("the server's health address is the route's address");
+        }
+        if [
+            s.ttl_s,
+            s.check_s,
+            s.load_s,
+            s.unload_s,
+            s.lock_wait_s,
+            s.service.start_s,
+        ]
+        .contains(&0)
+        {
             return bad("every time limit must be above 0");
         }
         let names_ours = |v: &[String]| v.iter().any(|w| w.contains("{identifier}"));

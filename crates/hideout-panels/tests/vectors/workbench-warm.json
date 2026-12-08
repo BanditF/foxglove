@@ -1,0 +1,769 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "own": {
+    "page_starting": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Starting local model…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_ready": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Local model ready: qwen/qwen4-35b-a3b.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_reserved": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "The local model waits while the GPU is set aside for a game. It starts when you send a message after the game.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_failed": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "The local model didn't start. Press Retry.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "button",
+          "id": "wb-local-retry",
+          "props": {
+            "label": "Retry",
+            "focus_after": "wb-local"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_denied": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "The local model didn't start: Hideout needs your permission to start LM Studio for the Workbench. Allow it in the Workbench's settings in Hideout, then press Retry.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "button",
+          "id": "wb-local-retry",
+          "props": {
+            "label": "Retry",
+            "focus_after": "wb-local"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-next",
+          "props": {
+            "text": "Press New conversation above the list to start one."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "lists": {
+    "list_empty": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": []
+    }
+  },
+  "pages": {
+    "new_starting": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "Starting local model…",
+              "tone": "active",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_ready": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "Local model ready.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_reserved": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "The local model waits while the GPU is set aside for a game. It starts when you send a message after the game.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_failed": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "The local model didn't start. Press Retry.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "button",
+            "id": "wb-local-retry",
+            "props": {
+              "label": "Retry",
+              "focus_after": "wb-local"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_denied": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "The local model didn't start: Hideout needs your permission to start LM Studio for the Workbench. Allow it in the Workbench's settings in Hideout, then press Retry.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "button",
+            "id": "wb-local-retry",
+            "props": {
+              "label": "Retry",
+              "focus_after": "wb-local"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    }
+  }
+}

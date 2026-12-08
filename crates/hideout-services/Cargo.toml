@@ -15,6 +15,7 @@ base64 = "0.22"
 hideout-contract = { path = "../hideout-contract" }
 hideout-router = { path = "../hideout-router", default-features = false }
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

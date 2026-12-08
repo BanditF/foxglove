@@ -124,6 +124,7 @@ classify! {
     C::Kept(P::AppWindows) => "app.windows", Never, Served(method_rows);
     C::Kept(P::WallpaperControl) => "wallpaper.control", Never, Served(method_rows);
     C::Kept(P::AppsWatch(_)) => "apps.watch:example.exe", Direct, Served(apps_watch);
+    C::Kept(P::LocalService(_)) => "local.service:example-server", Direct, Served(local_service);
 }
 
 fn table() -> Vec<(Capability, Row)> {
@@ -329,9 +330,15 @@ fn add_app(router: &mut Router, app: &App) {
         app.areas,
     ));
     let asks: Vec<String> = app.asks.iter().map(|a| format!("\"{a}\"")).collect();
+    // `[[local_service]]` is new in hub 1.15 (v1.39).
+    let hub = if app.manifest.contains("[[local_service]]") {
+        "1.15"
+    } else {
+        "1.0"
+    };
     let text = format!(
         "id = \"{APP}\"\nname = \"Example app\"\nversion = \"1.0.0\"\nkind = \"service\"\n\
-         family = \"foxglove\"\nhub = \"1.0\"\napi = {{ foxglove = \"1.2\" }}\n\
+         family = \"foxglove\"\nhub = \"{hub}\"\napi = {{ foxglove = \"1.2\" }}\n\
          run = [\"example.exe\"]\ndescription = \"An example.\"\npermissions = [{}]\n{}",
         asks.join(", "),
         app.manifest
@@ -1083,6 +1090,38 @@ fn apps_watch(permission: &str) -> Vec<&'static str> {
         "{out:?}"
     );
     starts_only_while_allowed(permission, "app:example.exe", KEY);
+    vec![]
+}
+
+/// (v1.39) A start and a stop of the app's own `[[local_service]]` reach the hub's service only
+/// while it is allowed; one the manifest doesn't list never does.
+fn local_service(permission: &str) -> Vec<&'static str> {
+    let mut bench = Bench::new(
+        App {
+            asks: &[permission],
+            manifest: r#"[[local_service]]
+id = "example-server"
+name = "Example server"
+start = [['C:\Example\server.exe', "start"]]
+stop = [['C:\Example\server.exe', "stop"]]
+health = "http://127.0.0.1:4100/up"
+"#,
+            ..App::default()
+        },
+        json!({}),
+        Peer::default(),
+    );
+    for method in ["local.service.start", "local.service.stop"] {
+        switched(&mut bench, permission, |b| {
+            served_by_the_host(b, method, json!({"service": "example-server"}))
+        });
+    }
+    bench.allow(permission);
+    assert!(!served_by_the_host(
+        &mut bench,
+        "local.service.start",
+        json!({"service": "another-server"})
+    ));
     vec![]
 }
 

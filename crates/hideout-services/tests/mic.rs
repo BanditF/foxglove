@@ -163,6 +163,7 @@ fn mic_state_and_set_mute_through_the_hub() {
     hub.set_services(Arc::new(HostServices {
         net: None,
         mic: Some(mic),
+        local: None,
     }));
 
     // The facts are there before any module connects.
