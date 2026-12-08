@@ -21,6 +21,10 @@ pub struct EngineSpec {
     pub id: String,
     /// What the user sees ("Claude Agent").
     pub name: String,
+    /// What a conversation calls it in sentences ("Claude is working"), when shorter than
+    /// [`EngineSpec::name`]. See [`EngineSpec::short`].
+    #[serde(default)]
+    pub short_name: Option<String>,
     /// The engine's own version.
     pub version: String,
     /// The program, relative to the install folder.
@@ -68,6 +72,89 @@ pub struct EngineSpec {
     /// appended system-prompt instructions (see [`crate::notes`]).
     #[serde(default)]
     pub notes_files: Vec<String>,
+    /// What each route may offer, by route name ([`ROUTE_KEY`], [`ROUTE_LOCAL`]): the models
+    /// a session may use there and whether the engine's cost figures are shown. Data, not
+    /// code per vendor: a route the spec doesn't name offers every model and shows no cost.
+    #[serde(default)]
+    pub routes: BTreeMap<String, RouteSpec>,
+}
+
+/// The route of a start with the user's API key.
+pub const ROUTE_KEY: &str = "key";
+/// The route of a start with a local endpoint (`Auth::Route`): a server on this PC.
+pub const ROUTE_LOCAL: &str = "local";
+
+/// One route's rules (A0 MUST, 2026-12-07: a no-key local engine offered "Fable 5.2", a model
+/// the route can't serve).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouteSpec {
+    /// The engine's model choices (config option values of category `model`) this route may
+    /// offer. Empty: every model the engine lists.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// The model every session on this route is set to before its first prompt. Must be one
+    /// of `models` when those are named.
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// Whether the engine's cost figures (`usage_update.cost`) mean anything on this route.
+    /// A local model's are priced at Anthropic's rates (A0: $6.94 for a local run), so false.
+    #[serde(default)]
+    pub cost: bool,
+    /// Which field of the engine's model choice names the model on this route: `"name"` (when
+    /// not set) or `"description"`. Local: the engine calls the server's model "Default
+    /// (recommended)" and puts its real name ("qwen/qwen4-35b-a3b[1m]", see `model_name_drop`)
+    /// in the description.
+    #[serde(default)]
+    pub model_name: Option<String>,
+    /// Endings dropped from a model's shown name, as written (not patterns). Claude Agent:
+    /// `"[1m]"`, the SDK's context-window hint (the 1M-token lane; claude-agent-acp
+    /// `src/context-window.ts` spells ids `claude-sonnet-5[1m]`), which it appends to the
+    /// model in the description. Literal text, not a terminal code: A0's bytes hold no ESC.
+    #[serde(default)]
+    pub model_name_drop: Vec<String>,
+}
+
+/// The engine offers no model a route serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoModel;
+
+impl RouteSpec {
+    /// Whether this route may offer model `id`.
+    pub fn allows(&self, id: &str) -> bool {
+        self.models.is_empty() || self.models.iter().any(|m| m == id)
+    }
+
+    /// Whether this route restricts models at all (a list or a pin). A route with a rule
+    /// fails closed: a session with no model choice to check gets no prompt.
+    pub fn has_rule(&self) -> bool {
+        !self.models.is_empty() || self.pin.is_some()
+    }
+
+    /// The model a session showing `available` (ids) with `current` must be switched to, if
+    /// any: the pin, else the current one when allowed, else the first allowed one. `Err` when
+    /// the engine offers nothing this route serves.
+    pub fn target<'a>(
+        &self,
+        current: &str,
+        available: impl IntoIterator<Item = &'a str> + Clone,
+    ) -> Result<Option<String>, NoModel> {
+        let offered = |id: &str| available.clone().into_iter().any(|a| a == id);
+        if let Some(pin) = &self.pin {
+            if !offered(pin) {
+                return Err(NoModel);
+            }
+            return Ok((current != pin).then(|| pin.clone()));
+        }
+        if self.allows(current) && offered(current) {
+            return Ok(None);
+        }
+        available
+            .into_iter()
+            .find(|a| self.allows(a))
+            .map(|a| Some(a.to_string()))
+            .ok_or(NoModel)
+    }
 }
 
 /// The upstream release archive.
@@ -149,6 +236,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 impl EngineSpec {
+    /// The name a conversation uses in its sentences: `short_name`, else `name`.
+    pub fn short(&self) -> &str {
+        self.short_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// Reads and checks an `engine.toml`.
     pub fn parse(text: &str) -> Result<EngineSpec, EngineProblem> {
         let spec: EngineSpec =
@@ -211,6 +303,30 @@ impl EngineSpec {
         if self.memory_mib > 1 << 20 {
             return spec("memory_mib above 1 TiB".into());
         }
+        for (name, r) in &self.routes {
+            if ![ROUTE_KEY, ROUTE_LOCAL].contains(&name.as_str()) {
+                return spec(format!(
+                    "routes.{name}: \"{ROUTE_KEY}\" or \"{ROUTE_LOCAL}\""
+                ));
+            }
+            if !matches!(r.model_name.as_deref(), None | Some("name" | "description")) {
+                return spec(format!(
+                    "routes.{name}: model_name is \"name\" or \"description\""
+                ));
+            }
+            if r.model_name_drop.iter().any(|d| d.trim().is_empty()) {
+                return spec(format!(
+                    "routes.{name}: model_name_drop holds endings with something in them"
+                ));
+            }
+            if let Some(pin) = &r.pin {
+                if !r.allows(pin) {
+                    return spec(format!(
+                        "routes.{name}: pin {pin:?} is not one of its models"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -264,7 +380,64 @@ pub(crate) mod tests {
             files,
             session_meta: serde_json::Map::new(),
             notes_files: vec![],
+            routes: BTreeMap::new(),
+            short_name: None,
         }
+    }
+
+    #[test]
+    fn routes_are_data_and_a_pin_is_one_of_its_models() {
+        let s = EngineSpec::parse(
+            r#"id = "x"
+name = "X"
+version = "1"
+program = "a.exe"
+safe_mode = "default"
+[routes.key]
+cost = true
+[routes.local]
+models = ["default"]
+pin = "default"
+"#,
+        )
+        .unwrap();
+        let (key, local) = (&s.routes[ROUTE_KEY], &s.routes[ROUTE_LOCAL]);
+        assert!(key.cost && !local.cost);
+        assert!(key.allows("fable") && !local.allows("fable"));
+        let offered = ["default", "opus", "fable"];
+        assert_eq!(local.target("opus", offered), Ok(Some("default".into())));
+        assert_eq!(local.target("default", offered), Ok(None));
+        assert_eq!(local.target("x", ["opus"]), Err(NoModel), "pin not offered");
+        assert_eq!(key.target("fable", offered), Ok(None));
+        let filter = RouteSpec {
+            models: vec!["sonnet".into(), "opus".into()],
+            ..RouteSpec::default()
+        };
+        assert_eq!(filter.target("fable", offered), Ok(Some("opus".into())));
+        assert_eq!(filter.target("fable", ["fable"]), Err(NoModel));
+        let mut bad = spec(vec![]);
+        bad.routes.insert(
+            ROUTE_LOCAL.into(),
+            RouteSpec {
+                models: vec!["default".into()],
+                pin: Some("fable".into()),
+                ..RouteSpec::default()
+            },
+        );
+        assert!(bad.check().is_err());
+        let mut bad = spec(vec![]);
+        bad.routes.insert("cloud".into(), RouteSpec::default());
+        assert!(bad.check().is_err());
+        let mut bad = spec(vec![]);
+        bad.routes.insert(
+            ROUTE_LOCAL.into(),
+            RouteSpec {
+                model_name: Some("title".into()),
+                ..RouteSpec::default()
+            },
+        );
+        assert!(bad.check().is_err());
+        assert!(local.has_rule() && !key.has_rule());
     }
 
     #[test]

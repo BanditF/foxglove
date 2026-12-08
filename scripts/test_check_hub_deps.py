@@ -125,10 +125,11 @@ class Graph(unittest.TestCase):
 
     def test_the_acp_client_workspace_is_checked_with_its_own_root(self):
         roots = hd.OTHER_WORKSPACES['crates/hideout-acp/Cargo.toml']
-        self.assertEqual(roots, ('hideout-acp',))
-        acp = meta([local('hideout-acp'), pkg('agent-client-protocol', 'Apache-2.0'),
-                    pkg('gpl-dep', 'GPL-3.0')],
+        self.assertEqual(roots, ('hideout-acp', 'hideout-workbench'))
+        acp = meta([local('hideout-acp'), local('hideout-workbench'),
+                    pkg('agent-client-protocol', 'Apache-2.0'), pkg('gpl-dep', 'GPL-3.0')],
                    {'hideout-acp': [('agent-client-protocol', None)],
+                    'hideout-workbench': [('hideout-acp', None)],
                     'agent-client-protocol': [('gpl-dep', None)]})
         found = hd.problems(acp, Path(WS) / 'app', roots=roots)
         self.assertEqual(len(found), 1)

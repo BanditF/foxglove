@@ -108,6 +108,18 @@ pub enum Auth {
     None,
 }
 
+impl Auth {
+    /// The route this start is on, by the names [`crate::EngineSpec::routes`] uses: the user's
+    /// key, a local endpoint, or neither.
+    pub fn route_name(&self) -> Option<&'static str> {
+        match self {
+            Auth::ApiKey(_) => Some(crate::engine::ROUTE_KEY),
+            Auth::Route { .. } => Some(crate::engine::ROUTE_LOCAL),
+            Auth::None => None,
+        }
+    }
+}
+
 /// The key a route's engine gets: never a real one.
 pub const ROUTE_DUMMY_KEY: &str = "hideout-local-route";
 
@@ -125,6 +137,7 @@ impl fmt::Debug for Auth {
 pub struct ChildEnv {
     vars: Vec<(String, OsString)>,
     secret: Option<(String, Secret)>,
+    route: Option<&'static str>,
 }
 
 impl fmt::Debug for ChildEnv {
@@ -171,6 +184,7 @@ impl ChildEnv {
             vars.push((var.clone(), dir.into_os_string()));
         }
         let mut secret = None;
+        let route = auth.route_name();
         match auth {
             Auth::ApiKey(key) => {
                 if let Some(var) = &spec.key_var {
@@ -187,7 +201,11 @@ impl ChildEnv {
             }
             Auth::None => {}
         }
-        Ok(ChildEnv { vars, secret })
+        Ok(ChildEnv {
+            vars,
+            secret,
+            route,
+        })
     }
 
     /// [`ChildEnv::build`] with this process's variables.
@@ -197,6 +215,11 @@ impl ChildEnv {
         auth: Auth,
     ) -> Result<ChildEnv, EngineProblem> {
         ChildEnv::build(spec, config_dir, auth, |n| std::env::var_os(n))
+    }
+
+    /// The route the block was built for ([`Auth::route_name`]).
+    pub fn route(&self) -> Option<&'static str> {
+        self.route
     }
 
     /// The names that will be set, for logs and tests. Never the values.
@@ -239,9 +262,20 @@ impl ChildEnv {
     }
 }
 
-/// Refuses a config folder that is relative, or at or under the user's own Claude folders
-/// (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`).
-fn check_config_dir(
+/// Refuses a config folder that is relative, not a plain drive path, or overlapping one of the
+/// user's own Claude folders (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`, and the folder the
+/// user's own `CLAUDE_CONFIG_DIR` names, read as a path only), however it is spelled.
+///
+/// What must hold:
+/// - The folder as given is a plain drive path: absolute, no `.` or `..`, no `\\?\`, `\\.\`
+///   or network form (`\\localhost\C$\...`).
+/// - The folder as it really is (links and junctions anywhere on the way resolved, 8.3 short
+///   names made long) is a plain drive path too: a link or mapped drive onto a network path
+///   is refused, and so is a link that can't be resolved.
+/// - Neither form is at or under a protected folder (as given or as it really is), and no
+///   protected folder is at or under either form: `%USERPROFILE%` itself is refused.
+///   Windows' dropping of trailing dots and spaces (`.claude.`) is undone before comparing.
+pub(crate) fn check_config_dir(
     dir: &Path,
     parent: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), EngineProblem> {
@@ -250,22 +284,105 @@ fn check_config_dir(
             "the engine's config folder must be an absolute path".into(),
         ));
     }
-    let lower = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let d = lower(dir);
+    let not_plain = || {
+        Err(EngineProblem::Spec(
+            "the engine's config folder must be a plain drive path, with no . or .., no \
+             \\\\?\\ or network form, and no link to one"
+                .into(),
+        ))
+    };
+    if !plain_drive_path(dir) {
+        return not_plain();
+    }
+    let Some(real) = resolved(dir) else {
+        return not_plain();
+    };
+    if !plain_drive_path(&real) {
+        return not_plain();
+    }
     let theirs = [
         parent("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")),
         parent("APPDATA").map(|a| PathBuf::from(a).join("Claude")),
+        parent("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
     ];
+    let mine = [dir.to_path_buf(), real];
     for own in theirs.into_iter().flatten() {
-        let o = lower(&own);
-        let o = o.trim_end_matches('\\');
-        if d == o || d.starts_with(&format!("{o}\\")) {
-            return Err(EngineProblem::Spec(
-                "the engine's config folder may not be the user's own Claude folder".into(),
-            ));
+        let forms = [resolved(&own), Some(own)];
+        for o in forms.iter().flatten() {
+            if mine.iter().any(|d| at_or_under(d, o) || at_or_under(o, d)) {
+                return Err(EngineProblem::Spec(
+                    "the engine's config folder may not be, hold or sit in the user's own \
+                     Claude folder"
+                        .into(),
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// An absolute path on a drive letter, of plain names only (no `.` or `..`, no `\\?\`,
+/// `\\.\` or network prefix).
+pub(crate) fn plain_drive_path(p: &Path) -> bool {
+    use std::path::Component;
+    // `components()` drops a `.` inside a path, so the names are read from the text too.
+    let dots = p
+        .to_string_lossy()
+        .split(['\\', '/'])
+        .any(|n| n == "." || n == "..");
+    let mut drive = false;
+    let names = p.components().all(|c| match c {
+        #[cfg(windows)]
+        Component::Prefix(pre) => {
+            drive = matches!(pre.kind(), std::path::Prefix::Disk(_));
+            drive
+        }
+        Component::RootDir | Component::Normal(_) => true,
+        _ => false,
+    });
+    // Off Windows there are no drives: absolute is the most there is.
+    let drive = drive || (!cfg!(windows) && p.is_absolute());
+    !dots && names && drive && p.is_absolute()
+}
+
+/// `path` with links, junctions and short names resolved as far as it exists: the deepest
+/// existing entry on it made real, the rest joined back on. None when that entry exists but
+/// can't be resolved (a link to nowhere).
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if std::fs::symlink_metadata(at).is_ok() {
+            std::fs::canonicalize(at).ok()?;
+            let mut real = crate::forget::real_path(at);
+            real.extend(rest.iter().rev());
+            return Some(real);
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = up;
+            }
+            _ => return Some(path.to_path_buf()),
+        }
+    }
+}
+
+/// Whether `d` is `o` or inside it: ignoring case, `/` as `\`, and the trailing dots and
+/// spaces Windows drops from each name.
+fn at_or_under(d: &Path, o: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .split('\\')
+            .map(|part| part.trim_end_matches(['.', ' ']).to_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let (d, o) = (norm(d), norm(o));
+    !o.is_empty() && d.len() >= o.len() && d[..o.len()] == o[..]
 }
 
 /// Masks key-shaped text in a line the engine wrote to stderr before it is logged: anything
@@ -321,6 +438,8 @@ mod tests {
             files: vec![],
             session_meta: serde_json::Map::new(),
             notes_files: vec![],
+            routes: BTreeMap::new(),
+            short_name: None,
         }
     }
 
@@ -383,6 +502,57 @@ mod tests {
         assert!(refused(Some(r"C:\Users\me\AppData\Roaming\Claude")));
         assert!(!refused(Some(r"C:\Users\me\.claude-hideout")));
         assert!(!refused(Some(CFG)));
+        // Other spellings of the same folder (review 1758, M1).
+        assert!(refused(Some(r"C:\x\..\Users\me\.claude")));
+        assert!(refused(Some(r"C:\hideout\.\engine")), "no . either");
+        assert!(refused(Some(r"\\?\C:\Users\me\.claude")));
+        assert!(refused(Some(r"\\localhost\C$\Users\me\.claude")));
+        assert!(refused(Some(r"C:\Users\me\.claude.\projects")));
+        assert!(refused(Some(r"C:\Users\me\.claude \projects")));
+        // A folder that holds one of theirs (security re-check of 1758): the home itself, the
+        // drive, AppData.
+        assert!(refused(Some(r"C:\Users\me")));
+        assert!(refused(Some(r"C:\")));
+        assert!(refused(Some(r"C:\Users\me\AppData")));
+        assert!(!refused(Some(r"C:\Users\me\AppData\Local\Hideout\claude")));
+    }
+
+    #[test]
+    fn the_users_own_claude_config_dir_is_protected_too() {
+        // The user's own CLAUDE_CONFIG_DIR, read as a path only.
+        let refused = |dir: &str| {
+            ChildEnv::build(&spec(), Some(PathBuf::from(dir)), Auth::None, |n| match n {
+                "CLAUDE_CONFIG_DIR" => Some(OsString::from(r"D:\tools\claude-home")),
+                _ => None,
+            })
+            .is_err()
+        };
+        assert!(refused(r"D:\tools\claude-home"));
+        assert!(refused(r"d:\TOOLS\claude-home\projects"));
+        assert!(refused(r"D:\tools"), "holds it");
+        assert!(!refused(r"D:\tools\hideout-claude"));
+        // An empty value protects nothing (and is not the drive root).
+        let empty = ChildEnv::build(&spec(), Some(PathBuf::from(CFG)), Auth::None, |n| {
+            (n == "CLAUDE_CONFIG_DIR").then(OsString::new)
+        });
+        assert!(empty.is_ok());
+    }
+
+    #[test]
+    fn only_plain_drive_paths_pass() {
+        assert!(plain_drive_path(Path::new(r"C:\hideout\engine")));
+        for bad in [
+            r"\\localhost\C$\hideout",
+            r"\\?\C:\hideout",
+            r"\\.\C:\hideout",
+            r"\\?\UNC\server\share\x",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+            r"C:relative",
+            r"\rooted",
+        ] {
+            assert!(!plain_drive_path(Path::new(bad)), "{bad}");
+        }
     }
 
     #[test]

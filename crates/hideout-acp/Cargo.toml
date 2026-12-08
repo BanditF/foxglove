@@ -8,8 +8,9 @@ publish = false
 
 # Its own workspace (excluded from the root one; see the root Cargo.toml): the ACP crate enables
 # serde_json's `preserve_order`, which must not reach the hub's and the plug-ins' builds. The
-# Workbench app (hideout-workbench, wave 2) joins this workspace.
+# Workbench's own crate (hideout-workbench, wave 2) is in this workspace too.
 [workspace]
+members = [".", "../hideout-workbench"]
 
 [profile.release]
 opt-level = "s"
@@ -45,3 +46,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 hideout-contract = { path = "../hideout-contract" }
+
+# The forget tests make junctions (no admin right needed, unlike symbolic links).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }

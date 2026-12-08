@@ -1,0 +1,18 @@
+[package]
+name = "hideout-workbench"
+version = "0.1.0"
+edition = "2021"
+description = "The Workbench's use of the ACP client (step 3, wave 2): a conversation as the engine's events fold it (safe mode restored, expired cards, compacting, context use, a route's models and cost), its page as a Hideout panel tree, and delete with the engine's own copy. Clean-room MIT."
+license = "MIT"
+publish = false
+# In the ACP client's workspace (crates/hideout-acp), not the root one: the ACP crate turns on
+# serde_json's `preserve_order`, which must not reach the hub's and the plug-ins' builds.
+workspace = "../hideout-acp"
+
+[dependencies]
+hideout-acp = { path = "../hideout-acp" }
+log = "0.4"
+serde_json = "1"
+
+[dev-dependencies]
+hideout-contract = { path = "../hideout-contract" }

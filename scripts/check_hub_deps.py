@@ -19,9 +19,9 @@ from pathlib import Path, PurePath
 REPO = Path(__file__).resolve().parent.parent
 ROOTS = ('hideout-shell', 'hideout')
 # Workspaces outside the root one, each with its MIT clean-room roots: the Workbench's ACP client
-# (step 3, A7) has its own (its ACP crate turns on serde_json's preserve_order). The Workbench app
-# (`hideout-workbench`) joins it as a root when it exists.
-OTHER_WORKSPACES = {'crates/hideout-acp/Cargo.toml': ('hideout-acp',)}
+# (step 3, A7) has its own (its ACP crate turns on serde_json's preserve_order), and the
+# Workbench's crate (`hideout-workbench`, wave 2) is a member and a root there.
+OTHER_WORKSPACES = {'crates/hideout-acp/Cargo.toml': ('hideout-acp', 'hideout-workbench')}
 PLATFORM = 'x86_64-pc-windows-msvc'
 # Permissive only. Copyleft of any strength (GPL, LGPL, AGPL, MPL, EPL, OFL...) is not here.
 ALLOWED = {

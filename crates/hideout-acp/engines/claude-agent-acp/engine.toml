@@ -7,6 +7,8 @@
 # engine ("isn't installed on this PC"), because only pinned bytes are ever started.
 id = "claude-agent"
 name = "Claude Agent"
+# What a conversation calls it in its sentences ("Claude is working", "Claude's own copy").
+short_name = "Claude"
 version = "0.115.1"
 program = "claude-agent-acp.exe"
 args = []
@@ -55,3 +57,23 @@ sha256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
 [session_meta.claudeCode.options]
 settingSources = ["user"]
 strictMcpConfig = true
+
+# What each route may offer (A0 MUST, 2026-12-07). Data, not code per vendor: step 6 adds
+# routes and engines here.
+# - key: the user's own API key on Anthropic. Every model the engine lists; its cost figures are
+#   Anthropic's own, so they are shown.
+# - local: a server on this PC (ANTHROPIC_BASE_URL, dummy key). The engine also lists models the
+#   server can't serve (A0: "Fable 5.2"); its "default" choice is the server's model, so every
+#   session is pinned to it. Its name there is "Default (recommended)"; the server's real model
+#   name is the choice's description, so that is what the page shows, without the SDK's
+#   context-window hint "[1m]" (the 1M-token lane) that the engine appends to it. The engine prices local tokens at Anthropic's rates (A0: $6.94 for a
+#   local run), so no cost is shown.
+[routes.key]
+cost = true
+
+[routes.local]
+models = ["default"]
+pin = "default"
+model_name = "description"
+model_name_drop = ["[1m]"]
+cost = false

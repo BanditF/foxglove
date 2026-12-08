@@ -24,6 +24,8 @@ struct State {
     sessions: HashMap<String, (PathBuf, usize)>,
     /// Session id -> its mode. Every session starts in "auto", as Claude Agent's do.
     modes: HashMap<String, String>,
+    /// (session, config option id) -> its value, for options other than the mode.
+    configs: HashMap<(String, String), Value>,
     /// Waiters for `session/cancel`, by session.
     cancels: HashMap<String, Vec<oneshot::Sender<()>>>,
     next: u64,
@@ -219,16 +221,52 @@ fn set_mode(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
     Ok(json!({}))
 }
 
-/// `session/set_config_option`: the scenario's config options, the mode one set to the value.
+/// `session/set_config_option`: the mode option sets the session's mode; any other option
+/// (the model) is kept per session. Answers with every option as the session has it now.
 fn set_config(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
-    set_mode(sc, state, v)?;
+    let id = v["sessionId"].as_str().unwrap_or_default().to_string();
+    let cfg = v["configId"].as_str().unwrap_or_default().to_string();
+    let category = sc.session["configOptions"]
+        .as_array()
+        .and_then(|l| l.iter().find(|o| o["id"] == v["configId"]))
+        .map(|o| o["category"].clone());
+    match category {
+        Some(c) if c == "mode" => {
+            set_mode(sc, state, v)?;
+        }
+        Some(_) => {
+            if let Some(e) = &sc.config_error {
+                return Err(rpc(e));
+            }
+            let mut st = lock(state);
+            if !st.sessions.contains_key(&id) {
+                return Err(Error::new(-32002, "Resource not found"));
+            }
+            st.configs.insert((id.clone(), cfg), v["value"].clone());
+        }
+        None => return Err(Error::new(-32602, "fake-acp: no such config option")),
+    }
+    Ok(json!({"configOptions": config_now(sc, state, &id)}))
+}
+
+/// The scenario's config options as session `id` has them now.
+fn config_now(sc: &Scenario, state: &Shared, id: &str) -> Value {
+    let st = lock(state);
     let mut opts = sc.session["configOptions"].clone();
-    if let Some(list) = opts.as_array_mut() {
-        for o in list.iter_mut().filter(|o| o["id"] == v["configId"]) {
-            o["currentValue"] = v["value"].clone();
+    for o in opts.as_array_mut().into_iter().flatten() {
+        let key = (
+            id.to_string(),
+            o["id"].as_str().unwrap_or_default().to_string(),
+        );
+        if o["category"] == "mode" {
+            if let Some(m) = st.modes.get(id) {
+                o["currentValue"] = json!(m);
+            }
+        } else if let Some(v) = st.configs.get(&key) {
+            o["currentValue"] = v.clone();
         }
     }
-    Ok(json!({"configOptions": opts}))
+    opts
 }
 
 fn close(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
