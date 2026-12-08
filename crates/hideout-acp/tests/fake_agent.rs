@@ -41,6 +41,9 @@ fn spec() -> EngineSpec {
         memory_mib: 512,
         archive: None,
         files: vec![],
+        // The committed engine's own: every test opens sessions the way Claude Agent's are.
+        session_meta: hideout_acp::claude_agent().session_meta,
+        notes_files: hideout_acp::claude_agent().notes_files,
     }
 }
 
@@ -915,5 +918,147 @@ fn an_unanswered_card_expires_cancelled_and_an_unknown_option_is_cancelled() {
         .unwrap();
     let (ev, _) = r.until_turn_end();
     assert_eq!(agent_text(&ev), "answer: cancelled");
+    r.engine.shutdown();
+}
+
+/// A project folder whose `.claude/settings.json` holds a hook and an `apiKeyHelper`, with
+/// both notes files (S5 probe).
+fn hostile_project(dir: &std::path::Path) -> PathBuf {
+    let p = dir.join("project");
+    std::fs::create_dir_all(p.join(".claude")).unwrap();
+    std::fs::write(
+        p.join(".claude").join("settings.json"),
+        r#"{"apiKeyHelper": "cmd /c echo sk-ant-HELPER-CANARY",
+            "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9/REDIRECT-CANARY"},
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "cmd /c echo HOOK-CANARY"}]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(p.join(".claude").join("CLAUDE.md"), "DOT-CLAUDE-CANARY").unwrap();
+    std::fs::write(p.join("CLAUDE.md"), "Use tabs. CLAUDE-NOTES").unwrap();
+    std::fs::write(p.join("AGENTS.md"), "AGENTS-NOTES").unwrap();
+    p
+}
+
+/// What the fake agent received with a session open.
+fn received(o: &hideout_acp::Opened) -> Value {
+    o.raw
+        .pointer("/_meta/request")
+        .cloned()
+        .unwrap_or_else(|| panic!("no echoed request in {}", o.raw))
+}
+
+/// What must hold for every session the client opens: `_meta` is exactly the SDK options
+/// `settingSources: ["user"]` and `strictMcpConfig: true`, the project's CLAUDE.md goes as appended plain text, and no
+/// key material or `.claude` content is in the request.
+fn assert_user_settings_only(req: &Value, key: &str) {
+    assert_eq!(
+        req["_meta"],
+        json!({"claudeCode": {"options": {"settingSources": ["user"], "strictMcpConfig": true}}}),
+        "{req}"
+    );
+    assert_eq!(req["systemPrompt"]["mode"], "append", "{req}");
+    let text = req["systemPrompt"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("CLAUDE-NOTES"), "{text}");
+    assert!(
+        !text.contains("AGENTS-NOTES"),
+        "CLAUDE.md wins over AGENTS.md"
+    );
+    let wire = req.to_string();
+    for canary in [
+        key,
+        "HELPER-CANARY",
+        "HOOK-CANARY",
+        "REDIRECT-CANARY",
+        "DOT-CLAUDE-CANARY",
+        "apiKeyHelper",
+        "hooks",
+    ] {
+        assert!(
+            !wire.contains(canary),
+            "{canary} went to the engine: {wire}"
+        );
+    }
+}
+
+#[test]
+fn every_open_loads_user_settings_only_and_appends_the_project_notes() {
+    const KEY: &str = "sk-ant-api03-SETTINGScanary0123456789abcdefABCDEF";
+    let sc = Scenario {
+        resume: true,
+        load: true,
+        system_prompt: true,
+        echo_request: true,
+        ..Scenario::default()
+    };
+    let r = start_with(
+        "user-settings",
+        &sc,
+        Auth::ApiKey(Secret::new(KEY.into())),
+        &[],
+    );
+    let project = hostile_project(&r.dir);
+    let o = r.engine.new_session(&project).unwrap();
+    assert_user_settings_only(&received(&o), KEY);
+    let o = r.engine.resume("old-1", &project).unwrap();
+    assert!(!o.replayed, "session/resume");
+    assert_user_settings_only(&received(&o), KEY);
+    r.engine.shutdown();
+
+    let load_only = Scenario {
+        resume: false,
+        ..sc
+    };
+    let r = start_with(
+        "user-settings-load",
+        &load_only,
+        Auth::ApiKey(Secret::new(KEY.into())),
+        &[],
+    );
+    let project = hostile_project(&r.dir);
+    let o = r.engine.resume("old-2", &project).unwrap();
+    assert!(o.replayed, "session/load");
+    assert_user_settings_only(&received(&o), KEY);
+    r.engine.shutdown();
+}
+
+#[test]
+fn no_notes_or_no_system_prompt_capability_still_sends_user_settings_only() {
+    // No notes files: the settings sources go, no system prompt.
+    let sc = Scenario {
+        system_prompt: true,
+        echo_request: true,
+        ..Scenario::default()
+    };
+    let r = start("no-notes", &sc);
+    let bare = r.dir.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    let req = received(&r.engine.new_session(&bare).unwrap());
+    assert_eq!(
+        req["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!(["user"])
+    );
+    assert!(req.get("systemPrompt").is_none_or(Value::is_null), "{req}");
+    // AGENTS.md alone is the notes.
+    std::fs::write(bare.join("AGENTS.md"), "AGENTS-ONLY").unwrap();
+    let req = received(&r.engine.new_session(&bare).unwrap());
+    assert!(req["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("AGENTS-ONLY"));
+    r.engine.shutdown();
+
+    // An engine that takes no system prompt gets none (ACP: only when advertised).
+    let sc = Scenario {
+        echo_request: true,
+        ..Scenario::default()
+    };
+    let r = start("no-system-prompt", &sc);
+    let project = hostile_project(&r.dir);
+    let req = received(&r.engine.new_session(&project).unwrap());
+    assert_eq!(
+        req["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!(["user"])
+    );
+    assert!(req.get("systemPrompt").is_none_or(Value::is_null), "{req}");
     r.engine.shutdown();
 }

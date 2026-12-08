@@ -134,13 +134,16 @@ fn main() {
     }
 }
 
-fn session_result(sc: &Scenario, id: Option<&str>) -> Value {
+fn session_result(sc: &Scenario, id: Option<&str>, request: &Value) -> Value {
     let mut v = match &sc.session {
         Value::Object(m) => Value::Object(m.clone()),
         _ => json!({}),
     };
     if let Some(id) = id {
         v["sessionId"] = json!(id);
+    }
+    if sc.echo_request {
+        v["_meta"] = json!({"request": request});
     }
     v
 }
@@ -152,6 +155,9 @@ fn init_result(sc: &Scenario) -> Value {
     }
     if sc.close.is_some() {
         session_caps["close"] = json!({});
+    }
+    if sc.system_prompt {
+        session_caps["systemPrompt"] = json!({});
     }
     json!({
         "protocolVersion": 1,
@@ -176,7 +182,7 @@ fn open_new(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
     let id = format!("fake-{}", st.next);
     st.sessions.insert(id.clone(), (cwd, 0));
     st.modes.insert(id.clone(), AUTO.into());
-    Ok(session_result(sc, Some(&id)))
+    Ok(session_result(sc, Some(&id), v))
 }
 
 /// `session/resume` and `session/load`: takes the id back; returns it.
@@ -313,14 +319,16 @@ async fn serve(
         )
         .on_receive_request(
             async move |r: s::ResumeSessionRequest, responder, _cx| {
-                let opened = open_existing(&sc3, &st3, &wire(&r));
-                respond(responder, opened.map(|_| session_result(&sc3, None)))
+                let req = wire(&r);
+                let opened = open_existing(&sc3, &st3, &req);
+                respond(responder, opened.map(|_| session_result(&sc3, None, &req)))
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |r: s::LoadSessionRequest, responder, cx| {
-                let opened = open_existing(&sc4, &st4, &wire(&r));
+                let req = wire(&r);
+                let opened = open_existing(&sc4, &st4, &req);
                 if let Ok(id) = &opened {
                     for u in &sc4.replay {
                         let n: s::SessionNotification =
@@ -328,7 +336,7 @@ async fn serve(
                         cx.send_notification(n)?;
                     }
                 }
-                respond(responder, opened.map(|_| session_result(&sc4, None)))
+                respond(responder, opened.map(|_| session_result(&sc4, None, &req)))
             },
             agent_client_protocol::on_receive_request!(),
         )

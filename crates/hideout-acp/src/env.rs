@@ -319,6 +319,8 @@ mod tests {
             memory_mib: 0,
             archive: None,
             files: vec![],
+            session_meta: serde_json::Map::new(),
+            notes_files: vec![],
         }
     }
 

@@ -18,6 +18,9 @@ config_dir_var = "CLAUDE_CONFIG_DIR"
 safe_mode = "default"
 # Per-engine cap inside the app's own job (Hub, 2026-12-07: about 16 GiB for the app, no CPU cap).
 memory_mib = 4096
+# The project's notes, read by the client itself (first found wins) and sent as appended
+# system-prompt instructions, plain text, at most 64 KiB. The engine reads no project settings.
+notes_files = ["CLAUDE.md", "AGENTS.md"]
 
 [env]
 # v2 stays off until it leaves Preview and the crate's v2 API is stable (plan §2.6).
@@ -37,3 +40,18 @@ sha256 = "f921555e9db901fbb8c1feaf73bd6331ef7d087eab4c155b11eae11b162ce971"
 [[files]]
 path = "claude.exe"
 sha256 = "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a"
+
+# Safety (S5 probe, 2026-12-07): a project's .claude/settings.json ran its hooks with no permission
+# request, and its apiKeyHelper replaced the API key. Every session/new, session/load and
+# session/resume carries this _meta; the adapter merges _meta.claudeCode.options into the SDK
+# query() options after its own default settingSources ["user", "project", "local"]
+# (src/v1/acp-agent.ts at v0.115.1), so the engine's sessions load user settings only (the
+# engine's own CLAUDE_CONFIG_DIR), on every route, the local one included. strictMcpConfig keeps a
+# project's .mcp.json servers out (Hideout passes no MCP servers of its own).
+# Not covered: the adapter's own `claude auth status` check still runs in the project folder with
+# every settings source loaded, which the client cannot change (review\workbench\security-review-1752.md, probe P2).
+# The adapter process also reads project settings for its own choices (mode default, model list);
+# that runs no code and cannot change the key, the address or the mode.
+[session_meta.claudeCode.options]
+settingSources = ["user"]
+strictMcpConfig = true
