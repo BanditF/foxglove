@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 const VECTORS: &str = "../hideout-panels/tests/vectors/workbench-live.json";
 const FOLDER: &str = r"C:\dev\fox-den";
+const MODEL: &str = "qwen/qwen4-35b-a3b";
 
 fn update(u: Value) -> Value {
     json!({"dir": "in", "kind": "update", "session": "s1", "update": u})
@@ -52,6 +53,7 @@ fn answer(ticket: u64, option: &str) -> Value {
 /// A conversation read from `lines`, its engine running (`live`) or not.
 fn folded(lines: &[Value], live: Option<Phase>) -> Conversation {
     let mut c = Conversation::new(FOLDER.into(), "Claude", "default");
+    c.model_name = Some(MODEL.into());
     transcript::fold(&mut c, lines);
     if let Some(p) = live {
         c.phase = p;
@@ -94,6 +96,7 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     engine_stopped.push(end_line(&TurnEnd::Failed(Failure::EngineStopped)));
 
     let mut starting = Conversation::new(FOLDER.into(), "Claude", "default");
+    starting.model_name = Some(MODEL.into());
     transcript::fold(
         &mut starting,
         &[prompt_line("Add a second line to hello.txt.")],
@@ -230,7 +233,7 @@ fn stop_shows_while_a_reply_runs_or_starts_and_the_marks_follow() {
         assert_eq!(find(&page(&c), "wb-stop").is_some(), busy, "{name}");
         let want = if c.thread.waiting() > 0 {
             RowMark::Waits
-        } else if busy {
+        } else if busy && !c.waiting_room {
             RowMark::Working
         } else {
             RowMark::None
@@ -258,7 +261,20 @@ fn the_restart_and_refusal_lines_say_what_to_do_next() {
     assert_eq!(state, "Not running");
     let room = find(&pages["live_waiting_room"], "wb-state").unwrap()["props"]["value"].clone();
     assert!(
-        room.as_str().unwrap().contains("press Stop on one"),
+        room.as_str().unwrap().contains("press Stop in one of them"),
         "{room}"
+    );
+    // After a restart that cut a reply, nothing runs: not "Closed to save memory" (review 1764
+    // M2); a clean restart keeps it.
+    let state = |page: &str| find(&pages[page], "wb-state").unwrap()["props"]["value"].clone();
+    assert_eq!(state("after_restart_interrupted"), "Not running");
+    assert_eq!(
+        state("after_restart_closed"),
+        "Closed to save memory. Send a message to pick it up again."
+    );
+    // The page says which model runs (plan §4.2 G).
+    assert_eq!(
+        find(&pages["live_working"], "wb-model").unwrap()["props"]["text"],
+        "Model: qwen/qwen4-35b-a3b"
     );
 }

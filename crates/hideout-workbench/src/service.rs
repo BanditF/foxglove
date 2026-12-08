@@ -110,6 +110,8 @@ pub mod words {
     pub const ANSWERED: &str = "This card was already answered. Send a message to go on.";
     pub const MODE_LATER: &str =
         "Mode changes once Claude is running. Send a message, then change Mode.";
+    pub const STOPPED_CARD: &str =
+        "You pressed Stop, so Claude was told no. Send your message again to have Claude ask again.";
     pub const MODE_REFUSED: &str =
         "Claude didn't switch Mode. Pick it again; if it still doesn't switch, press Stop first.";
 
@@ -120,6 +122,14 @@ pub mod words {
         } else {
             format!("{n} conversations.")
         }
+    }
+
+    /// A card whose time ran out as it was pressed.
+    pub fn card_expired(minutes: u64, engine: &str) -> String {
+        format!(
+            "No answer in {minutes} minutes, so Hideout said no for you. Send your message again \
+             to have {engine} ask again."
+        )
     }
 
     /// "Runs on this PC with {model}."
@@ -183,6 +193,9 @@ impl RowMark {
     pub fn of(c: &Conversation) -> RowMark {
         if c.thread.waiting() > 0 {
             RowMark::Waits
+        } else if c.waiting_room {
+            // Waiting for room isn't working: no mark until it starts (review 1764 S1).
+            RowMark::None
         } else if matches!(c.phase, Phase::Starting | Phase::Working) {
             RowMark::Working
         } else {
@@ -641,6 +654,7 @@ impl Service {
             &self.engine.short,
             &self.engine.safe_mode,
         );
+        c.model_name = Some(e.model.name.clone());
         c.session = e.session.clone();
         let lines = match self.store.read_transcript(&e.id) {
             Ok(l) => l,
@@ -878,6 +892,7 @@ impl Service {
                 &self.engine.short,
                 &self.engine.safe_mode,
             );
+            c.model_name = Some(self.engine.model_name.clone());
             c.send(text);
             self.convs.insert(id.into(), c);
             self.visible.insert(id.into());
@@ -934,6 +949,10 @@ impl Service {
             .and_then(|r| r.engine.clone())
             .zip(self.convs.get(id).and_then(|c| c.session.clone()));
         if let Some((engine, session)) = running {
+            // A Stop of an earlier reply holds no card of this one.
+            if let Some(r) = self.runners.get(id) {
+                r.stop.store(false, Ordering::SeqCst);
+            }
             match engine.prompt(&session, text) {
                 Ok(()) => {
                     if let Some(c) = self.convs.get_mut(id) {
@@ -1103,6 +1122,7 @@ impl Service {
                     if let Some(c) = self.convs.get_mut(&id) {
                         c.preparing = None;
                         c.route_note = note;
+                        c.model_name = Some(model.clone());
                     }
                     if let Some(mut e) = self.store.get(&id).cloned() {
                         if e.model.name != model {
@@ -1176,6 +1196,18 @@ impl Service {
         }
         let mode = s.opened.modes.as_ref().map(|m| m.current.as_str());
         self.record(id, &transcript::opened_line(&session, s.how, mode));
+        // A load replays the whole history: only what the transcript lacks is kept and drawn,
+        // in the turn it belongs to (plan A3 §2.2.5; review 1764 S5).
+        if !s.replayed.is_empty() {
+            let lines = self.store.read_transcript(id).unwrap_or_default();
+            let missing = transcript::missing(&lines, &s.replayed);
+            for u in &missing {
+                self.record(id, &transcript::recovered_line(u));
+            }
+            if let Some(c) = self.convs.get_mut(id) {
+                transcript::recover(c, &missing);
+            }
+        }
         let text = self
             .runners
             .get(id)
@@ -1338,6 +1370,15 @@ impl Service {
         item: usize,
         option: usize,
     ) -> Result<Value, RpcError> {
+        // After Stop every card was answered no: a press in the moment before the page lost
+        // its buttons records nothing (review 1764 M1).
+        if self
+            .runners
+            .get(id)
+            .is_some_and(|r| r.stop.load(Ordering::SeqCst))
+        {
+            return Err(refused(words::STOPPED_CARD));
+        }
         let Some(c) = self.convs.get(id) else {
             return Err(refused(words::NOT_RUNNING));
         };
@@ -1359,11 +1400,27 @@ impl Service {
             return Err(refused(words::NOT_RUNNING));
         };
         let answer = Answer::Selected(opt.id.clone());
+        let minutes = (c.card_limit.as_secs() / 60).max(1);
+        // The card is taken first, so no deadline or cancel answers it meanwhile; one no
+        // longer held (its time ran out a moment ago) records nothing (review 1764 S4).
+        let Some(card) = engine.take(ticket) else {
+            return Err(refused(&words::card_expired(minutes, &self.engine.short)));
+        };
         // Written (and on the disk) before the engine hears it.
-        self.store
+        if self
+            .store
             .append(id, &transcript::answer_line(ticket, &tool, &answer))
-            .map_err(|_| refused(words::NOT_SAVED))?;
-        if engine.answer(ticket, answer.clone()).is_err() {
+            .is_err()
+        {
+            // A taken card is always answered: no, as nothing could be kept.
+            let _ = engine.answer_taken(card, Answer::Cancelled);
+            if let Some(c) = self.convs.get_mut(id) {
+                c.answered(ticket, Answer::Cancelled);
+            }
+            self.changed(id);
+            return Err(refused(words::NOT_SAVED));
+        }
+        if engine.answer_taken(card, answer.clone()).is_err() {
             return Err(refused(words::NOT_RUNNING));
         }
         if let Some(c) = self.convs.get_mut(id) {
@@ -1389,8 +1446,27 @@ impl Service {
         let Some(r) = self.runners.get(id) else {
             return Ok(json!({}));
         };
-        self.record(id, &transcript::stop_line());
         r.stop.store(true, Ordering::SeqCst);
+        self.record(id, &transcript::stop_line());
+        // Every waiting card is answered no on the page and in the file now, before the cancel
+        // answers it in the engine: its buttons go at once (review 1764 M1).
+        let waiting = self
+            .convs
+            .get(id)
+            .map(Conversation::waiting_tickets)
+            .unwrap_or_default();
+        for (ticket, tool) in waiting {
+            self.record(
+                id,
+                &transcript::answer_line(ticket, &tool, &Answer::Cancelled),
+            );
+            if let Some(c) = self.convs.get_mut(id) {
+                c.answered(ticket, Answer::Cancelled);
+            }
+        }
+        let Some(r) = self.runners.get(id) else {
+            return Ok(json!({}));
+        };
         match (
             r.engine.clone(),
             self.convs.get(id).and_then(|c| c.session.clone()),

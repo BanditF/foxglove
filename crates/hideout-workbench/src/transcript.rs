@@ -9,6 +9,7 @@
 //! | `prompt` | out | `text` |
 //! | `opened` | in | `session`, `how` (`new`, `resume`, `load`), `mode` (the mode it opened in) |
 //! | `update` | in | `session`, `update` (the `session/update`'s update, as received) |
+//! | `recovered` | in | `update`: one a load replayed that the transcript lacked (drawn in the turn before the open one) |
 //! | `permission` | in | `session`, `ticket`, `params` (as received) |
 //! | `answer` | out | `ticket`, `tool`, `option` (the option id, or null), `answer` |
 //! | `expired` | in | `session`, `ticket` |
@@ -20,7 +21,7 @@
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
 
-use hideout_acp::model::{Answer, TurnEnd, INTERRUPTED};
+use hideout_acp::model::{Answer, TurnEnd, Update, INTERRUPTED};
 use hideout_acp::{CallError, EngineEvent};
 use serde_json::{json, Value};
 
@@ -95,6 +96,65 @@ pub fn stop_line() -> Value {
     json!({"dir": "out", "kind": "stop"})
 }
 
+/// An update a load replayed that the transcript lacked.
+pub fn recovered_line(update: &Value) -> Value {
+    json!({"dir": "in", "kind": "recovered", "update": update})
+}
+
+/// What a load replayed that `lines` (the transcript) lacks (plan A3 §2.2.5): the history's
+/// tail a power loss can take from the file while the engine kept it. Matched by what the page
+/// shows, not byte for byte, since an engine may replay a reply in other chunks: Claude's
+/// text that isn't in the transcript's text, and tool calls whose id it never saw. The user's
+/// own messages (synced before they're sent), thoughts and figures are never taken.
+pub fn missing(lines: &[Value], replayed: &[Value]) -> Vec<Value> {
+    let kept: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["kind"] == "update" || l["kind"] == "recovered")
+        .map(|l| &l["update"])
+        .collect();
+    let text: String = kept
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|u| u["content"]["text"].as_str())
+        .collect();
+    let tools: std::collections::HashSet<&str> = kept
+        .iter()
+        .filter_map(|u| u["toolCallId"].as_str())
+        .collect();
+    replayed
+        .iter()
+        .filter(|u| match u["sessionUpdate"].as_str().unwrap_or_default() {
+            "agent_message_chunk" => u["content"]["text"]
+                .as_str()
+                .is_some_and(|t| !t.trim().is_empty() && !text.contains(t)),
+            "tool_call" | "tool_call_update" => u["toolCallId"]
+                .as_str()
+                .is_some_and(|id| !tools.contains(id)),
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Draws recovered `updates` in the turn before the open one (the new message's), where they
+/// were said. With no earlier turn they have nowhere to go and are left out.
+pub fn recover(c: &mut Conversation, updates: &[Value]) {
+    if c.thread.turns.len() < 2 || updates.is_empty() {
+        return;
+    }
+    let open = c.thread.turns.pop();
+    // The earlier turn has ended; its end is set aside while the updates go in, or the thread
+    // would take them as a new turn's.
+    let end = c.thread.turns.last_mut().and_then(|t| t.end.take());
+    for u in updates {
+        c.thread.update(&Update::parse(u));
+    }
+    if let Some(t) = c.thread.turns.last_mut() {
+        t.end = end;
+    }
+    c.thread.turns.extend(open);
+}
+
 /// Operations that never act: a transcript is read, not replayed against an engine.
 struct Never;
 
@@ -146,6 +206,7 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
                     c.picked_mode(m);
                 }
             }
+            (_, "recovered") => recover(c, std::slice::from_ref(&l["update"])),
             (_, "update") => c.on_event(
                 &EngineEvent::Update {
                     session,

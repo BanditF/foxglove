@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::Session;
 use hideout_acp::engine::FilePin;
-use hideout_acp::model::{Item, TurnEnd, INTERRUPTED};
+use hideout_acp::model::{Failure, Item, TurnEnd, INTERRUPTED};
 use hideout_acp::scenario::{from_transcript, RpcError, Scenario, Step};
 use hideout_acp::{EngineSpec, Lifecycle, Limits};
 use hideout_workbench::conversation::Phase;
@@ -256,6 +256,17 @@ fn edit_card(path: &Path) -> Step {
 
 /// The app on `w`'s store, its engine the fake agent playing `sc`.
 fn app(w: &World, name: &str, sc: &Scenario, lifecycle: Option<Lifecycle>) -> Service {
+    app_with(w, name, sc, lifecycle, |_| {})
+}
+
+/// [`app`], with `tweak` applied to its setup.
+fn app_with(
+    w: &World,
+    name: &str,
+    sc: &Scenario,
+    lifecycle: Option<Lifecycle>,
+    tweak: impl FnOnce(&mut Setup),
+) -> Service {
     let path = w.root.join(format!("{name}.json"));
     std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
     // The parent's own variables: what Windows needs to run a program, and a key the engine
@@ -270,7 +281,7 @@ fn app(w: &World, name: &str, sc: &Scenario, lifecycle: Option<Lifecycle>) -> Se
         )
         .collect();
     let route = LocalSpec::shipped();
-    let setup = Setup {
+    let mut setup = Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
         config_dir: w.root.join("engine-config"),
@@ -283,6 +294,7 @@ fn app(w: &World, name: &str, sc: &Scenario, lifecycle: Option<Lifecycle>) -> Se
         route: Arc::new(Mutex::new(LocalRoute::new(route))),
         machine: w.machine.clone(),
     };
+    tweak(&mut setup);
     let mut a = Service::live(
         Store::open(&w.data).0,
         Engine::claude_local(MODEL),
@@ -744,11 +756,13 @@ fn past_the_live_limit_a_message_waits_for_room() {
     let second = send_new(&mut a, &w, "Two");
     // No room: it waits and says so, with Stop.
     assert!(!a.is_live(&second));
-    assert!(
-        status(&a, &second).starts_with("3 conversations are working")
-            || status(&a, &second).contains("sends when one finishes")
+    assert_eq!(
+        status(&a, &second),
+        "3 conversations are working. Your message is kept; it sends when one of them finishes, \
+         or press Stop in one of them."
     );
-    assert_eq!(mark(&a, &second).as_deref(), Some(service::words::WORKING));
+    // Waiting for room isn't working: the row has no mark until it starts.
+    assert_eq!(mark(&a, &second), None);
     assert!(find(&tree(&a, &second), "wb-stop").is_some());
     // The first stops: the second starts (the first's idle engine closes for it).
     hub(&mut a, event(&first, "wb-stop", "click", Value::Null));
@@ -831,4 +845,152 @@ fn the_a0_turns_read_back_from_the_transcript_as_they_were_drawn_live() {
         assert!(l["dir"] == "in" || l["dir"] == "out", "{l}");
         assert!(l["at"].is_u64(), "{l}");
     }
+}
+
+#[test]
+fn a_card_pressed_after_stop_records_nothing_and_reads_stopped() {
+    let w = world("stopcard");
+    let sc = scenario(vec![vec![edit_card(&w.den.join("a.txt"))]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Edit a");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let out = hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    // At once, before the engine's end: the card reads no, its buttons are gone.
+    let t = &of_set(&out).expect("the page at once");
+    assert_eq!(
+        find(t, "t0-0-answer").unwrap()["props"]["text"],
+        "Stopped before you answered."
+    );
+    assert!(find(t, "t0-0-o0").is_none());
+    // A press that was on its way is refused with the next step; nothing is recorded.
+    let out = hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    assert_eq!(
+        answer(&out)["error"]["data"]["reason"],
+        service::words::STOPPED_CARD
+    );
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 0));
+    let l = lines(&a, &id);
+    let answers: Vec<&Value> = l.iter().filter(|l| l["kind"] == "answer").collect();
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0]["option"].is_null(), "{answers:?}");
+    a.shutdown();
+    drop(a);
+    // Read back: the same words.
+    let mut a = app(&w, "sc", &sc, None);
+    let out = hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert_eq!(
+        find(&answer(&out)["result"]["tree"], "t0-0-answer").unwrap()["props"]["text"],
+        "Stopped before you answered."
+    );
+}
+
+#[test]
+fn a_card_pressed_after_its_time_ran_out_records_nothing() {
+    let w = world("expired");
+    let sc = scenario(vec![vec![edit_card(&w.den.join("a.txt"))]]);
+    let mut a = app_with(&w, "sc", &sc, None, |s| {
+        s.limits.permission = Duration::from_millis(200)
+    });
+    let id = send_new(&mut a, &w, "Edit a");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    // Its time runs out in the engine's client; the page hasn't heard yet.
+    std::thread::sleep(Duration::from_millis(800));
+    let out = hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    let why = answer(&out)["error"]["data"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.starts_with("No answer in "), "{why}");
+    assert!(why.contains("Send your message again"), "{why}");
+    assert!(!lines(&a, &id).iter().any(|l| l["kind"] == "answer"));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert!(reply(&a, &id, 0).contains("answer: cancelled"));
+    a.shutdown();
+}
+
+#[test]
+fn a_load_keeps_only_what_the_transcript_lacks() {
+    let w = world("tail");
+    let mut sc = scenario(vec![vec![chunk("One.")], vec![chunk("Two.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "First");
+    until(&mut a, "the first reply", |a| turn_ended(a, &id, 0));
+    a.shutdown();
+    drop(a);
+    // The engine kept a tail the file lost; its replay comes in other chunks.
+    sc.resume = false;
+    sc.turns = vec![vec![chunk("Two.")]];
+    sc.replay = vec![
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "First"}}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One."}}),
+        json!({"sessionUpdate": "agent_message_chunk",
+               "content": {"type": "text", "text": " And the tail."}}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "lost-1", "title": "Read notes.txt",
+               "kind": "read", "status": "completed"}),
+    ];
+    let mut a = app(&w, "sc2", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    send(&mut a, &id, "Second");
+    until(&mut a, "the reply after a load", |a| turn_ended(a, &id, 1));
+    assert_eq!(reply(&a, &id, 0), "One. And the tail.");
+    assert_eq!(reply(&a, &id, 1), "Two.");
+    let recovered = lines(&a, &id)
+        .into_iter()
+        .filter(|l| l["kind"] == "recovered")
+        .count();
+    assert_eq!(recovered, 2);
+    let live = a.conversation(&id).unwrap().thread.clone();
+    a.shutdown();
+    drop(a);
+    let mut a = app(&w, "sc2", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert_eq!(a.conversation(&id).unwrap().thread, live);
+}
+
+#[test]
+fn a_bad_install_refuses_before_anything_loads() {
+    let w = world("noinstall");
+    let empty = w.root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app_with(&w, "sc", &sc, None, |s| s.install = Some(empty));
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the refusal", |a| turn_ended(a, &id, 0));
+    let end = a.conversation(&id).unwrap().thread.turns[0].end.clone();
+    assert_eq!(end, Some(TurnEnd::Failed(Failure::NotInstalled)));
+    assert!(w.machine.runs().is_empty(), "nothing loaded");
+}
+
+#[test]
+fn the_page_says_which_model_runs() {
+    let w = world("model");
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    let t = tree(&a, &id);
+    let m = find(&t, "wb-model").unwrap();
+    let said = m["props"]["text"]
+        .as_str()
+        .or(m["props"]["value"].as_str())
+        .unwrap_or_default();
+    assert!(said.starts_with("Model: ") || m["type"] == "choice", "{m}");
+    a.shutdown();
+}
+
+/// The tree of the last `ui.child.set` in `out`.
+fn of_set(out: &[Value]) -> Option<Value> {
+    out.iter()
+        .rev()
+        .find(|m| m["method"] == "ui.child.set")
+        .map(|m| m["params"]["tree"].clone())
 }

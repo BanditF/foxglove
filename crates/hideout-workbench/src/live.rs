@@ -9,8 +9,9 @@
 //! 3. [`Engine::start`] (the install checked against its pins, a Job Object of its own);
 //! 4. `session/new`, or for a conversation that had one `session/resume`, else `session/load`
 //!    (the client falls back by itself), the safe mode and the route's model before any prompt;
-//! 5. what the engine sent while opening is handed on, without the updates a load replayed
-//!    (they are in the transcript already), then a thread forwards the rest as it comes.
+//! 5. what the engine sent while opening is handed on, except the updates a load replayed:
+//!    those go with [`Started::replayed`], and the app keeps only the ones its transcript lacks;
+//!    then a thread forwards the rest as it comes.
 //!
 //! The app's loop gets [`Input::Started`] and only then sends the message, after it wrote the
 //! session to the index. Nothing here polls: every wait is a blocking receive or a call with a
@@ -60,6 +61,8 @@ pub enum Input {
 pub struct Started {
     pub engine: Arc<Engine>,
     pub opened: Opened,
+    /// The updates a load replayed (the session's history as the engine keeps it), in order.
+    pub replayed: Vec<serde_json::Value>,
     /// How it was opened: `new`, `resume` or `load`.
     pub how: &'static str,
     /// The route's cost figures are real ones.
@@ -179,6 +182,12 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         .install
         .clone()
         .ok_or(refused(Failure::NotInstalled))?;
+    // A quick look before the route loads a model for minutes: an engine with no pins, or no
+    // program where the setting points, can't start (review 1764 S2). The full check of every
+    // pinned file still runs in `Engine::start`.
+    if setup.spec.files.is_empty() || !install.join(&setup.spec.program).is_file() {
+        return Err(refused(Failure::NotInstalled));
+    }
     stopped(&job.stop)?;
     let (prepared, route_spec) = {
         let mut route = setup.route();
@@ -239,8 +248,10 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
     };
     // What came while opening: a load's replay came before its answer, so it is all here
     // now. Those updates are in the transcript already; the rest goes on, in order.
+    let mut replayed = Vec::new();
     while let Ok(ev) = ev_rx.try_recv() {
-        if opened.replayed && matches!(ev, EngineEvent::Update { .. }) {
+        if let (true, EngineEvent::Update { update, .. }) = (opened.replayed, &ev) {
+            replayed.push(update.clone());
             continue;
         }
         let _ = tx.send(Input::Engine {
@@ -254,6 +265,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
     Ok(Started {
         engine,
         opened,
+        replayed,
         how,
         show_cost,
     })

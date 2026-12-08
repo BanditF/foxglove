@@ -219,6 +219,10 @@ pub struct StartSpec<'a> {
 }
 
 /// One running engine. Dropping it ends the engine and everything it started.
+/// A card taken for the user's answer ([`Engine::take`]): no deadline or cancel can answer it
+/// any more.
+pub struct TakenCard(Box<crate::conn::HeldCard>);
+
 pub struct Engine {
     cmd: fmpsc::UnboundedSender<Cmd>,
     info: EngineInfo,
@@ -773,10 +777,31 @@ impl Engine {
     }
 
     /// Answers a held permission request. An option id the request did not offer counts as
-    /// `cancelled`.
-    pub fn answer(&self, ticket: u64, answer: Answer) -> Result<(), CallError> {
+    /// `cancelled`. `Ok(false)`: the card was no longer held (its deadline passed, Stop or the
+    /// engine's end answered it no), so this answer goes nowhere and nothing should record it.
+    pub fn answer(&self, ticket: u64, answer: Answer) -> Result<bool, CallError> {
+        match self.take(ticket) {
+            Some(card) => self.answer_taken(card, answer).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Takes card `ticket` for the user's answer, so no deadline or cancel answers it first;
+    /// None when it is no longer held. The app records the answer, then sends it with
+    /// [`Engine::answer_taken`]; a taken card must always be answered (`cancelled` at least).
+    pub fn take(&self, ticket: u64) -> Option<TakenCard> {
+        self.shared
+            .take_held(ticket)
+            .map(|c| TakenCard(Box::new(c)))
+    }
+
+    /// Sends a taken card its answer.
+    pub fn answer_taken(&self, card: TakenCard, answer: Answer) -> Result<(), CallError> {
         self.cmd
-            .unbounded_send(Cmd::Answer { ticket, answer })
+            .unbounded_send(Cmd::Answer {
+                card: card.0,
+                answer,
+            })
             .map_err(|_| CallError::Closed)
     }
 

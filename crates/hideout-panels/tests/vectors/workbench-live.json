@@ -20,6 +20,13 @@
         },
         {
           "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
           "id": "t0-who",
           "props": {
             "text": "You"
@@ -94,6 +101,13 @@
         },
         {
           "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
           "id": "t0-who",
           "props": {
             "text": "You"
@@ -111,7 +125,7 @@
           "id": "wb-state",
           "props": {
             "label": "Claude",
-            "value": "3 conversations are working. Your message is kept; it sends when one finishes, or press Stop on one.",
+            "value": "3 conversations are working. Your message is kept; it sends when one of them finishes, or press Stop in one of them.",
             "tone": "attention",
             "live": true
           }
@@ -177,6 +191,13 @@
               "Plan"
             ],
             "value": "Manual"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -278,6 +299,13 @@
               "Plan"
             ],
             "value": "Manual"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -475,6 +503,13 @@
         },
         {
           "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
           "id": "t0-who",
           "props": {
             "text": "You"
@@ -621,6 +656,13 @@
         },
         {
           "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
           "id": "t0-who",
           "props": {
             "text": "You"
@@ -743,6 +785,13 @@
           "id": "wb-title",
           "props": {
             "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -880,6 +929,13 @@
         },
         {
           "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
           "id": "t0-who",
           "props": {
             "text": "You"
@@ -973,7 +1029,7 @@
           "id": "wb-state",
           "props": {
             "label": "Claude",
-            "value": "Closed to save memory. Send a message to pick it up again.",
+            "value": "Not running",
             "tone": "off",
             "live": true
           }
@@ -1011,6 +1067,13 @@
           "id": "wb-title",
           "props": {
             "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -1173,6 +1236,13 @@
           "id": "wb-title",
           "props": {
             "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {

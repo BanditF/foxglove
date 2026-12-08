@@ -74,7 +74,9 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
         // Under a refused start or a failure with no engine left, "Ready" (or "Closed to save
         // memory") would contradict the line above it (review 1761 S8): nothing runs, and the
         // line says what to do.
-        Phase::Ready | Phase::Closed if !c.engine_live && last_failed(c) => {
+        Phase::Ready | Phase::Closed
+            if !c.engine_live && (last_failed(c) || last_interrupted(c)) =>
+        {
             ("Not running".into(), "off")
         }
         Phase::Closed => (
@@ -97,8 +99,8 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
 /// The live limit's words (plan A3 §4.2 M): the message is kept and waits for room.
 pub fn live_limit_words() -> String {
     format!(
-        "{} conversations are working. Your message is kept; it sends when one finishes, or \
-         press Stop on one.",
+        "{} conversations are working. Your message is kept; it sends when one of them finishes, \
+         or press Stop in one of them.",
         hideout_acp::lifecycle::MAX_LIVE
     )
 }
@@ -109,6 +111,11 @@ fn last_failed(c: &Conversation) -> bool {
         c.thread.turns.last().and_then(|t| t.end.as_ref()),
         Some(TurnEnd::Failed(_))
     )
+}
+
+/// The last turn is one Hideout closed during: nothing runs, and its line says what to do.
+fn last_interrupted(c: &Conversation) -> bool {
+    interrupted(c.thread.turns.last().and_then(|t| t.end.as_ref()))
 }
 
 /// A turn Hideout closed during (the app or the PC stopped mid-reply, plan A3 §4.2 K).
@@ -561,6 +568,16 @@ fn header(c: &Conversation) -> Vec<Value> {
             "wb-mode",
             json!({"label": "Mode", "options": options, "value": m.name_of(&m.current)}),
         ));
+    }
+    if c.models.is_none() {
+        // The engine lists no models of its own (the local route): the index's name for the
+        // route's model, so the page always says which model runs.
+        if let Some(name) = c.model_name.as_deref().filter(|n| !n.trim().is_empty()) {
+            out.push(label(
+                "wb-model",
+                format!("Model: {}", visible::one_line(name)),
+            ));
+        }
     }
     if let Some(m) = &c.models {
         let options: Vec<String> = m.available.iter().map(|(id, _)| m.name_of(id)).collect();

@@ -41,8 +41,10 @@ pub(crate) enum Cmd {
         session: String,
         params: Value,
     },
+    /// The user's answer to a card the app's thread already took from the held ones (so a
+    /// deadline or a cancel can no longer answer it first).
     Answer {
-        ticket: u64,
+        card: Box<HeldCard>,
         answer: Answer,
     },
     Cancel {
@@ -105,7 +107,7 @@ impl SessionState {
 }
 
 /// A permission request waiting for the user.
-struct HeldCard {
+pub(crate) struct HeldCard {
     session: String,
     options: Vec<String>,
     responder: Responder<s::RequestPermissionResponse, V1>,
@@ -380,11 +382,24 @@ fn on_permission(
     Ok(())
 }
 
+impl Shared {
+    /// Takes held card `ticket` for the user's answer; None when it is no longer held (its
+    /// deadline passed, Stop answered it, or the engine ended).
+    pub(crate) fn take_held(&self, ticket: u64) -> Option<HeldCard> {
+        lock(&self.held).remove(&ticket)
+    }
+}
+
 /// Answers held card `ticket`: an option id it did not offer counts as `cancelled`.
 fn answer(shared: &Shared, ticket: u64, a: Answer) -> Result<(), agent_client_protocol::Error> {
     let Some(card) = lock(&shared.held).remove(&ticket) else {
         return Ok(());
     };
+    respond(card, a)
+}
+
+/// Sends `card` its answer: an option id it did not offer counts as `cancelled`.
+fn respond(card: HeldCard, a: Answer) -> Result<(), agent_client_protocol::Error> {
     let a = match a {
         Answer::Selected(id) if card.options.contains(&id) => Answer::Selected(id),
         _ => Answer::Cancelled,
@@ -511,7 +526,7 @@ fn handle(
                 Ok(())
             })
         }
-        Cmd::Answer { ticket, answer: a } => answer(shared, ticket, a),
+        Cmd::Answer { card, answer: a } => respond(*card, a),
         Cmd::Expire { ticket } => {
             let session = lock(&shared.held).get(&ticket).map(|c| c.session.clone());
             answer(shared, ticket, Answer::Cancelled)?;

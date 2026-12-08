@@ -386,14 +386,14 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     strings(&page["tree"], &mut w);
     assert!(w.iter().any(|s| s == message), "{w:?}");
     // Its message never reached an engine before the restart (S3): the turn ends once as
-    // interrupted, with the next step, and Send is ready.
+    // interrupted, with the next step; nothing runs (review 1764 M2).
     assert_eq!(
         find(&page["tree"], "t0-closed").unwrap()["props"]["text"],
         hideout_workbench::page::INTERRUPTED_WORDS
     );
     assert_eq!(
         find(&page["tree"], "wb-state").unwrap()["props"]["value"],
-        "Ready"
+        "Not running"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
