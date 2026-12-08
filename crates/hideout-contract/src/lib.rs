@@ -151,6 +151,54 @@ pub fn scopes_overlap(a: &str, b: &str) -> bool {
 /// (the repository's `schema/` folder): module declarations, registration and channel messages,
 /// the panel tree, and `hideout.toml`. Generated from the types, so it cannot drift from them.
 pub fn schema() -> serde_json::Value {
+    let types = type_schemas();
+    serde_json::json!({
+        "hub": HUB_VERSION.to_string(),
+        "spec": SPEC_VERSION,
+        "icons": panel::ICONS,
+        "tones": panel::TONES,
+        "scalings": panel::SCALINGS,
+        // The page caps of §5.5 (spec v1.8): published here as §5.5 says they are.
+        "limits": {
+            "nodes": panel::LIMITS.nodes,
+            "depth": panel::LIMITS.depth,
+            "text_bytes": panel::LIMITS.text_bytes,
+            "canvas_shapes": panel::LIMITS.canvas_shapes,
+            "table_rows": panel::LIMITS.table_rows,
+            "streams": panel::LIMITS.streams,
+            "diff_lines": panel::DIFF_LINES,
+            "frame_bytes": panel::MAX_FRAME_BYTES,
+            "frames_per_s": panel::MAX_STREAM_FPS,
+            "message_nesting": panel::MAX_MESSAGE_NESTING,
+        },
+        "tile_limits": {
+            "nodes": panel::TILE_LIMITS.nodes,
+            "depth": panel::TILE_LIMITS.depth,
+            "text_bytes": panel::TILE_LIMITS.text_bytes,
+            "buttons": panel::TILE_BUTTONS,
+            "streams": panel::TILE_LIMITS.streams,
+        },
+        "streams": {
+            "nodes": panel::STREAM_NODES,
+            "text_bytes": panel::STREAM_TEXT_BYTES,
+            "reopen_s": panel::STREAM_REOPEN_S,
+        },
+        // The network broker's caps (§8.10, spec v1.12).
+        "net": {
+            "streams_per_connection": services::NET_STREAMS_PER_CONNECTION,
+            "streams_per_hub": services::NET_STREAMS_PER_HUB,
+            "read_chunk": services::NET_READ_CHUNK,
+            "datagram": services::NET_DATAGRAM,
+            "timeout_s": services::NET_TIMEOUT_S,
+            "open_deadline_s": services::NET_OPEN_DEADLINE_S,
+            "backlog_bytes": services::NET_BACKLOG_BYTES,
+        },
+        "types": types,
+    })
+}
+
+/// One JSON Schema per wire type, keyed `module.Name`: the `types` table of [`schema`].
+fn type_schemas() -> serde_json::Map<String, serde_json::Value> {
     let mut types = serde_json::Map::new();
     macro_rules! add {
         ($($module:ident :: $name:ident),* $(,)?) => {$(
@@ -227,49 +275,7 @@ pub fn schema() -> serde_json::Value {
         lease::LeaseEnd,
         lease::LeaseHolders,
     );
-    serde_json::json!({
-        "hub": HUB_VERSION.to_string(),
-        "spec": SPEC_VERSION,
-        "icons": panel::ICONS,
-        "tones": panel::TONES,
-        "scalings": panel::SCALINGS,
-        // The page caps of §5.5 (spec v1.8): published here as §5.5 says they are.
-        "limits": {
-            "nodes": panel::LIMITS.nodes,
-            "depth": panel::LIMITS.depth,
-            "text_bytes": panel::LIMITS.text_bytes,
-            "canvas_shapes": panel::LIMITS.canvas_shapes,
-            "table_rows": panel::LIMITS.table_rows,
-            "streams": panel::LIMITS.streams,
-            "diff_lines": panel::DIFF_LINES,
-            "frame_bytes": panel::MAX_FRAME_BYTES,
-            "frames_per_s": panel::MAX_STREAM_FPS,
-            "message_nesting": panel::MAX_MESSAGE_NESTING,
-        },
-        "tile_limits": {
-            "nodes": panel::TILE_LIMITS.nodes,
-            "depth": panel::TILE_LIMITS.depth,
-            "text_bytes": panel::TILE_LIMITS.text_bytes,
-            "buttons": panel::TILE_BUTTONS,
-            "streams": panel::TILE_LIMITS.streams,
-        },
-        "streams": {
-            "nodes": panel::STREAM_NODES,
-            "text_bytes": panel::STREAM_TEXT_BYTES,
-            "reopen_s": panel::STREAM_REOPEN_S,
-        },
-        // The network broker's caps (§8.10, spec v1.12).
-        "net": {
-            "streams_per_connection": services::NET_STREAMS_PER_CONNECTION,
-            "streams_per_hub": services::NET_STREAMS_PER_HUB,
-            "read_chunk": services::NET_READ_CHUNK,
-            "datagram": services::NET_DATAGRAM,
-            "timeout_s": services::NET_TIMEOUT_S,
-            "open_deadline_s": services::NET_OPEN_DEADLINE_S,
-            "backlog_bytes": services::NET_BACKLOG_BYTES,
-        },
-        "types": types,
-    })
+    types
 }
 
 /// Bracket nesting a TOML file may have (inline arrays and tables), the same cap as a wire message.
