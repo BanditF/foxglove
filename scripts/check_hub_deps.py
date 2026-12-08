@@ -2,7 +2,8 @@
 package in the dependency graph of the hub crates must carry a permissive licence from ALLOWED, and
 no path dependency may point under app/ (GPL-3.0).
 
-    python scripts/check_hub_deps.py            # runs cargo metadata on the crates/ workspace
+    python scripts/check_hub_deps.py            # runs cargo metadata on the crates/ workspace and
+                                                # each of OTHER_WORKSPACES
     python scripts/check_hub_deps.py --metadata saved.json
 
 The graph is cargo's resolve for the platform the hub ships on (PLATFORM, Windows x64; the hub's
@@ -17,6 +18,10 @@ from pathlib import Path, PurePath
 
 REPO = Path(__file__).resolve().parent.parent
 ROOTS = ('hideout-shell', 'hideout')
+# Workspaces outside the root one, each with its MIT clean-room roots: the Workbench's ACP client
+# (step 3, A7) has its own (its ACP crate turns on serde_json's preserve_order). The Workbench app
+# (`hideout-workbench`) joins it as a root when it exists.
+OTHER_WORKSPACES = {'crates/hideout-acp/Cargo.toml': ('hideout-acp',)}
 PLATFORM = 'x86_64-pc-windows-msvc'
 # Permissive only. Copyleft of any strength (GPL, LGPL, AGPL, MPL, EPL, OFL...) is not here.
 ALLOWED = {
@@ -139,9 +144,10 @@ def problems(meta, app_dir, roots=ROOTS, vendor_dir=None):
     return sorted(set(out))
 
 
-def cargo_metadata(platform=PLATFORM):
+def cargo_metadata(platform=PLATFORM, manifest=None):
+    extra = ['--manifest-path', str(REPO / manifest)] if manifest else []
     res = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--locked', '--all-features',
-                          '--filter-platform', platform],
+                          '--filter-platform', platform, *extra],
                          cwd=REPO, capture_output=True, text=True, encoding='utf-8', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if res.returncode:
         raise RuntimeError(f'cargo metadata failed: {res.stderr.strip()[-500:]}')
@@ -153,12 +159,19 @@ def main(argv=None):
     ap.add_argument('--metadata', type=Path, help='a saved `cargo metadata` JSON instead of running cargo')
     ap.add_argument('--platform', default=PLATFORM, help=f'the target triple to resolve for (default {PLATFORM})')
     args = ap.parse_args(argv)
-    meta = json.loads(args.metadata.read_text(encoding='utf-8')) if args.metadata else cargo_metadata(args.platform)
-    root = Path(meta.get('workspace_root', REPO))
-    found = problems(meta, root / 'app', vendor_dir=root / 'vendor')
+    if args.metadata:
+        runs = [(json.loads(args.metadata.read_text(encoding='utf-8')), ROOTS)]
+    else:
+        runs = [(cargo_metadata(args.platform), ROOTS)]
+        runs += [(cargo_metadata(args.platform, m), r) for m, r in OTHER_WORKSPACES.items()]
+    found, n = [], 0
+    for meta, roots in runs:
+        # app/ and vendor/ are the repo's: the root workspace's own root, the repo for the others.
+        base = Path(meta.get('workspace_root', REPO)) if roots == ROOTS else REPO
+        found += problems(meta, base / 'app', roots=roots, vendor_dir=base / 'vendor')
+        n += len(hub_graph(meta, roots))
     for line in found:
         print(f'hub deps: {line}')
-    n = len(hub_graph(meta))
     print(f'hub deps: {n} packages checked, {len(found)} problem(s)')
     return 1 if found else 0
 

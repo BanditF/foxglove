@@ -1,0 +1,31 @@
+# Claude Agent: claude-agent-acp 0.115.1, the standalone Windows build (it carries the Claude
+# binary next to it; no Node). Run unmodified, over ACP v1, with its own config folder.
+#
+# The archive is recorded here and never committed or fetched by Hideout: On-call downloads it
+# on this PC, checks the archive digest below, extracts it into the engine's runtime folder and
+# records every file's SHA-256 in [[files]] by PR. Until then the client refuses to start the
+# engine ("isn't installed on this PC"), because only pinned bytes are ever started.
+id = "claude-agent"
+name = "Claude Agent"
+version = "0.115.1"
+program = "claude-agent-acp.exe"
+args = []
+key_var = "ANTHROPIC_API_KEY"
+route_var = "ANTHROPIC_BASE_URL"
+config_dir_var = "CLAUDE_CONFIG_DIR"
+# Safety (A0, 2026-12-07): the engine starts every session in "auto", which edits and deletes with
+# no permission request. The client sets this mode before any prompt and after every resume.
+safe_mode = "default"
+# Per-engine cap inside the app's own job (Hub, 2026-12-07: about 16 GiB for the app, no CPU cap).
+memory_mib = 4096
+
+[env]
+# v2 stays off until it leaves Preview and the crate's v2 API is stable (plan §2.6).
+CLAUDE_AGENT_ACP_PROTOCOL = "v1"
+
+[archive]
+url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.115.1/claude-agent-acp-windows-x64.zip"
+sha256 = "82ea45790c7d20e744714a43a9ca4434c8e8cb6be2bf68cdf71d15a558c60f39"
+size = 230538835
+
+# [[files]] path = "...", sha256 = "..."  (recorded by On-call after extraction)

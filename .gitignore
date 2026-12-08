@@ -15,4 +15,5 @@ __pycache__/
 
 # Rust (crates/)
 /target/
+/crates/hideout-acp/target/
 /lab-reports/

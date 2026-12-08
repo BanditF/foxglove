@@ -1,0 +1,15 @@
+# The pinned engine as a Hideout runtime module (contract §3, §4.8): a third-party program the
+# Workbench app starts, with no API of its own. The archive is never committed; see engine.toml.
+id = "hideout.claude-agent"
+name = "Claude Agent"
+version = "0.115.1"
+kind = "runtime"
+family = "hideout"
+hub = "1.0"
+
+[[pin]]
+url = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.115.1/claude-agent-acp-windows-x64.zip"
+sha256 = "82ea45790c7d20e744714a43a9ca4434c8e8cb6be2bf68cdf71d15a558c60f39"
+size = 230538835
+unpack = "zip"
+strip_top = false

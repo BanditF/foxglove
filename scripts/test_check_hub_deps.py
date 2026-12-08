@@ -123,6 +123,20 @@ class Graph(unittest.TestCase):
         with self.assertRaises(ValueError):
             hd.problems(m, Path(WS) / 'app')
 
+    def test_the_acp_client_workspace_is_checked_with_its_own_root(self):
+        roots = hd.OTHER_WORKSPACES['crates/hideout-acp/Cargo.toml']
+        self.assertEqual(roots, ('hideout-acp',))
+        acp = meta([local('hideout-acp'), pkg('agent-client-protocol', 'Apache-2.0'),
+                    pkg('gpl-dep', 'GPL-3.0')],
+                   {'hideout-acp': [('agent-client-protocol', None)],
+                    'agent-client-protocol': [('gpl-dep', None)]})
+        found = hd.problems(acp, Path(WS) / 'app', roots=roots)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith('gpl-dep'), found)
+        acp['packages'][0]['license'] = 'Apache-2.0'
+        found = hd.problems(acp, Path(WS) / 'app', roots=roots)
+        self.assertTrue(any(f.startswith('hideout-acp 1.0.0: our own crate') for f in found), found)
+
     def test_main_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             good, bad = Path(d) / 'good.json', Path(d) / 'bad.json'
