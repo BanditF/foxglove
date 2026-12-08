@@ -91,6 +91,7 @@ mod tests {
         assert_eq!(local.pin.as_deref(), Some("default"));
         assert!(!local.cost && !local.allows("fable"));
         assert_eq!(local.model_name.as_deref(), Some("description"));
+        assert_eq!(local.model_name_drop, ["[1m]"]);
         assert_eq!((s.name.as_str(), s.short()), ("Claude Agent", "Claude"));
         let key = &s.routes[super::ROUTE_KEY];
         assert!(key.cost && key.models.is_empty() && key.pin.is_none());

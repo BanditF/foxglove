@@ -94,11 +94,7 @@ fn a0_transcripts_replay_as_recorded() {
             let ids: Vec<&str> = models.available.iter().map(|(id, _)| id.as_str()).collect();
             assert_eq!(ids, ["default"], "{name}");
             // Named by the server's model, as the route says (not "Default (recommended)").
-            assert_eq!(
-                models.name_of("default"),
-                "qwen/qwen4-35b-a3b[1m]",
-                "{name}"
-            );
+            assert_eq!(models.name_of("default"), "qwen/qwen4-35b-a3b", "{name}");
         }
     }
 }

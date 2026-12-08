@@ -65,7 +65,8 @@ strictMcpConfig = true
 # - local: a server on this PC (ANTHROPIC_BASE_URL, dummy key). The engine also lists models the
 #   server can't serve (A0: "Fable 5.2"); its "default" choice is the server's model, so every
 #   session is pinned to it. Its name there is "Default (recommended)"; the server's real model
-#   name is the choice's description, so that is what the page shows. The engine prices local tokens at Anthropic's rates (A0: $6.94 for a
+#   name is the choice's description, so that is what the page shows, without the SDK's
+#   context-window hint "[1m]" (the 1M-token lane) that the engine appends to it. The engine prices local tokens at Anthropic's rates (A0: $6.94 for a
 #   local run), so no cost is shown.
 [routes.key]
 cost = true
@@ -74,4 +75,5 @@ cost = true
 models = ["default"]
 pin = "default"
 model_name = "description"
+model_name_drop = ["[1m]"]
 cost = false

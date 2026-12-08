@@ -103,9 +103,16 @@ pub struct RouteSpec {
     pub cost: bool,
     /// Which field of the engine's model choice names the model on this route: `"name"` (when
     /// not set) or `"description"`. Local: the engine calls the server's model "Default
-    /// (recommended)" and puts its real name ("qwen/qwen4-35b-a3b[1m]") in the description.
+    /// (recommended)" and puts its real name ("qwen/qwen4-35b-a3b[1m]", see `model_name_drop`)
+    /// in the description.
     #[serde(default)]
     pub model_name: Option<String>,
+    /// Endings dropped from a model's shown name, as written (not patterns). Claude Agent:
+    /// `"[1m]"`, the SDK's context-window hint (the 1M-token lane; claude-agent-acp
+    /// `src/context-window.ts` spells ids `claude-sonnet-5[1m]`), which it appends to the
+    /// model in the description. Literal text, not a terminal code: A0's bytes hold no ESC.
+    #[serde(default)]
+    pub model_name_drop: Vec<String>,
 }
 
 /// The engine offers no model a route serves.
@@ -305,6 +312,11 @@ impl EngineSpec {
             if !matches!(r.model_name.as_deref(), None | Some("name" | "description")) {
                 return spec(format!(
                     "routes.{name}: model_name is \"name\" or \"description\""
+                ));
+            }
+            if r.model_name_drop.iter().any(|d| d.trim().is_empty()) {
+                return spec(format!(
+                    "routes.{name}: model_name_drop holds endings with something in them"
                 ));
             }
             if let Some(pin) = &r.pin {

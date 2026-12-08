@@ -37,7 +37,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -203,7 +203,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -677,7 +677,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -814,7 +814,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -973,7 +973,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -1048,7 +1048,7 @@
               "type": "label",
               "id": "wb-notice",
               "props": {
-                "text": "Claude switched itself to the model fable and wouldn't switch back to qwen/qwen4-35b-a3b[1m], so Hideout won't send messages until it does. Press Retry to switch it back.",
+                "text": "Claude switched itself to the model fable and wouldn't switch back to qwen/qwen4-35b-a3b, so Hideout won't send messages until it does. Press Retry to switch it back.",
                 "tone": "attention"
               }
             },
@@ -1132,7 +1132,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -1441,7 +1441,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -1675,7 +1675,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {
@@ -1830,7 +1830,7 @@
           "type": "label",
           "id": "wb-model",
           "props": {
-            "text": "Model: qwen/qwen4-35b-a3b[1m]"
+            "text": "Model: qwen/qwen4-35b-a3b"
           }
         },
         {

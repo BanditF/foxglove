@@ -537,8 +537,8 @@ impl Engine {
             models.current = id;
         }
         *models = models.only(rule);
-        if let (Some(field), Some(opts)) = (&rule.model_name, opened.raw.get("configOptions")) {
-            models.named_by(opts, "model", field);
+        if let Some(opts) = opened.raw.get("configOptions") {
+            models.named_for(rule, opts);
         }
         if let Some(st) = self.shared.sessions().get_mut(&opened.session) {
             st.model_ok = true;

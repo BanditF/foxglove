@@ -748,6 +748,23 @@ impl Modes {
         }
     }
 
+    /// A route's models named as the route says ([`crate::engine::RouteSpec::model_name`],
+    /// [`crate::engine::RouteSpec::model_name_drop`]), from the session's config options.
+    pub fn named_for(&mut self, rule: &crate::engine::RouteSpec, opts: &Value) {
+        if let Some(field) = &rule.model_name {
+            self.named_by(opts, "model", field);
+        }
+        for (_, name) in self.available.iter_mut() {
+            for end in &rule.model_name_drop {
+                if let Some(head) = name.trim_end().strip_suffix(end.as_str()) {
+                    if !head.trim().is_empty() {
+                        *name = head.trim_end().to_string();
+                    }
+                }
+            }
+        }
+    }
+
     /// Only the choices `rule` allows (a route's models).
     pub fn only(&self, rule: &crate::engine::RouteSpec) -> Modes {
         Modes {
@@ -1270,6 +1287,44 @@ mod tests {
             3
         );
         assert_eq!(Answer::Expired.to_json(), Answer::Cancelled.to_json());
+    }
+
+    #[test]
+    fn a_routes_models_are_named_as_its_data_says() {
+        // A0's local model choice: the server's model in the description, with the SDK's
+        // context-window hint "[1m]" on the end.
+        let opts = json!([{"id": "model", "category": "model", "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Default (recommended)",
+                    "description": "qwen/qwen4-35b-a3b[1m]"},
+                {"value": "fable", "name": "Fable 5.2", "description": "Fable 5.2 · Most capable"}]}]);
+        let local = &crate::claude_agent().routes[crate::ROUTE_LOCAL];
+        let mut m = Modes::from_category(&opts, "model").unwrap().only(local);
+        m.named_for(local, &opts);
+        assert_eq!(m.name_of("default"), "qwen/qwen4-35b-a3b");
+        // Only the route's endings, only at the end, never the whole name.
+        let rule = crate::engine::RouteSpec {
+            model_name_drop: vec!["[1m]".into()],
+            ..Default::default()
+        };
+        let named = |name: &str| {
+            let mut m = Modes {
+                current: "x".into(),
+                available: vec![("x".into(), name.into())],
+                config_id: None,
+            };
+            m.named_for(&rule, &json!([]));
+            m.available[0].1.clone()
+        };
+        assert_eq!(named("model[1m] "), "model");
+        assert_eq!(named("a[1m]b"), "a[1m]b");
+        assert_eq!(named("[1m]"), "[1m]");
+        assert_eq!(named("model[2m]"), "model[2m]");
+        // The key route names models by their names and drops nothing.
+        let key = &crate::claude_agent().routes[crate::ROUTE_KEY];
+        let mut all = Modes::from_category(&opts, "model").unwrap();
+        all.named_for(key, &opts);
+        assert_eq!(all.name_of("default"), "Default (recommended)");
     }
 
     #[test]

@@ -80,9 +80,7 @@ fn opened(route: &str) -> Conversation {
         }),
         models: Some({
             let mut m = models.only(rule);
-            if let Some(field) = &rule.model_name {
-                m.named_by(&sc.session["configOptions"], "model", field);
-            }
+            m.named_for(rule, &sc.session["configOptions"]);
             m
         }),
         replayed: false,
@@ -374,7 +372,7 @@ fn engine_state_meter_and_cost_follow_the_route() {
     let model = find(&t, "wb-model").unwrap();
     assert_eq!(model["type"], "label", "one model: no choice, body text");
     assert_eq!(
-        model["props"]["text"], "Model: qwen/qwen4-35b-a3b[1m]",
+        model["props"]["text"], "Model: qwen/qwen4-35b-a3b",
         "the server's model, not \"Default (recommended)\""
     );
     assert_eq!(
@@ -433,7 +431,7 @@ fn mode_left_and_expired_cards_say_what_happened_and_what_to_do() {
     assert_eq!(
         find(&t, "wb-notice").unwrap()["props"]["text"],
         "Claude switched itself to the model fable and wouldn't switch back to \
-         qwen/qwen4-35b-a3b[1m], so Hideout won't send messages until it does. Press Retry to \
+         qwen/qwen4-35b-a3b, so Hideout won't send messages until it does. Press Retry to \
          switch it back."
     );
     assert!(find(&t, "wb-composer").unwrap()["props"]
