@@ -14,6 +14,9 @@ serde_json = "1"
 # The hub installs Windows' own fonts; the render tests load a system font.
 # `accesskit`: the text stream's one polite status (the shell's eframe enables it anyway).
 egui = { version = "0.33", default-features = false, features = ["accesskit"] }
+# `image` and `gallery` assets (§5.3): PNG, JPEG, WebP and a GIF's first frame, all pure Rust.
+# Also the headless review PNGs of the stream states (the tests rasterise egui's meshes).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(windows)'.dependencies]
 # The panel host's channel ends (stream_io, H2.9): the SDK's consumer connect and frame reader.
@@ -24,6 +27,3 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 # The sample room map's page, for its review image.
 hideout-room-map = { path = "../../examples/hideout-room-map" }
 
-[dev-dependencies]
-# Headless review PNGs of the stream states (the test rasterises egui's meshes itself).
-image = { version = "0.25", default-features = false, features = ["png"] }
