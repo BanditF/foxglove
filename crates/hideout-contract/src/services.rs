@@ -158,8 +158,57 @@ pub struct AppWindows {
     pub open: u32,
 }
 
+/// (v1.39, §8.13) An app asks the hub to start one of its `[[local_service]]`.
+pub const LOCAL_SERVICE_START: &str = "local.service.start";
+/// (v1.39, §8.13) An app asks the hub to stop one, which it does only if it started it.
+pub const LOCAL_SERVICE_STOP: &str = "local.service.stop";
+/// (v1.39, §8.13) The hub tells the app that asked how a start it answered `starting` ended.
+pub const LOCAL_SERVICE_STATE: &str = "local.service.state";
+/// Both calls.
+pub const LOCAL_SERVICE_METHODS: &[&str] = &[LOCAL_SERVICE_START, LOCAL_SERVICE_STOP];
+
+/// `local.service.start` and `local.service.stop` (M → H, §8.13): the id of one of the caller's
+/// own `[[local_service]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalServiceAsk {
+    pub service: String,
+}
+
+/// Where a local service stands (§8.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalServiceStatus {
+    /// It answers at its `health` address.
+    Running,
+    /// The hub ran its start commands and waits for it to answer; `local.service.state`
+    /// follows.
+    Starting,
+    /// It didn't answer within `start_s`, or a start command couldn't run.
+    Failed,
+    /// The hub ran its stop commands.
+    Stopped,
+}
+
+/// `local.service.start`'s and `local.service.stop`'s result, and `local.service.state`'s params
+/// (§8.13). `ours`: the hub started it and has a record of that, so only then may a stop stop
+/// it. `reason`: plain words for the log, on `failed` and on a stop that stopped nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LocalServiceState {
+    pub service: String,
+    pub state: LocalServiceStatus,
+    pub ours: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// The `data.id`s a host service's refusal carries (§15).
 pub mod error_id {
+    /// (v1.39) A local service call for an id the caller's manifest doesn't declare, or
+    /// without its `local.service:<id>` permission, or from a program outside Hideout.
+    pub const LOCAL_DENIED: &str = "local.denied";
+    /// (v1.39) A local service call whose params aren't `{service}`.
+    pub const LOCAL_ARGUMENT: &str = "local.argument";
     /// (v1.13) `apps.watch` without `apps.watch:<name>.exe` for that app.
     pub const APPS_DENIED: &str = "apps.denied";
     /// (v1.13) `apps.watch` with an `exe` that isn't `<name>.exe`.

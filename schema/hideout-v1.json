@@ -1,5 +1,5 @@
 {
-  "hub": "1.14",
+  "hub": "1.15",
   "icons": [
     "module",
     "battery",
@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.38",
+  "spec": "1.39",
   "streams": {
     "nodes": [
       "canvas",
@@ -548,6 +548,67 @@
         "run"
       ],
       "title": "Manifest",
+      "type": "object"
+    },
+    "local_service.LocalService": {
+      "additionalProperties": false,
+      "description": "One `[[local_service]]`.",
+      "properties": {
+        "health": {
+          "description": "Where it answers once it is up: `http://127.0.0.1:<port>/<path>` (or `localhost`,\n`[::1]`), as a `[[launch]]` `address` is written. Up means a 2xx answer to a GET.",
+          "type": "string"
+        },
+        "id": {
+          "description": "What the app's calls and its `local.service:<id>` permission name.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What people read: the permission line, the log (\"LM Studio\").",
+          "type": "string"
+        },
+        "start": {
+          "description": "The commands that start it, run in order, each a program and its fixed arguments. The\nhub runs them apart from every job, hidden, and stops waiting for one when it ends or the\nservice answers.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "start_s": {
+          "default": 90,
+          "description": "The longest a start may take, the commands and the wait for `health` together.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stop": {
+          "default": [],
+          "description": "The commands that stop it, run in order; only ever run when the hub started it.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "stop_s": {
+          "default": 60,
+          "description": "The longest the stop commands may take together.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "start",
+        "health"
+      ],
+      "title": "LocalService",
       "type": "object"
     },
     "messages.ActionInvoke": {
@@ -2210,6 +2271,100 @@
       ],
       "title": "AppsWatch",
       "type": "object"
+    },
+    "services.LocalServiceAsk": {
+      "additionalProperties": false,
+      "description": "`local.service.start` and `local.service.stop` (M → H, §8.13): the id of one of the caller's\nown `[[local_service]]`.",
+      "properties": {
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "title": "LocalServiceAsk",
+      "type": "object"
+    },
+    "services.LocalServiceState": {
+      "$defs": {
+        "LocalServiceStatus": {
+          "description": "Where a local service stands (§8.13).",
+          "oneOf": [
+            {
+              "const": "running",
+              "description": "It answers at its `health` address.",
+              "type": "string"
+            },
+            {
+              "const": "starting",
+              "description": "The hub ran its start commands and waits for it to answer; `local.service.state`\nfollows.",
+              "type": "string"
+            },
+            {
+              "const": "failed",
+              "description": "It didn't answer within `start_s`, or a start command couldn't run.",
+              "type": "string"
+            },
+            {
+              "const": "stopped",
+              "description": "The hub ran its stop commands.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "`local.service.start`'s and `local.service.stop`'s result, and `local.service.state`'s params\n(§8.13). `ours`: the hub started it and has a record of that, so only then may a stop stop\nit. `reason`: plain words for the log, on `failed` and on a stop that stopped nothing.",
+      "properties": {
+        "ours": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LocalServiceStatus"
+        }
+      },
+      "required": [
+        "service",
+        "state",
+        "ours"
+      ],
+      "title": "LocalServiceState",
+      "type": "object"
+    },
+    "services.LocalServiceStatus": {
+      "description": "Where a local service stands (§8.13).",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "It answers at its `health` address.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "The hub ran its start commands and waits for it to answer; `local.service.state`\nfollows.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It didn't answer within `start_s`, or a start command couldn't run.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The hub ran its stop commands.",
+          "type": "string"
+        }
+      ],
+      "title": "LocalServiceStatus"
     },
     "services.MicState": {
       "description": "`mic.state`'s values (§8.11).",

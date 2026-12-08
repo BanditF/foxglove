@@ -15,6 +15,11 @@
 //!   off the page's thread ([`crate::live`]): the local route's preparation, the engine, its
 //!   session (new, or resumed, else loaded), the safe mode and the route's model, and only then
 //!   the message, after the session is in the index.
+//! - **The local route's warm-up** (S2b, [`crate::route_local::warm`]): a Workbench page in
+//!   sight warms it, its status line is drawn on the Workbench page and a new conversation's,
+//!   and an engine's start waits for it on the start's own thread (`Warm::for_turn`) instead of
+//!   preparing the route again. A turn is counted on the model from its start (or, on a live
+//!   engine, its prompt) until it ends; idle counts only between turns.
 //! - **Every event** the engine sends is written to the transcript (append-only), folded into
 //!   the conversation, drawn on its page if the page is open (at most one `ui.child.set` a page
 //!   per 100 ms, with no timer when nothing changed) and shown as the row's mark.
@@ -47,6 +52,7 @@ use serde_json::{json, Value};
 use crate::conversation::{Conversation, Phase};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::page::{folder_name, heading, page_from};
+use crate::route_local::warm::{self, Alarm, Server, Warm};
 use crate::route_local::{during_reservation, Readiness};
 use crate::store::{self, Entry, ModelPin, Store, TitleFrom};
 use crate::transcript;
@@ -54,7 +60,7 @@ use crate::transcript;
 /// The app's id (module.toml).
 pub const ID: &str = "hideout.workbench";
 /// The contract version the app is written for (module.toml `hub`).
-pub const HUB: &str = "1.14";
+pub const HUB: &str = "1.15";
 /// The Workbench page panel; its children are `workbench.<conversation id>`.
 pub const PANEL: &str = "workbench";
 /// The list's caps (contract §5.10).
@@ -302,6 +308,10 @@ pub struct Service {
     /// Page trees held back by the patch rate: when each may go.
     held: HashMap<String, Instant>,
     sent_at: HashMap<String, Instant>,
+    /// (A3 S2b) The local route's warm-up and idle end, and the loop's one deadline.
+    local: Option<(Warm, Alarm)>,
+    /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
+    warm_turns: HashSet<String>,
 }
 
 /// `s` as one line of plain text, at most `max` characters, ending in "…" when cut.
@@ -413,6 +423,8 @@ impl Service {
             room: VecDeque::new(),
             held: HashMap::new(),
             sent_at: HashMap::new(),
+            local: None,
+            warm_turns: HashSet::new(),
         }
     }
 
@@ -426,6 +438,118 @@ impl Service {
     /// Sets the live limit and idle time (tests).
     pub fn set_lifecycle(&mut self, lifecycle: Lifecycle) {
         self.lifecycle = lifecycle;
+    }
+
+    /// (A3 S2b) With the local route's warm-up: pages coming into sight warm it, its status
+    /// line is drawn, and the loop sleeps until `alarm` at most. Only when the engine's route
+    /// warms up ([`warm::prewarms`]); an API-key route has none.
+    pub fn with_local(mut self, warm: Warm, alarm: Alarm) -> Service {
+        if warm::prewarms(&self.engine.route) {
+            self.local = Some((warm, alarm));
+        }
+        self
+    }
+
+    /// The local route's warm-up, if this route has one.
+    pub fn warm(&self) -> Option<&Warm> {
+        self.local.as_ref().map(|(w, _)| w)
+    }
+
+    /// Where the app's loop hears everything ([`Input`]): the warm-up's wake sends
+    /// [`Input::Wake`] here.
+    pub fn sender(&self) -> Sender<Input> {
+        self.tx.clone()
+    }
+
+    /// (A3 S2b) `id`'s turn on the warm-up's model ended (its reply, a failed or stopped start,
+    /// its engine closed): idle counts from now. Once per counted turn.
+    fn warm_turn_ended(&mut self, id: &str) {
+        if self.warm_turns.remove(id) {
+            if let Some(w) = self.warm() {
+                w.turn_ended();
+            }
+        }
+    }
+
+    /// (A3 S2b) The local route's status line, when it has something to say: a live value
+    /// (announced when its words change), with Retry after a start that failed.
+    /// `model_shown`: the model is named a line above.
+    fn warm_line(&self, model_shown: bool) -> Vec<Value> {
+        let Some(line) = self.warm().and_then(|w| w.line(model_shown)) else {
+            return Vec::new();
+        };
+        let mut out = vec![node(
+            "value",
+            warm::LINE,
+            json!({"value": line.text, "tone": line.tone, "live": true}),
+        )];
+        if line.retry {
+            out.push(node(
+                "button",
+                warm::RETRY,
+                json!({"label": warm::words::RETRY, "focus_after": warm::LINE}),
+            ));
+        }
+        out
+    }
+
+    /// (A3 S2b) An answer to one of the app's own calls: the hub's word on the server, or the
+    /// reservation as it is now.
+    pub fn response(&mut self, method: &str, outcome: Result<Value, RpcError>) {
+        let Some(w) = self.warm() else { return };
+        match method {
+            warm::START | warm::STOP => match outcome {
+                Ok(v) => {
+                    if let Some((state, ours)) = Server::read(&v, w.service()) {
+                        w.on_server(state, ours);
+                    }
+                }
+                Err(e) => {
+                    let denied = e.data.as_ref().is_some_and(|d| d["id"] == "local.denied");
+                    let word = if denied {
+                        Server::Denied
+                    } else {
+                        Server::Refused
+                    };
+                    w.on_server(word, false);
+                }
+            },
+            "facts.get" => {
+                if let Ok(v) = outcome {
+                    w.on_reserved(v["value"] == true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// (A3 S2b) Sends the warm-up's hub calls, draws its status line when it changed, and sets
+    /// the loop's deadline.
+    fn local_flush<R: BufRead, W: Write>(
+        &mut self,
+        session: &mut Session<R, W>,
+    ) -> Result<(), SessionError> {
+        let Some((w, alarm)) = self.local.clone() else {
+            return Ok(());
+        };
+        w.tick();
+        for ask in w.take_asks() {
+            session.request(ask.method(), json!({"service": w.service()}))?;
+        }
+        if w.take_changed() {
+            self.page_changed();
+            let drafts: Vec<(String, Option<String>)> = self
+                .drafts
+                .iter()
+                .map(|(id, d)| (id.clone(), d.folder.clone()))
+                .collect();
+            for (id, folder) in drafts {
+                let tree = self.draft_tree(folder.as_deref());
+                self.set_page(&id, words::NEW.into(), tree);
+            }
+        }
+        alarm.set(w.deadline());
+        Ok(())
     }
 
     pub fn store(&self) -> &Store {
@@ -496,6 +620,7 @@ impl Service {
                 json!({"text": line, "tone": "attention"}),
             ));
         }
+        kids.extend(self.warm_line(false));
         if n == 0 {
             kids.push(node("label", "wb-lead", json!({"text": words::EMPTY})));
             kids.push(node("label", "wb-next", json!({"text": words::NEXT})));
@@ -628,13 +753,16 @@ impl Service {
                 ),
             ],
         );
-        let kids = vec![
+        let mut kids = vec![
             pick,
             node(
                 "label",
                 "wb-route",
                 json!({"text": words::runs_on(&shown(&self.engine.model_name, 120))}),
             ),
+        ];
+        kids.extend(self.warm_line(true));
+        kids.extend([
             node("label", "wb-asks", json!({"text": words::ASKS})),
             node(
                 "text_input",
@@ -642,7 +770,7 @@ impl Service {
                 json!({"label": words::MESSAGE, "hint": words::HINT, "multiline": true,
                        "send": words::SEND, "home": true}),
             ),
-        ];
+        ]);
         with_children(node("column", "wb-new", json!({})), kids)
     }
 
@@ -771,7 +899,9 @@ impl Service {
             .setup
             .as_ref()
             .and_then(|_| self.lifecycle.next_deadline());
-        [page, idle].into_iter().flatten().min()
+        // (A3 S2b) The local route's one idle deadline.
+        let warm = self.warm().and_then(Warm::deadline);
+        [page, idle, warm].into_iter().flatten().min()
     }
 
     /// The time came: held trees go, idle engines close.
@@ -833,6 +963,10 @@ impl Service {
     fn submit(&mut self, id: &str, text: &str) -> Result<Value, RpcError> {
         if text.trim().is_empty() {
             return Ok(json!({}));
+        }
+        // (A3 S2b) Send during warm-up waits for it; Send with nothing warm starts it.
+        if let Some(w) = self.warm() {
+            w.begin();
         }
         // A store that can't be written refuses before anything is written, transcripts too.
         if !self.store.writable() {
@@ -955,6 +1089,12 @@ impl Service {
             }
             match engine.prompt(&session, text) {
                 Ok(()) => {
+                    // (A3 S2b) A turn on a live engine: idle waits until it ends.
+                    if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
+                        if let Some(w) = self.warm() {
+                            w.turn_began();
+                        }
+                    }
                     if let Some(c) = self.convs.get_mut(id) {
                         c.phase = Phase::Working;
                     }
@@ -1017,6 +1157,7 @@ impl Service {
                 session: entry.session.clone(),
                 reserved: self.reserved,
                 stop,
+                warm: self.warm().cloned(),
             },
             self.tx.clone(),
         );
@@ -1024,6 +1165,7 @@ impl Service {
 
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
+        self.warm_turn_ended(id);
         let Some(c) = self.convs.get_mut(id) else {
             return;
         };
@@ -1047,6 +1189,7 @@ impl Service {
         };
         r.stop.store(true, Ordering::SeqCst);
         self.lifecycle.closed(id);
+        self.warm_turn_ended(id);
         let session = self.convs.get(id).and_then(|c| c.session.clone());
         if let Some(c) = self.convs.get_mut(id) {
             c.engine_live = false;
@@ -1066,6 +1209,7 @@ impl Service {
     fn after_close(&self, engine: Option<Arc<hideout_acp::Engine>>, session: Option<String>) {
         let release = self.runners.is_empty();
         let setup = self.setup.clone();
+        let warm = self.warm().cloned();
         live::background("workbench-close", move || {
             if let Some(e) = engine {
                 if let Some(s) = session {
@@ -1077,6 +1221,10 @@ impl Service {
             }
             if let (true, Some(setup)) = (release, setup) {
                 setup.route().release(&*setup.machine);
+                // (A3 S2b) The next Send warms up again.
+                if let Some(w) = warm {
+                    w.released();
+                }
             }
         });
     }
@@ -1103,7 +1251,7 @@ impl Service {
     /// Something from a start, an engine or a Test.
     pub fn on_input(&mut self, input: Input) {
         match input {
-            Input::Hub(_) => {}
+            Input::Hub(_) | Input::Wake => {}
             Input::Step { id, gen, words } => {
                 if self.current(&id, gen) {
                     if let Some(c) = self.convs.get_mut(&id) {
@@ -1118,6 +1266,14 @@ impl Service {
                 note,
                 model,
             } => {
+                // (A3 S2b) The start's `for_turn` counted a turn on the warm-up's model: it is
+                // this conversation's until its turn ends; a start no longer current gives it
+                // back at once.
+                if let Some(w) = self.warm().cloned() {
+                    if !self.current(&id, gen) || !self.warm_turns.insert(id.clone()) {
+                        w.turn_ended();
+                    }
+                }
                 if self.current(&id, gen) {
                     if let Some(c) = self.convs.get_mut(&id) {
                         c.preparing = None;
@@ -1160,6 +1316,7 @@ impl Service {
             Err(why) => {
                 self.runners.remove(id);
                 self.lifecycle.closed(id);
+                self.warm_turn_ended(id);
                 match why {
                     NotStarted::Refused(f) => {
                         let f = during_reservation(f, false);
@@ -1332,6 +1489,8 @@ impl Service {
                     r.text.clear();
                 }
                 self.lifecycle.set(id, Activity::Idle, now);
+                // (A3 S2b) Idle on the warm-up's model counts from here.
+                self.warm_turn_ended(id);
                 self.next_in_room();
             }
             EngineEvent::Update { update, .. }
@@ -1635,6 +1794,7 @@ impl Service {
         session: &mut Session<R, W>,
     ) -> Result<(), SessionError> {
         self.wake(Instant::now());
+        self.local_flush(session)?;
         for o in self.take_out() {
             match o {
                 Out::Register(r) => {
@@ -1698,6 +1858,15 @@ impl Handler for Service {
     }
 
     fn ui_event(&mut self, event: UiEvent) -> Result<Value, RpcError> {
+        // (A3 S2b) The local route's Retry, on the Workbench page or a new conversation's.
+        if event.node == warm::RETRY
+            && (event.panel == PANEL || Self::child_of(&event.panel).is_some())
+        {
+            if let Some(w) = self.warm() {
+                w.begin();
+            }
+            return Ok(json!({}));
+        }
         if event.panel == PANEL {
             return match (event.node.as_str(), event.kind.as_str()) {
                 (crate::engines::TEST, "click") => self.test(),
@@ -1717,6 +1886,27 @@ impl Handler for Service {
     }
 
     fn notification(&mut self, method: &str, params: Value) {
+        // (A3 S2b) A Workbench page in sight warms the local route; the hub's word on the
+        // server and the reservation reach the warm-up.
+        if let Some(w) = self.warm() {
+            match method {
+                "ui.visibility" => {
+                    let panel = params["panel"].as_str().unwrap_or_default();
+                    if panel == PANEL || Self::child_of(panel).is_some() {
+                        w.visibility(panel, params["state"].as_str().unwrap_or_default());
+                    }
+                }
+                warm::STATE => {
+                    if let Some((state, ours)) = Server::read(&params, w.service()) {
+                        w.on_server(state, ours);
+                    }
+                }
+                "facts.changed" if params["key"] == warm::RESERVED_FACT => {
+                    w.on_reserved(params["value"] == true);
+                }
+                _ => {}
+            }
+        }
         // A closed page: a draft goes (it was never sent), a conversation's fold is let go
         // unless its engine runs.
         if method == "ui.visibility" && params["state"] == "closed" {
@@ -1798,12 +1988,22 @@ pub fn serve<R: BufRead, W: Write>(
     let reg = service.registration();
     session.call("ui.register", &reg, service)?;
     session.ready(&service.instance.clone())?;
+    // (A3 S2b) The reservation as it is now, for the warm-up (each change comes as a fact).
+    if service.warm().is_some() {
+        session.request("facts.get", json!({"key": RESERVED_FACT}))?;
+    }
     service.list();
     service.flush(session)?;
     session.subscribe(RESERVED_FACT)?;
     while let Some(line) = session.read_line()? {
+        // An empty line is a wake from the warm-up or its deadline (route_local::warm::Feed).
         if !line.trim().is_empty() {
-            session.handle_line(&line, service)?;
+            if let Incoming::Response {
+                method, outcome, ..
+            } = session.handle_line(&line, service)?
+            {
+                service.response(&method, outcome);
+            }
         }
         service.flush(session)?;
         if service.exit {
@@ -1889,6 +2089,10 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     session.ready(&service.instance.clone())?;
     service.list();
     session.subscribe(RESERVED_FACT)?;
+    // (A3 S2b) The reservation as it is now, for the warm-up (each change comes as a fact).
+    if service.warm().is_some() {
+        session.request("facts.get", json!({"key": RESERVED_FACT}))?;
+    }
     let ended = loop {
         if let Err(e) = service.flush(&mut session) {
             break Err(e);
@@ -1915,8 +2119,13 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
             Some(Input::Hub(None)) => break Ok(()),
             Some(Input::Hub(Some(line))) => {
                 if !line.trim().is_empty() {
-                    if let Err(e) = session.handle_line(&line, service) {
-                        break Err(e);
+                    match session.handle_line(&line, service) {
+                        // (A3 S2b) The hub's word on the server, or the reservation.
+                        Ok(Incoming::Response {
+                            method, outcome, ..
+                        }) => service.response(&method, outcome),
+                        Ok(_) => {}
+                        Err(e) => break Err(e),
                     }
                 }
             }

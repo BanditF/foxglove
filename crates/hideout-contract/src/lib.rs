@@ -29,6 +29,7 @@ pub mod error;
 pub mod frame;
 pub mod lease;
 pub mod legacy;
+pub mod local_service;
 pub mod messages;
 pub mod module;
 pub mod panel;
@@ -70,15 +71,17 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.14 since spec v1.37 (`hosted` and `address` on `[[launch]]`, `[[launch]]` in a `service`
 /// app file, the `[ribbon] added` and `start_with_hideout` keys of `hideout.toml` and the facts
 /// `module.<id>.launch.<entry>`). Spec v1.38 stays 1.14: a row's `action` is ignored by an
-/// older hub, which never sends `ui.child.action`, so no app needs to ask for it.
+/// older hub, which never sends `ui.child.action`, so no app needs to ask for it;
+/// 1.15 since spec v1.39 (`[[local_service]]`, the `local.service:<id>` permission and the
+/// calls `local.service.start` and `local.service.stop`, section 8.13).
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 14,
+    minor: 15,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.38";
+pub const SPEC_VERSION: &str = "1.39";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -218,6 +221,7 @@ fn type_schemas() -> serde_json::Map<String, serde_json::Value> {
         module::ModuleSettingKind,
         module::ModuleAction,
         module::ModuleLaunch,
+        local_service::LocalService,
         module::McpTool,
         module::Pin,
         module::Identity,
@@ -274,6 +278,9 @@ fn type_schemas() -> serde_json::Map<String, serde_json::Value> {
         services::MicState,
         services::AppsWatch,
         services::AppWindows,
+        services::LocalServiceAsk,
+        services::LocalServiceStatus,
+        services::LocalServiceState,
         lease::LeaseClosed,
         lease::LeaseEnd,
         lease::LeaseHolders,
@@ -396,7 +403,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.14"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.15"), Some(HUB_VERSION));
+        assert!(Version::parse("1.14").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.13").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.12").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.11").unwrap().served_by(HUB_VERSION));

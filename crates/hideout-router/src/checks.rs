@@ -24,6 +24,8 @@ pub const HUB_OWNED: &[&str] = &[
     // The app watch's call and events (§8.12, v1.13).
     "apps.*",
     "app.window.*",
+    // A local service's calls and event (§8.13, v1.39).
+    "local.service.*",
     // Lease end (§8.5, v1.14): only the hub tells a provider a lease ended, so no module can
     // make another provider drop a lease it handed out.
     "lease.closed",

@@ -256,7 +256,8 @@ pub fn tool_class(cap: &Capability, risk: Option<&str>) -> ToolClass {
             | Permission::NetListenUdp(_)
             | Permission::NetListenTcp(_)
             | Permission::Files
-            | Permission::Secrets => Never,
+            | Permission::Secrets
+            | Permission::LocalService(_) => Never,
         },
         Capability::GpuStatus => Free,
         Capability::LightingLease

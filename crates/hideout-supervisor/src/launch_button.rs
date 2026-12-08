@@ -205,6 +205,12 @@ pub(crate) fn in_a_job(process: HANDLE) -> bool {
     asked == 0 || inside != 0
 }
 
+/// [`spawn_apart`] that lets the new process run only once it is in no job at all (the hub's
+/// local services, contract §8.13).
+pub fn spawn_out_of_jobs(exe: &Path, args: &[String]) -> io::Result<Process> {
+    spawn_apart(exe, args, &in_a_job)
+}
+
 /// Starts `exe` apart from this process: out of its job, no inherited handle, no window, the
 /// folder of `exe` as its working folder, and [`apart_env`] as its environment. It is made
 /// suspended and runs only if `held` (asked of the new process) says nothing still holds it;

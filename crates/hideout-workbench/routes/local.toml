@@ -4,8 +4,9 @@
 # local-test-route.ps1, A0, 2026-12-07).
 #
 # The server is shared (Hub, 12/08): the Local AI queue, tools\local-llm.ps1 and On-call's tests use it
-# too. The Workbench never starts or stops it (Hub, option c; a hub-side start is #1762): when nothing
-# answers, Send says to start it in LM Studio. It unloads only a model it loaded itself: after ttl_s idle (the server does that), when
+# too. The Workbench never starts or stops it itself: it asks the hub (A3 S2b, #1762; [service]
+# below), which starts it apart from every job and stops it only if the hub started it. When the hub
+# can't, Send says to start it in LM Studio. It unloads only a model it loaded itself: after ttl_s idle (the server does that), when
 # its last local engine closes, when the GPU is set aside for a game, and when Hideout quits.
 
 # The server's name, said only where the user must act in it.
@@ -44,6 +45,22 @@ reserve_mib = 1024
 identifier = "hideout-workbench-{pid}-{n}"
 # {gpu} for a model with no gpu_offload share: all of it on the GPU ("max" counts as 1.0).
 default_gpu = "max"
+
+# The server as the hub starts it (A3 S2b): the Workbench manifest's [[local_service]] of this id,
+# whose start, stop and health commands are the hub's to run (a test keeps this table and that entry
+# the same). The Workbench only asks: `local.service.start` when the route needs the server and
+# nothing answers at `address`, and `local.service.stop` once it has been idle for ttl_s with no
+# model loaded, and only when the hub said it started it.
+[service]
+id = "lm-studio"
+# The manifest's start_s: the longest the hub's start takes, its health reads included.
+start_s = 90
+# What the hub runs, the same words as the manifest's (read by the test, never run from here).
+start = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "up"],
+         ['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "start", "--port", "1234"]]
+stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"],
+        ['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "down"]]
+health = "http://127.0.0.1:1234/api/v1/models"
 
 # The server's model list (the same keys as Thicket's local_models.toml, so the two files can merge).
 [list]

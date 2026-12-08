@@ -52,7 +52,7 @@ fn sent(w: &[u8]) -> Vec<Value> {
 /// and closes the pipe. Returns what the app sent.
 fn handshake(app: &mut Service) -> Vec<Value> {
     let hub = [
-        json!({"jsonrpc": "2.0", "id": 1, "result": {"hub": "1.14", "granted": []}}),
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"hub": "1.15", "granted": []}}),
         json!({"jsonrpc": "2.0", "id": 2, "result": {"rejected": []}}),
         json!({"jsonrpc": "2.0", "id": 3, "result": {"rejected": []}}),
     ]
@@ -158,7 +158,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     );
     assert_eq!(out[5]["params"]["pattern"], "gpu.reserved");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
-    assert_eq!(out[0]["params"]["hub"], "1.14");
+    assert_eq!(out[0]["params"]["hub"], "1.15");
     let page = &out[2]["params"]["panels"][0];
     assert_eq!(
         (page["id"].as_str(), page["title"].as_str()),
@@ -624,7 +624,7 @@ fn the_manifest_is_a_valid_hideout_app() {
     let m = hideout_contract::module::Module::parse(text, &Default::default()).unwrap();
     assert_eq!(m.id, "hideout.workbench");
     assert_eq!(m.name, "Workbench");
-    assert_eq!(m.hub, "1.14");
+    assert_eq!(m.hub, "1.15");
     assert_eq!(
         m.run.as_deref(),
         Some(&["hideout-workbench.exe".to_string()][..])

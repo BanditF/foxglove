@@ -1,0 +1,761 @@
+//! The local route's warm-up, its server start through the hub, and its idle end (plan A3,
+//! slice S2b, #1762).
+//!
+//! What must hold:
+//! - **Prewarm.** A Workbench page coming into sight (`ui.visibility visible`) with the local
+//!   route starts the warm-up: when the server doesn't answer, the hub is asked to start it
+//!   (`local.service.start`), then S2's [`LocalRoute::prepare`] loads the model under Thicket's
+//!   GPU lock. An API-key route never warms ([`prewarms`]).
+//! - **Games.** Nothing warms while the GPU is set aside for a game: the hub's `gpu.reserved`
+//!   fact or Thicket's reservation file, the same two S2 and Thicket read. The hub has no fact
+//!   for "a game is running" (`keyboard.game_mode` is a keyboard layer, and the contract says
+//!   nothing acts on it alone), so the reservation is the only signal.
+//! - **Send waits.** [`Warm::for_turn`] waits for a warm-up that runs (or starts one), and gets
+//!   what it got ready, or S2's refusal (with its Retry) when the hub couldn't start the server.
+//! - **Idle.** [`Warm::deadline`] is the one timer: `ttl_s` (S2's 10 minutes) after the last use,
+//!   with no turn running. When it passes, the model loaded here is unloaded, and the server is
+//!   stopped through the hub (`local.service.stop`) only when the hub said it started it and no
+//!   model is loaded at all. The hub refuses to stop what it didn't start, as a second guard.
+//! - **No polling.** Each wait is one event or one deadline: the hub's answer and its
+//!   `local.service.state` event wake the waiting thread through a condition variable; the
+//!   app's loop sleeps on its [`Feed`] until a line from the hub, a [`Wake`], or the deadline.
+//!
+//! Hub calls go out on the app's loop thread (it owns the connection): a worker queues an
+//! [`Ask`], wakes the loop, and the loop sends it ([`Warm::take_asks`]).
+
+use std::io::{self, BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use hideout_acp::model::Failure;
+use serde_json::Value;
+
+use super::{listed, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared};
+use crate::page::shown_name;
+
+/// The hub's calls and event (contract §8.13, v1.39).
+pub const START: &str = "local.service.start";
+pub const STOP: &str = "local.service.stop";
+pub const STATE: &str = "local.service.state";
+/// The fact the reservation is told by.
+pub const RESERVED_FACT: &str = "gpu.reserved";
+/// The status line's node and its Retry button.
+pub const LINE: &str = "wb-local";
+pub const RETRY: &str = "wb-local-retry";
+
+/// Slack on top of the hub's own limit for its answer and event to arrive.
+const HUB_SLACK: Duration = Duration::from_secs(10);
+
+/// The words of S2b. Each is the visible text and the accessible label.
+pub mod words {
+    use super::shown_name;
+
+    pub const STARTING: &str = "Starting local model…";
+    pub const RESERVED: &str = "The local model waits while the GPU is set aside for a game. It \
+                                starts when you send a message after the game.";
+    pub const FAILED: &str = "The local model didn't start. Press Retry.";
+    /// Where the model is named a line above (a new conversation's page).
+    pub const READY: &str = "Local model ready.";
+    /// The status line's Retry.
+    pub const RETRY: &str = "Retry";
+
+    /// "Local model ready: {model}."
+    pub fn ready(model: &str) -> String {
+        format!("Local model ready: {}.", shown_name(model))
+    }
+
+    /// The hub refused to start the server for want of the app's permission.
+    pub fn denied(server: &str, app: &str) -> String {
+        format!(
+            "The local model didn't start: Hideout needs your permission to start {server} for \
+             the {app}. Allow it in the {app}'s settings in Hideout, then press Retry."
+        )
+    }
+}
+
+/// Whether a route warms up when its page comes into sight: only the local one. A route with an
+/// API key has nothing on this PC to get ready.
+pub fn prewarms(route: &str) -> bool {
+    route == hideout_acp::ROUTE_LOCAL
+}
+
+/// A hub call a worker needs; the loop sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Start,
+    Stop,
+}
+
+impl Ask {
+    pub fn method(self) -> &'static str {
+        match self {
+            Ask::Start => START,
+            Ask::Stop => STOP,
+        }
+    }
+}
+
+/// What the hub said of the server: an answer to a call, or its `local.service.state`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    Running,
+    Starting,
+    Failed,
+    Stopped,
+    /// The hub refused the call (an older hub, a withdrawn version, a lab hub).
+    Refused,
+    /// The hub refused it for want of the user's permission (`local.denied`).
+    Denied,
+}
+
+impl Server {
+    /// `{service, state, ours}` read: the state and whether the hub started it. None for
+    /// another service or a shape this doesn't know.
+    pub fn read(v: &Value, service: &str) -> Option<(Server, bool)> {
+        if v.get("service").and_then(Value::as_str) != Some(service) {
+            return None;
+        }
+        let state = match v.get("state").and_then(Value::as_str)? {
+            "running" => Server::Running,
+            "starting" => Server::Starting,
+            "failed" => Server::Failed,
+            "stopped" => Server::Stopped,
+            _ => return None,
+        };
+        Some((state, v.get("ours").and_then(Value::as_bool) == Some(true)))
+    }
+
+    /// Whether a start being waited on is over.
+    fn settled(self) -> bool {
+        self != Server::Starting
+    }
+}
+
+/// Where the local route stands, for the status line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warmth {
+    /// Nothing asked yet, or unloaded after idle.
+    Cold,
+    /// Skipped: the GPU is set aside for a game.
+    Reserved,
+    /// The server is being started or the model loaded.
+    Starting,
+    Ready {
+        model: String,
+    },
+    /// The last warm-up was refused; Send tries again.
+    Failed(NotPrepared),
+}
+
+/// What the status line says: its words, its tone, and whether Retry goes with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub tone: &'static str,
+    pub retry: bool,
+}
+
+impl Warmth {
+    /// The status line; None when there is nothing to say. `model_shown`: the model is named
+    /// a line above, so ready doesn't name it again. `denied`: the words for a start the hub
+    /// refused for want of permission (`server` and `app` named).
+    pub fn line(&self, model_shown: bool, denied: Option<(&str, &str)>) -> Option<Line> {
+        let line = |text: String, tone, retry| Some(Line { text, tone, retry });
+        match self {
+            Warmth::Cold => None,
+            Warmth::Reserved => line(words::RESERVED.into(), "attention", false),
+            Warmth::Starting => line(words::STARTING.into(), "active", false),
+            Warmth::Ready { .. } if model_shown => line(words::READY.into(), "off", false),
+            Warmth::Ready { model } => line(words::ready(model), "off", false),
+            Warmth::Failed(_) => match denied {
+                Some((server, app)) => line(words::denied(server, app), "attention", true),
+                None => line(words::FAILED.into(), "attention", true),
+            },
+        }
+    }
+}
+
+/// Wakes the app's loop (a [`Feed`]'s [`Fed::Wake`] in the app).
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+/// The clock idle is measured by (the real one in the app, a hand-set one in tests).
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+struct Inner {
+    warmth: Warmth,
+    prepared: Option<Prepared>,
+    /// The `gpu.reserved` fact as last told.
+    reserved: bool,
+    /// The hub's last word on the start being waited on.
+    server: Option<Server>,
+    asks: Vec<Ask>,
+    /// The hub said it started the server (its record): only then is it asked to stop it.
+    ours: bool,
+    /// Turns running on the model.
+    turns: usize,
+    last_used: Instant,
+    /// The status line changed since the loop last drew it.
+    changed: bool,
+    /// The idle end runs.
+    idling: bool,
+    /// Workbench pages on screen.
+    seen: std::collections::BTreeSet<String>,
+    /// The hub refused the last start for want of permission.
+    denied: bool,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    cv: Condvar,
+    /// A warm-up's Stop: set when the GPU is set aside.
+    stop: AtomicBool,
+}
+
+/// The local route's warm-up and idle end. Clones share it.
+#[derive(Clone)]
+pub struct Warm {
+    shared: Arc<Shared>,
+    route: Arc<Mutex<LocalRoute>>,
+    machine: Arc<dyn Machine + Send + Sync>,
+    wake: Wake,
+    clock: Clock,
+    spec: Arc<LocalSpec>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Warm {
+    pub fn new(
+        route: LocalRoute,
+        machine: Arc<dyn Machine + Send + Sync>,
+        wake: Wake,
+        clock: Clock,
+    ) -> Warm {
+        Warm::shared(Arc::new(Mutex::new(route)), machine, wake, clock)
+    }
+
+    /// [`Warm::new`] on a route the engines' starts share (S3's [`crate::live::Setup`]): one
+    /// lock, one record of what was loaded.
+    pub fn shared(
+        route: Arc<Mutex<LocalRoute>>,
+        machine: Arc<dyn Machine + Send + Sync>,
+        wake: Wake,
+        clock: Clock,
+    ) -> Warm {
+        let now = clock();
+        let spec = locked(&route).spec.clone();
+        Warm {
+            spec: Arc::new(spec),
+            shared: Arc::new(Shared {
+                inner: Mutex::new(Inner {
+                    warmth: Warmth::Cold,
+                    prepared: None,
+                    reserved: false,
+                    server: None,
+                    asks: Vec::new(),
+                    ours: false,
+                    turns: 0,
+                    last_used: now,
+                    changed: false,
+                    idling: false,
+                    seen: Default::default(),
+                    denied: false,
+                }),
+                cv: Condvar::new(),
+                stop: AtomicBool::new(false),
+            }),
+            route,
+            machine,
+            wake,
+            clock,
+        }
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        locked(&self.shared.inner)
+    }
+
+    /// The server's id (the manifest's `[[local_service]]`).
+    pub fn service(&self) -> &str {
+        &self.spec.service.id
+    }
+
+    pub fn warmth(&self) -> Warmth {
+        self.inner().warmth.clone()
+    }
+
+    /// Whether the hub said it started the server.
+    pub fn ours(&self) -> bool {
+        self.inner().ours
+    }
+
+    /// The status line (`model_shown`: see [`Warmth::line`]); the app is the Workbench.
+    pub fn line(&self, model_shown: bool) -> Option<Line> {
+        let g = self.inner();
+        let denied = g.denied.then_some((self.spec.name.as_str(), "Workbench"));
+        g.warmth.line(model_shown, denied)
+    }
+
+    /// The status line's words and tone, as on the Workbench page.
+    pub fn words(&self) -> Option<(String, &'static str)> {
+        self.line(false).map(|l| (l.text, l.tone))
+    }
+
+    /// True once after the status line changed.
+    pub fn take_changed(&self) -> bool {
+        std::mem::take(&mut self.inner().changed)
+    }
+
+    /// The hub calls to send now.
+    pub fn take_asks(&self) -> Vec<Ask> {
+        std::mem::take(&mut self.inner().asks)
+    }
+
+    /// The longest [`Warm::for_turn`] waits: the hub's start, the lock and the load, each at
+    /// the data's limit.
+    pub fn turn_limit(&self) -> Duration {
+        let s = &self.spec;
+        LocalSpec::secs(s.service.start_s + s.check_s * 3 + s.lock_wait_s + s.load_s) + HUB_SLACK
+    }
+
+    /// A Workbench page's `ui.visibility`: one coming into sight starts the warm-up. True when
+    /// it started one.
+    pub fn visibility(&self, panel: &str, state: &str) -> bool {
+        let came = {
+            let mut g = self.inner();
+            if state == "visible" {
+                g.seen.insert(panel.to_string())
+            } else {
+                g.seen.remove(panel);
+                false
+            }
+        };
+        came && self.begin()
+    }
+
+    /// Starts the warm-up unless one runs, the model is ready, or the GPU is set aside. True
+    /// when it started one.
+    pub fn begin(&self) -> bool {
+        let mut g = self.inner();
+        if matches!(g.warmth, Warmth::Starting | Warmth::Ready { .. }) {
+            return false;
+        }
+        if g.reserved || self.machine.reserved_file() {
+            if g.warmth != Warmth::Reserved {
+                g.warmth = Warmth::Reserved;
+                g.changed = true;
+            }
+            return false;
+        }
+        g.warmth = Warmth::Starting;
+        g.server = None;
+        g.denied = false;
+        g.changed = true;
+        self.shared.stop.store(false, Ordering::SeqCst);
+        drop(g);
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("workbench-warm".into())
+            .spawn(move || me.run());
+        if spawned.is_err() {
+            self.settle(Err(NotPrepared::Refused(Failure::ServerDown {
+                server: self.spec.name.clone(),
+            })));
+        }
+        true
+    }
+
+    /// The warm-up, on its own thread.
+    fn run(&self) {
+        let got = self.warm_up();
+        self.settle(got);
+    }
+
+    fn settle(&self, got: Result<Prepared, NotPrepared>) {
+        let now = (self.clock)();
+        let mut g = self.inner();
+        g.warmth = match got {
+            Ok(p) => {
+                let model = p.model.clone();
+                g.prepared = Some(p);
+                g.last_used = now;
+                Warmth::Ready { model }
+            }
+            Err(NotPrepared::Refused(Failure::GpuReserved { .. })) => Warmth::Reserved,
+            Err(NotPrepared::Stopped) if g.reserved => Warmth::Reserved,
+            Err(NotPrepared::Stopped) => Warmth::Cold,
+            Err(e) => {
+                // A server the hub started stays up until idle ends it.
+                g.last_used = now;
+                Warmth::Failed(e)
+            }
+        };
+        g.changed = true;
+        drop(g);
+        self.shared.cv.notify_all();
+        (self.wake)();
+    }
+
+    fn warm_up(&self) -> Result<Prepared, NotPrepared> {
+        let m = &*self.machine;
+        let reserved = || {
+            Err(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            }))
+        };
+        if self.inner().reserved || m.reserved_file() {
+            return reserved();
+        }
+        // The hub's start only when nothing answers and the server is installed: without its
+        // tool, S2's words say to install it, and the hub's start would fail the same way.
+        if m.list(LocalSpec::secs(self.spec.check_s)).is_none() && m.tool_present() {
+            self.start_server();
+        }
+        let fact = self.inner().reserved;
+        let mut route = locked(&self.route);
+        route.prepare(m, fact, &self.shared.stop, &mut |_| {})
+    }
+
+    /// Asks the hub to start the server and waits for its last word, at most the manifest's
+    /// `start_s` and some slack. Whatever it says, [`LocalRoute::prepare`] then reads the list
+    /// again: a server that still doesn't answer gets S2's refusal.
+    fn start_server(&self) {
+        let mut g = self.inner();
+        g.server = None;
+        g.asks.push(Ask::Start);
+        drop(g);
+        (self.wake)();
+        let limit = LocalSpec::secs(self.spec.service.start_s) + HUB_SLACK;
+        let g = self.inner();
+        let shared = &self.shared;
+        let _ = shared.cv.wait_timeout_while(g, limit, |i| {
+            !i.server.is_some_and(Server::settled) && !shared.stop.load(Ordering::SeqCst)
+        });
+    }
+
+    /// The hub's answer to a call, or its `local.service.state` event. `ours` is the hub's
+    /// record, the only proof of who started the server.
+    pub fn on_server(&self, state: Server, ours: bool) {
+        let mut g = self.inner();
+        match state {
+            Server::Running | Server::Starting => g.ours = ours,
+            Server::Failed | Server::Stopped => g.ours = false,
+            Server::Refused => {}
+            Server::Denied => g.denied = true,
+        }
+        g.server = Some(state);
+        drop(g);
+        self.shared.cv.notify_all();
+    }
+
+    /// `gpu.reserved` was told. Set aside: a warm-up stops before its lock and load, and the
+    /// model loaded here is unloaded when no turn runs (S2's `on_reserved`). Free again: a page
+    /// on screen warms up again.
+    pub fn on_reserved(&self, reserved: bool) {
+        let mut g = self.inner();
+        if g.reserved == reserved {
+            return;
+        }
+        g.reserved = reserved;
+        if !reserved {
+            let again = g.warmth == Warmth::Reserved;
+            if again {
+                g.warmth = Warmth::Cold;
+                g.changed = true;
+            }
+            let seen = !g.seen.is_empty();
+            drop(g);
+            if again && seen {
+                self.begin();
+            }
+            return;
+        }
+        self.shared.stop.store(true, Ordering::SeqCst);
+        let unload = matches!(g.warmth, Warmth::Ready { .. }) && g.turns == 0;
+        if !matches!(g.warmth, Warmth::Starting) && (g.turns == 0) {
+            g.warmth = Warmth::Reserved;
+            g.prepared = None;
+            g.changed = true;
+        }
+        drop(g);
+        self.shared.cv.notify_all();
+        if unload {
+            let me = self.clone();
+            let _ = std::thread::Builder::new()
+                .name("workbench-unload".into())
+                .spawn(move || {
+                    locked(&me.route).on_reserved(&*me.machine, false);
+                });
+        }
+    }
+
+    /// Send: waits for the warm-up (starting one when there is none), at most `limit`, and
+    /// counts a turn on the model until [`Warm::turn_ended`]. Never called on the app's loop
+    /// thread: the hub's answers arrive there.
+    pub fn for_turn(&self, limit: Duration) -> Result<Prepared, NotPrepared> {
+        self.begin();
+        let g = self.inner();
+        let (mut g, _) = self
+            .shared
+            .cv
+            .wait_timeout_while(g, limit, |i| i.warmth == Warmth::Starting)
+            .unwrap_or_else(|p| p.into_inner());
+        match g.warmth.clone() {
+            Warmth::Ready { .. } => {
+                let Some(p) = g.prepared.clone() else {
+                    return Err(NotPrepared::Stopped);
+                };
+                g.turns += 1;
+                g.last_used = (self.clock)();
+                Ok(p)
+            }
+            Warmth::Failed(e) => Err(e),
+            Warmth::Reserved => Err(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            })),
+            Warmth::Starting => Err(NotPrepared::Refused(Failure::LoadTimedOut {
+                model: self.spec.model[0].name.clone(),
+                server: self.spec.name.clone(),
+                limit_s: limit.as_secs(),
+            })),
+            Warmth::Cold => Err(NotPrepared::Stopped),
+        }
+    }
+
+    /// A turn began on an engine that is already live (its start's [`Warm::for_turn`] counted
+    /// the first): idle waits until it ends.
+    pub fn turn_began(&self) {
+        let mut g = self.inner();
+        g.turns += 1;
+        g.last_used = (self.clock)();
+    }
+
+    /// The engines' side unloaded what the route loaded (S3: the last engine closed): the next
+    /// Send warms up again. A server the hub started stays up until idle ends it.
+    pub fn released(&self) {
+        let mut g = self.inner();
+        if matches!(g.warmth, Warmth::Ready { .. }) && g.turns == 0 {
+            g.warmth = Warmth::Cold;
+            g.prepared = None;
+            g.last_used = (self.clock)();
+            g.changed = true;
+            drop(g);
+            (self.wake)();
+        }
+    }
+
+    /// A turn on the model ended: idle counts from now.
+    pub fn turn_ended(&self) {
+        let mut g = self.inner();
+        g.turns = g.turns.saturating_sub(1);
+        g.last_used = (self.clock)();
+        drop(g);
+        (self.wake)();
+    }
+
+    /// When idle ends, if it is counting: `ttl_s` after the last use, with no turn running,
+    /// while the model is ready or a server the hub started is up.
+    pub fn deadline(&self) -> Option<Instant> {
+        let g = self.inner();
+        let counting = match g.warmth {
+            Warmth::Ready { .. } => true,
+            Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved => g.ours,
+            Warmth::Starting => false,
+        };
+        (counting && g.turns == 0 && !g.idling)
+            .then(|| g.last_used + LocalSpec::secs(self.spec.ttl_s))
+    }
+
+    /// The loop woke (a line, a wake or its deadline): when idle has ended, the model loaded
+    /// here is unloaded and, if the hub started the server and no model is loaded, the hub is
+    /// asked to stop it. True when the idle end began.
+    pub fn tick(&self) -> bool {
+        let due = self.deadline().is_some_and(|d| (self.clock)() >= d);
+        if !due {
+            return false;
+        }
+        {
+            let mut g = self.inner();
+            g.idling = true;
+            if matches!(g.warmth, Warmth::Ready { .. } | Warmth::Failed(_)) {
+                g.warmth = Warmth::Cold;
+                g.changed = true;
+            }
+            g.prepared = None;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("workbench-idle".into())
+            .spawn(move || me.idle());
+        if spawned.is_err() {
+            self.inner().idling = false;
+        }
+        true
+    }
+
+    /// Idle's end, on its own thread.
+    pub fn idle(&self) {
+        let m = &*self.machine;
+        locked(&self.route).release(m);
+        let none_loaded = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .map(|b| listed(&self.spec.list, &b).iter().all(|l| !l.loaded));
+        let mut g = self.inner();
+        g.idling = false;
+        // Only a server the hub said it started, with no model loaded by anyone, and nothing
+        // begun meanwhile. A server another job loaded a model on is left to that job.
+        let quiet = matches!(g.warmth, Warmth::Cold | Warmth::Reserved) && g.turns == 0;
+        if g.ours && quiet && none_loaded == Some(true) {
+            g.asks.push(Ask::Stop);
+            g.ours = false;
+        } else if none_loaded.is_none() {
+            // Nothing answers: the server is down, whoever stopped it.
+            g.ours = false;
+        } else if g.ours && quiet {
+            // Another job's model is loaded on the hub's server: looked at again one ttl_s
+            // later (one read per ttl_s, only while the hub's server is up and in use).
+            g.last_used = (self.clock)();
+        }
+        drop(g);
+        (self.wake)();
+    }
+}
+
+/// What wakes the app's loop.
+pub enum Fed {
+    /// A line from the hub.
+    Line(Vec<u8>),
+    /// A worker's news: the loop sends asks and draws the status line.
+    Wake,
+    /// The hub's pipe closed.
+    Closed,
+}
+
+/// The one deadline the loop sleeps until (the idle end). One-shot: it is cleared when it
+/// rings, and set again after each turn of the loop.
+#[derive(Clone, Default)]
+pub struct Alarm(Arc<Mutex<Option<Instant>>>);
+
+impl Alarm {
+    pub fn set(&self, at: Option<Instant>) {
+        *locked(&self.0) = at;
+    }
+
+    pub fn get(&self) -> Option<Instant> {
+        *locked(&self.0)
+    }
+}
+
+/// The app's reader: the hub's lines, a worker's wake (an empty line, which the loop skips
+/// before it flushes), and the alarm (an empty line at its time). It blocks in between.
+pub struct Feed {
+    rx: Receiver<Fed>,
+    buf: Vec<u8>,
+    pos: usize,
+    alarm: Alarm,
+    done: bool,
+}
+
+/// A [`Feed`] over the hub's pipe: one thread reads it line by line (at most `max` bytes a
+/// line, as the session does), blocking. Also gives the wake and the alarm.
+pub fn feed<R: Read + Send + 'static>(pipe: R, max: usize) -> (Feed, Wake, Alarm) {
+    let (tx, rx) = mpsc::channel::<Fed>();
+    let lines = tx.clone();
+    let _ = std::thread::Builder::new()
+        .name("workbench-pipe".into())
+        .spawn(move || {
+            let mut r = BufReader::new(pipe);
+            loop {
+                let mut line = Vec::new();
+                match (&mut r).take(max as u64 + 2).read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => {
+                        let _ = lines.send(Fed::Closed);
+                        break;
+                    }
+                    Ok(_) => {
+                        if lines.send(Fed::Line(line)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    let (feed, wake, alarm) = Feed::new(rx, tx);
+    (feed, wake, alarm)
+}
+
+impl Feed {
+    /// A feed over a channel; `tx` makes the wake.
+    pub fn new(rx: Receiver<Fed>, tx: Sender<Fed>) -> (Feed, Wake, Alarm) {
+        let alarm = Alarm::default();
+        let tx = Mutex::new(tx);
+        let wake: Wake = Arc::new(move || {
+            let _ = locked(&tx).send(Fed::Wake);
+        });
+        (
+            Feed {
+                rx,
+                buf: Vec::new(),
+                pos: 0,
+                alarm: alarm.clone(),
+                done: false,
+            },
+            wake,
+            alarm,
+        )
+    }
+
+    fn next(&mut self) -> Fed {
+        match self.alarm.get() {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(wait) {
+                    Ok(f) => f,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.alarm.set(None);
+                        Fed::Wake
+                    }
+                    Err(RecvTimeoutError::Disconnected) => Fed::Closed,
+                }
+            }
+            None => self.rx.recv().unwrap_or(Fed::Closed),
+        }
+    }
+}
+
+impl Read for Feed {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = {
+            let b = self.fill_buf()?;
+            let n = b.len().min(out.len());
+            out[..n].copy_from_slice(&b[..n]);
+            n
+        };
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for Feed {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.pos >= self.buf.len() && !self.done {
+            self.pos = 0;
+            self.buf = match self.next() {
+                Fed::Line(b) => b,
+                Fed::Wake => b"\n".to_vec(),
+                Fed::Closed => {
+                    self.done = true;
+                    Vec::new()
+                }
+            };
+        }
+        Ok(&self.buf[self.pos..])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos = (self.pos + n).min(self.buf.len());
+    }
+}

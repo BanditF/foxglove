@@ -3,7 +3,9 @@
 //!
 //! A start ([`start`]) runs on a thread of its own, in order:
 //! 1. the route's preparation ([`LocalRoute::prepare`], behind its Mutex: the GPU lock, a
-//!    load), each step said as it comes and Stop looked at between them;
+//!    load), each step said as it comes and Stop looked at between them; with the local
+//!    route's warm-up (A3 S2b), [`Warm::for_turn`] instead: it waits for the warm-up the page
+//!    began (or begins one, the hub starting the server) and counts a turn on the model;
 //! 2. the engine's environment: [`ChildEnv::build`] (or `from_process`) with the route's
 //!    address, then the route's own variables ([`Prepared::apply`]);
 //! 3. [`Engine::start`] (the install checked against its pins, a Job Object of its own);
@@ -26,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use hideout_acp::model::Failure;
 use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, StartSpec};
 
+use crate::route_local::warm::Warm;
 use crate::route_local::{step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness};
 
 /// Everything the app's loop hears, in one channel.
@@ -55,6 +58,9 @@ pub enum Input {
     },
     /// The Engines section's Test answered.
     Tested(Readiness),
+    /// (A3 S2b) The local route's warm-up has news: the loop sends its hub calls, draws its
+    /// status line and takes its idle deadline again.
+    Wake,
 }
 
 /// A started engine, its session open and safe.
@@ -140,6 +146,9 @@ pub struct StartJob {
     /// The `gpu.reserved` fact as last told.
     pub reserved: bool,
     pub stop: Arc<AtomicBool>,
+    /// (A3 S2b) The local route's warm-up: the start waits for it ([`Warm::for_turn`]) instead
+    /// of preparing the route itself, so Send uses what the page's warm-up got ready.
+    pub warm: Option<Warm>,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
@@ -189,7 +198,11 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         return Err(refused(Failure::NotInstalled));
     }
     stopped(&job.stop)?;
-    let (prepared, route_spec) = {
+    let (prepared, route_spec) = if let Some(warm) = &job.warm {
+        // (A3 S2b) On this thread, never the app's loop: the hub's answers arrive there.
+        let p = warm.for_turn(warm.turn_limit());
+        (p, setup.route().spec.clone())
+    } else {
         let mut route = setup.route();
         let p = route.prepare(&*setup.machine, job.reserved, &job.stop, &mut |step| {
             let _ = tx.send(Input::Step {

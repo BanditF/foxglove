@@ -57,7 +57,8 @@ pub(crate) fn asks_nothing_new(reg: &Registry, c: &Candidate) -> bool {
 
 /// The same program line as the held file: `run[0]` is the same program on disk (`program`,
 /// as the add resolves it, against the held absolute path), the arguments are equal, and every
-/// hosted entry has the same id, arguments and address. A changed line voids what was allowed
+/// hosted entry has the same id, arguments and address, and every `[[local_service]]` is the
+/// same. A changed line voids what was allowed
 /// (the binding names the program and its arguments), so it waits for the user's press.
 fn same_programs(held: &Module, new: &Module, program: Option<&std::path::Path>) -> bool {
     let (Some(h), Some(n)) = (held.run.as_deref(), new.run.as_deref()) else {
@@ -92,7 +93,9 @@ fn same_programs(held: &Module, new: &Module, program: Option<&std::path::Path>)
             })
             .collect()
     };
-    hosted(held) == hosted(new)
+    // (v1.39) What the hub would start for the app is part of the line too: a changed
+    // `[[local_service]]` waits for the user's press like a changed program.
+    hosted(held) == hosted(new) && held.local_services == new.local_services
 }
 
 #[cfg(test)]

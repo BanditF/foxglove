@@ -43,6 +43,8 @@ mod inventory_watch;
 mod keyboard_actions;
 #[cfg(windows)]
 mod lab_verbs;
+#[cfg(windows)]
+mod local_runner;
 mod modules_page;
 #[cfg(windows)]
 mod on_its_own;

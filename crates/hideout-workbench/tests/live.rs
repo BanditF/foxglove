@@ -994,3 +994,82 @@ fn of_set(out: &[Value]) -> Option<Value> {
         .find(|m| m["method"] == "ui.child.set")
         .map(|m| m["params"]["tree"].clone())
 }
+
+/// (A3 S2b with S3) Send uses the page's warm-up: the engine's start waits for it on its own
+/// thread (`Warm::for_turn`) and loads nothing again; a turn is counted on the model while it
+/// runs, a later turn on the live engine too, and idle counts from when each ends.
+#[test]
+fn send_uses_the_warm_up_and_idle_counts_only_between_turns() {
+    use hideout_workbench::live::Input;
+    use hideout_workbench::route_local::warm::{Alarm, Warm, Warmth};
+
+    let w = world("warm");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![edit_card(&file), chunk("one")],
+        vec![edit_card(&file), chunk("two")],
+    ]);
+    let mut route = None;
+    let a = app_with(&w, "sc", &sc, None, |s| route = Some(s.route.clone()));
+    let tx = a.sender();
+    let warm = Warm::shared(
+        route.unwrap(),
+        w.machine.clone(),
+        Arc::new(move || {
+            let _ = tx.send(Input::Wake);
+        }),
+        Arc::new(Instant::now),
+    );
+    let mut a = a.with_local(warm.clone(), Alarm::default());
+    let loads = |w: &World| w.machine.runs().iter().filter(|r| r[0] == "load").count();
+
+    // The Workbench page in sight warms up: the server answers, so the hub is asked nothing.
+    let out = hub(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+               "params": {"panel": PANEL, "state": "visible"}}),
+    );
+    assert!(
+        !out.iter().any(|m| m["method"] == "local.service.start"),
+        "{out:?}"
+    );
+    until(&mut a, "the warm-up", |_| {
+        matches!(warm.warmth(), Warmth::Ready { .. })
+    });
+    assert_eq!(loads(&w), 1);
+    assert!(
+        warm.deadline().is_some(),
+        "warm and idle: the one deadline counts"
+    );
+
+    // Send: the start takes what the warm-up got ready; nothing loads again.
+    let id = send_new(&mut a, &w, "Create hello.txt");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert_eq!(
+        loads(&w),
+        1,
+        "the start loaded again: {:?}",
+        w.machine.runs()
+    );
+    assert_eq!(
+        a.conversation(&id).unwrap().model_name.as_deref(),
+        Some(MODEL)
+    );
+    assert!(warm.deadline().is_none(), "a turn runs: idle doesn't count");
+    hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert!(
+        warm.deadline().is_some(),
+        "the turn ended: idle counts from now"
+    );
+
+    // A second turn on the live engine is counted too.
+    send(&mut a, &id, "Again");
+    until(&mut a, "the second card", |a| waiting(a, &id));
+    assert!(warm.deadline().is_none(), "the second turn runs");
+    hub(&mut a, event(&id, "t1-0-o0", "click", Value::Null));
+    until(&mut a, "the second reply", |a| turn_ended(a, &id, 1));
+    assert!(warm.deadline().is_some());
+    assert_eq!(loads(&w), 1);
+    a.shutdown();
+}

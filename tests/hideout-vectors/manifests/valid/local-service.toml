@@ -1,0 +1,17 @@
+id = "org.example.bench"
+name = "Example Bench"
+version = "1.0.0"
+kind = "service"
+family = "third-party"
+hub = "1.15"
+run = ["bench.exe"]
+permissions = ["local.service:model-server"]
+
+[[local_service]]
+id = "model-server"
+name = "Model Server"
+start = [['%USERPROFILE%\.models\bin\tool.exe', "server", "start"]]
+stop = [['%USERPROFILE%\.models\bin\tool.exe', "server", "stop"]]
+health = "http://127.0.0.1:41234/api/models"
+start_s = 90
+stop_s = 60

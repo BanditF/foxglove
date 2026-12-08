@@ -8,10 +8,14 @@
 //! - [`mic::MicService`]: the `mic.*` facts and `audio.inputs.set_mute`, from Core Audio's
 //!   callbacks on Windows. Only the installed hub in the user's own folder reaches the real
 //!   microphone ([`mic_reach`], #1526).
+//! - [`local::LocalServices`] (v1.39): `local.service.start` and `local.service.stop`, a program
+//!   an app declared in `[[local_service]]`, started apart from every job and stopped only if
+//!   the hub started it.
 //!
 //! The router checks every call (params and grant) before it gets here; [`HostServices`] is
 //! what the hub's [`hideout_router::server::Hub::set_services`] takes.
 
+pub mod local;
 pub mod mic;
 pub mod mic_reach;
 #[cfg(windows)]
@@ -21,15 +25,17 @@ pub mod net;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hideout_contract::services::{NET_METHODS, SET_MUTE};
+use hideout_contract::services::{LOCAL_SERVICE_METHODS, NET_METHODS, SET_MUTE};
 use hideout_router::server::{Hub, Services, Sink};
 use hideout_router::{ConnId, ServiceCall, ServiceError};
 use serde_json::Value;
 
-/// The hub's host services; either may be left out.
+/// The hub's host services; any may be left out.
 pub struct HostServices {
     pub net: Option<net::Broker>,
     pub mic: Option<mic::MicService>,
+    /// (v1.39) Local services; the hub passes its runner ([`start_with_local`]).
+    pub local: Option<local::LocalServices>,
 }
 
 impl Services for HostServices {
@@ -41,10 +47,20 @@ impl Services for HostServices {
         if self.mic.is_some() {
             m.push(SET_MUTE);
         }
+        if self.local.is_some() {
+            m.extend_from_slice(LOCAL_SERVICE_METHODS);
+        }
         m
     }
 
     fn call(&self, call: ServiceCall, sink: &Sink) {
+        if let (true, Some(local)) = (
+            LOCAL_SERVICE_METHODS.contains(&call.method.as_str()),
+            &self.local,
+        ) {
+            local.call(call, sink);
+            return;
+        }
         match (call.method.as_str(), &self.net, &self.mic) {
             (m, Some(net), _) if NET_METHODS.contains(&m) => net.call(call, sink),
             (SET_MUTE, _, Some(mic)) => {
@@ -79,6 +95,9 @@ impl Services for HostServices {
         if let Some(net) = &self.net {
             net.gone(conn);
         }
+        if let Some(local) = &self.local {
+            local.gone(conn);
+        }
     }
 
     fn narrowed(&self, conn: ConnId, sink: &Sink) {
@@ -94,6 +113,16 @@ impl Services for HostServices {
 /// build never read or set the PC's microphone). The first `mic.*` facts are published before
 /// this returns.
 pub fn start(hub: &Hub, mic: bool, lab: bool) -> Arc<HostServices> {
+    start_with_local(hub, mic, lab, None)
+}
+
+/// [`start`], with the local services (v1.39) when the hub hands them over.
+pub fn start_with_local(
+    hub: &Hub,
+    mic: bool,
+    lab: bool,
+    local: Option<local::LocalServices>,
+) -> Arc<HostServices> {
     let real = mic_reach::set(mic_reach::decide(&hub.folder_suffix(), lab));
     if mic && !real {
         log::warn!("mic: {}", mic_reach::REFUSED);
@@ -102,6 +131,7 @@ pub fn start(hub: &Hub, mic: bool, lab: bool) -> Arc<HostServices> {
     let services = Arc::new(HostServices {
         net: Some(net::Broker::default()),
         mic,
+        local,
     });
     hub.set_services(services.clone());
     services

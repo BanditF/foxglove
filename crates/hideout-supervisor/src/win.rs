@@ -1017,6 +1017,12 @@ fn started_of(h: HANDLE) -> io::Result<u64> {
     Ok((u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime))
 }
 
+/// When process `pid` started (a FILETIME), opened with query rights only: with its pid, what
+/// tells it apart from a later process given the same pid (the hub's local services).
+pub fn started_by_pid(pid: u32) -> io::Result<u64> {
+    Process::open_to_check(pid)?.started()
+}
+
 /// The start time of a process the hub just started (see [`Process::started`]).
 pub fn child_started(child: &Child) -> io::Result<u64> {
     started_of(child.as_raw_handle() as HANDLE)

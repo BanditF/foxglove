@@ -1106,6 +1106,29 @@ impl Registry {
         Ok(())
     }
 
+    /// The `local.service:<id>` permissions of `m` whose start or stop commands, programs and
+    /// arguments, differ from those of the installed version's manifest (an entry it didn't
+    /// have counts as changed only if it was granted, which it can't be). Nothing when no version is installed or its
+    /// manifest can't be read.
+    fn changed_local_services(&self, m: &Module) -> Vec<String> {
+        let Some(installed) = self.inventory.modules.get(&m.id) else {
+            return Vec::new();
+        };
+        let Ok(held) = self.read_manifest(&self.module_dir(&m.id, &installed.version)) else {
+            return Vec::new();
+        };
+        m.local_services
+            .iter()
+            .filter(|s| {
+                held.local_services
+                    .iter()
+                    .find(|h| h.id == s.id)
+                    .is_none_or(|h| (&h.start, &h.stop) != (&s.start, &s.stop))
+            })
+            .map(|s| format!("local.service:{}", s.id))
+            .collect()
+    }
+
     fn read_manifest(&self, dir: &Path) -> Result<Module, Failure> {
         let (_, m) = read_dir(dir, &Context::default(), self.legacy_api)?;
         Ok(m?)
@@ -1173,6 +1196,9 @@ impl Registry {
         if self.running.get(&m.id) == Some(&m.version) {
             return Err(Failure::Running(m.id));
         }
+        // (v1.39, #1765 review) A grant of `local.service:<id>` was given for the programs that
+        // entry ran: an update that changes them asks again.
+        let changed_services = self.changed_local_services(&m);
         let dir = self.module_dir(&m.id, &m.version);
         let partial = sibling(&dir, "partial");
         let old_copy = sibling(&dir, "old");
@@ -1306,6 +1332,7 @@ impl Registry {
                 ) {
                     void_carried(o, now);
                 }
+                o.granted.retain(|g| !changed_services.contains(g));
             }
             let entry = Installed {
                 version: m.version.clone(),

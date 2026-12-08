@@ -481,3 +481,5 @@ mod projects;
 mod service;
 #[path = "workbench_terminal_tests.rs"]
 mod terminal;
+#[path = "workbench_warm_tests.rs"]
+mod warm;

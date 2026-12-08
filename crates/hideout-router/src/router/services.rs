@@ -15,7 +15,8 @@ use hideout_contract::capability::{tool_class, Capability, ToolClass};
 use hideout_contract::module::{clean_line, quoted_line};
 use hideout_contract::permission::{Permission, FACT_NAME_MAX};
 use hideout_contract::services::{
-    error_id, NetKind, NetOpen, NetSend, NetStream, SetMute, LOOPBACK, NET_METHODS, SET_MUTE,
+    error_id, LocalServiceAsk, NetKind, NetOpen, NetSend, NetStream, SetMute,
+    LOCAL_SERVICE_METHODS, LOOPBACK, NET_METHODS, SET_MUTE,
 };
 use serde_json::{json, Value};
 
@@ -244,8 +245,12 @@ fn check(
 pub fn all_methods() -> Vec<&'static str> {
     let mut v = NET_METHODS.to_vec();
     v.push(SET_MUTE);
+    v.extend_from_slice(LOCAL_SERVICE_METHODS);
     v
 }
+
+/// What a program outside Hideout is told when it asks the hub to start or stop a program.
+pub const LOCAL_NOT_FOR_TOOLS: &str = "Hideout starts programs on this PC only for an app you allowed in Hideout, never for a program outside it. Open the app in Hideout and use it there.";
 
 impl Router {
     /// The hub answers these host-service methods (§8.3, v1.12): the network broker
@@ -276,6 +281,17 @@ impl Router {
         let shown = self.shown_name(who);
         let tool = |cap: &Capability, does: &str| self.tool_service_words(conn, who, cap, does);
         let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
+        let params = if LOCAL_SERVICE_METHODS.contains(&method) {
+            match self.local_check(who, caps, revoked, &shown, &params) {
+                Ok(p) => p,
+                Err(e) => {
+                    out.push(Out::Send(conn, refusal(&id, &e)));
+                    return;
+                }
+            }
+        } else {
+            params
+        };
         if let Err(e) = check(caps, revoked, &shown, &tool, method, &params) {
             out.push(Out::Send(conn, refusal(&id, &e)));
             return;
@@ -297,6 +313,52 @@ impl Router {
             method: method.into(),
             params,
         }));
+    }
+
+    /// Checks a `local.service.start` or `.stop` (§8.13, v1.39): an app (never a program
+    /// outside Hideout) names one of its own manifest's `[[local_service]]` and holds
+    /// `local.service:<id>`; a withdrawn version may not. The params the hub's services get are
+    /// `{module, service}`, `service` the whole declaration, so they never read a manifest
+    /// and the app never names a program.
+    fn local_check(
+        &self,
+        who: &Who,
+        caps: &super::Caps,
+        revoked: bool,
+        shown: &str,
+        params: &Value,
+    ) -> Result<Value, ServiceError> {
+        let denied = |why: String| ServiceError::new(code::DENIED, error_id::LOCAL_DENIED, why);
+        let Who::Module { id: module, .. } = who else {
+            return Err(denied(LOCAL_NOT_FOR_TOOLS.into()));
+        };
+        let ask: LocalServiceAsk = serde_json::from_value(params.clone()).map_err(|e| {
+            ServiceError::argument(error_id::LOCAL_ARGUMENT, format!("local.service: {e}"))
+        })?;
+        let Some(decl) = self
+            .local_services
+            .get(module)
+            .and_then(|l| l.iter().find(|s| s.id == ask.service))
+        else {
+            let name = quoted_line(&ask.service, FACT_NAME_MAX).unwrap_or_else(|| "it".into());
+            return Err(denied(format!(
+                "{shown} doesn't list {name} among the programs Hideout may start for it. Update {shown}, then try again."
+            )));
+        };
+        if revoked {
+            return Err(denied(format!(
+                "{shown}'s publisher withdrew this version, so Hideout won't start {} for it. {}",
+                decl.name,
+                next_step_words(shown)
+            )));
+        }
+        if !caps.kept().has(&Permission::LocalService(decl.id.clone())) {
+            return Err(denied(format!(
+                "{shown} needs permission to start {} on this PC. Allow it in Hideout's permissions for {shown}.",
+                decl.name
+            )));
+        }
+        Ok(json!({"module": module, "service": decl}))
     }
 
     /// What a refusal calls an app: its name. Empty for a program outside Hideout, which is

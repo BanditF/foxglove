@@ -36,6 +36,9 @@ SYSTEM = {'SystemRoot', 'WINDIR', 'USERNAME', 'USERPROFILE', 'COMPUTERNAME'}
 OPEN = {
     ('crates/hideout/src/handover.rs', 'start_copy'):
         'passes variable names to standalone_command, which only removes the HIDEOUT_ ones',
+    ('crates/hideout/src/local_runner.rs', 'var'):
+        "expands only USERPROFILE, LOCALAPPDATA or PROGRAMFILES in a local service's program path "
+        '(local_service::LOCAL_SERVICE_VARS); never a HIDEOUT_ switch',
     ('crates/hideout-registry/src/lab.rs', 'log_ignored_switches'):
         'names the ignored switches in the log; never their values, never acts on them',
     ('crates/hideout-registry/src/dev_folder.rs', 'env_path'):
