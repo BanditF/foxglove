@@ -81,6 +81,11 @@ fn frame(ctx: &Context, h: &mut PanelHost, k: &PanelKey, size: Vec2, events: Vec
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         ..Default::default()
     };
+    frame_with(ctx, h, k, input)
+}
+
+/// One frame from `input` as given (its time, for the missing-picture deadline).
+fn frame_with(ctx: &Context, h: &mut PanelHost, k: &PanelKey, input: RawInput) -> Seen {
     let mut rects = HashMap::new();
     let out = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -146,7 +151,7 @@ fn png_and_jpeg_assets_paint_textures_one_decode_a_frame() {
         );
         assert!(r.contains_rect(*t), "{node} {t:?} in {r:?}");
     }
-    assert!(!seen.texts.iter().any(|t| t == BAD_PICTURE));
+    assert!(!seen.texts.iter().any(|t| t == UNREADABLE));
 }
 
 #[test]
@@ -211,7 +216,7 @@ fn a_bad_asset_shows_the_plain_words_and_no_texture() {
     let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
     assert!(seen.textured.is_empty());
     assert!(
-        seen.texts.iter().any(|t| t == BAD_PICTURE),
+        seen.texts.iter().any(|t| t == UNREADABLE),
         "{:?}",
         seen.texts
     );
@@ -306,7 +311,7 @@ fn click_and_enter_open_the_enlarged_view_escape_closes_and_focus_returns() {
     };
     let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "aspect": 2.0,
         "width": 120, "label": "Sunset"}});
-    let (mut h, k) = host(tree, &[(PNG, "image/png", png(40, 20))]);
+    let (mut h, k) = host(tree, &[(PNG, "image/png", png(400, 200))]);
     let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
     let at = seen.rects["x"].center();
     frame(&ctx, &mut h, &k, SCREEN, vec![]);
@@ -425,4 +430,168 @@ fn pixel_scaling_takes_whole_steps_and_smooth_does_not() {
     // Down-scaling cannot take whole steps: both contain.
     let big = Vec2::new(300.0, 150.0);
     assert_eq!(fit(r, big, true).size(), fit(r, big, false).size());
+}
+
+/// The accessible names of the Image nodes drawn, sorted.
+fn image_names(seen: Seen) -> Vec<String> {
+    let update = seen
+        .out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit");
+    let mut names: Vec<String> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Image)
+        .filter_map(|(_, n)| n.label().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_bad_picture_says_why_names_it_and_takes_focus() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    ctx.enable_accesskit();
+    let tree = json!({"type": "column", "id": "root", "children": [
+        {"type": "image", "id": "bad", "props": {"hash": PNG, "aspect": 1.0, "width": 300,
+          "label": "Sunset"}},
+        {"type": "image", "id": "big", "props": {"hash": WIDE, "aspect": 4.0, "width": 400}}]});
+    let (mut h, k) = host(
+        tree,
+        &[
+            (PNG, "image/png", b"not a picture".to_vec()),
+            (WIDE, "image/png", png(MAX_SIDE + 1, 1)),
+        ],
+    );
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    assert!(
+        seen.texts.iter().any(|t| t == UNREADABLE),
+        "{:?}",
+        seen.texts
+    );
+    assert!(seen.texts.iter().any(|t| t == TOO_BIG), "{:?}", seen.texts);
+    assert_eq!(
+        image_names(seen),
+        [format!("Sunset: {UNREADABLE}"), TOO_BIG.to_string()]
+    );
+    frame(&ctx, &mut h, &k, SCREEN, vec![key(Key::Tab)]);
+    assert!(
+        ctx.memory(|m| m.focused()).is_some(),
+        "the broken picture takes focus"
+    );
+}
+
+#[test]
+fn a_narrow_bad_box_says_cant_show_and_names_the_whole_sentence() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    ctx.enable_accesskit();
+    let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "aspect": 1.0,
+        "width": 100}});
+    let (mut h, k) = host(tree, &[(PNG, "image/png", b"nope".to_vec())]);
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    assert!(seen.texts.iter().any(|t| t == SHORT), "{:?}", seen.texts);
+    assert!(!seen.texts.iter().any(|t| t == UNREADABLE));
+    assert_eq!(image_names(seen), [UNREADABLE]);
+}
+
+#[test]
+fn a_tall_picture_is_capped_in_the_page_and_keeps_its_shape() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "aspect": 0.1,
+        "width": 400}});
+    let (mut h, k) = host(tree, &[(PNG, "image/png", png(20, 200))]);
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    // 60% of a 600 px window: 360 tall, so 36 wide.
+    let r = seen.rects["x"];
+    assert!(r.height() <= 360.5 && near(r.width(), 36.0), "{r:?}");
+    let t = seen.textured[0];
+    assert!(near(t.height(), 360.0) && near(t.width(), 36.0), "{t:?}");
+    // In a tall window the 480 px cap holds.
+    let tall = Vec2::new(800.0, 2000.0);
+    frame(&ctx, &mut h, &k, tall, vec![]);
+    let r = frame(&ctx, &mut h, &k, tall, vec![]).rects["x"];
+    assert!(near(r.height(), MAX_INLINE_HEIGHT), "{r:?}");
+}
+
+#[test]
+fn a_picture_that_never_arrives_says_so_after_five_seconds() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "aspect": 1.0,
+        "width": 300}});
+    let (mut h, k) = host(tree, &[]);
+    let at = |t: f64| RawInput {
+        time: Some(t),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+        ..Default::default()
+    };
+    let early = frame_with(&ctx, &mut h, &k, at(10.0));
+    assert!(early.texts.iter().any(|t| t == "\u{2026}"));
+    let still = frame_with(&ctx, &mut h, &k, at(14.0));
+    assert!(!still.texts.iter().any(|t| t == MISSING));
+    let late = frame_with(&ctx, &mut h, &k, at(15.5));
+    assert!(late.texts.iter().any(|t| t == MISSING), "{:?}", late.texts);
+}
+
+#[test]
+fn gallery_thumbnails_are_named_n_of_m() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    ctx.enable_accesskit();
+    let tree = json!({"type": "column", "id": "root", "children": [
+        {"type": "gallery", "id": "g", "props": {"hashes": [PNG, SQUARE], "label": "Photos"}},
+        {"type": "gallery", "id": "h", "props": {"hashes": [PNG]}}]});
+    let (mut h, k) = host(
+        tree,
+        &[
+            (PNG, "image/png", png(40, 20)),
+            (SQUARE, "image/png", png(30, 30)),
+        ],
+    );
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    assert_eq!(
+        image_names(seen),
+        ["Photos, 1 of 2", "Photos, 2 of 2", "Picture 1 of 1"]
+    );
+}
+
+#[test]
+fn the_larger_view_scales_a_smooth_picture_up_at_most_twice() {
+    let Some(ctx) = ctx() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "aspect": 2.0,
+        "width": 16, "label": "Icon\nwith a long second line that never moves Close"}});
+    let (mut h, k) = host(tree, &[(PNG, "image/png", png(16, 8))]);
+    let at = frame(&ctx, &mut h, &k, SCREEN, vec![]).rects["x"].center();
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    click(&ctx, &mut h, &k, at);
+    assert!(is_enlarged(&ctx));
+    let view = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    let biggest = view
+        .textured
+        .iter()
+        .map(|r| r.width())
+        .fold(0.0_f32, f32::max);
+    assert!(near(biggest, 32.0), "{:?}", view.textured);
+    assert!(view.texts.iter().any(|t| t == "Close"));
 }

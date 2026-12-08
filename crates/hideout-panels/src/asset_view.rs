@@ -3,8 +3,10 @@
 //! `ui.asset.put`). Each asset is decoded once, in bounds ([`MAX_SIDE`], [`MAX_DECODED_BYTES`]),
 //! at most one a frame so a page of pictures never stalls, and kept as one egui texture per hash
 //! and scaling. A texture goes when its asset leaves the store, or past [`MAX_CACHE_BYTES`] when
-//! it was not drawn this frame. An asset that does not decode shows its box with
-//! [`BAD_PICTURE`]; nothing here panics on a module's bytes.
+//! it was not drawn this frame. An asset that does not decode shows its box with what went wrong
+//! and what to do ([`UNREADABLE`], [`TOO_BIG`]), one that never arrives says so after
+//! [`MISSING_AFTER`] ([`MISSING`]); nothing here panics on a module's bytes. A picture in the
+//! page is at most [`MAX_INLINE_HEIGHT`] tall (or 60% of the window); the larger view is not.
 //!
 //! A click on a picture, or Enter or Space on a focused one, opens it larger over the page
 //! inside the Hideout window, titled with its label. Escape, a click outside or Close closes it,
@@ -26,8 +28,24 @@ pub const MAX_SIDE: u32 = 4096;
 pub const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
 /// The most texture memory all decoded pictures together keep.
 pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
-/// What a picture that cannot be shown says in its box.
-pub const BAD_PICTURE: &str = "Couldn't show this picture";
+/// What a picture that does not decode says in its box.
+pub const UNREADABLE: &str = "Couldn't show this picture. Ask for it again as a PNG or JPEG.";
+/// What a picture over the decode caps says in its box.
+pub const TOO_BIG: &str = "This picture is too big to show. Ask for a smaller one.";
+/// What a picture whose asset never came says in its box, after [`MISSING_AFTER`].
+pub const MISSING: &str = "This picture didn't arrive. Ask for it again.";
+/// The words in a box too narrow for the whole sentence (which is its tooltip and name).
+pub const SHORT: &str = "Can't show";
+/// The accessible name of a picture still coming.
+pub const LOADING: &str = "Loading picture";
+/// Seconds a picture's asset may take before the box says it didn't arrive.
+pub const MISSING_AFTER: f64 = 5.0;
+/// The tallest a picture is in the page (also at most 60% of the window's height).
+pub const MAX_INLINE_HEIGHT: f32 = 480.0;
+/// Boxes narrower than this show [`SHORT`].
+const SHORT_BELOW: f32 = 160.0;
+/// The most a `smooth` picture is scaled up in the larger view.
+const MAX_UPSCALE: f32 = 2.0;
 /// The accessible name of a picture without a `label`.
 pub const NO_LABEL: &str = "Picture";
 /// A gallery thumbnail's box.
@@ -40,7 +58,7 @@ const ENLARGED: &str = "hideout.image.enlarged";
 const RESTORE: &str = "hideout.image.restore";
 
 /// Why an asset was not decoded.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
     Unreadable,
     TooBig,
@@ -93,10 +111,12 @@ pub(crate) fn decode(mime: &str, bytes: &[u8]) -> Result<egui::ColorImage, Refus
 /// One asset as the renderer has it.
 #[derive(Clone)]
 pub(crate) enum Picture {
-    /// Not arrived, or not decoded yet.
+    /// Not arrived yet, or not decoded yet.
     Waiting,
+    /// Not arrived after [`MISSING_AFTER`].
+    Missing,
     Ready(TextureHandle, Vec2),
-    Bad,
+    Bad(Refused),
 }
 
 impl Picture {
@@ -104,6 +124,16 @@ impl Picture {
         match self {
             Self::Ready(_, s) => Some(*s),
             _ => None,
+        }
+    }
+
+    /// The sentence a box says in the picture's place, if any.
+    fn words(&self) -> Option<&'static str> {
+        match self {
+            Self::Missing => Some(MISSING),
+            Self::Bad(Refused::Unreadable) => Some(UNREADABLE),
+            Self::Bad(Refused::TooBig) => Some(TOO_BIG),
+            Self::Waiting | Self::Ready(..) => None,
         }
     }
 }
@@ -121,6 +151,8 @@ struct Cache {
     total: usize,
     decoded_at: Option<u64>,
     swept_at: Option<u64>,
+    /// When each hash drawn without its asset was first seen so (egui input time).
+    missing: HashMap<String, f64>,
 }
 
 impl Cache {
@@ -132,6 +164,22 @@ impl Cache {
         self.swept_at = Some(frame);
         self.entries.retain(|(h, _), _| assets.get(h).is_some());
         self.total = self.entries.values().map(|e| e.bytes).sum();
+    }
+
+    /// A picture without its asset: waiting, then after [`MISSING_AFTER`] missing. One
+    /// repaint is asked for at the deadline; nothing polls.
+    fn absent(&mut self, ctx: &Context, hash: &str) -> Picture {
+        let now = ctx.input(|i| i.time);
+        if self.missing.len() > 1024 {
+            self.missing.clear();
+        }
+        let since = *self.missing.entry(hash.to_ascii_lowercase()).or_insert(now);
+        let left = MISSING_AFTER - (now - since);
+        if left <= 0.0 {
+            return Picture::Missing;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        Picture::Waiting
     }
 
     /// Past the budget, the least recently drawn pictures go (never one drawn this frame).
@@ -165,9 +213,10 @@ pub(crate) fn picture(ctx: &Context, assets: &Assets, hash: &str, pixel: bool) -
     let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
     c.sweep(assets, frame);
     let Some(asset) = assets.get(hash) else {
-        return Picture::Waiting;
+        return c.absent(ctx, hash);
     };
     let key = (hash.to_ascii_lowercase(), pixel);
+    c.missing.remove(&key.0);
     if let Some(e) = c.entries.get_mut(&key) {
         e.used = frame;
         return e.picture.clone();
@@ -194,7 +243,7 @@ pub(crate) fn picture(ctx: &Context, assets: &Assets, hash: &str, pixel: bool) -
         }
         Err(e) => {
             log::debug!("asset {} ({}) not shown: {e:?}", key.0, asset.mime);
-            (Picture::Bad, 0)
+            (Picture::Bad(e), 0)
         }
     };
     c.total += bytes;
@@ -218,22 +267,53 @@ fn num(p: &Map<String, Value>, k: &str) -> Option<f32> {
 }
 
 /// How a node's pictures look and what they are called.
+#[derive(Clone)]
 struct Look {
     pixel: bool,
+    /// The node's `label`, or a gallery thumbnail's "<label>, N of M".
+    label: Option<String>,
+    /// The label, or [`NO_LABEL`].
     name: String,
 }
 
 impl Look {
     fn of(p: &Map<String, Value>) -> Self {
-        let name = p
+        let label = p
             .get("label")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .unwrap_or(NO_LABEL);
+            .map(str::to_string);
         Self {
             pixel: p.get("scaling").and_then(Value::as_str) == Some("pixel"),
-            name: name.to_string(),
+            name: label.clone().unwrap_or_else(|| NO_LABEL.to_string()),
+            label,
+        }
+    }
+
+    /// Thumbnail `i` of `n`: "Photos, 2 of 5", or "Picture 2 of 5" without a label.
+    fn nth(&self, i: usize, n: usize) -> Self {
+        let name = match &self.label {
+            Some(l) => format!("{l}, {} of {n}", i + 1),
+            None => format!("{NO_LABEL} {} of {n}", i + 1),
+        };
+        Self {
+            pixel: self.pixel,
+            label: Some(name.clone()),
+            name,
+        }
+    }
+
+    /// The accessible name in `pic`'s state: the label first, then what the box says.
+    fn said(&self, pic: &Picture) -> String {
+        let state = match pic {
+            Picture::Ready(..) => return self.name.clone(),
+            Picture::Waiting => LOADING,
+            _ => pic.words().unwrap_or(LOADING),
+        };
+        match &self.label {
+            Some(l) => format!("{l}: {state}"),
+            None => state.to_string(),
         }
     }
 }
@@ -263,8 +343,10 @@ pub(crate) fn image(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &Asse
     let w = num(p, "width")
         .or(natural.map(|s| s.x))
         .unwrap_or(PLACE)
-        .min(ui.available_width())
-        .max(1.0);
+        .min(ui.available_width());
+    // Never taller than the inline cap: the width shrinks to keep the shape.
+    let tallest = MAX_INLINE_HEIGHT.min(ui.ctx().content_rect().height() * 0.6);
+    let w = w.min(tallest * aspect).max(1.0);
     let id = ui.id().with(("hideout.image", &n.id));
     one(ui, id, Vec2::new(w, w / aspect), &pic, &look);
 }
@@ -278,43 +360,47 @@ pub(crate) fn gallery(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &As
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let id = ui.id().with(("hideout.gallery", &n.id));
+    let count = hashes.len();
     ui.horizontal_wrapped(|ui| {
         for (i, h) in hashes.iter().enumerate() {
             let pic = picture(ui.ctx(), assets, h, look.pixel);
             let side = THUMB.min(ui.available_width().max(1.0));
-            one(ui, id.with(i), Vec2::splat(side), &pic, &look);
+            one(ui, id.with(i), Vec2::splat(side), &pic, &look.nth(i, count));
         }
     });
 }
 
-/// One picture's box: painted, named, focusable once it can be opened, and its enlarged view.
+/// One picture's box: painted, named, focusable once it can be opened or says why it can't, and
+/// its enlarged view.
 fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look) {
     let (_, rect) = ui.allocate_space(size);
     let ready = matches!(pic, Picture::Ready(..));
-    let sense = if ready {
-        Sense::click()
-    } else {
-        Sense::hover()
+    let sense = match pic {
+        Picture::Ready(..) => Sense::click(),
+        Picture::Missing | Picture::Bad(_) => Sense::focusable_noninteractive(),
+        Picture::Waiting => Sense::hover(),
     };
-    let resp = ui.interact(rect, id, sense);
-    paint(ui, rect, pic, look.pixel);
+    let mut resp = ui.interact(rect, id, sense);
+    let short = paint(ui, rect, pic, look.pixel);
     if resp.has_focus() {
         let s = ui.visuals().selection.stroke;
         ui.painter()
             .rect_stroke(rect, 2.0, s, egui::StrokeKind::Outside);
     }
     let enabled = ui.is_enabled();
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, enabled, &look.name));
+    let said = look.said(pic);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, enabled, &said));
     let ctx = ui.ctx().clone();
     if ctx.data(|d| d.get_temp::<Id>(Id::new(RESTORE))) == Some(id) {
         ctx.data_mut(|d| d.remove::<Id>(Id::new(RESTORE)));
         resp.request_focus();
     }
-    let resp = if ready {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
+    if ready {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if let (true, Some(words)) = (short, pic.words()) {
+        resp = resp.on_hover_text(words);
+    }
     if resp.clicked() {
         ctx.data_mut(|d| d.insert_temp(Id::new(ENLARGED), (id, true)));
     }
@@ -341,13 +427,15 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look) {
     }
 }
 
-/// The box's look: the picture fitted inside, "…" while it comes, or the plain words.
-fn paint(ui: &Ui, rect: Rect, pic: &Picture, pixel: bool) {
+/// The box's look: the picture fitted inside, "…" while it comes, or the plain words. True
+/// when the box was too narrow for the sentence and says [`SHORT`].
+fn paint(ui: &Ui, rect: Rect, pic: &Picture, pixel: bool) -> bool {
     let weak = ui.visuals().weak_text_color();
     match pic {
         Picture::Ready(tex, size) => {
             ui.painter()
                 .image(tex.id(), fit(rect, *size, pixel), UV, Color32::WHITE);
+            false
         }
         Picture::Waiting => {
             frame(ui, rect);
@@ -358,18 +446,26 @@ fn paint(ui: &Ui, rect: Rect, pic: &Picture, pixel: bool) {
                 FontId::proportional(14.0),
                 weak,
             );
+            false
         }
-        Picture::Bad => {
+        Picture::Missing | Picture::Bad(_) => {
             frame(ui, rect);
+            let short = rect.width() < SHORT_BELOW;
+            let words = if short {
+                SHORT
+            } else {
+                pic.words().unwrap_or(SHORT)
+            };
             let color = ui.visuals().text_color();
             let galley = ui.painter().layout(
-                BAD_PICTURE.to_string(),
+                words.to_string(),
                 FontId::proportional(12.0),
                 color,
                 (rect.width() - 8.0).max(1.0),
             );
             let at = rect.center() - galley.size() / 2.0;
             ui.painter().with_clip_rect(rect).galley(at, galley, color);
+            short
         }
     }
 }
@@ -388,12 +484,23 @@ fn frame(ui: &Ui, rect: Rect) {
 fn enlarged(ctx: &Context, tex: &TextureHandle, natural: Vec2, look: &Look, fresh: bool) -> bool {
     let screen = ctx.content_rect();
     let room = (screen.size() * 0.9 - Vec2::new(32.0, 96.0)).max(Vec2::splat(32.0));
-    let shown = fit(Rect::from_min_size(Pos2::ZERO, room), natural, look.pixel).size();
+    let mut shown = fit(Rect::from_min_size(Pos2::ZERO, room), natural, look.pixel).size();
+    if !look.pixel && shown.x > natural.x * MAX_UPSCALE {
+        // A small smooth picture stays sharp enough: at most twice its own size.
+        shown = natural * MAX_UPSCALE;
+    }
     let mut close = false;
     let modal = egui::Modal::new(Id::new("hideout.image.enlarged.view")).show(ctx, |ui| {
         ui.set_width(shown.x.max(240.0));
         ui.horizontal(|ui| {
-            ui.heading(&look.name);
+            // The label is the module's text: one line, cut, whole on hover, so Close never moves.
+            let title = look.name.replace(['\n', '\r'], " ");
+            let room = Vec2::new((ui.available_width() - 80.0).max(40.0), 0.0);
+            ui.allocate_ui(room, |ui| {
+                ui.set_max_width(room.x);
+                ui.add(egui::Label::new(egui::RichText::new(title).heading()).truncate())
+                    .on_hover_text(&look.name);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let b = ui.button("Close");
                 if fresh {
