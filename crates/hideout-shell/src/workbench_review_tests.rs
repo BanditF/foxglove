@@ -481,5 +481,7 @@ mod projects;
 mod service;
 #[path = "workbench_terminal_tests.rs"]
 mod terminal;
+#[path = "workbench_undo_tests.rs"]
+mod undo;
 #[path = "workbench_warm_tests.rs"]
 mod warm;

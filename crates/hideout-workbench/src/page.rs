@@ -16,6 +16,7 @@ use hideout_acp::visible;
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Notice, Phase};
+use crate::undo::{self, Refusal, StepState, StepView, Why};
 
 /// The longest command a card shows; the rest is counted.
 pub const SHOWN_COMMAND: usize = 300;
@@ -554,6 +555,118 @@ fn plan_block(id: &str, entries: &[hideout_acp::model::PlanEntry]) -> Value {
     with_children(node("column", id, json!({})), kids)
 }
 
+/// The Undo row under a completed step that changed files (plan A3 §4.2 J): a row of buttons,
+/// then the line that says what happened. `id` is the step's item id (the row's nodes are
+/// `{id}-u-undo`, `-u-redo`, `-u-show`, `-u-row` and `-u-line`); each button hands the
+/// keyboard to the line after a press (`focus_after`), and its words are its accessible name.
+pub fn undo_rows(id: &str, v: &StepView, engine: &str) -> Vec<Value> {
+    use undo::words;
+    let line_id = format!("{id}-u-line");
+    let button = |suffix: &str, w: &str| {
+        node(
+            "button",
+            format!("{id}-u-{suffix}"),
+            json!({"label": w, "focus_after": line_id}),
+        )
+    };
+    let again = |redo: bool| {
+        if redo {
+            button("redo", words::REDO)
+        } else {
+            button("undo", words::UNDO)
+        }
+    };
+    let (name, files) = (&v.name, v.files);
+    let one = |p: &std::path::Path| undo::names(&[p.to_path_buf()]);
+    let (buttons, line, tone) = match (&v.refusal, &v.state) {
+        (_, StepState::NoCopy(why)) => {
+            let words = match why {
+                Why::Unknown => words::no_copy(name, engine),
+                Why::Outside { folder } => words::outside(name, folder, engine),
+                Why::TooBig => words::too_big(name, engine),
+                Why::Dropped => words::dropped(name, engine),
+            };
+            return vec![toned(line_id, words, "off")];
+        }
+        // The press checks again, so Undo (or Redo) stays beside Show file.
+        (Some(Refusal::Drift { redo, path }), _) => (
+            vec![button("show", words::SHOW), again(*redo)],
+            Some(words::drift(&one(path), engine, *redo)),
+            Some("attention"),
+        ),
+        (Some(Refusal::RevealFailed { redo, path }), _) => (
+            vec![button("show", words::SHOW), again(*redo)],
+            Some(words::reveal_failed(&visible::one_line(
+                &path.display().to_string(),
+            ))),
+            Some("attention"),
+        ),
+        (Some(Refusal::Gone { redo, path }), _) => {
+            let file = if files > 1 { one(path) } else { name.clone() };
+            (
+                vec![],
+                Some(words::gone(&file, engine, *redo, files)),
+                Some("attention"),
+            )
+        }
+        (Some(Refusal::Running { redo }), _) => (
+            vec![again(*redo)],
+            Some(words::running(engine, *redo)),
+            Some("attention"),
+        ),
+        (Some(Refusal::WriteFailed { redo, path, reason }), _) => (
+            vec![again(*redo)],
+            Some(words::write_failed(&one(path), *reason, *redo)),
+            Some("attention"),
+        ),
+        (Some(Refusal::CopyLost { redo }), _) => (
+            vec![],
+            Some(words::copy_lost(name, engine, *redo)),
+            Some("attention"),
+        ),
+        (None, StepState::Ready) => (vec![again(false)], None, None),
+        (None, StepState::Undone { created, redo }) => {
+            let mut words = if *created {
+                words::undone_created(name, engine, files)
+            } else {
+                words::undone(name, engine, files)
+            };
+            let buttons = if *redo {
+                vec![again(true)]
+            } else {
+                words.push_str(&words::no_redo(engine));
+                vec![]
+            };
+            (buttons, Some(words), None)
+        }
+        (None, StepState::Redone) => (vec![again(false)], Some(words::redone(name, engine)), None),
+    };
+    let mut out = Vec::new();
+    if !buttons.is_empty() {
+        out.push(with_children(
+            node("row", format!("{id}-u-row"), json!({})),
+            buttons,
+        ));
+    }
+    if let Some(line) = line {
+        let mut props = json!({"value": line, "live": true});
+        if let Some(t) = tone {
+            props["tone"] = json!(t);
+        }
+        out.push(node("value", line_id, props));
+    }
+    out
+}
+
+/// The tool call an item draws (a step's line or its card).
+pub fn item_tool(item: &Item) -> Option<&str> {
+    match item {
+        Item::Tool(t) => Some(&t.id),
+        Item::Approval { approval, .. } => Some(&approval.tool.id),
+        _ => None,
+    }
+}
+
 /// The header: the folder, the engine, its Mode and its Model.
 fn header(c: &Conversation) -> Vec<Value> {
     let folder = c.folder.display().to_string();
@@ -624,6 +737,18 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         ));
         let mut said = false;
         let closed = interrupted(turn.end.as_ref());
+        // (A3 S4) A step's Undo row goes under the last item that draws it (its card, when it
+        // had one after its line).
+        let mut undo_after: std::collections::HashMap<usize, &StepView> = Default::default();
+        let mut last: std::collections::HashMap<&str, usize> = Default::default();
+        for (i, item) in turn.items.iter().enumerate() {
+            if let Some(tool) = item_tool(item).filter(|t| c.undo.contains_key(*t)) {
+                last.insert(tool, i);
+            }
+        }
+        for (tool, i) in last {
+            undo_after.insert(i, &c.undo[tool]);
+        }
         for (i, item) in turn.items.iter().enumerate() {
             let id = format!("{p}-{i}");
             match item {
@@ -633,15 +758,18 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                         said = true;
                     }
                     let text = visible::cut(&visible::visible(t, true), SHOWN_REPLY);
-                    kids.push(node("markdown", id, json!({"text": text})));
+                    kids.push(node("markdown", id.clone(), json!({"text": text})));
                 }
                 Item::Thought(_) => {}
-                Item::Tool(t) => kids.push(label(id, step_words(t))),
+                Item::Tool(t) => kids.push(label(id.clone(), step_words(t))),
                 Item::Plan(entries) => kids.push(plan_block(&id, entries)),
                 Item::Approval { approval, answer } => {
                     kids.push(card(&id, approval, answer.as_ref(), closed, c))
                 }
-                Item::Mode(m) => kids.push(label(id, format!("Mode: {}", c.mode_name(m)))),
+                Item::Mode(m) => kids.push(label(id.clone(), format!("Mode: {}", c.mode_name(m)))),
+            }
+            if let Some(v) = undo_after.get(&i) {
+                kids.extend(undo_rows(&id, v, &c.engine));
             }
         }
         if let Some(TurnEnd::Failed(f)) = &turn.end {

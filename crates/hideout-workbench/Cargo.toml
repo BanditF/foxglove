@@ -22,6 +22,8 @@ hideout-acp = { path = "../hideout-acp" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Undo (A3 S4): a file's mark as Claude left it.
+sha2 = "0.10"
 toml = "0.9"
 
 # The store's atomic replace (MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH), and the
@@ -33,8 +35,6 @@ windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_Graphi
 
 [dev-dependencies]
 hideout-contract = { path = "../hideout-contract" }
-# The live tests pin the fake ACP agent's copy the way an install is pinned (hideout-acp's own).
-sha2 = "0.10"
 
 # The tool runner's checks start this test program itself as a stand-in for the server's tool,
 # so no test-only program is ever built next to the app's own.

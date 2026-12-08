@@ -319,9 +319,15 @@ fn prompt(
         return responder.respond_with_error(Error::new(-32603, PROMPT_IN_AUTO));
     }
     let steps = sc.turn(n).to_vec();
+    let said: String = v["prompt"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["text"].as_str())
+        .collect();
     let (cx2, state2) = (cx.clone(), state.clone());
     cx.spawn(async move {
-        let r = turn(&cx2, &state2, &id, &cwd, steps).await;
+        let r = turn(&cx2, &state2, &id, &cwd, &said, steps).await;
         respond(responder, r.map(|stop| json!({"stopReason": stop})))
     })
 }
@@ -451,6 +457,7 @@ async fn turn(
     state: &Shared,
     id: &str,
     cwd: &std::path::Path,
+    said: &str,
     steps: Vec<Step>,
 ) -> Result<String, Error> {
     let send = |u: Value| -> Result<(), Error> {
@@ -491,6 +498,7 @@ async fn turn(
                 let mode = lock(state).modes.get(id).cloned().unwrap_or_default();
                 send(text(&format!("mode: {mode}")))?
             }
+            Step::EchoPrompt => send(text(&format!("prompt: {said}")))?,
             Step::OwnMode(m) => {
                 lock(state).modes.insert(id.to_string(), m.clone());
                 send(json!({"sessionUpdate": "current_mode_update", "currentModeId": m}))?

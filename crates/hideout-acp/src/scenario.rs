@@ -98,6 +98,9 @@ pub enum Step {
     EchoKeys,
     /// Say the session's current mode as agent text: `mode: <id>`.
     EchoMode,
+    /// Say the prompt's text as agent text: `prompt: <text>` (the Workbench's note after an
+    /// Undo, A3 S4).
+    EchoPrompt,
     /// Move the session to this mode by itself and say so with a `current_mode_update`.
     OwnMode(String),
     /// Write this many bytes to stdout with no newline (the overlong-line test).

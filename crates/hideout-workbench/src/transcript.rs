@@ -18,6 +18,8 @@
 //! | `stop` | out | (the user pressed Stop) |
 //! | `turn_end` | in | `stop` (the stop reason, `failed` or `interrupted`), `end` |
 //! | `ended` | in | (the engine's process ended) |
+//! | `undo`, `redo` | out | `tool`, `path`: the user undid (or redid) Claude's edit to that file (A3 S4) |
+//! | `note` | out | `text`: the note the next message to Claude started with, after an Undo (A3 S4) |
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
 
@@ -94,6 +96,17 @@ pub fn mode_line(mode: &str) -> Value {
 /// The user pressed Stop.
 pub fn stop_line() -> Value {
     json!({"dir": "out", "kind": "stop"})
+}
+
+/// The user undid (`redo` false) or redid Claude's edit of `path` in step `tool` (A3 S4).
+pub fn undo_line(redo: bool, tool: &str, path: &std::path::Path) -> Value {
+    let kind = if redo { "redo" } else { "undo" };
+    json!({"dir": "out", "kind": kind, "tool": tool, "path": path})
+}
+
+/// The note a message to Claude started with, after an Undo or Redo (A3 S4).
+pub fn note_line(text: &str) -> Value {
+    json!({"dir": "out", "kind": "note", "text": text})
 }
 
 /// An update a load replayed that the transcript lacked.
