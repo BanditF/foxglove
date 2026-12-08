@@ -267,3 +267,57 @@ fn the_local_route_refuses_other_models_and_holds_prompts_when_it_cant_pin() {
     assert!(r.engine.new_session(&r.dir).is_ok());
     r.engine.shutdown();
 }
+
+/// Security re-check of 1758: on a route with a model rule, a session record the client makes
+/// outside session/new (a mode switch after a close, a resume that failed) starts with its
+/// model unset, so no prompt reaches a session whose model was never pinned.
+#[test]
+fn a_session_met_again_gets_no_prompt_until_its_model_is_pinned() {
+    // After a close on an engine without session/close: the record is gone, the engine's
+    // session is not, and a mode switch makes the record again.
+    let r = start_with("models-closed", &a0_session(), local(), &[]);
+    let o = r.engine.new_session(&r.dir).unwrap();
+    r.engine.close_session(&o.session).unwrap();
+    r.engine
+        .set_mode(&o.session, "default")
+        .expect("the engine still knows it");
+    assert_eq!(
+        r.engine.prompt(&o.session, "hi"),
+        Err(CallError::ModelNotSet)
+    );
+    let cfg = o.models.unwrap().config_id.unwrap();
+    r.engine.set_model(&o.session, &cfg, "default").unwrap();
+    r.engine.prompt(&o.session, "hi").unwrap();
+    assert_eq!(r.until_turn_end().1, TurnEnd::Stopped("end_turn".into()));
+    r.engine.shutdown();
+
+    // After a resume that failed.
+    let mut sc = a0_session();
+    sc.resume = true;
+    sc.resume_error = Some(RpcError {
+        code: -32603,
+        message: "no".into(),
+    });
+    let r = start_with("models-resume-failed", &sc, local(), &[]);
+    let o = r.engine.new_session(&r.dir).unwrap();
+    assert!(r.engine.resume(&o.session, &r.dir).is_err());
+    r.engine.set_mode(&o.session, "default").unwrap();
+    assert_eq!(
+        r.engine.prompt(&o.session, "hi"),
+        Err(CallError::ModelNotSet)
+    );
+    r.engine.shutdown();
+
+    // The key route has no rule: a met-again session only needs its mode.
+    let r = start_with(
+        "models-closed-key",
+        &a0_session(),
+        Auth::ApiKey(Secret::new("sk-test".into())),
+        &[],
+    );
+    let o = r.engine.new_session(&r.dir).unwrap();
+    r.engine.close_session(&o.session).unwrap();
+    r.engine.set_mode(&o.session, "default").unwrap();
+    r.engine.prompt(&o.session, "hi").unwrap();
+    r.engine.shutdown();
+}

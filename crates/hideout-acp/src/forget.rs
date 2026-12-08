@@ -209,13 +209,14 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// Whether project folder `dir` holds the transcript of a session other than `session`.
+/// Whether project folder `dir` holds anything named for a session other than `session`:
+/// its transcript (`<id>.jsonl`, any case), its folder (`<id>`), or any other `<id>.<ext>`.
 fn holds_others(dir: &Path, session: &str) -> Result<bool, ForgetError> {
     let entries = std::fs::read_dir(dir).map_err(|e| ForgetError::Io(dir.to_path_buf(), e))?;
     Ok(entries.flatten().any(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
-        name.strip_suffix(".jsonl")
-            .is_some_and(|id| is_session_id(id) && !id.eq_ignore_ascii_case(session))
+        let id = name.split('.').next().unwrap_or_default();
+        is_session_id(id) && !id.eq_ignore_ascii_case(session)
     }))
 }
 
@@ -454,6 +455,34 @@ mod tests {
         let gone = forget(&config, &den, Scope::Folder { session: ID }, none).unwrap();
         assert_eq!(gone, vec![shared.join(format!("{ID}.jsonl"))]);
         assert!(shared.join(format!("{OTHER}.jsonl")).exists() && shared.join("memory").exists());
+        // Any file or folder named for another session keeps it, in any case.
+        for theirs in [
+            format!("{OTHER}.JSONL"),
+            OTHER.to_string(),
+            format!("{OTHER}.meta.json"),
+        ] {
+            for e in std::fs::read_dir(&shared).unwrap().flatten() {
+                if e.file_name() != "memory" {
+                    let p = e.path();
+                    let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
+                }
+            }
+            std::fs::write(shared.join(format!("{ID}.jsonl")), "{}").unwrap();
+            if theirs == OTHER {
+                std::fs::create_dir_all(shared.join(&theirs)).unwrap();
+            } else {
+                std::fs::write(shared.join(&theirs), "{}").unwrap();
+            }
+            let gone = forget(&config, &den, Scope::Folder { session: ID }, none).unwrap();
+            assert_eq!(gone, vec![shared.join(format!("{ID}.jsonl"))], "{theirs}");
+            assert!(shared.join(&theirs).exists() && shared.join("memory").exists());
+        }
+        // Its own files alone don't: then the whole folder goes.
+        std::fs::remove_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(shared.join(ID)).unwrap();
+        std::fs::write(shared.join(format!("{}.JSONL", ID.to_uppercase())), "{}").unwrap();
+        let gone = forget(&config, &den, Scope::Folder { session: ID }, none).unwrap();
+        assert_eq!(gone, vec![shared.clone()]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -570,6 +599,30 @@ mod tests {
             CloseHandle(h);
             assert!(ok != 0, "junction: {err}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_onto_a_network_path_is_refused() {
+        // The folder as given is a plain drive path; as it really is, a network path (a link,
+        // or a mapped drive, onto \\localhost\C$). Making a symbolic link needs the right to;
+        // without it the test has nothing to check.
+        let d = scratch("unc");
+        let cfg = d.join("engine-claude");
+        if std::os::windows::fs::symlink_dir(r"\\localhost\C$\Windows", &cfg).is_err() {
+            eprintln!("no link could be made here; skipped");
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        let w = Path::new(r"C:\w");
+        assert!(refused(forget(
+            &cfg,
+            w,
+            Scope::Folder { session: ID },
+            none
+        )));
+        let _ = std::fs::remove_dir(&cfg);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(windows)]

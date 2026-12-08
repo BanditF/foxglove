@@ -262,53 +262,60 @@ impl ChildEnv {
     }
 }
 
-/// Refuses a config folder that is relative, not a plain drive path, or at or under the user's
-/// own Claude folders (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`), however it is spelled.
+/// Refuses a config folder that is relative, not a plain drive path, or overlapping one of the
+/// user's own Claude folders (`%USERPROFILE%\.claude`, `%APPDATA%\Claude`, and the folder the
+/// user's own `CLAUDE_CONFIG_DIR` names, read as a path only), however it is spelled.
 ///
-/// What must hold: the check is made on the folder as given and as it really is (links and
-/// junctions anywhere on the way resolved, 8.3 short names made long), against the user's
-/// folders as given and as they really are. `.` and `..`, `\?\`, `\.\` and network forms
-/// (`\localhost\C$\...`) are refused outright, and Windows' dropping of trailing dots and
-/// spaces (`.claude.`) is undone before comparing.
+/// What must hold:
+/// - The folder as given is a plain drive path: absolute, no `.` or `..`, no `\\?\`, `\\.\`
+///   or network form (`\\localhost\C$\...`).
+/// - The folder as it really is (links and junctions anywhere on the way resolved, 8.3 short
+///   names made long) is a plain drive path too: a link or mapped drive onto a network path
+///   is refused, and so is a link that can't be resolved.
+/// - Neither form is at or under a protected folder (as given or as it really is), and no
+///   protected folder is at or under either form: `%USERPROFILE%` itself is refused.
+///   Windows' dropping of trailing dots and spaces (`.claude.`) is undone before comparing.
 pub(crate) fn check_config_dir(
     dir: &Path,
     parent: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), EngineProblem> {
-    use std::path::Component;
     if !dir.is_absolute() {
         return Err(EngineProblem::Spec(
             "the engine's config folder must be an absolute path".into(),
         ));
     }
-    // `components()` drops a `.` inside a path, so the names are read from the text too.
-    let dots = dir
-        .to_string_lossy()
-        .split(['\\', '/'])
-        .any(|n| n == "." || n == "..");
-    let plain = !dots
-        && dir.components().all(|c| match c {
-            #[cfg(windows)]
-            Component::Prefix(p) => matches!(p.kind(), std::path::Prefix::Disk(_)),
-            Component::RootDir | Component::Normal(_) => true,
-            _ => false,
-        });
-    if !plain {
-        return Err(EngineProblem::Spec(
-            "the engine's config folder must be a plain drive path, with no . or .. and no \
-             \\\\?\\ or network form"
+    let not_plain = || {
+        Err(EngineProblem::Spec(
+            "the engine's config folder must be a plain drive path, with no . or .., no \
+             \\\\?\\ or network form, and no link to one"
                 .into(),
-        ));
+        ))
+    };
+    if !plain_drive_path(dir) {
+        return not_plain();
+    }
+    let Some(real) = resolved(dir) else {
+        return not_plain();
+    };
+    if !plain_drive_path(&real) {
+        return not_plain();
     }
     let theirs = [
         parent("USERPROFILE").map(|h| PathBuf::from(h).join(".claude")),
         parent("APPDATA").map(|a| PathBuf::from(a).join("Claude")),
+        parent("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
     ];
-    let mine = [dir.to_path_buf(), resolved(dir)];
+    let mine = [dir.to_path_buf(), real];
     for own in theirs.into_iter().flatten() {
-        for o in [resolved(&own), own] {
-            if mine.iter().any(|d| at_or_under(d, &o)) {
+        let forms = [resolved(&own), Some(own)];
+        for o in forms.iter().flatten() {
+            if mine.iter().any(|d| at_or_under(d, o) || at_or_under(o, d)) {
                 return Err(EngineProblem::Spec(
-                    "the engine's config folder may not be the user's own Claude folder".into(),
+                    "the engine's config folder may not be, hold or sit in the user's own \
+                     Claude folder"
+                        .into(),
                 ));
             }
         }
@@ -316,23 +323,49 @@ pub(crate) fn check_config_dir(
     Ok(())
 }
 
+/// An absolute path on a drive letter, of plain names only (no `.` or `..`, no `\\?\`,
+/// `\\.\` or network prefix).
+pub(crate) fn plain_drive_path(p: &Path) -> bool {
+    use std::path::Component;
+    // `components()` drops a `.` inside a path, so the names are read from the text too.
+    let dots = p
+        .to_string_lossy()
+        .split(['\\', '/'])
+        .any(|n| n == "." || n == "..");
+    let mut drive = false;
+    let names = p.components().all(|c| match c {
+        #[cfg(windows)]
+        Component::Prefix(pre) => {
+            drive = matches!(pre.kind(), std::path::Prefix::Disk(_));
+            drive
+        }
+        Component::RootDir | Component::Normal(_) => true,
+        _ => false,
+    });
+    // Off Windows there are no drives: absolute is the most there is.
+    let drive = drive || (!cfg!(windows) && p.is_absolute());
+    !dots && names && drive && p.is_absolute()
+}
+
 /// `path` with links, junctions and short names resolved as far as it exists: the deepest
-/// existing folder on it made real, the rest joined back on.
-fn resolved(path: &Path) -> PathBuf {
+/// existing entry on it made real, the rest joined back on. None when that entry exists but
+/// can't be resolved (a link to nowhere).
+fn resolved(path: &Path) -> Option<PathBuf> {
     let mut rest = Vec::new();
     let mut at = path;
     loop {
         if std::fs::symlink_metadata(at).is_ok() {
+            std::fs::canonicalize(at).ok()?;
             let mut real = crate::forget::real_path(at);
             real.extend(rest.iter().rev());
-            return real;
+            return Some(real);
         }
         match (at.parent(), at.file_name()) {
             (Some(up), Some(name)) => {
                 rest.push(name.to_os_string());
                 at = up;
             }
-            _ => return path.to_path_buf(),
+            _ => return Some(path.to_path_buf()),
         }
     }
 }
@@ -476,6 +509,50 @@ mod tests {
         assert!(refused(Some(r"\\localhost\C$\Users\me\.claude")));
         assert!(refused(Some(r"C:\Users\me\.claude.\projects")));
         assert!(refused(Some(r"C:\Users\me\.claude \projects")));
+        // A folder that holds one of theirs (security re-check of 1758): the home itself, the
+        // drive, AppData.
+        assert!(refused(Some(r"C:\Users\me")));
+        assert!(refused(Some(r"C:\")));
+        assert!(refused(Some(r"C:\Users\me\AppData")));
+        assert!(!refused(Some(r"C:\Users\me\AppData\Local\Hideout\claude")));
+    }
+
+    #[test]
+    fn the_users_own_claude_config_dir_is_protected_too() {
+        // The user's own CLAUDE_CONFIG_DIR, read as a path only.
+        let refused = |dir: &str| {
+            ChildEnv::build(&spec(), Some(PathBuf::from(dir)), Auth::None, |n| match n {
+                "CLAUDE_CONFIG_DIR" => Some(OsString::from(r"D:\tools\claude-home")),
+                _ => None,
+            })
+            .is_err()
+        };
+        assert!(refused(r"D:\tools\claude-home"));
+        assert!(refused(r"d:\TOOLS\claude-home\projects"));
+        assert!(refused(r"D:\tools"), "holds it");
+        assert!(!refused(r"D:\tools\hideout-claude"));
+        // An empty value protects nothing (and is not the drive root).
+        let empty = ChildEnv::build(&spec(), Some(PathBuf::from(CFG)), Auth::None, |n| {
+            (n == "CLAUDE_CONFIG_DIR").then(OsString::new)
+        });
+        assert!(empty.is_ok());
+    }
+
+    #[test]
+    fn only_plain_drive_paths_pass() {
+        assert!(plain_drive_path(Path::new(r"C:\hideout\engine")));
+        for bad in [
+            r"\\localhost\C$\hideout",
+            r"\\?\C:\hideout",
+            r"\\.\C:\hideout",
+            r"\\?\UNC\server\share\x",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+            r"C:relative",
+            r"\rooted",
+        ] {
+            assert!(!plain_drive_path(Path::new(bad)), "{bad}");
+        }
     }
 
     #[test]

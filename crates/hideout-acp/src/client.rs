@@ -22,7 +22,7 @@ use agent_client_protocol::ByteStreams;
 use futures::channel::mpsc as fmpsc;
 use serde_json::{json, Value};
 
-use crate::conn::{Cmd, Conn, Method, ModeState, SessionState, Shared};
+use crate::conn::{Cmd, Conn, Method, ModeState, Shared};
 use crate::engine::{EngineProblem, EngineSpec};
 use crate::env::{mask_secrets, ChildEnv};
 use crate::install::VerifiedInstall;
@@ -474,15 +474,12 @@ impl Engine {
     /// Records a session as just opened (unsafe), keeping the config option that carries its
     /// mode.
     fn track(&self, opened: &Opened) {
-        self.shared.sessions().insert(
-            opened.session.clone(),
-            SessionState {
-                // A route with a rule holds prompts until its model is set (pin_model); with
-                // no model list to check, it holds them for good (fails closed).
-                model_ok: !self.route.as_ref().is_some_and(|r| r.has_rule()),
-                ..SessionState::opened(opened.modes.as_ref().and_then(|m| m.config_id.clone()))
-            },
-        );
+        // A route with a rule holds prompts until its model is set (pin_model); with no model
+        // list to check, it holds them for good (fails closed).
+        let st = self
+            .shared
+            .fresh(opened.modes.as_ref().and_then(|m| m.config_id.clone()));
+        self.shared.sessions().insert(opened.session.clone(), st);
     }
 
     /// [`open_params`] with this engine's spec and `cwd`'s project notes.
@@ -632,10 +629,9 @@ impl Engine {
         on_fail: impl FnOnce(&ModeState) -> ModeState,
     ) -> Result<Value, CallError> {
         let (config_id, before) = {
+            let fresh = self.shared.fresh(None);
             let mut all = self.shared.sessions();
-            let st = all
-                .entry(session.to_string())
-                .or_insert(SessionState::opened(None));
+            let st = all.entry(session.to_string()).or_insert(fresh);
             let before = std::mem::replace(&mut st.mode, ModeState::Switching(target.into()));
             (st.config_id.clone(), before)
         };
@@ -713,10 +709,14 @@ impl Engine {
         // Marked unsafe and the resume queued under one lock: a prompt checked before this
         // is on the wire before the resume, one checked after is refused.
         let answer = {
+            let fresh = self.shared.fresh(None);
+            let model_free = self.shared.model_free();
             let mut all = self.shared.sessions();
-            all.entry(session.to_string())
-                .or_insert(SessionState::opened(None))
-                .mode = ModeState::Unsafe;
+            let st = all.entry(session.to_string()).or_insert(fresh);
+            // A resume holds prompts until the mode and, on a route with a rule, the model are
+            // set again (a resume that fails or times out leaves it so).
+            st.mode = ModeState::Unsafe;
+            st.model_ok = model_free;
             self.enqueue(method, params).map_err(|e| e.failure())?
         };
         match self.wait(answer) {

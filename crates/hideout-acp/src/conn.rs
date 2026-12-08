@@ -89,11 +89,13 @@ pub(crate) struct SessionState {
 }
 
 impl SessionState {
-    pub(crate) fn opened(config_id: Option<String>) -> SessionState {
+    /// A session just seen: unsafe, and with its model set only when `model_ok` (no route
+    /// rule). Made through [`Shared::fresh`], which knows the route.
+    fn opened(config_id: Option<String>, model_ok: bool) -> SessionState {
         SessionState {
             mode: ModeState::Unsafe,
             config_id,
-            model_ok: true,
+            model_ok,
         }
     }
 
@@ -159,6 +161,19 @@ impl Shared {
 
     pub(crate) fn sessions(&self) -> MutexGuard<'_, HashMap<String, SessionState>> {
         lock(&self.sessions)
+    }
+
+    /// Whether a session's model is set when its record is made: only on a route with no
+    /// model rule. Every record (opened, resumed, or met first in a mode switch, after a close
+    /// or a resume that failed) starts so, so no prompt reaches a session whose model was
+    /// never pinned.
+    pub(crate) fn model_free(&self) -> bool {
+        !self.route.as_ref().is_some_and(|r| r.has_rule())
+    }
+
+    /// A new session record (see [`Shared::model_free`]).
+    pub(crate) fn fresh(&self, config_id: Option<String>) -> SessionState {
+        SessionState::opened(config_id, self.model_free())
     }
 
     /// The engine reported `session` is in `mode` now. Anything but the safe mode or the mode
