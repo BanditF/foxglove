@@ -75,7 +75,7 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.15 since spec v1.39 (`[[local_service]]`, the `local.service:<id>` permission and the
 /// calls `local.service.start` and `local.service.stop`, section 8.13). Spec v1.40 stays 1.15:
 /// the `new` prop of a `button` is ignored by an older hub, which never starts a new page from
-/// it, so no app needs to ask for it.
+/// it, so no app needs to ask for it. Hub 1.15 is not released before #1760.
 pub const HUB_VERSION: Version = Version {
     major: 1,
     minor: 15,

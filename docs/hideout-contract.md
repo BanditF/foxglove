@@ -45,8 +45,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 **Changelog.**
 - **1.40** (#1760, a page button that starts a new child page), hub stays 1.15: the `button` props
   `new` and `group` (§5.2, §5.10). Hub-only: no new message, no permission and no manifest key.
-  An older hub ignores them and draws a plain button that sends `ui.event`, so an app that needs
-  the button also says `hub = "1.15"`. Also: a group's New button now stands at the end of the
+  An older hub ignores them and draws a plain button that sends `ui.event`, so the button needs no
+  newer hub; an app that must work on an older one answers the click. Hub 1.15 is not released
+  before #1760 (it arrived with 1.39, in the same unreleased 0.3), so no shipped 1.15 hub lacks
+  `new`; a hub build handed out between 1.39 and 1.40 would, and an app should not rely on
+  `hub = "1.15"` alone for it. Also: a group's New button now stands at the end of the
   group's header, after its note, when it does not fit beside the title; and §2.3 says the
   module's `data\` folder is per version, as the hub has always made it.
 - **1.39** (#1762, A3 S2b: a local service the hub starts for an app), hub **1.15**:
@@ -664,8 +667,9 @@ The hub MUST NOT contain:
                           (v1.6) its [windows] table keeps pop-out placement (§2.5)
   inventory.json          machine state: install records and grants (§7.3); written only by hideout-core
   modules\<id>\<version>\ an installed version; manifest at the top
-  modules\<id>\<version>\data\n                          the module's own state; writable; not hashed; (clarification, #1760)
-                          per version: the hub hands each installed version its own folder
+  modules\<id>\<version>\data\
+                          the module's own state, per version (each installed version gets its
+                          own folder); writable; not hashed (#1760)
   modules\<id>\.staging\  an install or update being staged
   cache\panels\<id>\      last panel trees and facts (§2.4)
   catalogs\<source>\      last accepted root, catalogs and signatures, per source (§12, §13)
@@ -1569,10 +1573,18 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   with `new` (else `ui.prop`), and the button has none of `opens`, `action`, `launch` and `pick`
   (`ui.prop`). At the press the app must be running and its last list must carry the list's own
   `new` words, and the list must hold `group` when one is named; otherwise the hub sends nothing
-  and says on the page, in words, what to do next ("Press New in its list, or restart the app and
-  try again", "That folder is no longer in the list. Press New at the top of the list instead").
-  The button's accessible name is its `label`; a `name` prop is not used on it. A hub of contract
-  1.39 or older ignores `new` and `group` (the button then sends `ui.event`).
+  and says on the page, as the page's notice line (on a child page, on that page and on its
+  parent), in these words, `{App}` being the app's name and `{new}` the list's own `new` words:
+  "`{App}` isn't running. Start it, then try again." (the app is away); "`{App}` hasn't sent its
+  list yet. Wait a moment, then press the button again." (no list); "`{App}` can't start a new
+  page from here. Restart `{App}`, then press the button again." (a list with no `new`); "That
+  group is no longer in `{App}`'s list. Press `{new}` at the top of the list instead." (`group`
+  is not in the list). The words stay until a New goes out, from this button or the list's, and
+  then go from both pages. A press while the app is still answering an earlier New does
+  nothing, as for the list's New. The button's accessible name is its `label`; a `name` prop is
+  not used on it. A hub of contract 1.39 or older, which can still be hub 1.15, ignores `new`
+  and `group` and draws a plain button that sends `ui.event` `click`. An app that must work
+  there answers that click, for example with a line saying to press its list's New.
 - A button has at most one of `opens`, `action`, `launch`, (v1.34) `pick` and (v1.40) `new` (two: `ui.prop`);
   with none it sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
   older ignores them (the button then sends `ui.event`), so a module that must run there also

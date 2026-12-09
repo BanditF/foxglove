@@ -121,30 +121,58 @@ fn a_press_that_cannot_be_answered_sends_nothing_and_says_what_to_do() {
     // No list yet, a list without New, a group the list does not have, an app that is away.
     let mut none = host(button(), None);
     none.new_pressed(&page(), None);
+    assert_said(
+        &mut none,
+        &page(),
+        "An app hasn't sent its list yet. Wait a moment, then press the button again.",
+    );
     let mut plain = host(button(), Some(list(false)));
     plain.new_pressed(&page(), None);
-    for h in [&mut none, &mut plain] {
-        assert!(h.take_child_calls().is_empty());
-        let said = h.panel(&page()).unwrap().notice.clone().unwrap();
-        assert!(said.contains("Press New in its list"), "{said}");
-        assert!(said.starts_with("An app can't"), "{said}");
-    }
+    assert_said(
+        &mut plain,
+        &page(),
+        "An app can't start a new page from here. Restart An app, then press the button again.",
+    );
     let mut odd = host(button(), Some(list(true)));
     let on_child = child_open(&mut odd);
     odd.new_pressed(&on_child, Some("gone-folder"));
-    assert!(odd.take_child_calls().is_empty());
     for key in [page(), child()] {
-        let said = odd.panel(&key).unwrap().notice.clone().unwrap();
-        assert!(said.contains("no longer in the list"), "{said}");
+        assert_said(
+            &mut odd,
+            &key,
+            "That group is no longer in An app's list. Press New conversation at the top of the \
+             list instead.",
+        );
     }
     let mut away = host(button(), Some(list(true)));
     away.module_gone(M, "off");
     away.new_pressed(&page(), None);
-    assert!(away.take_child_calls().is_empty());
-    assert_eq!(
-        away.panel(&page()).unwrap().notice.as_deref(),
-        Some("An app isn't running. Start it, then try again.")
+    assert_said(
+        &mut away,
+        &page(),
+        "An app isn't running. Start it, then try again.",
     );
+}
+
+/// No call went out, and `key`'s page says exactly `words`, with no stray spacing.
+fn assert_said(host: &mut PanelHost, key: &PanelKey, words: &str) {
+    assert!(host.take_child_calls().is_empty());
+    assert_eq!(host.panel(key).unwrap().notice.as_deref(), Some(words));
+    assert!(!words.contains("  "));
+}
+
+#[test]
+fn a_refusal_on_a_child_page_goes_when_a_new_goes_out() {
+    let mut host = host(button(), Some(list(true)));
+    let on_child = child_open(&mut host);
+    host.new_pressed(&on_child, Some("gone-folder"));
+    assert!(host.panel(&child()).unwrap().notice.is_some());
+    assert!(host.panel(&page()).unwrap().notice.is_some());
+    // The list's own New goes out: both pages lose the words.
+    host.new_child(&page());
+    assert_eq!(host.take_child_calls().len(), 1);
+    assert_eq!(host.panel(&child()).unwrap().notice, None);
+    assert_eq!(host.panel(&page()).unwrap().notice, None);
 }
 
 /// Opens the child page `chat.c1` and answers it; returns its key.
@@ -227,4 +255,40 @@ fn only_the_users_press_of_the_enabled_button_asks_and_no_click_event_goes_out()
     click(&ctx, &mut host2, at);
     assert!(host2.take_child_calls().is_empty());
     assert!(host2.take_events().is_empty());
+}
+
+fn key(k: egui::Key, pressed: bool) -> egui::Event {
+    egui::Event::Key {
+        key: k,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn the_keyboard_presses_it_with_focus_and_enter_or_space() {
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    for press in [egui::Key::Enter, egui::Key::Space] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts.clone());
+        let mut host = host(button(), Some(list(true)));
+        frame(&ctx, &mut host, vec![]);
+        frame(&ctx, &mut host, vec![key(egui::Key::Tab, true)]);
+        frame(&ctx, &mut host, vec![key(egui::Key::Tab, false)]);
+        assert!(
+            host.take_child_calls().is_empty(),
+            "focus alone asks nothing"
+        );
+        frame(&ctx, &mut host, vec![key(press, true)]);
+        frame(&ctx, &mut host, vec![key(press, false)]);
+        let calls = host.take_child_calls();
+        assert_eq!(calls.len(), 1, "{press:?}");
+        assert_eq!(calls[0].params.new, Some(true));
+        assert!(host.take_events().is_empty());
+    }
 }

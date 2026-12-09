@@ -721,6 +721,99 @@ fn a_groups_new_stands_at_the_end_of_its_header_after_the_note() {
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 
+/// The app's page with a `new` button on it, registered again over the plain one.
+fn page_with_new_button() -> Inbound {
+    let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "chat", "slot": "page", "title": ENTRY, "icon": "x",
+         "tree": {"type": "column", "id": "root", "children": [
+            {"type": "label", "id": "lead", "props": {"text": "Nothing here yet."}},
+            {"type": "button", "id": "start",
+             "props": {"label": "New conversation", "new": true}}]}}]}))
+    .unwrap();
+    Inbound::Register {
+        call: 2,
+        module: M.into(),
+        name: "Art".into(),
+        declared: None,
+        actions: None,
+        params,
+    }
+}
+
+#[test]
+fn a_page_button_with_new_asks_as_the_list_does_and_a_refusal_is_drawn() {
+    let mut w = Win::listed("page-new-button");
+    w.router.push(page_with_new_button());
+    w.frames(vec![]);
+    // The same call as the list's New, no group.
+    w.press(Role::Button, "New conversation");
+    let call = w.calls().pop().expect("New is asked");
+    assert_eq!(
+        (call.params.panel.as_str(), call.params.new),
+        ("chat", Some(true))
+    );
+    assert_eq!(call.params.group, None);
+    w.answer(call.seq, Some("c9"), "New talk");
+    assert_eq!(w.active(), child("c9"));
+    // An app whose list has no New: nothing is asked, and the page says what to do.
+    let mut plain = rows();
+    plain.as_object_mut().unwrap().remove("new");
+    w.router.push(list(plain));
+    w.hub.open(TabId::panel(M, "chat"));
+    w.frames(vec![]);
+    w.press(Role::Button, "New conversation");
+    assert!(w.calls().is_empty());
+    assert!(
+        w.said("Art can't start a new page from here. Restart Art, then press the button again.")
+    );
+    // Pictures for review (`HIDEOUT_REVIEW_DIR`, files `built-page-new-*.png`).
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (scale, at, size) in [(1.0_f32, 100, (1280, 400)), (1.5, 150, (900, 480))] {
+            let size = (
+                (size.0 as f32 * scale) as u32,
+                (size.1 as f32 * scale) as u32,
+            );
+            if let Some(rgba) = rasterise_scaled(theme, scale, size, settled(), |c| w.hub.frame(c))
+            {
+                save_png(
+                    &format!("built-page-new-refused-{at}-{tag}.png"),
+                    size.0,
+                    size.1,
+                    rgba,
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+/// Pictures of the group header at 150 % in a narrow window, where the long New is cut.
+#[test]
+fn renders_the_group_header_narrow_at_150_for_review() {
+    let mut w = Win::listed("group-new-narrow");
+    let mut grouped = rows();
+    grouped["groups"][0]["title"] = json!("fox-den");
+    grouped["groups"][0]["note"] = json!("C:/example/fox-den");
+    grouped["groups"][0]["new"] = json!("New conversation here");
+    grouped["groups"][1]["title"] = json!("A project folder with a long name");
+    grouped["groups"][1]["note"] = json!("C:/example/project");
+    grouped["groups"][1]["new"] = json!("New conversation in this folder");
+    w.router.push(list(grouped));
+    w.frames(vec![]);
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let size = (1500, 780);
+        if let Some(rgba) = rasterise_scaled(theme, 1.5, size, settled(), |c| w.hub.frame(c)) {
+            save_png(
+                &format!("built-group-new-narrow-150-{tag}.png"),
+                size.0,
+                size.1,
+                rgba,
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
 // ---- a row's action and its confirm (v1.38) ----
 
 const ASK: &str = "Delete this conversation and everything in it? This can't be undone.";
