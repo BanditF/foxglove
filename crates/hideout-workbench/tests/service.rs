@@ -142,7 +142,8 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     let mut a = app(&data);
 
     // Handshake: initialize, register, the page, ready, the (empty) list, then the gaming
-    // reservation's fact (S3).
+    // reservation's fact (S3), then (S7) the earlier Workbench's list, asked once, and the list
+    // again with the group saying so.
     let out = handshake(&mut a);
     let methods: Vec<&str> = out.iter().filter_map(|m| m["method"].as_str()).collect();
     assert_eq!(
@@ -153,7 +154,9 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
             "ui.register",
             "module.ready",
             "ui.children",
-            "facts.subscribe"
+            "facts.subscribe",
+            "vulpes.conversations.list",
+            "ui.children"
         ]
     );
     assert_eq!(out[5]["params"]["pattern"], "gpu.reserved");
@@ -215,10 +218,13 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(composer["props"]["label"], "Message");
     assert_eq!(composer["props"]["hint"], "Message Claude");
     assert_eq!(composer["props"]["send"], "Send");
-    // A draft with no folder isn't in a folder's group.
-    assert!(of(&out, "ui.children")
+    // A draft with no folder isn't in a folder's group (the one group is S7's earlier
+    // conversations, still asked for: no earlier Workbench answers here).
+    assert!(of(&out, "ui.children").iter().all(|l| l["params"]["groups"]
+        .as_array()
+        .unwrap()
         .iter()
-        .all(|l| l["params"]["groups"] == json!([])));
+        .all(|g| g["id"] == "earlier")));
     let panel = format!("{PANEL}.{child}");
 
     // Send with no folder: refused with the next step; nothing written.

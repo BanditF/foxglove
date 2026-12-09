@@ -65,6 +65,7 @@ use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Phase};
 use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
+use crate::earlier::{self, Earlier, Effect};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::page::{folder_name, heading, page_from};
 use crate::route_local::warm::{self, Alarm, Server, Warm};
@@ -275,6 +276,9 @@ pub enum Out {
     Children(UiChildren),
     Set(UiChildSet),
     Gone(UiChildGone),
+    /// (A3 S7) The answer to a hub call the app answers later (an earlier conversation's
+    /// Delete, once the earlier Workbench has answered).
+    Reply(Value, Result<Value, RpcError>),
 }
 
 /// A folder's group while the list is built: the folder, its newest activity, its rows with
@@ -398,6 +402,8 @@ pub struct Service {
     undo_refused: HashMap<String, HashMap<String, Refusal>>,
     /// (A3 S4) Show file.
     reveal: Reveal,
+    /// (A3 S7) Thicket's conversations, read through its methods.
+    earlier: Earlier,
 }
 
 /// Opens Explorer on a folder (Show folder), off the page's thread, and says how it went.
@@ -674,6 +680,7 @@ impl Service {
             in_use: Arc::default(),
             leftovers: Vec::new(),
             delete_status: None,
+            earlier: Earlier::new(),
         }
     }
 
@@ -906,6 +913,7 @@ impl Service {
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
         }
         kids.extend(self.delete_lines());
+        kids.extend(self.earlier.lines(DELETE_STATUS));
         kids.push(crate::engines::section(
             &self.readiness,
             self.reserved,
@@ -1025,9 +1033,15 @@ impl Service {
             }
         }
         groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let mut left = ROWS;
+        // (A3 S7) Thicket's conversations go last, in a group of their own; the
+        // app's own take the rest of the caps.
+        let earlier = self.earlier.group();
+        let mut left = ROWS - earlier.as_ref().map_or(0, |g| g.rows.len());
         let mut out = Vec::new();
-        for (folder, _, mut rows) in groups.into_iter().take(GROUPS) {
+        for (folder, _, mut rows) in groups
+            .into_iter()
+            .take(GROUPS - usize::from(earlier.is_some()))
+        {
             if left == 0 {
                 break;
             }
@@ -1047,6 +1061,7 @@ impl Service {
                 new: Some(words::NEW_HERE.into()),
             });
         }
+        out.extend(earlier);
         UiChildren {
             panel: PANEL.into(),
             new: Some(words::NEW.into()),
@@ -1144,6 +1159,13 @@ impl Service {
     fn child_of(panel: &str) -> Option<&str> {
         let (parent, child) = panel.split_once('.')?;
         (parent == PANEL && store::id_ok(child)).then_some(child)
+    }
+
+    /// (A3 S7) The earlier Workbench's id of child page `panel` (`workbench.e-<id>`).
+    fn earlier_of(panel: &str) -> Option<&str> {
+        let (parent, child) = panel.split_once('.')?;
+        (parent == PANEL).then_some(())?;
+        earlier::of_child(child)
     }
 
     fn new_draft(&mut self, group: Option<&str>) -> Result<ChildOpened, RpcError> {
@@ -1257,7 +1279,9 @@ impl Service {
             .and_then(|_| self.lifecycle.next_deadline());
         // (A3 S2b) The local route's one idle deadline.
         let warm = self.warm().and_then(Warm::deadline);
-        [page, idle, warm].into_iter().flatten().min()
+        // (A3 S7) A call to the earlier Workbench not answered, a Delete the hub waits on.
+        let earlier = self.earlier.deadline();
+        [page, idle, warm, earlier].into_iter().flatten().min()
     }
 
     /// The time came: held trees go, idle engines close.
@@ -1270,6 +1294,10 @@ impl Service {
             .collect();
         for id in due {
             self.send_page(&id);
+        }
+        if self.earlier.deadline().is_some_and(|at| at <= now) {
+            self.earlier.expire(now);
+            self.earlier_effects();
         }
         if self.setup.is_some() {
             for id in self.lifecycle.due(now) {
@@ -1742,6 +1770,10 @@ impl Service {
                 released,
             } => self.on_closed(&id, session, released),
             Input::Shown { id, path, shown } => self.shown_folder(&id, &path, shown),
+            Input::Earlier(made) => {
+                self.earlier.made(made);
+                self.earlier_effects();
+            }
         }
     }
 
@@ -2441,6 +2473,21 @@ impl Service {
     ) -> Result<(), SessionError> {
         self.wake(Instant::now());
         self.local_flush(session)?;
+        // (A3 S7) Thumbnails first, so a page that names one finds it; then the calls.
+        for asset in self.earlier.take_assets() {
+            match session.asset_put(&asset) {
+                Err(SessionError::Protocol(e)) => {
+                    log::warn!("workbench: a picture wasn't sent: {e}")
+                }
+                r => {
+                    r?;
+                }
+            }
+        }
+        for ask in self.earlier.take_asks() {
+            let id = session.request(ask.method(), ask.params())?;
+            self.earlier.sent(id, ask, Instant::now());
+        }
         for o in self.take_out() {
             match o {
                 Out::Register(r) => {
@@ -2455,6 +2502,7 @@ impl Service {
                     r => r?,
                 },
                 Out::Gone(g) => session.ui_child_gone(&g)?,
+                Out::Reply(id, outcome) => session.respond(id, outcome)?,
             }
         }
         Ok(())
@@ -2468,6 +2516,12 @@ impl Handler for Service {
                 return Err(RpcError::new(code::INVALID_PARAMS, "no such page"));
             }
             return self.new_draft(open.group.as_deref());
+        }
+        // (A3 S7) An earlier conversation: its frame now, its messages as they are read.
+        if let Some(id) = Self::earlier_of(&open.panel).map(str::to_string) {
+            let opened = self.earlier.open(&id);
+            self.earlier_effects();
+            return opened;
         }
         let Some(id) = Self::child_of(&open.panel).map(str::to_string) else {
             return Err(gone());
@@ -2518,8 +2572,17 @@ impl Handler for Service {
             return match (event.node.as_str(), event.kind.as_str()) {
                 (crate::engines::TEST, "click") => self.test(),
                 (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
+                (n, "click") if self.earlier.try_again(n, Instant::now()) => {
+                    self.earlier_effects();
+                    Ok(json!({}))
+                }
                 _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
             };
+        }
+        if let Some(id) = Self::earlier_of(&event.panel).map(str::to_string) {
+            let answered = self.earlier.event(&id, &event.node, &event.kind);
+            self.earlier_effects();
+            return answered;
         }
         let Some(id) = Self::child_of(&event.panel).map(str::to_string) else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
@@ -2555,6 +2618,20 @@ impl Handler for Service {
                 _ => {}
             }
         }
+        // (A3 S7) The Workbench page in sight: the earlier Workbench is asked for its list
+        // (at most once per earlier::ASK_EVERY). An earlier conversation's page closed: what it
+        // held goes.
+        if method == "ui.visibility" {
+            let panel = params["panel"].as_str().unwrap_or_default();
+            if panel == PANEL && params["state"] == "visible" {
+                self.earlier.ask_list(Instant::now(), false);
+                self.earlier_effects();
+            } else if params["state"] == "closed" {
+                if let Some(id) = Self::earlier_of(panel) {
+                    self.earlier.close(id);
+                }
+            }
+        }
         // A closed page: a draft goes (it was never sent), a conversation's fold is let go
         // unless its engine runs.
         if method == "ui.visibility" && params["state"] == "closed" {
@@ -2585,6 +2662,11 @@ impl Handler for Service {
             "ui.child.action" => {
                 let a: UiChildAction = serde_json::from_value(params)
                     .map_err(|e| RpcError::new(code::INVALID_PARAMS, e.to_string()))?;
+                // (A3 S7) An earlier conversation's is answered once the earlier Workbench has
+                // answered (`hub_line`); one reaching here can't wait for that.
+                if Self::earlier_of(&a.panel).is_some() {
+                    return Err(refused(earlier::words::DELETE_BROKEN));
+                }
                 self.delete(&a.panel)
             }
             _ => Err(RpcError::new(
@@ -2660,6 +2742,147 @@ impl Service {
         self.page_changed();
         self.next_in_room();
         Ok(json!({}))
+    }
+
+    /// (A3 S7) Asks the earlier Workbench for its list now (the app's start).
+    pub fn ask_earlier(&mut self) {
+        self.earlier.ask_list(Instant::now(), true);
+        self.earlier_effects();
+    }
+
+    /// (A3 S7) The earlier conversations as the list and the Workbench page show them.
+    pub fn earlier(&self) -> &Earlier {
+        &self.earlier
+    }
+
+    /// (A3 S7) Does what the earlier conversations asked for: lists, pages, gone tabs,
+    /// answers to the hub, the Workbench page's lines; and starts the next thumbnails.
+    fn earlier_effects(&mut self) {
+        // An effect may make more (a Show file that couldn't start): until there are none.
+        loop {
+            let effects = self.earlier.take_effects();
+            if effects.is_empty() {
+                break;
+            }
+            for e in effects {
+                match e {
+                    Effect::List => self.list(),
+                    Effect::Set { id, title, tree } => {
+                        let panel = format!("{PANEL}.{}", earlier::child_id(&id));
+                        self.out
+                            .retain(|o| !matches!(o, Out::Set(s) if s.panel == panel));
+                        self.out.push(Out::Set(UiChildSet {
+                            panel,
+                            title: Some(title),
+                            tree,
+                        }));
+                    }
+                    Effect::Gone(id) => self.gone(&earlier::child_id(&id)),
+                    Effect::Reply(call, outcome) => self.out.push(Out::Reply(call, outcome)),
+                    Effect::Status(text, tone) => {
+                        self.delete_status = Some((text, tone));
+                        self.page_changed();
+                    }
+                    Effect::Workbench => self.page_changed(),
+                    Effect::Show {
+                        page,
+                        gen,
+                        index,
+                        k,
+                        path,
+                    } => {
+                        let (reveal, tx) = (self.reveal.clone(), self.tx.clone());
+                        let (p, at) = (page.clone(), path.clone());
+                        let started = live::background("workbench-show", move || {
+                            let outcome = crate::pictures::check(&at, &p).map(|()| {
+                                reveal(&at)
+                                    .inspect_err(|e| log::warn!("workbench: Show file: {e}"))
+                                    .is_ok()
+                            });
+                            let _ = tx.send(Input::Earlier(earlier::Made::Shown {
+                                page: p,
+                                gen,
+                                index,
+                                k,
+                                outcome,
+                            }));
+                        });
+                        if !started {
+                            self.earlier.made(earlier::Made::Shown {
+                                page,
+                                gen,
+                                index,
+                                k,
+                                outcome: Ok(false),
+                            });
+                        }
+                    }
+                    Effect::UseFolder(folder) => self.last_folder = Some(folder),
+                }
+            }
+        }
+        self.earlier.pump(earlier::to_loop(self.tx.clone()));
+    }
+
+    /// One line from the hub. An earlier conversation's Delete (`ui.child.action`) is answered
+    /// later, once the earlier Workbench has answered; everything else goes through
+    /// [`Handler`] at once, and answers to the app's own calls to [`Service::answered`].
+    pub fn hub_line<R: BufRead, W: Write>(
+        &mut self,
+        session: &mut Session<R, W>,
+        line: &str,
+    ) -> Result<(), SessionError> {
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        // Only a line that may be a Delete is read twice (Thicket's answers run to 256 KiB).
+        let maybe = line.contains("\"ui.child.action\"");
+        if let Some(msg) = maybe
+            .then(|| serde_json::from_str::<Value>(line).ok())
+            .flatten()
+        {
+            if msg["method"] == "ui.child.action" && msg.get("id").is_some_and(|i| !i.is_null()) {
+                let panel = msg["params"]["panel"].as_str().unwrap_or_default();
+                if let Some(id) = Self::earlier_of(panel).map(str::to_string) {
+                    // The hub waits 30 s; the hub's own deadline, when it says one, less room.
+                    let budget = msg["params"]["_deadline_ms"]
+                        .as_u64()
+                        .map(|ms| Duration::from_millis(ms.saturating_sub(3_000)))
+                        .unwrap_or(earlier::DELETE_WITHIN)
+                        .min(earlier::DELETE_WITHIN);
+                    self.earlier
+                        .delete(&id, Some(msg["id"].clone()), budget, Instant::now());
+                    self.earlier_effects();
+                    return Ok(());
+                }
+            }
+        }
+        if let Incoming::Response {
+            id,
+            method,
+            outcome,
+            ..
+        } = session.handle_line(line, self)?
+        {
+            self.answered(id, &method, outcome);
+        }
+        Ok(())
+    }
+
+    /// An answer to one of the app's own calls (request `id`).
+    pub fn answered(&mut self, id: i64, method: &str, outcome: Result<Value, RpcError>) {
+        if method == "ui.asset.put" {
+            if let Err(e) = outcome {
+                log::warn!("workbench: a picture was refused: {} {}", e.code, e.message);
+            }
+            return;
+        }
+        if self.earlier.owns(id) {
+            self.earlier.answered(id, outcome, Instant::now());
+            self.earlier_effects();
+            return;
+        }
+        self.response(method, outcome);
     }
 
     /// Child `id` is gone for good: `ui.child.gone`, then a list without it.
@@ -3001,16 +3224,12 @@ pub fn serve<R: BufRead, W: Write>(
     service.retry_pending();
     service.flush(session)?;
     session.subscribe(RESERVED_FACT)?;
+    // (A3 S7) Thicket's conversations, for the list.
+    service.ask_earlier();
+    service.flush(session)?;
     while let Some(line) = session.read_line()? {
         // An empty line is a wake from the warm-up or its deadline (route_local::warm::Feed).
-        if !line.trim().is_empty() {
-            if let Incoming::Response {
-                method, outcome, ..
-            } = session.handle_line(&line, service)?
-            {
-                service.response(&method, outcome);
-            }
-        }
+        service.hub_line(session, &line)?;
         service.flush(session)?;
         if service.exit {
             break;
@@ -3101,6 +3320,9 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     if service.warm().is_some() {
         session.request("facts.get", json!({"key": RESERVED_FACT}))?;
     }
+    // (A3 S7) Thicket's conversations, for the list: after the app's own list, as in `serve`.
+    service.flush(&mut session)?;
+    service.ask_earlier();
     let ended = loop {
         if let Err(e) = service.flush(&mut session) {
             break Err(e);
@@ -3125,16 +3347,11 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
         match input {
             None => service.wake(Instant::now()),
             Some(Input::Hub(None)) => break Ok(()),
+            // (A3 S2b) The hub's word on the server, or the reservation; (A3 S7) the earlier
+            // Workbench's answers, and its conversations' Delete.
             Some(Input::Hub(Some(line))) => {
-                if !line.trim().is_empty() {
-                    match session.handle_line(&line, service) {
-                        // (A3 S2b) The hub's word on the server, or the reservation.
-                        Ok(Incoming::Response {
-                            method, outcome, ..
-                        }) => service.response(&method, outcome),
-                        Ok(_) => {}
-                        Err(e) => break Err(e),
-                    }
+                if let Err(e) = service.hub_line(&mut session, &line) {
+                    break Err(e);
                 }
             }
             Some(other) => service.on_input(other),
