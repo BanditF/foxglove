@@ -206,7 +206,11 @@ fn a_taken_back_open_app_that_exits_0_is_started_again() {
         &Default::default(),
     )
     .expect("the Workbench's manifest reads");
-    assert_eq!(real.activation_on, vec!["open".to_string()]);
+    assert_eq!(
+        real.activation_on,
+        vec!["open".to_string()],
+        "guards this test's premise: the Workbench starts on open, which the stand-in below copies"
+    );
     let id = format!("example.lab.openexit0-{}", std::process::id());
     let id = id.as_str();
     let (home, _) = home_with_activation(id, "[activation]\non = [\"open\"]\n");

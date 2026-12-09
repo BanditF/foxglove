@@ -180,7 +180,7 @@ try {
     [IO.File]::WriteAllText($L.Hello, "hello from Claude`r`n")
     $o = Run -Scratch $S -Check card
     Check '-Check card: FAIL once hello.txt changed before Allow' ($LASTEXITCODE -eq 1 -and $o -match 'FAIL hello\.txt is unchanged')
-    # The journal records "pending" at tool start (earlier than the card): that passes too; "diff" is after the write.
+    # The journal records "pending" at tool start (it may race the write; the byte comparison proves it): that passes too; "diff" is made after the write and fails.
     $jp = Get-Content -Raw $jr
     [IO.File]::WriteAllBytes($L.Hello, $hello0)
     foreach ($src in 'pending', 'diff') {

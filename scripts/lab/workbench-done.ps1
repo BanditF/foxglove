@@ -254,10 +254,11 @@ function Invoke-StepCheck([string]$Step, $L, $St) {
             Row ($op -ge 0 -and ($up -lt 0 -or $op -lt $up)) "'opened' comes before Claude's first update"
         }
         'card' {
-            # The journal takes its copy when the tool starts ("pending", before the card) or when
-            # the card asks ("card"); both are before the write. "diff" is made after it: not enough.
+            # The journal takes its copy at tool start ("pending": announced, it may race the write) or
+            # when the card asks ("card", before the answer goes out). "diff" is made from the diff,
+            # after the write. A pending copy is only proved by the byte comparison below.
             $early = @($copies | Where-Object { $_.source -in 'pending', 'card' })
-            Row ($early.Count -ge 1) "Undo's journal took a copy of hello.txt before the write (source pending, at tool start, or card)"
+            Row ($early.Count -ge 1) "Undo's journal took a copy of hello.txt (source pending, at tool start, or card)"
             $cc = $early | Select-Object -Last 1
             if ($cc) {
                 $before = Join-Path $L.Data "undo\$id\$($cc.seq).before"

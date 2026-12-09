@@ -154,3 +154,23 @@ fn the_workbench_taken_back_that_exits_0_is_started_again() {
         "{h:?}"
     );
 }
+
+/// Safe mode starts nothing (§7.10): a taken-back on-demand app that exits 0 before it is back
+/// is not started again while it holds.
+#[test]
+fn safe_mode_blocks_the_taken_back_restart() {
+    let (mut p, t) = (Policy::new(), Instant::now());
+    known(&mut p, t, false);
+    p.safe_mode = true;
+    assert!(!launched(&exited(&mut p, t, 0)));
+}
+
+/// An app turned off after it was taken back, with `at_enable = false`, is not started by its
+/// exit 0.
+#[test]
+fn a_disabled_taken_back_app_is_not_restarted() {
+    let (mut p, t) = (Policy::new(), Instant::now());
+    known(&mut p, t, false);
+    p.slots.get_mut(ID).unwrap().enabled = false;
+    assert!(!launched(&exited(&mut p, t, 0)));
+}
