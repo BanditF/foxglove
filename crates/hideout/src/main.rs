@@ -29,6 +29,8 @@ mod dev_settings;
 mod discover;
 mod find_installed;
 #[cfg(windows)]
+mod gaming_toggle;
+#[cfg(windows)]
 mod grant_queue;
 mod handover;
 #[cfg(windows)]
@@ -415,6 +417,9 @@ fn main() {
     if let Some(code) = control::client(&paths, std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
+    if let Some(code) = control::gaming_client(&paths, std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     if let Some(code) = adopt_client(&paths, std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
@@ -438,6 +443,26 @@ fn main() {
         }));
     }
     let start_in_tray = std::env::args().any(|a| a == "--tray");
+    // The tray's Gaming mode (contract v1.41): the user's click goes to the router and
+    // `hideout.toml`; only the hub that holds the router has one.
+    if let Some(hub) = started._router.clone() {
+        let home = paths.root.clone();
+        hideout_shell::marks::set_gaming_setter(Box::new(move |on| {
+            gaming_toggle::click(&home, &hub, on, |words| {
+                hideout_shell::notify::toast(
+                    "Gaming mode".into(),
+                    words.into(),
+                    Vec::new(),
+                    "open-hub".into(),
+                    std::sync::Arc::new(|arg: &str| {
+                        if arg == "open-hub" {
+                            hideout_shell::show_hub();
+                        }
+                    }),
+                );
+            });
+        }));
+    }
     if let Some(f) = &started.finder {
         watch_search(f, start_in_tray);
     }

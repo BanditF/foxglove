@@ -13,6 +13,7 @@ mod alias;
 pub use alias::{plan as alias_plan, AliasOutcome, AliasPlan};
 mod channels;
 pub mod checks;
+pub mod gaming;
 mod router;
 pub mod server;
 pub use hideout_tool_id as tool_id;

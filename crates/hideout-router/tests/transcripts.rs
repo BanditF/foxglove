@@ -531,6 +531,25 @@ impl Replay {
 fn setup(name: &str) -> Replay {
     match name {
         "initialize-tool" => Replay::new(vec!["facts.read:keyboard.*"]),
+        // (v1.41) The hub's own rule for an outside tool: the free set only, nothing asked.
+        "gaming-free-read" => {
+            let mut r = Replay::new(vec![]);
+            r.router = Router::new(
+                Settings::default(),
+                Box::new(|_, asked| {
+                    asked
+                        .iter()
+                        .filter(|c| {
+                            hideout_contract::capability::tool_class(c, None)
+                                == hideout_contract::capability::ToolClass::Free
+                        })
+                        .cloned()
+                        .collect()
+                }),
+            );
+            r.router.add_module(art());
+            r
+        }
         // The host services' refusals (§8.10, §8.11, v1.12): the router checks the grant.
         "open-refused" | "set-mute-refused" => {
             let mut r = Replay::new(vec![]);

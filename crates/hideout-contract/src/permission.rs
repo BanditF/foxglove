@@ -212,6 +212,8 @@ pub const TOOL_FREE_FACTS: &[&str] = &[
     "keyboard.profile",
     "keyboard.profile_connected",
     "keyboard.lighting.*",
+    // (v1.41) Whether Hideout's Gaming mode is on, for any reason: a bool, no names in it.
+    "hub.gaming",
     "sensor.*",
     "volume.*",
     "mic.state",
@@ -381,6 +383,11 @@ pub fn app_fact_pattern(pattern: &str) -> bool {
 /// key's text never widens or narrows anything. A pattern that ends in `*` must read wider than
 /// any exact key under it ("all of ..."); a test keeps that so. No line shows a dotted key.
 pub const FACT_WORDS: &[(&str, &str, &str)] = &[
+    (
+        "hub.gaming",
+        "see whether you're gaming",
+        "share whether you're gaming",
+    ),
     (
         "keyboard.game_mode",
         "see whether game mode is on",

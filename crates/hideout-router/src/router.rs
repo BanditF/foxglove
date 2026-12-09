@@ -659,6 +659,10 @@ pub struct Router {
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
+    /// The user's Gaming mode toggle (`[gaming] on`) and whether they turned gaming off while the
+    /// keyboard's game layer held it on (memory only): see [`crate::gaming`].
+    gaming_toggle: bool,
+    gaming_ignore_keyboard: bool,
     /// Method areas the accepted root-signed catalogs assign, with the module id (§6.3, §13.6):
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
@@ -818,6 +822,8 @@ impl Router {
             revoked_apps: HashMap::new(),
             held_apps: HashMap::new(),
             fact_writers: HashMap::new(),
+            gaming_toggle: false,
+            gaming_ignore_keyboard: false,
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
             // made anywhere else never reaches the user's own store.
@@ -835,6 +841,8 @@ impl Router {
         };
         let safe = r.settings.safe_mode;
         r.facts.insert("hub.safe_mode".into(), json!(safe));
+        // Always published, `false` included: a reader that finds no value is on an older hub.
+        r.facts.insert(crate::gaming::FACT.into(), json!(false));
         r
     }
 
@@ -889,6 +897,7 @@ impl Router {
         self.publish_changed_provides(&before, &mut out);
         self.end_unrouted_leases(|_, _| false, &mut out);
         self.sync_lease_holders(&mut out);
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -2248,6 +2257,7 @@ impl Router {
         );
         self.sync_lease_holders(&mut out);
         self.sync_secrets_access(&mut out);
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -2379,6 +2389,7 @@ impl Router {
         // more: losing one area closes that area's leases, not only losing every route (L3b).
         self.end_unrouted_leases(|_, provider| provider == LEGACY_FOXGLOVE_ID, &mut out);
         self.sync_lease_holders(&mut out);
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -2480,6 +2491,67 @@ impl Router {
     pub fn set_safe_mode(&mut self, on: bool) -> Vec<Out> {
         self.settings.safe_mode = on;
         self.publish("hub.safe_mode", json!(on))
+    }
+
+    /// Where gaming stands now: [`crate::gaming::derive`] over the inputs the router holds.
+    pub fn gaming(&self) -> crate::gaming::View {
+        let (on, why) = crate::gaming::derive(self.gaming_inputs());
+        crate::gaming::View { on, why }
+    }
+
+    /// A module that wrote `keyboard.game_mode` and has no connection left takes its word back:
+    /// the value is unknown, not off, so a reconnect never brings an old layer back and never
+    /// undoes the user's off click. No reason is needed: gaming follows the fact at once.
+    fn clear_game_layer_of(&mut self, id: &str, out: &mut Vec<Out>) {
+        use crate::gaming::KEYBOARD_FACT;
+        if self.fact_writers.get(KEYBOARD_FACT).map(String::as_str) == Some(id) {
+            self.fact_writers.remove(KEYBOARD_FACT);
+            self.set_fact(KEYBOARD_FACT, Value::Null, out);
+        }
+    }
+
+    /// The user's own Gaming mode toggle (`[gaming] on`), as last set.
+    pub fn gaming_toggle(&self) -> bool {
+        self.gaming_toggle
+    }
+
+    fn gaming_inputs(&self) -> crate::gaming::Inputs {
+        use crate::gaming::KEYBOARD_FACT;
+        crate::gaming::Inputs {
+            toggle: self.gaming_toggle,
+            keyboard_game_mode: self.facts.get(KEYBOARD_FACT) == Some(&json!(true)),
+            // `fact_owners` holds only the routes of connected modules: a module's routes go
+            // with its last connection, though its cached facts stay.
+            keyboard_owner_live: self
+                .fact_owners
+                .iter()
+                .any(|r| key_matches(&r.pattern, KEYBOARD_FACT)),
+            ignore_keyboard: self.gaming_ignore_keyboard,
+        }
+    }
+
+    /// The user's click on **Gaming mode** (or the saved setting at start). On: gaming is on
+    /// until the user turns it off. Off: the toggle goes, and when the keyboard's game layer holds
+    /// gaming on, that is ignored until the layer goes off or its app leaves, so one click always
+    /// turns it off. The caller saves `[gaming] on`.
+    pub fn set_gaming_toggle(&mut self, on: bool) -> Vec<Out> {
+        self.gaming_toggle = on;
+        self.gaming_ignore_keyboard = !on && self.gaming_inputs().keyboard_counts();
+        let mut out = Vec::new();
+        self.gaming_sync(&mut out);
+        out
+    }
+
+    /// Publishes `hub.gaming` and `hub.gaming.why` when what [`Self::gaming`] says changed.
+    fn gaming_sync(&mut self, out: &mut Vec<Out>) {
+        // The override ends with the input it overrides.
+        if self.gaming_ignore_keyboard && !self.gaming_inputs().keyboard_counts() {
+            self.gaming_ignore_keyboard = false;
+        }
+        let v = self.gaming();
+        self.set_fact(crate::gaming::FACT, json!(v.on), out);
+        let why = v.why.map_or(Value::Null, |w| json!(w.token()));
+        self.set_fact(crate::gaming::WHY_FACT, why, out);
     }
 
     /// Whether Hideout starts at sign-in changed (or is first known): the fact
@@ -2772,6 +2844,7 @@ impl Router {
                 self.demand_conn.remove(&id);
                 self.routes.retain(|r| r.module != id);
                 self.fact_owners.retain(|r| r.module != id);
+                self.clear_game_layer_of(&id, &mut out);
                 self.demand_sent.retain(|k, _| k.0 != id);
                 self.wanted.remove(&id);
                 self.local_holders.remove(&id);
@@ -2792,6 +2865,8 @@ impl Router {
         }
         self.sync_lease_holders(&mut out);
         self.sync_secrets_access(&mut out);
+        // The app that owned `keyboard.*` may have been the one that left.
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -2989,6 +3064,7 @@ impl Router {
         self.asked_at.remove(id);
         self.revoked_apps.remove(id);
         self.held_apps.remove(id);
+        self.clear_game_layer_of(id, &mut out);
         self.fact_writers.retain(|_, m| m != id);
         self.triggers.remove(id);
         self.routes.retain(|r| r.module != id);
@@ -3009,6 +3085,7 @@ impl Router {
         for k in keys {
             self.set_fact(&k, Value::Null, &mut out);
         }
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -3140,6 +3217,8 @@ impl Router {
     pub fn receive(&mut self, conn: ConnId, line: &str, now: Instant) -> Vec<Out> {
         let mut out = self.receive_line(conn, line, now);
         self.sync_lease_holders(&mut out);
+        // A registration or a grant may have given or taken the keyboard route.
+        self.gaming_sync(&mut out);
         out
     }
 
@@ -5640,6 +5719,9 @@ impl Router {
         }
         self.fact_activations(key, &value, out);
         self.app_window_events(key, was_open, &value, out);
+        if key == crate::gaming::KEYBOARD_FACT {
+            self.gaming_sync(out);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

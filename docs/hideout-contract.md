@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.40** (v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.41** (v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,26 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.41** (the gaming fact, slice 1a), hub stays 1.15: the hub fact `hub.gaming` (§8.8), a bool the
+  hub always publishes, `false` included, that is true while the user has Gaming mode on or the
+  keyboard's game layer is on; `hub.gaming.why` (§8.8) says which; the `[gaming] on` key of
+  `hideout.toml` (§7.3), written only by the user's click on the tray's **Gaming mode**; and
+  `hideout.exe --gaming` (§7.4), a read of the fact for a program that doesn't speak the pipe.
+  What must hold:
+  - the hub alone writes `hub.gaming` (a `facts.set` on it is refused, as on every `hub.*` fact);
+  - a program outside Hideout reads it with no approval (§6.4): it is a bool and names nothing;
+  - the keyboard's game layer counts only while a connected app owns the `keyboard.*` fact route,
+    so an app that quit in game mode never holds gaming on;
+  - the user can always turn gaming off from the one tray item, also while the game layer holds it
+    on: the hub then ignores the layer until it goes off or its app leaves, and not after a hub
+    restart (the saved toggle does survive one);
+  - an app that finds no value for `hub.gaming` is on a hub older than 1.41 and MUST treat that as
+    not gaming. A hub build handed out between 1.40 and 1.41 has no such fact, so an app should not
+    rely on `hub = "1.15"` alone for it.
+  Game mode itself still presses, hides and greys no action (§8.9). No message, no manifest key, no
+  permission kind and no new error id; Hideout's own programs and the apps that read the fact are
+  the ones that pause local model loads. Game detection by a running game's process is a later
+  slice and adds a reason to `hub.gaming.why` only.
 - **1.40** (#1760, a page button that starts a new child page), hub stays 1.15: the `button` props
   `new` and `group` (§5.2, §5.10). Hub-only: no new message, no permission and no manifest key.
   An older hub ignores them and draws a plain button that sends `ui.event`, so the button needs no
@@ -2246,7 +2266,7 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   you" (§7.8). Never a modal at sign-in.
 - Outside tools ask in `initialize`. (#1142) Until the user reviews a tool, the
   hub grants it only the free set, which is read-only device and PC state
-  (`devices.read`, `gpu.status`, and the fact reads in the hub's free list, `mic.state` among them),
+  (`devices.read`, `gpu.status`, and the fact reads in the hub's free list, `mic.state` and (v1.41) `hub.gaming` among them),
   and leaves everything else out. Each permission has a class for a tool: free, ask (the user may allow it in the
   tool dialog below; until then it is refused in words that say what to do next) or never (key-level
   permissions, `secrets`, network, files, `apps.watch:`, the app facts (every `facts.read` pattern
@@ -2710,6 +2730,11 @@ error 5.
   each name whose entry is gone, no longer `hosted`, or has another `run`. Neither is a
   permission: a name in `start_with_hideout` starts nothing that fails the checks of §4.11;
 - `autostart`, the main window's placement, theme;
+- (v1.41) `[gaming] on`: the user's **Gaming mode** (the tray item). Absent or `false` is off,
+  `true` is on, and any other value is **on** (the side that loads no model), until the user's
+  next click rewrites it. Written only by the handler of that click: no app, method, pipe,
+  lab control, command line, installer step or detection writes it. It survives a hub restart,
+  a hub update and a restart of the PC. A `gaming` that is not a table is replaced by the click;
 - `[dev]`: `on` (v1.36, the **Use dev folders** switch; v1.37 slice 8b: absent or `true` is on,
   anything else is off), `folders` (the
   dev folders the user added) and `restart_after_rebuild` (§3, §12.6);
@@ -2815,6 +2840,22 @@ read it (permission.list_changed). Read it again." and exits 3. Every grant prin
 granted, declined or refused, one per line, with the path it is bound to. `hideout.exe --modules
 <step> <id> ...` takes the same words until a separate `hideout` binary exists. See
 `docs/hideout-permission-grant.md`.
+
+(v1.41) `hideout.exe --gaming` reads `hub.gaming` from the running hub's control pipe, for a
+program that doesn't speak the router pipe (a script, a local model queue, an app's own
+command line). It is read-only, and unlike `grant` it answers a caller inside a module's Job
+Object too. That is by design: any process of the user can read whether Hideout is gaming this way,
+so an app's `facts.read:hub.gaming` consent line is informational, not a gate. A caller that may
+not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its request, within about
+200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
+the reason in words (`you turned it on`, `keyboard game layer`), and exits **0** when gaming is off
+and **3** when it is on. **Only 0 means off and only 3 means on; every other code means "can't
+tell"** and MUST NOT be read as off: **5** no hub is running (nothing changed), **2** a usage
+error or a running hub too old to know the word, **4** the pipe was busy, **1** a foreign pipe or an
+answer that couldn't be read. An older `hideout.exe` (before 1.41) doesn't know `--gaming` and does
+not exit 2: it starts Hideout, or brings up the running Hideout's window. A caller MUST only run
+`--gaming` from a `hideout.exe` it knows is 1.41 or later (or when the running hub already
+publishes `hub.gaming`), and otherwise fall back to its own check.
 
 **CLI exit codes:** 0 done; 1 refused (error id printed, `error.id` in `--json`); 2 usage; 3 needs
 approval; 4 busy (lock held); 5 the hub isn't running (for steps that need it).
@@ -3888,7 +3929,34 @@ permission only while the holder has it. (v1.28, #1584) Which of a module's even
 passes on at all is §8.5's *Who may send*.
 
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
-(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
+(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.41) `hub.gaming` and `hub.gaming.why`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
+
+**`hub.gaming` (v1.41).** A bool the hub always publishes, `false` included. It is true while any
+of these holds: the user's own **Gaming mode** (the tray item, saved as `[gaming] on`, §7.3), or
+Foxglove's game mode (`keyboard.game_mode`) while a connected app owns the `keyboard.*` fact route.
+What must hold:
+- only the hub writes it (`facts.set` on `hub.*` answers error 5);
+- it is true or false, never missing, on a hub that has it; no value means a hub older than 1.41,
+  which a reader treats as not gaming;
+- `keyboard.game_mode` counts only while a live app owns the route, and an app that loses its
+  last connection (or is removed) takes its value back: the hub clears `keyboard.game_mode` then
+  (unknown, not off). So an old value never holds `hub.gaming` on, and it never comes back when the
+  app reconnects: only a fresh `true` from the app counts, and it does not undo the user's off
+  click;
+- a change is a `facts.changed` to each subscriber of `hub.gaming`, the same call and event as any
+  fact, so a reader needs no poll;
+- turning Gaming mode off while the game layer holds it on turns `hub.gaming` off and the hub then
+  ignores the layer until it goes off, or the app that reports it leaves. That is held in memory
+  only: after a hub restart the layer counts again, if the app reports it again.
+
+`hub.gaming.why` is a string, `toggle` or `keyboard`, while `hub.gaming` is true, and has no value
+while it is false. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
+an app asks `facts.read:hub.gaming.why` like any fact. The pipe is a different path: any process
+of the user can read `hub.gaming` through `hideout.exe --gaming` (§7.4), so the consent line for
+`facts.read:hub.gaming` is informational. A process that may not grant gets only `on` or `off` there,
+never the reason. An app that only needs to know whether to
+pause reads `hub.gaming` (`facts.read:hub.gaming`, existing grammar; its consent line is "see whether
+you're gaming").
 
 **Provider methods** (lighting, screens, art, GPU and the rest) are the providers' own API and
 are listed in their API docs (local-api.md for Foxglove; §8.9 for the GPU).
@@ -3908,7 +3976,11 @@ Provided by the Vulpes module.
 - A gaming reservation is never a method. It changes only through the user's own click on Vulpes's
   Free GPU action or panel button (`action.invoke` or `ui.event` with a user source).
 - Gaming is a shared signal: Vulpes publishes `gpu.reserved`, the link publishes
-  `keyboard.game_mode`; neither acts on the other's alone.
+  `keyboard.game_mode`; neither acts on the other's alone. (v1.41) The hub combines the game
+  layer with the user's Gaming mode into `hub.gaming` (§8.8). What must hold: `hub.gaming`
+  changes nothing by itself either, since it is a fact; an app that reads it pauses its own local
+  model loads only. Game mode still never presses, hides or greys an action, and never starts or
+  ends a GPU reservation.
 - (#1121, #1139, #1149) Foxglove's app sets `keyboard.game_mode` (a GAME or GAME+ layer is
   active) and its hub link publishes the `keyboard.*` facts, game mode included, to the hub
   (`facts.write:keyboard.*`), so the hub sees it. It still acts on nothing: a key bound to

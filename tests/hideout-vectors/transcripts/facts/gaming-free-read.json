@@ -1,0 +1,106 @@
+{
+  "name": "gaming-free-read",
+  "module": "foxglove.example-art",
+  "spec": [
+    "6.4",
+    "8.8"
+  ],
+  "description": "(v1.41) An outside tool asks facts.read:hub.gaming and the hub grants it with no ask; facts.get answers a bool, false at rest. Nobody outside the hub writes it.",
+  "steps": [
+    {
+      "from": "tool",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "client": {
+            "name": "example-cli",
+            "version": "0.1.0"
+          },
+          "hub": "1.0",
+          "api": {
+            "foxglove": "1.13"
+          },
+          "permissions": [
+            "facts.read:hub.gaming"
+          ]
+        }
+      },
+      "why": "a read-only bool with no names in it is in the free set (6.4)"
+    },
+    {
+      "from": "hub",
+      "to": "tool",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "hub": "1.15",
+          "app": "hideout",
+          "api": {
+            "foxglove": "1.13"
+          },
+          "granted": [
+            "facts.read:hub.gaming"
+          ]
+        }
+      },
+      "why": "granted without the user being asked"
+    },
+    {
+      "from": "tool",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "facts.get",
+        "params": {
+          "key": "hub.gaming"
+        }
+      }
+    },
+    {
+      "from": "hub",
+      "to": "tool",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "value": false
+        }
+      },
+      "why": "the hub always publishes it, false included"
+    },
+    {
+      "from": "tool",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "facts.set",
+        "params": {
+          "key": "hub.gaming",
+          "value": true
+        }
+      }
+    },
+    {
+      "from": "hub",
+      "to": "tool",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "error": {
+          "code": 5,
+          "message": "denied",
+          "data": {
+            "reason": "Hideout sets this itself."
+          }
+        }
+      },
+      "why": "hub.* facts are the hub's alone"
+    }
+  ]
+}
