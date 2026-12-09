@@ -29,6 +29,38 @@ struct State {
     /// Waiters for `session/cancel`, by session.
     cancels: HashMap<String, Vec<oneshot::Sender<()>>>,
     next: u64,
+    /// (`keep_sessions`) The sessions' transcripts, held open until the process ends.
+    held: Vec<std::fs::File>,
+}
+
+/// (`keep_sessions`) Writes session `id`'s transcript and its project's memory where Claude
+/// Agent keeps them, and holds the transcript open with no delete sharing.
+fn keep_session(st: &mut State, id: &str, cwd: &std::path::Path) {
+    let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR") else {
+        return;
+    };
+    if !hideout_acp::forget::is_session_id(id) {
+        return;
+    }
+    let key =
+        hideout_acp::forget::project_key(&hideout_acp::forget::real_path(cwd).to_string_lossy());
+    let dir = PathBuf::from(config).join("projects").join(key);
+    let _ = std::fs::create_dir_all(dir.join("memory"));
+    let _ = std::fs::write(dir.join("memory").join("MEMORY.md"), "fake memory\n");
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(1); // FILE_SHARE_READ only: no delete while held
+    }
+    match o.open(dir.join(format!("{id}.jsonl"))) {
+        Ok(mut f) => {
+            let _ = std::io::Write::write_all(&mut f, b"{\"type\":\"fake\"}\n");
+            st.held.push(f);
+        }
+        Err(e) => eprintln!("fake-acp: couldn't keep session {id}: {e}"),
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -181,7 +213,15 @@ fn open_new(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
     let cwd = PathBuf::from(v["cwd"].as_str().unwrap_or("."));
     let mut st = lock(state);
     st.next += 1;
-    let id = format!("fake-{}", st.next);
+    let id = if sc.keep_sessions {
+        // UUID-shaped like Claude Agent's, distinct per process.
+        format!("{:08x}-0000-4000-8000-{:012x}", std::process::id(), st.next)
+    } else {
+        format!("fake-{}", st.next)
+    };
+    if sc.keep_sessions {
+        keep_session(&mut st, &id, &cwd);
+    }
     st.sessions.insert(id.clone(), (cwd, 0));
     st.modes.insert(id.clone(), AUTO.into());
     Ok(session_result(sc, Some(&id), v))
@@ -198,6 +238,9 @@ fn open_existing(sc: &Scenario, state: &Shared, v: &Value) -> Result<String, Err
         std::thread::sleep(std::time::Duration::from_millis(sc.resume_delay_ms));
     }
     let mut st = lock(state);
+    if sc.keep_sessions {
+        keep_session(&mut st, &id, &cwd);
+    }
     st.sessions.insert(id.clone(), (cwd, 0));
     st.modes.insert(id.clone(), AUTO.into());
     Ok(id)
@@ -270,6 +313,9 @@ fn config_now(sc: &Scenario, state: &Shared, id: &str) -> Value {
 }
 
 fn close(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
+    if sc.close_delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(sc.close_delay_ms));
+    }
     let id = v["sessionId"].as_str().unwrap_or_default();
     let known = lock(state).sessions.remove(id).is_some();
     if sc.close.as_deref() == Some("not_found") || !known {

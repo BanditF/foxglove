@@ -72,6 +72,25 @@ pub struct Entry {
     pub last_active: u64,
 }
 
+/// A deleted conversation whose cleanup isn't finished (S5): written into the index in the same
+/// write that removes its entry, so a crash or a file in use leaves the cleanup to try again
+/// (at the app's next start, and on Try again). Removed once everything went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    /// The conversation's id: it names its transcript and Undo folder.
+    pub id: String,
+    /// Its title, for the line that says a copy was kept.
+    #[serde(default)]
+    pub title: String,
+    /// The folder as the user picked it (the engine's copy is keyed by it).
+    pub folder: String,
+    /// The engine's own conversation id, if it had one.
+    pub session: Option<String>,
+    /// When it was deleted, milliseconds since 1970 (UTC).
+    #[serde(default)]
+    pub since: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Index {
     version: u32,
@@ -432,6 +451,48 @@ impl Store {
         saved
     }
 
+    /// The deleted conversations whose cleanup isn't finished, oldest first: those that read
+    /// with a valid id (others are kept in the file as they are, never acted on).
+    pub fn pending(&self) -> Vec<Pending> {
+        self.index
+            .pending_forget
+            .iter()
+            .filter_map(|v| serde_json::from_value::<Pending>(v.clone()).ok())
+            .filter(|p| id_ok(&p.id) && !p.folder.is_empty())
+            .collect()
+    }
+
+    /// Deletes conversation `id` from the index and records its cleanup as `pending`, in one
+    /// write: the entry is never gone without its cleanup being on the disk. On failure nothing
+    /// changes, in memory or on disk.
+    pub fn remove(&mut self, id: &str, pending: Pending) -> io::Result<()> {
+        let before = self.index.clone();
+        self.index.conversations.retain(|e| e.id != id);
+        self.index.pending_forget.retain(|v| v["id"] != id);
+        self.index
+            .pending_forget
+            .push(serde_json::to_value(&pending).map_err(io::Error::other)?);
+        let saved = self.save();
+        if saved.is_err() {
+            self.index = before;
+        }
+        saved
+    }
+
+    /// Conversation `id`'s cleanup is finished: its pending record goes.
+    pub fn settle(&mut self, id: &str) -> io::Result<()> {
+        if !self.index.pending_forget.iter().any(|v| v["id"] == id) {
+            return Ok(());
+        }
+        let before = self.index.pending_forget.clone();
+        self.index.pending_forget.retain(|v| v["id"] != id);
+        let saved = self.save();
+        if saved.is_err() {
+            self.index.pending_forget = before;
+        }
+        saved
+    }
+
     /// Writes the index: `.bak` from the last good index, then `.tmp`, flushed, moved over it.
     pub fn save(&mut self) -> io::Result<()> {
         if !self.writable() {
@@ -610,6 +671,57 @@ pub(crate) mod tests {
 
     fn torn(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::other("the power went"))
+    }
+
+    #[test]
+    fn a_delete_writes_its_cleanup_in_the_same_write_and_settles_it() {
+        let dir = scratch("pending");
+        let (mut s, _) = Store::open(&dir);
+        let mut a = entry(&id(1), "C:\\dev\\fox den", "One", 1);
+        a.session = Some("0b0e1c4e-1111-4222-8333-944455556666".into());
+        s.put(a.clone()).unwrap();
+        s.put(entry(&id(2), "C:\\dev\\x", "Two", 2)).unwrap();
+        let p = Pending {
+            id: a.id.clone(),
+            title: a.title.clone(),
+            folder: a.folder.clone(),
+            session: a.session.clone(),
+            since: 5,
+        };
+        s.remove(&a.id, p.clone()).unwrap();
+        assert!(s.get(&a.id).is_none());
+        assert_eq!(s.pending(), vec![p.clone()]);
+        drop(s);
+        // Read back after a restart: the entry gone, the cleanup still to do.
+        let (mut s, _) = Store::open(&dir);
+        assert_eq!(s.entries().len(), 1);
+        assert_eq!(s.pending(), vec![p.clone()]);
+        s.settle(&a.id).unwrap();
+        assert!(s.pending().is_empty());
+        drop(s);
+        let (s, _) = Store::open(&dir);
+        assert!(s.pending().is_empty());
+        drop(s);
+        // A torn write removes nothing: the entry and its files stay as they were.
+        let (mut s, _) = Store::open_with(&dir, torn);
+        let two = s.get(&id(2)).cloned().unwrap();
+        let p2 = Pending {
+            id: two.id.clone(),
+            title: two.title.clone(),
+            folder: two.folder.clone(),
+            session: None,
+            since: 6,
+        };
+        assert!(s.remove(&two.id, p2).is_err());
+        assert_eq!(s.get(&two.id), Some(&two));
+        assert!(s.pending().is_empty());
+        // A record that doesn't read, or names no conversation, is never acted on.
+        s.index
+            .pending_forget
+            .push(json!({"id": "../x", "folder": "C:\\a"}));
+        s.index.pending_forget.push(json!({"session": "x"}));
+        assert!(s.pending().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -65,6 +65,13 @@ OPEN = {
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):
         "the test-only fake ACP agent writing its own variable names to stderr for the canary test",
+    ('crates/hideout-acp/src/bin/fake_acp.rs', 'keep_session'):
+        "the test-only fake ACP agent reading the CLAUDE_CONFIG_DIR it was started with, to keep "
+        'its sessions where Claude Agent does; acts on nothing else',
+    ('crates/hideout-workbench/src/delete.rs', 'cleanup'):
+        "hands this process's variables to forget's refusal of the user's own Claude folders "
+        '(only USERPROFILE, APPDATA and CLAUDE_CONFIG_DIR, enforced by name, read as paths); it '
+        'can only refuse a delete, never widen one, and reads no switch',
     ('crates/hideout-workbench/src/route_local/real.rs', 'new'):
         "expands %NAME% in the local route's tool path (routes/local.toml); reads no switch",
     ('crates/hideout-workbench/src/route_local/tool.rs', 'run'):

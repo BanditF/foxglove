@@ -146,7 +146,7 @@ impl std::fmt::Display for ForgetError {
 impl std::error::Error for ForgetError {}
 
 /// A link or junction (any reparse point on Windows).
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -184,13 +184,26 @@ fn remove_in(inside: &Path, target: &Path, removed: &mut Vec<PathBuf>) -> Result
 /// keys are the same, ignoring case (`C:\dev\fox den` and `C:\dev\fox-den` do), or both are
 /// long and share the cut prefix. The Workbench asks this, not whether the paths are equal,
 /// to know whether another conversation still uses a project folder.
+///
+/// Each folder is keyed both as it really is and as given, as [`forget`] matches both: a
+/// folder given through a junction shares a project folder with whatever either name keys to
+/// (security review 1767 S2).
 pub fn same_project(a: &Path, b: &Path) -> bool {
-    let key = |p: &Path| sanitize(&real_path(p).to_string_lossy()).to_ascii_lowercase();
-    let (a, b) = (key(a), key(b));
-    if a.len() > MAX_KEY && b.len() > MAX_KEY {
-        return a[..MAX_KEY] == b[..MAX_KEY];
-    }
-    a == b
+    let keys = |p: &Path| {
+        [
+            sanitize(&real_path(p).to_string_lossy()).to_ascii_lowercase(),
+            sanitize(&p.to_string_lossy()).to_ascii_lowercase(),
+        ]
+    };
+    let same = |a: &str, b: &str| {
+        if a.len() > MAX_KEY && b.len() > MAX_KEY {
+            a[..MAX_KEY] == b[..MAX_KEY]
+        } else {
+            a == b
+        }
+    };
+    let (a, b) = (keys(a), keys(b));
+    a.iter().any(|x| b.iter().any(|y| same(x, y)))
 }
 
 /// What was removed before a forget stopped, and why it stopped.
@@ -599,6 +612,23 @@ mod tests {
             CloseHandle(h);
             assert!(ok != 0, "junction: {err}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_given_through_a_junction_shares_both_keys() {
+        // `fox den` is a junction to `elsewhere`; `fox-den` is a real folder. forget matches
+        // `fox den` by its given key too, so same_project must say it shares `fox-den`'s.
+        let d = scratch("samejunction");
+        let (elsewhere, den, dash) = (d.join("elsewhere"), d.join("fox den"), d.join("fox-den"));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&dash).unwrap();
+        junction(&den, &elsewhere);
+        assert!(same_project(&den, &dash), "by the key as given");
+        assert!(same_project(&den, &elsewhere), "by the key as it really is");
+        assert!(!same_project(&dash, &elsewhere));
+        let _ = std::fs::remove_dir(&den);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(windows)]

@@ -10,7 +10,9 @@
 //!   the cost only where the route's figures are real, the transcript with its cards. Engine
 //!   text only through the client's `shown_*` accessors.
 //! - [`delete`]: a deleted conversation also leaves the engine's own config folder; what stays
-//!   ([`delete::Kept`]) says why, with Try again or Show folder.
+//!   ([`delete::Kept`]) says why, with Try again or Show folder. (A3 S5) The whole cleanup
+//!   ([`delete::cleanup`]: the engine's copy, the transcript, Undo's copies through S4's
+//!   [`undo::Undo::remove_copies`]) and the row's confirm question ([`delete::ask`]).
 //! - [`route_local`] (A3 S2): the local route as data (`routes/local.toml`): the reservation
 //!   check, the shared model server (never started or stopped here), the model that fits, its load under
 //!   Thicket's GPU lock, the engine's route variables, and unloading only what it loaded.
