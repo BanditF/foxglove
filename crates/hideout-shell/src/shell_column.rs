@@ -841,12 +841,6 @@ impl Hub {
         if folded {
             return pick;
         }
-        if let Some(note) = &group.note {
-            let note = egui::RichText::new(note)
-                .size(crate::kit::SMALL)
-                .color(c(t.text_muted));
-            ui.add(egui::Label::new(note).wrap());
-        }
         let ids: Vec<egui::Id> = group
             .rows
             .iter()
@@ -932,8 +926,9 @@ fn say_refusal(ui: &egui::Ui, button: egui::Response, why: Option<&str>) -> egui
     button.on_disabled_hover_text(why)
 }
 
-/// A group's header: its title, which folds it, and its own New button when it has one. The
-/// button stands right of the title when both fit whole, and on its own line under it when not.
+/// A group's header: its title, which folds it, its note (open groups) and its own New button
+/// when it has one. The button stands right of the title when both fit whole, and at the end,
+/// on its own line under the note, when not (#1760).
 fn group_header(
     ui: &mut egui::Ui,
     t: &Tokens,
@@ -982,6 +977,14 @@ fn group_header(
         new_id = Some(r.id);
         pressed = say_refusal(ui, r, refusal).clicked();
     };
+    let note = |ui: &mut egui::Ui| {
+        if let Some(note) = group.note.as_ref().filter(|_| !folded) {
+            let note = egui::RichText::new(note)
+                .size(crate::kit::SMALL)
+                .color(c(t.text_muted));
+            ui.add(egui::Label::new(note).wrap());
+        }
+    };
     match &new {
         Some(new) if beside => {
             ui.horizontal(|ui| {
@@ -990,14 +993,19 @@ fn group_header(
                     button(ui, new);
                 });
             });
+            note(ui);
         }
         Some(new) => {
             fold(ui);
+            note(ui);
             ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 button(ui, new);
             });
         }
-        None => fold(ui),
+        None => {
+            fold(ui);
+            note(ui);
+        }
     }
     if pressed {
         pick = Some(Pick::New(Some(group.id.clone())));

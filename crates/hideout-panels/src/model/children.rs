@@ -390,6 +390,42 @@ impl PanelHost {
         self.children.news.insert(seq, parent.clone());
     }
 
+    /// The user pressed a `new` button (v1.40) on the page panel `key`, with its `group`: the hub
+    /// does what the list's New does for the app's list, which is the page's own, or for a child
+    /// page the one it is under. A press that can't be answered leaves its words on the page
+    /// the button is on, and sends nothing.
+    pub fn new_pressed(&mut self, key: &PanelKey, group: Option<&str>) {
+        let parent = children::split(&key.panel)
+            .map(|(parent, _)| PanelKey::new(&key.module, parent))
+            .unwrap_or_else(|| key.clone());
+        let name = self.module_name(&key.module);
+        let refusal = self.new_refusal(&key.module).or_else(|| {
+            let Some(list) = self.children.lists.get(&parent).filter(|l| l.new.is_some()) else {
+                return Some(format!(
+                    "{name} can't start a new page from here. Press New in its list, or restart                      {name} and try again."
+                ));
+            };
+            let known = group.is_none_or(|g| list.groups.iter().any(|x| x.id == g));
+            (!known).then(|| {
+                "That folder is no longer in the list. Press New at the top of the list instead."
+                    .to_string()
+            })
+        });
+        if let Some(words) = refusal {
+            if key != &parent {
+                self.child_notice(key, words.clone());
+            }
+            self.child_notice(&parent, words);
+            return;
+        }
+        if key != &parent {
+            if let Some(i) = self.index(key) {
+                self.panels[i].notice = None;
+            }
+        }
+        self.new_child_in(&parent, group);
+    }
+
     /// **Try again** on a child page the app did not open.
     pub fn retry_child(&mut self, key: &PanelKey) {
         let refused = self.index(key).filter(|i| {

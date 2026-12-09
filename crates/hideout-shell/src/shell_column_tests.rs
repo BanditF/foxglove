@@ -672,6 +672,55 @@ fn a_stopped_apps_group_new_is_greyed_and_says_what_to_do() {
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 
+/// The top of the node with this label, whatever its role.
+fn top_of(w: &Win, label: &str) -> f64 {
+    let update = w.out.platform_output.accesskit_update.as_ref().unwrap();
+    update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label) || n.value() == Some(label))
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("no bounds for {label:?}"))
+        .y0
+}
+
+#[test]
+fn a_groups_new_stands_at_the_end_of_its_header_after_the_note() {
+    let mut w = Win::listed("column-group-new-end");
+    let mut grouped = rows();
+    // Beside the title: on the title's line, with the note under it.
+    grouped["groups"][0]["title"] = json!("fox-den");
+    grouped["groups"][0]["note"] = json!("C:/example/fox-den");
+    grouped["groups"][0]["new"] = json!("New here");
+    // Too long to sit beside the title: under the note, never between title and note.
+    grouped["groups"][1]["title"] = json!("A project folder with a long name");
+    grouped["groups"][1]["note"] = json!("C:/example/project");
+    grouped["groups"][1]["new"] = json!("New conversation in this folder");
+    w.router.push(list(grouped));
+    w.frames(vec![]);
+    let (title, new, note) = (
+        top_of(&w, "fox-den"),
+        top_of(&w, "+ New here"),
+        top_of(&w, "C:/example/fox-den"),
+    );
+    assert!((new - title).abs() < 8.0, "beside: {title} {new}");
+    assert!(note > new, "the note is under the row: {note} {new}");
+    let (title, note, new) = (
+        top_of(&w, "A project folder with a long name"),
+        top_of(&w, "C:/example/project"),
+        top_of(&w, "+ New conversation in this folder"),
+    );
+    assert!(title < note && note < new, "{title} {note} {new}");
+    // Pictures for review (`HIDEOUT_REVIEW_DIR`, files `built-group-new-*.png`).
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        if let Some(rgba) = rasterise_scaled(theme, 1.0, (1280, 520), settled(), |c| w.hub.frame(c))
+        {
+            save_png(&format!("built-group-new-{tag}.png"), 1280, 520, rgba);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
 // ---- a row's action and its confirm (v1.38) ----
 
 const ASK: &str = "Delete this conversation and everything in it? This can't be undone.";
