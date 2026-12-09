@@ -25,6 +25,8 @@
 //! - [`transcript`] (A3 S3): every event as a transcript line, and a conversation read back.
 //! - [`undo`] (A3 S4): Undo and Redo of Claude's file edits: a copy before each edit, a mark
 //!   after it, a journal per conversation, and the note to Claude after an Undo.
+//! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
+//!   hub's runtime folder for the pinned engine.
 
 pub mod conversation;
 pub mod delete;
@@ -33,6 +35,7 @@ pub mod live;
 pub mod page;
 pub mod route_local;
 pub mod service;
+pub mod settings;
 pub mod store;
 pub mod transcript;
 pub mod undo;
@@ -45,6 +48,11 @@ pub mod undo;
 /// The app's `module.toml` (A3 S1) writes `[limits] memory_mb = 6144`, and
 /// `tests/job_memory.rs` holds the two together.
 pub const JOB_MEMORY_MB: u32 = 6144;
+
+/// What `hideout-workbench.exe` carries in its own bytes (A3 S6): the deploy script ships an exe
+/// beside Hideout only when it holds this line, so a test program (the fake ACP agent, the fake
+/// model server tool) is never packaged in its place. `scripts/ops/shipped-apps.json` names it.
+pub const PACKAGE_MARK: &str = "hideout-app: hideout.workbench";
 
 pub use conversation::{Conversation, Notice, Ops, Phase};
 pub use delete::{Kept, KeptAction};

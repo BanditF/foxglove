@@ -52,20 +52,71 @@ function Test-SameFile([string]$a, [string]$b) {
         ((Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash)
 }
 
+# The apps that ship beside hideout.exe (shipped-apps.json): each in <Root>\apps\<folder>\, exactly its program and
+# the repo's module.toml. Returns objects with Folder, Id, Crate, Workspace, Program, Mark, Manifest (absolute).
+function Get-ShippedApps {
+    $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $j = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'shipped-apps.json') | ConvertFrom-Json
+    foreach ($a in $j.apps) {
+        if ($a.folder -notmatch '^[a-z][a-z0-9-]*$' -or $a.program -notmatch '^[A-Za-z0-9_.-]+\.exe$') { throw "shipped-apps.json: bad entry $($a.id)" }
+        [pscustomobject]@{ Folder = $a.folder; Id = $a.id; Crate = $a.crate; Workspace = $a.workspace; Program = $a.program
+                           Mark = $a.mark; Manifest = (Join-Path $repo $a.manifest) }
+    }
+}
+
+# Where an app sits under the install folder.
+function Get-AppPlace($Paths, $App) {
+    $dir = Join-Path (Join-Path $Paths.Root 'apps') $App.Folder
+    @{ Dir = $dir; Program = (Join-Path $dir $App.Program); Manifest = (Join-Path $dir 'module.toml') }
+}
+
+# True when the file's bytes hold the app's mark (what hideout-workbench.exe keeps in itself); a test program never does.
+function Test-AppMark([string]$Exe, [string]$Mark) {
+    try { $bytes = [IO.File]::ReadAllBytes($Exe) } catch { return $false }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # one char per byte
+    $text.Contains($Mark)
+}
+
 # Puts the current exe (and its record) into previous\<stamp>-<version><note>\ . Previous folders are never deleted.
-function Save-Previous($Paths, $Record, [string]$Note) {
+# -CopyExe copies the exe instead of moving it (it stays in place: only an app beside it changes). Every shipped app
+# found beside it goes along to previous\...\apps\<folder>\, so the folder holds that version whole: the program of
+# each app named in -Apps is moved (a running program can be renamed, not overwritten), any other is copied; its
+# module.toml is copied.
+function Save-Previous($Paths, $Record, [string]$Note, [switch]$CopyExe, [string[]]$Apps = @()) {
     $ver = if ($Record -and $Record['Version']) { ($Record['Version'] -replace '[^\w.\-]', '_') } else { 'unknown' }
     $base = Join-Path $Paths.Previous ((Get-Date -Format 'yyyyMMdd-HHmmss') + "-$ver" + $Note)
     $dir = $base; $n = 1
     while (Test-Path -LiteralPath $dir) { $n++; $dir = "$base-$n" }
     $null = New-Item -ItemType Directory -Path $dir -Force
     # A running exe cannot be overwritten or deleted but can be renamed, so the move works while it runs.
-    Move-Item -LiteralPath $Paths.Exe -Destination (Join-Path $dir 'hideout.exe')
+    if ($CopyExe) { Copy-Item -LiteralPath $Paths.Exe -Destination (Join-Path $dir 'hideout.exe') }
+    else { Move-Item -LiteralPath $Paths.Exe -Destination (Join-Path $dir 'hideout.exe') }
     $lic = Join-Path $Paths.Root 'LICENSE-hideout'
     if (Test-Path -LiteralPath $lic) { Copy-Item -LiteralPath $lic -Destination $dir }
+    foreach ($app in Get-ShippedApps) {
+        $at = Get-AppPlace $Paths $app
+        if (-not (Test-Path -LiteralPath $at.Program) -and -not (Test-Path -LiteralPath $at.Manifest)) { continue }
+        $to = Join-Path (Join-Path $dir 'apps') $app.Folder
+        $null = New-Item -ItemType Directory -Path $to -Force
+        if (Test-Path -LiteralPath $at.Manifest) { Copy-Item -LiteralPath $at.Manifest -Destination $to }
+        if (Test-Path -LiteralPath $at.Program) {
+            if ($Apps -contains $app.Folder) { Move-Item -LiteralPath $at.Program -Destination (Join-Path $to $app.Program) }
+            else { Copy-Item -LiteralPath $at.Program -Destination (Join-Path $to $app.Program) }
+        }
+    }
     $rec = if ($Record) { $Record } else { @{ App = $null; Exe = $null; Version = $null; Shortcut = $null } }
     ($rec | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $dir 'record.json') -Encoding UTF8
     $dir
+}
+
+# Copies one file into place by way of <file>.new, checked against its source first. A program already there must have
+# been moved away (Save-Previous) before.
+function Install-File([string]$From, [string]$To) {
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $To) -Force
+    $new = $To + '.new'
+    Copy-Item -LiteralPath $From -Destination $new -Force
+    if (-not (Test-SameFile $From $new)) { Remove-Item -LiteralPath $new -Force; throw "the copy of $From does not match it; $To was not changed" }
+    Move-Item -LiteralPath $new -Destination $To -Force
 }
 
 function New-StartMenuShortcut([string]$Lnk, [string]$Exe, [string]$WorkDir) {

@@ -59,8 +59,11 @@ OPEN = {
         "copies only the fixed WINDOWS_VARS list into an ACP engine's block; reads no switch",
     ('crates/hideout-workbench/src/store.rs', 'data_dir'):
         "the Workbench app's own store folder: FOXGLOVE_CONFIG_DIR (the lab's and tests' isolated "
-        "folder), else HIDEOUT_HOME (a lab or test hub's own folder), else LOCALAPPDATA; it moves "
-        'where its own files go, grants nothing',
+        "folder), else hub_home's folder; it moves where its own files go, grants nothing",
+    ('crates/hideout-workbench/src/store.rs', 'hub_home'):
+        "the hub folder the Workbench app's store and engine runtime folder sit in: "
+        "HIDEOUT_CONFIG_DIR (a lab hub's scratch profile, inherited), else HIDEOUT_HOME (tests), "
+        "else LOCALAPPDATA; it moves where the app's own files are read and written, grants nothing",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'key_values'):
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):

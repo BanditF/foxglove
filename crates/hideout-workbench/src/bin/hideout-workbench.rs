@@ -4,7 +4,6 @@
 //! route's warm-up with its one idle deadline (A3 S2b).
 
 use std::io::BufReader;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,6 +15,7 @@ use hideout_workbench::route_local::real::RealMachine;
 use hideout_workbench::route_local::warm::{Alarm, Warm};
 use hideout_workbench::route_local::{LocalRoute, LocalSpec};
 use hideout_workbench::service::{self, Engine, Service, ID};
+use hideout_workbench::settings;
 use hideout_workbench::store::{self, Opened, Store};
 
 fn main() {
@@ -25,17 +25,10 @@ fn main() {
     }
 }
 
-/// Where the engine is installed: `engine_install` in `<data>\workbench.toml` (the setup writes
-/// it; S6 adds the setting). None: Send says Claude isn't installed, with the next step.
-fn engine_install(dir: &std::path::Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("workbench.toml")).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    table
-        .get("engine_install")?
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-}
+/// [`hideout_workbench::PACKAGE_MARK`] kept in the program file whatever the optimiser does:
+/// the deploy script reads it before it ships this exe beside Hideout.
+#[used]
+static PACKAGE_MARK_KEPT: &str = hideout_workbench::PACKAGE_MARK;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = store::data_dir()
@@ -55,9 +48,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let machine = Arc::new(RealMachine::new(&route));
     // One route for the warm-up and the engines' starts: one lock, one record of the load.
     let shared_route = Arc::new(Mutex::new(LocalRoute::new(route)));
+    // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
+    let install = settings::engine_install(&dir, store::hub_home().as_deref(), &spec);
     let setup = Setup {
         config_dir: dir.join("engine").join(&spec.id),
-        install: engine_install(&dir),
+        install,
         extra_args: Vec::new(),
         parent: None,
         limits: Limits::default(),

@@ -165,22 +165,33 @@ pub fn now_ms() -> u64 {
 }
 
 /// The Workbench's data folder: `<FOXGLOVE_CONFIG_DIR>\workbench` (tests and the lab), else
-/// `<HIDEOUT_HOME>\workbench` (a lab or test hub's own folder, contract §2.3), else
-/// `%LOCALAPPDATA%\Hideout\workbench`. `None` when none is set.
+/// `<hub folder>\workbench` ([`hub_home_from`]). `None` when none is set.
 pub fn data_dir() -> Option<PathBuf> {
     data_dir_from(|k| std::env::var_os(k))
 }
 
 /// [`data_dir`] with the variables from `var`.
 pub fn data_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(dir) = var("FOXGLOVE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("workbench"));
+    }
+    hub_home_from(var).map(|h| h.join("workbench"))
+}
+
+/// The hub's own folder, found the way the hub finds it (contract §2.3). `None` when none of
+/// the variables is set.
+pub fn hub_home() -> Option<PathBuf> {
+    hub_home_from(|k| std::env::var_os(k))
+}
+
+/// [`hub_home`] with the variables from `var`: `HIDEOUT_CONFIG_DIR` (a lab hub's scratch
+/// profile, which the apps it starts inherit), else `HIDEOUT_HOME` (tests), else
+/// `%LOCALAPPDATA%\Hideout`. (A3 S6) A lab hub's Workbench so never writes the user's folder.
+pub fn hub_home_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let get = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(dir) = get("FOXGLOVE_CONFIG_DIR") {
-        return Some(dir.join("workbench"));
-    }
-    if let Some(dir) = get("HIDEOUT_HOME") {
-        return Some(dir.join("workbench"));
-    }
-    get("LOCALAPPDATA").map(|d| d.join("Hideout").join("workbench"))
+    get("HIDEOUT_CONFIG_DIR")
+        .or_else(|| get("HIDEOUT_HOME"))
+        .or_else(|| get("LOCALAPPDATA").map(|d| d.join("Hideout")))
 }
 
 /// Whether `id` names a conversation: 32 lowercase hex digits (also a valid child row id).
@@ -892,6 +903,24 @@ pub(crate) mod tests {
             Some(PathBuf::from("C:\\L\\Hideout\\workbench"))
         );
         assert_eq!(with(&[]), None);
+        // (A3 S6) A lab hub's scratch profile: its Workbench follows HIDEOUT_CONFIG_DIR, before
+        // HIDEOUT_HOME, and never goes into the user's LOCALAPPDATA.
+        let lab: &[(&str, &str)] = &[
+            ("HIDEOUT_CONFIG_DIR", "C:\\scratch\\hub"),
+            ("HIDEOUT_HOME", "C:\\lab\\hub"),
+            ("LOCALAPPDATA", "C:\\L"),
+        ];
+        assert_eq!(
+            with(lab),
+            Some(PathBuf::from("C:\\scratch\\hub\\workbench"))
+        );
+        assert_eq!(
+            with(&[
+                ("FOXGLOVE_CONFIG_DIR", "C:\\lab\\fox"),
+                ("HIDEOUT_CONFIG_DIR", "C:\\scratch\\hub"),
+            ]),
+            Some(PathBuf::from("C:\\lab\\fox\\workbench"))
+        );
     }
 
     #[test]

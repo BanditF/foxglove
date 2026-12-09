@@ -220,6 +220,16 @@ so nothing trusts an exe that is not there yet); the Start menu shortcut "Hideou
 Windows trust only that recorded exe. It writes no Startup entry or Run value: Start with Windows stays off until
 the user turns it on in the app.
 
+- **Apps beside Hideout (A3 S6).** The apps listed in `scripts/ops/shipped-apps.json` (today the Workbench,
+  `hideout.workbench`) ship in `Programs\Hideout\apps\<folder>\`, where the hub's Found card offers them (contract,
+  "Apps next to Hideout"). `-Build` builds each in its own workspace through the build slot; `-AppExe workbench=<exe>`
+  gives a built one. Each folder gets exactly two files: the program, refused unless its bytes carry the app's mark
+  (`hideout-app: hideout.workbench`, so a test program such as the fake ACP agent is never shipped), and the repo's
+  `module.toml`. A changed app's old files go to the same `previous\<stamp>-<version>\apps\<folder>\` (with a copy of
+  `hideout.exe` when only the app changed), rollback puts back the chosen version's apps with its exe, and `-Remove`
+  deletes only the two named files. Nothing is registered or started: the user adds the app from the Found card. The
+  Workbench finds the pinned engine through `engine_install` in its `workbench.toml`, else in the hub's runtime folder
+  `modules\hideout.claude-agent\0.115.1`. The MSI (`hideout.wxs`) does not carry apps yet.
 - **Idempotent.** The same exe again changes nothing; a missing shortcut or record is repaired.
 - **Keeps the previous version.** A different exe already in place is moved (a running exe can be renamed) to
   `Programs\Hideout\previous\<stamp>-<version>\` with its old record (`record.json`). Nothing in `previous` is ever deleted.

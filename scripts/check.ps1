@@ -109,6 +109,8 @@ try {
 Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-demo-up.ps1 }
     Step 'scripts: dev copy-in tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-dev-copy-in.ps1 }
     Step 'scripts: hideout deploy tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-deploy-hideout.ps1 }
+    # The Workbench "done" lab script (A3 S6) on fakes: launches nothing, stops nothing.
+    Step 'scripts: workbench-done tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lab/test-workbench-done.ps1 }
     # Functions over 120 lines and files over 1,500 lines, listed as warnings; never fails.
     Step 'size budget' { python scripts/size_budget.py }
     if ($rustRelevant) {
