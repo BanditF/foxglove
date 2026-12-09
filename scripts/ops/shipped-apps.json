@@ -1,0 +1,14 @@
+{
+  "about": "Apps that ship beside hideout.exe, in <folder of hideout.exe>\\apps\\<folder>\\ (contract, 'Apps next to Hideout'). deploy-hideout.ps1 copies exactly the named files: the program (only when it carries its mark) and the repo's module.toml. Nothing else, so no test program is ever packaged. Tests: scripts/ops/test-deploy-hideout.ps1, crates/hideout-workbench/tests/package.rs, scripts/test_shipped_apps.py.",
+  "apps": [
+    {
+      "folder": "workbench",
+      "id": "hideout.workbench",
+      "crate": "hideout-workbench",
+      "workspace": "crates/hideout-acp/Cargo.toml",
+      "program": "hideout-workbench.exe",
+      "mark": "hideout-app: hideout.workbench; profile=release",
+      "manifest": "crates/hideout-workbench/module.toml"
+    }
+  ]
+}

@@ -4,7 +4,6 @@
 //! route's warm-up with its one idle deadline (A3 S2b).
 
 use std::io::BufReader;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,30 +15,43 @@ use hideout_workbench::route_local::real::RealMachine;
 use hideout_workbench::route_local::warm::{Alarm, Warm};
 use hideout_workbench::route_local::{LocalRoute, LocalSpec};
 use hideout_workbench::service::{self, Engine, Service, ID};
+use hideout_workbench::settings;
 use hideout_workbench::store::{self, Opened, Store};
 
 fn main() {
+    // Read once, so no linker drops the mark (a `#[used]` static alone was gone from the
+    // debug exe). Costs one pointer read.
+    std::hint::black_box(&PACKAGE_MARK_KEPT);
     if let Err(e) = run() {
         eprintln!("{ID}: {e}");
         std::process::exit(1);
     }
 }
 
-/// Where the engine is installed: `engine_install` in `<data>\workbench.toml` (the setup writes
-/// it; S6 adds the setting). None: Send says Claude isn't installed, with the next step.
-fn engine_install(dir: &std::path::Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join("workbench.toml")).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    table
-        .get("engine_install")?
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
+/// [`hideout_workbench::PACKAGE_MARK`] kept in the program file whatever the optimiser does:
+/// the deploy script reads it before it ships this exe beside Hideout.
+#[used]
+static PACKAGE_MARK_KEPT: [u8; hideout_workbench::PACKAGE_MARK.len()] =
+    bytes_of(hideout_workbench::PACKAGE_MARK);
+
+/// The bytes of `s` as an array (its length is `N`), at compile time: the mark lives in the
+/// static itself, not behind a pointer.
+const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
+    let b = s.as_bytes();
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = store::data_dir()
-        .ok_or("none of FOXGLOVE_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set")?;
+        .ok_or(
+            "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and              LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
+        )?;
     let (store, opened) = Store::open(&dir);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {
@@ -55,9 +67,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let machine = Arc::new(RealMachine::new(&route));
     // One route for the warm-up and the engines' starts: one lock, one record of the load.
     let shared_route = Arc::new(Mutex::new(LocalRoute::new(route)));
+    // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
+    let install = settings::engine_install(&dir, store::hub_home().as_deref(), &spec);
     let setup = Setup {
         config_dir: dir.join("engine").join(&spec.id),
-        install: engine_install(&dir),
+        install,
         extra_args: Vec::new(),
         parent: None,
         limits: Limits::default(),

@@ -111,6 +111,87 @@ try {
     $cv = (Select-String -Path (Join-Path $here '..\..\crates\hideout\Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     Check 'default version is the hideout crate version' ($o -match [regex]::Escape("Version=$cv"))
 
+    # --- apps beside Hideout (shipped-apps.json; A3 S6): exactly the named files, never a test program ---
+    $root2 = Join-Path $tmp 'Programs2\Hideout'
+    $menu2 = Join-Path $tmp 'StartMenu2'
+    $regRoot2 = $regRoot + '-apps'
+    function D2 { Invoke-HiddenText $ps (@('-NoProfile', '-File', $deploy, '-Root', $root2, '-RegistryRoot', $regRoot2, '-StartMenuDir', $menu2) + $args) }
+    function B2 { Invoke-HiddenText $ps (@('-NoProfile', '-File', $back, '-Root', $root2, '-RegistryRoot', $regRoot2, '-StartMenuDir', $menu2, '-StartupDir', $startup) + $args) }
+    $mark = 'hideout-app: hideout.workbench; profile=release'
+    # A fake program with the smallest Windows program header the check reads: 'MZ', e_lfanew = 0x40, 'PE\0\0'.
+    function New-FakeApp([string]$dir, [string]$text, [string]$name = 'hideout-workbench.exe', [string]$m = $mark, [switch]$NoHeader) {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $p = Join-Path $dir $name
+        $head = New-Object byte[] 0x44
+        $head[0] = 0x4D; $head[1] = 0x5A; [BitConverter]::GetBytes([int]0x40).CopyTo($head, 0x3C); $head[0x40] = 0x50; $head[0x41] = 0x45
+        $body = [Text.Encoding]::ASCII.GetBytes(" fake app $text`n$m`n")
+        [IO.File]::WriteAllBytes($p, $(if ($NoHeader) { [Text.Encoding]::ASCII.GetBytes("MZ fake app $text`n$m`n") } else { [byte[]]($head + $body) })); $p
+    }
+    $wb1 = New-FakeApp (Join-Path $tmp 'wb1') 'one'
+    $wb2 = New-FakeApp (Join-Path $tmp 'wb2') 'two'
+    $noMark = New-FakeApp (Join-Path $tmp 'nomark') 'test program' 'hideout-workbench.exe' 'nothing'
+    $wrongName = New-FakeApp (Join-Path $tmp 'fake') 'fake agent' 'fake_acp.exe'
+    $debugBuild = New-FakeApp (Join-Path $tmp 'debug') 'debug build' 'hideout-workbench.exe' 'hideout-app: hideout.workbench; profile=debug'
+    $noHeader = New-FakeApp (Join-Path $tmp 'text') 'a text file holding the mark' 'hideout-workbench.exe' $mark -NoHeader
+    $repoManifest = Join-Path $here '..\..\crates\hideout-workbench\module.toml'
+    $app2 = Join-Path $root2 'apps\workbench'
+    function Prev2 { if (Test-Path "$root2\previous") { @(Get-ChildItem "$root2\previous" -Directory | Sort-Object Name) } else { @() } }
+
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1" -WhatIf
+    Check 'apps dry run: plans the Workbench, writes nothing' ($LASTEXITCODE -eq 0 -and $o -match 'plan: app\s+workbench: copy hideout-workbench\.exe and module\.toml' -and -not (Test-Path $root2))
+    $o = D2 -Build -WhatIf
+    Check 'apps: -Build plans the Workbench build in its own workspace' ($LASTEXITCODE -eq 0 -and $o -match 'cargo build --release --locked --manifest-path \S*hideout-acp\\Cargo\.toml -p hideout-workbench' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "nope=$wb1"
+    Check 'apps: an unknown app folder is refused' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*nope' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wrongName"
+    Check 'apps: a program of another name (a test program) is refused' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*must be named hideout-workbench\.exe' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$noMark"
+    Check 'apps: a hideout-workbench.exe without the mark is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$debugBuild"
+    Check 'apps: a debug build (profile=debug) is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$noHeader"
+    Check 'apps: a file holding the mark but no program header is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
+
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
+    $names = @(Get-ChildItem $app2 -Force | ForEach-Object Name | Sort-Object)
+    Check 'apps: deploy places exactly hideout-workbench.exe and module.toml' ($LASTEXITCODE -eq 0 -and ($names -join ',') -eq 'hideout-workbench.exe,module.toml')
+    Check 'apps: the program is the one given, the manifest is the repo''s' ((Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb1) -and (Get-FileHash "$app2\module.toml").Hash -eq (Get-FileHash $repoManifest).Hash)
+    Check 'apps: nothing else under apps, no previous folder on a first deploy' (@(Get-ChildItem "$root2\apps").Count -eq 1 -and (Prev2).Count -eq 0)
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
+    Check 'apps: the same files again change nothing' ($LASTEXITCODE -eq 0 -and $o -match 'already deployed' -and (Prev2).Count -eq 0)
+
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb2"
+    $p = Prev2
+    Check 'apps: only the app changed: new program in place, hideout.exe untouched' ($LASTEXITCODE -eq 0 -and (Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb2) -and (Text-Of "$root2\hideout.exe") -eq (Text-Of $v1))
+    Check 'apps: the old program is kept with a copy of the unchanged exe' ($p.Count -eq 1 -and (Text-Of "$($p[0].FullName)\apps\workbench\hideout-workbench.exe") -eq (Text-Of $wb1) -and (Text-Of "$($p[0].FullName)\hideout.exe") -eq (Text-Of $v1) -and (Test-Path "$($p[0].FullName)\apps\workbench\module.toml"))
+    $firstKept = $p[0].Name
+
+    $o = D2 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    $p = Prev2
+    $snap = $p | Where-Object { $_.Name -ne $firstKept } | Select-Object -First 1
+    Check 'apps: an exe update keeps the unchanged app in place and in the kept folder' ($LASTEXITCODE -eq 0 -and $p.Count -eq 2 -and (Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb2) -and (Text-Of "$($snap.FullName)\apps\workbench\hideout-workbench.exe") -eq (Text-Of $wb2) -and (Text-Of "$($snap.FullName)\hideout.exe") -eq (Text-Of $v1))
+
+    $o = B2 -To $firstKept -WhatIf
+    Check 'apps: rollback dry run names the app going back' ($LASTEXITCODE -eq 0 -and $o -match 'plan: app\s+workbench: the kept hideout-workbench\.exe' -and (Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb2))
+    $o = B2 -To $firstKept
+    $rb = @(Prev2 | Where-Object { $_.Name -match 'rolled-back$' })
+    Check 'apps: rollback puts back that version''s exe and app' ($LASTEXITCODE -eq 0 -and (Text-Of "$root2\hideout.exe") -eq (Text-Of $v1) -and (Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb1))
+    Check 'apps: the replaced exe and app are kept in the rolled-back folder' ($rb.Count -eq 1 -and (Text-Of "$($rb[0].FullName)\hideout.exe") -eq (Text-Of $v2) -and (Text-Of "$($rb[0].FullName)\apps\workbench\hideout-workbench.exe") -eq (Text-Of $wb2))
+
+    # A program that can't be deleted (held open here, as a running one would be): not reported as removed.
+    $hold = [IO.File]::Open("$app2\hideout-workbench.exe", 'Open', 'Read', 'None')
+    try { $o = B2 -Remove } finally { $hold.Dispose() }
+    Check 'apps: remove with the program in use says what is left and exits 1' ($LASTEXITCODE -eq 1 -and $o -match 'NOT REMOVED: \S*hideout-workbench\.exe' -and $o -notmatch 'removed Hideout' -and (Test-Path "$app2\hideout-workbench.exe"))
+    Remove-Item "$app2\hideout-workbench.exe"
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
+    Set-Content "$app2\notes.txt" 'the user''s own file'
+    $o = B2 -Remove
+    Check 'apps: remove deletes only the two named files' ($LASTEXITCODE -eq 0 -and -not (Test-Path "$app2\hideout-workbench.exe") -and -not (Test-Path "$app2\module.toml") -and (Test-Path "$app2\notes.txt"))
+    Remove-Item "$app2\notes.txt"
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
+    $o = B2 -Remove
+    Check 'apps: remove takes the emptied app folders away' ($LASTEXITCODE -eq 0 -and -not (Test-Path "$root2\apps"))
+
     # --- static: the scripts never start a window, a process of Hideout, or write outside per-user places ---
     $src = (Get-Content -Raw $deploy) + (Get-Content -Raw $back) + (Get-Content -Raw (Join-Path $here 'deploy-hideout-common.ps1'))
     $src = (($src -split "`n") | Where-Object { $_.TrimStart() -notmatch '^#' }) -join "`n"   # code only, not the comments
@@ -122,6 +203,7 @@ try {
 }
 finally {
     Remove-Item -LiteralPath $regRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath ($regRoot + '-apps') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails FAILED"; exit 1 }

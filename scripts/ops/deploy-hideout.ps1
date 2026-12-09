@@ -2,6 +2,7 @@
 #
 #   powershell -File scripts\ops\deploy-hideout.ps1 -Exe <built hideout.exe> [-Version 0.1.0] [-WhatIf]
 #   powershell -File scripts\ops\deploy-hideout.ps1 -Build        # builds first (build slot, no console window)
+#   ... -AppExe workbench=<built hideout-workbench.exe>              # an app that ships beside Hideout (A3 S6)
 #
 # What it does, in this order:
 #   1. refuses an exe that is not the build without lab switches (scripts\hideout_build_mark.py reads the file;
@@ -11,6 +12,11 @@
 #   3. writes HKCU\Software\Hideout\Installer: App, Exe, Version, Shortcut (what the MSI writes; hand-over and
 #      Start with Windows trust only this exe);
 #   4. makes the Start menu shortcut "Hideout".
+#   Apps beside Hideout (shipped-apps.json; today the Workbench): with -AppExe <folder>=<exe>, or -Build, which builds
+#   them too, each goes to <Root>\apps\<folder>\ as exactly two files: its program (refused unless the file carries
+#   the app's mark, so a test program is never shipped) and the repo's module.toml. The hub's Found card offers it
+#   (contract, "Apps next to Hideout"); nothing is registered or started here. A changed app's old files go to the
+#   same previous\<stamp>-<version>\ folder (hideout.exe is then copied there, not moved, when it is unchanged).
 # It registers nothing at sign-in (no Startup entry, no Run value), touches no HKLM, service or system setting,
 # never starts hideout.exe, and never touches %LOCALAPPDATA%\Hideout or %APPDATA%\Hideout (the user's data).
 # Re-running with the same exe changes nothing. Undo: scripts\ops\rollback-hideout.ps1.
@@ -22,6 +28,7 @@ param(
     [string]$Exe,
     [string]$Version,
     [switch]$Build,
+    [string[]]$AppExe = @(),            # <folder>=<exe>, several joined by ';' through -File
     [string]$Root,
     [string]$RegistryRoot,
     [string]$StartMenuDir,
@@ -41,6 +48,17 @@ if (-not $Version) {
 }
 if ($Version -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,5}$') { Fail "-Version must be MAJOR.MINOR.PATCH (the MSI's rule), got '$Version'" }
 
+$shipped = @(Get-ShippedApps)
+$appFrom = [ordered]@{}
+foreach ($pair in @($AppExe | ForEach-Object { $_ -split ';' } | Where-Object { $_.Trim() })) {
+    $k, $v = $pair -split '=', 2
+    $k = $k.Trim()
+    if (-not ($shipped | Where-Object { $_.Folder -eq $k })) { Fail "-AppExe names '$k', which is not an app that ships beside Hideout ($(($shipped | ForEach-Object Folder) -join ', '))" }
+    if (-not $v) { Fail "-AppExe $k needs =<path of its exe>" }
+    $appFrom[$k] = $v.Trim()
+}
+
+$toBuild = @()   # apps -Build makes in this run: under -WhatIf, the file there now is an older build, not judged
 if ($Build) {
     if ($WhatIf) { Say 'plan: build  cargo build --release --locked -p hideout --no-default-features  (through scripts\build-slot.ps1)' }
     else {
@@ -53,6 +71,20 @@ if ($Build) {
     if (-not $Exe) {
         $td = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
         $Exe = Join-Path $td 'release\hideout.exe'
+    }
+    # The apps beside Hideout, each from its own workspace, one build at a time through the same slot.
+    foreach ($app in $shipped | Where-Object { -not $appFrom.Contains($_.Folder) }) {
+        $ws = Join-Path $repo $app.Workspace
+        $argv = @('cargo', 'build', '--release', '--locked', '--manifest-path', $ws, '-p', $app.Crate)
+        if ($WhatIf) { Say "plan: build  $($argv -join ' ')  (through scripts\build-slot.ps1)" }
+        else {
+            $r = Invoke-Bounded -File (Get-Command powershell).Source -TimeoutSec 3000 -WorkDir $repo -Arguments (@(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $repo 'scripts\build-slot.ps1')) + $argv)
+            if ($r.Code -ne 0) { Fail "cargo build of $($app.Crate) failed (exit $($r.Code)): $($r.Err)" }
+        }
+        $td = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Split-Path -Parent $ws) 'target' }
+        $appFrom[$app.Folder] = Join-Path $td "release\$($app.Program)"
+        $toBuild += $app.Folder
     }
 }
 if (-not $Exe) { Fail 'give -Exe <built hideout.exe> (or -Build)' }
@@ -67,6 +99,24 @@ if ($haveSrc) {
     $m = Invoke-Bounded -File 'python' -Arguments @('-I', (Join-Path $repo 'scripts\hideout_build_mark.py'), $src) -TimeoutSec 60
     if ($m.Code -ne 0) { Fail "not the build without lab switches: $($m.Out.Trim()) $($m.Err.Trim())" }
 }
+
+# Each app to place: refused unless it is the named program and carries its mark; module.toml comes from the repo.
+$apps = @()
+foreach ($app in $shipped | Where-Object { $appFrom.Contains($_.Folder) }) {
+    $from = $appFrom[$app.Folder]
+    if ($from -notmatch '^[A-Za-z]:[\\/]') { Fail "-AppExe $($app.Folder) must be an absolute local path: $from" }
+    $from = [IO.Path]::GetFullPath($from)
+    $haveApp = (Test-Path -LiteralPath $from -PathType Leaf) -and -not ($WhatIf -and $toBuild -contains $app.Folder)
+    if (-not $haveApp -and -not ($Build -and $WhatIf)) { Fail "$($app.Folder): $from not found" }
+    if ((Split-Path -Leaf $from) -ne $app.Program) { Fail "$($app.Folder): the program must be named $($app.Program), got $(Split-Path -Leaf $from)" }
+    if ($haveApp -and -not (Test-AppMark $from $app.Mark)) { Fail "$($app.Folder): $from is not a Windows program carrying '$($app.Mark)' (a test program, a debug build or another file); nothing ships" }
+    if (-not (Test-Path -LiteralPath $app.Manifest -PathType Leaf)) { Fail "$($app.Folder): its module.toml is missing at $($app.Manifest)" }
+    $at = Get-AppPlace $paths $app
+    $same = $haveApp -and (Test-SameFile $from $at.Program) -and (Test-SameFile $app.Manifest $at.Manifest)
+    $extra = @(if (Test-Path -LiteralPath $at.Dir) { Get-ChildItem -LiteralPath $at.Dir -Force | Where-Object { $_.Name -notin $app.Program, 'module.toml' } | ForEach-Object Name })
+    $apps += [pscustomobject]@{ App = $app; From = $from; At = $at; Same = $same; Old = (Test-Path -LiteralPath $at.Program); Extra = $extra }
+}
+$appsChange = @($apps | Where-Object { -not $_.Same })
 
 $was = Get-InstallerRecord $paths.InstallerKey
 $haveExe = Test-Path -LiteralPath $paths.Exe -PathType Leaf
@@ -85,28 +135,53 @@ else {
     if ($haveExe) { Say "plan: files    move the current exe to $($paths.Previous)\<stamp>-<version>\ (kept, with its record)" }
     Say "plan: files    copy hideout.exe and LICENSE-hideout into $($paths.Root)"
 }
+foreach ($a in $apps) {
+    if ($a.Same) { Say "plan: app      $($a.App.Folder): the same $($a.App.Program) and module.toml already in $($a.At.Dir), no change" }
+    else {
+        if ($a.Old) { Say "plan: app      $($a.App.Folder): move its current files to $($paths.Previous)\<stamp>-<version>\apps\$($a.App.Folder)\ (kept)" }
+        Say "plan: app      $($a.App.Folder): copy $($a.App.Program) and module.toml into $($a.At.Dir) (the hub's Found card offers it; nothing is registered or started)"
+    }
+    if ($a.Extra.Count) { Say "note: app      $($a.App.Folder): other files in $($a.At.Dir) are left as they are: $($a.Extra -join ', ')" }
+}
 if ($recordOk) { Say 'plan: record   already App/Exe/Version/Shortcut as below, no change' } else { Say "plan: record   App=$($record.App) Exe=$($record.Exe) Version=$Version Shortcut=1" }
 if ($lnkOk) { Say 'plan: shortcut already points at the exe, no change' } else { Say 'plan: shortcut make the Start menu shortcut "Hideout"' }
 Say 'not done: no Startup entry or Run value (Start with Windows stays off), no process started, no HKLM, no user data touched.'
 if ($WhatIf) { Say 'dry run done. Run again without -WhatIf to do the steps above (On-call, after the user''s go).'; exit 0 }
-if ($same -and $recordOk -and $lnkOk) { Say 'already deployed: nothing to change.'; exit 0 }
+if ($same -and $recordOk -and $lnkOk -and -not $appsChange.Count) { Say 'already deployed: nothing to change.'; exit 0 }
 
 $null = New-Item -ItemType Directory -Path $paths.Root -Force
 $kept = $null
+$movedApps = @($appsChange | Where-Object { $_.Old } | ForEach-Object { $_.App.Folder })
 if (-not $same) {
     $new = $paths.Exe + '.new'
     Copy-Item -LiteralPath $src -Destination $new -Force
     if (-not (Test-SameFile $src $new)) { Remove-Item -LiteralPath $new -Force; throw 'the copy does not match the source; nothing was changed' }
     try {
-        if ($haveExe) { $kept = Save-Previous $paths $was '' }
+        if ($haveExe) { $kept = Save-Previous $paths $was '' -Apps $movedApps }
         Move-Item -LiteralPath $new -Destination $paths.Exe
     } catch {
-        # put the previous exe back so the recorded exe still exists
+        # put the previous exe back so the recorded exe still exists, and each app program Save-Previous moved
         if ($kept -and -not (Test-Path -LiteralPath $paths.Exe)) { Move-Item -LiteralPath (Join-Path $kept 'hideout.exe') -Destination $paths.Exe }
+        if ($kept) {
+            foreach ($a in $appsChange | Where-Object { $_.Old }) {
+                $back = Join-Path $kept "apps\$($a.App.Folder)\$($a.App.Program)"
+                if ((Test-Path -LiteralPath $back) -and -not (Test-Path -LiteralPath $a.At.Program)) { Move-Item -LiteralPath $back -Destination $a.At.Program }
+            }
+        }
         Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
         throw
     }
     Copy-Item -LiteralPath $licence -Destination (Join-Path $paths.Root 'LICENSE-hideout') -Force
+} elseif ($movedApps.Count -and $haveExe) {
+    # Only an app changed: its old files are kept beside a copy of the unchanged exe, so a rollback has both.
+    $kept = Save-Previous $paths $was '' -CopyExe -Apps $movedApps
+}
+foreach ($a in $appsChange) {
+    # A program left over (no exe to keep it beside, on a first deploy) is moved aside next to itself, never deleted.
+    if (Test-Path -LiteralPath $a.At.Program) { Move-Item -LiteralPath $a.At.Program -Destination ($a.At.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+    Install-File $a.From $a.At.Program
+    Install-File $a.App.Manifest $a.At.Manifest
+    Say "app placed   : $($a.App.Folder) in $($a.At.Dir)"
 }
 # the record goes last: hand-over trusts the recorded exe, which now exists
 Set-InstallerRecord $paths.InstallerKey $record
