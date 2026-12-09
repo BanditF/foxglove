@@ -112,6 +112,20 @@ struct Withdrawal {
     last_check: Option<(SystemTime, String)>,
 }
 
+/// A manifest's `activation.on`; `["enable"]` when it names none (or can't be read).
+fn activation_of(manifest: Option<&hideout_contract::module::Module>) -> Vec<String> {
+    manifest
+        .map(|m| m.activation_on.clone())
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| vec!["enable".into()])
+}
+
+/// Whether the app starts when it is turned on (`activation.on` has `enable`), as its `Known`
+/// says. An app on `open` or `call` rests until asked.
+pub(crate) fn starts_at_enable(manifest: Option<&hideout_contract::module::Module>) -> bool {
+    activation_of(manifest).iter().any(|a| a == "enable")
+}
+
 /// What the router and the policy learn of an installed module, at the start and when it
 /// joins later (#1076): its router entry with the manifest's name and `call` activation, and
 /// its `Known` (`None` when the manifest has no `run`: nothing to start).
@@ -120,10 +134,7 @@ fn known_event(
     id: &str,
     manifest: Option<&hideout_contract::module::Module>,
 ) -> (Option<ModuleEntry>, Option<Ev>) {
-    let activation = manifest
-        .map(|m| m.activation_on.clone())
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| vec!["enable".into()]);
+    let activation = activation_of(manifest);
     let on_call = activation.iter().any(|a| a == "call");
     let name = manifest.map_or_else(|| id.to_string(), |m| m.name.clone());
     let entry = ModuleEntry::from_registry(reg, id).map(|mut e| {
@@ -136,7 +147,7 @@ fn known_event(
         id: id.into(),
         name,
         enabled: reg.hub.enabled(id),
-        at_enable: activation.iter().any(|a| a == "enable"),
+        at_enable: starts_at_enable(manifest),
         previous: reg
             .inventory
             .modules

@@ -254,8 +254,11 @@ function Invoke-StepCheck([string]$Step, $L, $St) {
             Row ($op -ge 0 -and ($up -lt 0 -or $op -lt $up)) "'opened' comes before Claude's first update"
         }
         'card' {
-            Row ($copies.Count -ge 1 -and ($copies | Where-Object { $_.source -eq 'card' })) "Undo's journal took a copy of hello.txt when the card came (source card)"
-            $cc = $copies | Where-Object { $_.source -eq 'card' } | Select-Object -Last 1
+            # The journal takes its copy when the tool starts ("pending", before the card) or when
+            # the card asks ("card"); both are before the write. "diff" is made after it: not enough.
+            $early = @($copies | Where-Object { $_.source -in 'pending', 'card' })
+            Row ($early.Count -ge 1) "Undo's journal took a copy of hello.txt before the write (source pending, at tool start, or card)"
+            $cc = $early | Select-Object -Last 1
             if ($cc) {
                 $before = Join-Path $L.Data "undo\$id\$($cc.seq).before"
                 Row ((Test-Path -LiteralPath $before) -and (Get-Sha $before) -eq $St.helloSha) "$($cc.seq).before equals hello.txt as it was, byte for byte"

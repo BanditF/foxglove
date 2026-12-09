@@ -180,6 +180,17 @@ try {
     [IO.File]::WriteAllText($L.Hello, "hello from Claude`r`n")
     $o = Run -Scratch $S -Check card
     Check '-Check card: FAIL once hello.txt changed before Allow' ($LASTEXITCODE -eq 1 -and $o -match 'FAIL hello\.txt is unchanged')
+    # The journal records "pending" at tool start (earlier than the card): that passes too; "diff" is after the write.
+    $jp = Get-Content -Raw $jr
+    [IO.File]::WriteAllBytes($L.Hello, $hello0)
+    foreach ($src in 'pending', 'diff') {
+        Set-Content -Encoding UTF8 $jr ($jp -replace '"source":\s*"card"', "`"source`":`"$src`"")
+        $o = Run -Scratch $S -Check card
+        if ($src -eq 'pending') { Check '-Check card: PASS with a copy whose source is pending' ($LASTEXITCODE -eq 0) }
+        else { Check '-Check card: FAIL with a copy whose source is diff' ($LASTEXITCODE -eq 1 -and $o -match 'FAIL') }
+    }
+    Set-Content -Encoding UTF8 $jr $jp
+    [IO.File]::WriteAllText($L.Hello, "hello from Claude`r`n")
     Add-Line $jr @{ kind = 'after'; seq = 0; after = @{} }
     $o = Run -Scratch $S -Check allowed
     Check '-Check allowed: PASS' ($LASTEXITCODE -eq 0)
