@@ -138,12 +138,12 @@ try {
         (Get-Item $d).LastWriteTime = (Get-Date).AddHours(-$ageH); (Get-Item "$d\debug").LastWriteTime = (Get-Date).AddHours(-$ageH)
     }
     New-Tgt 'live' 1 3; New-Tgt 'gate-merged' 1 3; New-Tgt 'gate-gone' 1 3; New-Tgt 'mid' 1 30; New-Tgt 'fresh-gone' 1 0
-    New-Tgt 'busy-gone' 1 5; New-Tgt 'ops-main' 1 90
+    New-Tgt 'busy-gone' 1 5; New-Tgt 'ops-main' 1 90; New-Tgt 'rel-main-hub' 1 90; New-Tgt 'rel-main-labhub' 1 90
     $pr = Join-Path $tmp 'prs.json'; Set-Content $pr '{"merged":"MERGED","live":"OPEN"}'
     $gcs = Join-Path $here 'gc-targets.ps1'; $gl = Join-Path $g 'review\gc-targets.log'
     $gcArgs = @('-NoProfile', '-File', $gcs, '-Repo', $gm, '-Root', $g, '-PrStatesFile', $pr, '-FreeGB', '500', '-RunningText', "rustc --out-dir $gt\busy-gone\debug")
     Invoke-Ps @gcArgs -DryRun | Out-Null
-    Check 'gc: dry run deletes nothing' ((Get-ChildItem $gt).Count -eq 7)
+    Check 'gc: dry run deletes nothing' ((Get-ChildItem $gt).Count -eq 9)
     Invoke-Ps @gcArgs | Out-Null
     $left = (Get-ChildItem $gt).Name
     Check 'gc: worktree gone -> removed' ($left -notcontains 'gate-gone')
@@ -153,6 +153,7 @@ try {
     Check 'gc: under the min idle -> kept' ($left -contains 'fresh-gone')
     Check 'gc: cargo/rustc running there -> kept' ($left -contains 'busy-gone')
     Check 'gc: protected name -> kept' ($left -contains 'ops-main')
+    Check 'gc: On-call release and lab hub targets -> kept' ($left -contains 'rel-main-hub' -and $left -contains 'rel-main-labhub')
     Check 'gc: log has sizes' ((Get-Content $gl -Raw) -match 'removed gate-gone \(0\.0 GB\): worktree gone')
     # size cap: three 1 MB targets, cap 2.5 MB -> evict the least recently used until under 1.5 MB
     Remove-Item -Recurse -Force $gt; New-Item -ItemType Directory $gt | Out-Null

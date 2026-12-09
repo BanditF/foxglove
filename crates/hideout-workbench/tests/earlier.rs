@@ -531,7 +531,10 @@ fn an_earlier_conversation_opens_read_only_with_its_pictures() {
         find(frame, "wb-state").unwrap()["props"]["value"],
         ew::READING
     );
-    assert_eq!(find(frame, "wb-from").unwrap()["props"]["text"], ew::FROM);
+    assert_eq!(
+        find(frame, "wb-from").unwrap()["props"]["text"],
+        ew::FROM_NO_GROUP
+    );
     assert_eq!(
         find(frame, "wb-folder").unwrap()["props"]["value"],
         "D:\\notes\\garden plan"
@@ -632,27 +635,24 @@ fn an_earlier_conversation_opens_read_only_with_its_pictures() {
         json!({})
     );
     assert_eq!(*shown.lock().unwrap(), [w.images.join("notes.png")]);
-    // Use this folder: the next New conversation starts in the earlier one's folder.
-    hub.send(
-        &mut a,
-        call(
-            55,
-            "ui.event",
-            json!({"panel": panel(GARDEN), "node": "wb-use-folder", "kind": "click",
-                   "value": null}),
-        ),
+    // The folder has no group in the list: no button (a plain one would start in another
+    // folder), and the line says how to go on.
+    assert!(find(&tree, "wb-new").is_none() && find(&tree, "wb-new-hint").is_none());
+    assert_eq!(
+        find(&tree, "wb-from").unwrap()["props"]["text"],
+        ew::FROM_NO_GROUP
     );
-    settle(&mut a, &mut hub, &mut t);
+    assert_eq!(
+        ew::FROM_NO_GROUP,
+        "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
+    );
+    // The app still answers the hub's own New (the call the page button makes).
     hub.send(
         &mut a,
         call(56, "ui.child.open", json!({"panel": PANEL, "new": true})),
     );
     let out = settle(&mut a, &mut hub, &mut t);
-    let draft = reply(&out, 56).unwrap()["result"]["tree"].clone();
-    assert_eq!(
-        find(&draft, "wb-folder").unwrap()["props"]["value"],
-        "D:\\notes\\garden plan"
-    );
+    assert!(reply(&out, 56).unwrap()["result"]["tree"].is_object());
     // Opened again: the same pictures aren't sent twice.
     hub.send(
         &mut a,
@@ -969,6 +969,63 @@ fn delete_forever_goes_through_thicket_and_answers_when_it_has() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// An app conversation in the folder an earlier one is in, so that folder has a group.
+fn garden_entry() -> Entry {
+    Entry {
+        id: format!("c{:031x}", 9),
+        title: "Plan the beds".into(),
+        title_from: TitleFrom::Message,
+        folder: r"D:\notes\garden plan".into(),
+        route: "local".into(),
+        engine: "claude-agent".into(),
+        engine_version: "0.115.1".into(),
+        model: ModelPin {
+            pin: Some("default".into()),
+            name: MODEL.into(),
+        },
+        session: None,
+        user_mode: None,
+        created: 100,
+        last_active: 100,
+    }
+}
+
+#[test]
+fn the_button_carries_the_folders_group_when_the_list_has_one() {
+    let w = world("here");
+    let store = scratch("here-store");
+    let mut st = Store::open(&store).0;
+    st.put(garden_entry()).unwrap();
+    let mut a = Service::new(st, Engine::claude_local(MODEL), "i1");
+    let mut hub = Hub::new();
+    let mut t = Thicket::new(&w);
+    a.ask_earlier();
+    let out = settle(&mut a, &mut hub, &mut t);
+    let list = last_list(&out);
+    let group = list["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["note"] == r"D:\notes\garden plan")
+        .expect("the folder's group")
+        .clone();
+    hub.send(
+        &mut a,
+        call(30, "ui.child.open", json!({"panel": panel(GARDEN)})),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    let tree = last_tree(&out, &panel(GARDEN));
+    check_tree(&tree);
+    assert_eq!(find(&tree, "wb-from").unwrap()["props"]["text"], ew::FROM);
+    let button = find(&tree, "wb-new").unwrap();
+    assert_eq!(
+        button["props"],
+        json!({"label": "New conversation here", "new": true, "group": group["id"]})
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
 #[test]
 fn the_s7_states_pass_the_contract_and_are_kept() {
     let w = world("vec");
@@ -1079,29 +1136,6 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
         json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
                "tree": lines}),
     );
-    // Use this folder: the next New conversation starts in it.
-    hub.send(
-        &mut a,
-        call(
-            15,
-            "ui.event",
-            json!({"panel": panel(GARDEN), "node": "wb-use-folder", "kind": "click",
-                   "value": null}),
-        ),
-    );
-    let out = settle(&mut a, &mut hub, &mut t);
-    assert_eq!(reply(&out, 15).unwrap()["result"], json!({}));
-    let used = last_tree(&out, &panel(GARDEN));
-    assert_eq!(
-        find(&used, "wb-folder-used").unwrap()["props"]["value"],
-        "New conversation now starts in D:\\notes\\garden plan. Press New conversation at the \
-         top of the list."
-    );
-    pages.insert(
-        "earlier_folder_used".into(),
-        json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
-               "tree": used}),
-    );
 
     hub.send(
         &mut a,
@@ -1145,6 +1179,50 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
     let out = settle(&mut a, &mut hub, &mut t);
     own.insert("page_earlier_deleted".into(), a.page_tree());
     lists.insert("list_after_earlier_delete".into(), last_list(&out));
+    let _ = std::fs::remove_dir_all(&store);
+
+    // The folder has a group in the app's list: the button carries it.
+    let store = scratch("vec-here");
+    let mut st = Store::open(&store).0;
+    st.put(garden_entry()).unwrap();
+    let mut a = Service::new(st, Engine::claude_local(MODEL), "i1");
+    let mut hub = Hub::new();
+    let mut t = Thicket::new(&w);
+    a.ask_earlier();
+    settle(&mut a, &mut hub, &mut t);
+    hub.send(
+        &mut a,
+        call(16, "ui.child.open", json!({"panel": panel(GARDEN)})),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    pages.insert(
+        "earlier_new_here".into(),
+        json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
+               "tree": last_tree(&out, &panel(GARDEN))}),
+    );
+    // A plain press (a hub of contract 1.39): this button can't work there, and the line says
+    // where the working one is.
+    hub.send(
+        &mut a,
+        call(
+            15,
+            "ui.event",
+            json!({"panel": panel(GARDEN), "node": "wb-new", "kind": "click",
+                   "value": null}),
+        ),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    assert_eq!(reply(&out, 15).unwrap()["result"], json!({}));
+    let pressed = last_tree(&out, &panel(GARDEN));
+    assert_eq!(
+        find(&pressed, "wb-new-hint").unwrap()["props"]["value"],
+        "This button needs a newer Hideout. Press New conversation at the top of the list instead."
+    );
+    pages.insert(
+        "earlier_new_pressed".into(),
+        json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
+               "tree": pressed}),
+    );
     let _ = std::fs::remove_dir_all(&store);
 
     for (mode, name) in [
