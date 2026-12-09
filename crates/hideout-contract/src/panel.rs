@@ -513,6 +513,28 @@ fn check_pick(slot: Slot, node: &Node) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the v1.40 `new` and `group` props of a `button` (§5.2): `new` is `true`, on a `page`
+/// panel; `group` is a group id, and only with `new`.
+fn check_new(slot: Slot, node: &Node) -> Result<(), String> {
+    if let Some(new) = node.props.get("new") {
+        if slot != Slot::Page {
+            return Err("new is for a page panel".into());
+        }
+        if new.as_bool() != Some(true) {
+            return Err("new is true".into());
+        }
+    }
+    if let Some(group) = node.props.get("group") {
+        if node.props.get("new").is_none() {
+            return Err("group goes with new".into());
+        }
+        if !group.as_str().is_some_and(crate::children::id_ok) {
+            return Err("group is a group id: 1 to 64 of a-z, 0-9 and -".into());
+        }
+    }
+    Ok(())
+}
+
 /// Checks the v1.4, v1.5, v1.29 and v1.31 to v1.35 props of one node (§5.2): `tone` is a string; a
 /// button's `disabled` is a boolean; a button has at most one of `opens` (a target of its own
 /// module), `action` (an action id), `launch` (a `[[launch]]` id, on the `page` panel only) and
@@ -552,10 +574,12 @@ fn check_props(
     let action = node.props.get("action");
     let launch = node.props.get("launch");
     let pick = node.props.get("pick");
-    if [opens, action, launch, pick].iter().flatten().count() > 1 {
-        return bad("a button has one of opens, action, launch and pick".into());
+    let new = node.props.get("new");
+    if [opens, action, launch, pick, new].iter().flatten().count() > 1 {
+        return bad("a button has one of opens, action, launch, pick and new".into());
     }
     check_pick(slot, node).or_else(bad)?;
+    check_new(slot, node).or_else(bad)?;
     if let Some(l) = launch {
         if slot != Slot::Page {
             return bad("launch is for a page panel".into());

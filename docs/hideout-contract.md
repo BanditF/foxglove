@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.39** (v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.40** (v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,15 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.40** (#1760, a page button that starts a new child page), hub stays 1.15: the `button` props
+  `new` and `group` (§5.2, §5.10). Hub-only: no new message, no permission and no manifest key.
+  An older hub ignores them and draws a plain button that sends `ui.event`, so the button needs no
+  newer hub; an app that must work on an older one answers the click. Hub 1.15 is not released
+  before #1760 (it arrived with 1.39, in the same unreleased 0.3), so no shipped 1.15 hub lacks
+  `new`; a hub build handed out between 1.39 and 1.40 would, and an app should not rely on
+  `hub = "1.15"` alone for it. Also: a group's New button now stands at the end of the
+  group's header, after its note, when it does not fit beside the title; and §2.3 says the
+  module's `data\` folder is per version, as the hub has always made it.
 - **1.39** (#1762, A3 S2b: a local service the hub starts for an app), hub **1.15**:
   - the manifest table `[[local_service]]` (§4.12): `id`, `name`, `start` (commands), `stop`
     (commands), `health` (an address on this PC), `start_s`, `stop_s`;
@@ -658,7 +667,9 @@ The hub MUST NOT contain:
                           (v1.6) its [windows] table keeps pop-out placement (§2.5)
   inventory.json          machine state: install records and grants (§7.3); written only by hideout-core
   modules\<id>\<version>\ an installed version; manifest at the top
-  modules\<id>\data\      the module's own state; writable; not hashed
+  modules\<id>\<version>\data\
+                          the module's own state, per version (each installed version gets its
+                          own folder); writable; not hashed (#1760)
   modules\<id>\.staging\  an install or update being staged
   cache\panels\<id>\      last panel trees and facts (§2.4)
   catalogs\<source>\      last accepted root, catalogs and signatures, per source (§12, §13)
@@ -1551,7 +1562,30 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `ui.prop`; naming no `[[launch]]` entry of the module is `ui.launch`. A hub of contract 1.28
   or older ignores the prop (the button then sends `ui.event`), so such an app declares
   `hub = "1.6"`.
-- A button has at most one of `opens`, `action`, `launch` and (v1.34) `pick` (two: `ui.prop`);
+- **`new` and `group` (v1.40)** on `button`, in a `page` panel only: `new: true` makes the
+  button do what the hub's New button on the app's list does, with no `click` event and no new
+  message. Only the user's own press of the enabled button counts. The list is the page's own,
+  or, on a child page `<parent>.<child>`, the one under `<parent>`: the hub sends
+  `ui.child.open {panel: <parent>, new: true}` and opens the page the app answers with (§5.10).
+  `group`, optional, is the id of a group in that list, and goes out as `ui.child.open`'s `group`,
+  as a group's own New button does. **What must hold:** the page is a `page` panel, `new` is
+  `true` (else `ui.prop`), `group` is an id of 1 to 64 of `a-z`, `0-9` and `-` and is given only
+  with `new` (else `ui.prop`), and the button has none of `opens`, `action`, `launch` and `pick`
+  (`ui.prop`). At the press the app must be running and its last list must carry the list's own
+  `new` words, and the list must hold `group` when one is named; otherwise the hub sends nothing
+  and says on the page, as the page's notice line (on a child page, on that page and on its
+  parent), in these words, `{App}` being the app's name and `{new}` the list's own `new` words:
+  "`{App}` isn't running. Start it, then try again." (the app is away); "`{App}` hasn't sent its
+  list yet. Wait a moment, then press the button again." (no list); "`{App}` can't start a new
+  page from here. Restart `{App}`, then press the button again." (a list with no `new`); "That
+  group is no longer in `{App}`'s list. Press `{new}` at the top of the list instead." (`group`
+  is not in the list). The words stay until a New goes out, from this button or the list's, and
+  then go from both pages. A press while the app is still answering an earlier New does
+  nothing, as for the list's New. The button's accessible name is its `label`; a `name` prop is
+  not used on it. A hub of contract 1.39 or older, which can still be hub 1.15, ignores `new`
+  and `group` and draws a plain button that sends `ui.event` `click`. An app that must work
+  there answers that click, for example with a line saying to press its list's New.
+- A button has at most one of `opens`, `action`, `launch`, (v1.34) `pick` and (v1.40) `new` (two: `ui.prop`);
   with none it sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
   older ignores them (the button then sends `ui.event`), so a module that must run there also
   answers that `ui.event`.
@@ -1951,7 +1985,10 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   `ui.event`, `ui.visibility`, `ui.badge`, streams, view state, pop-out and `[windows]` (§2.5).
   Its tree is checked as any page tree is, with the page caps (§5.5), each page on its own.
 - (v1.34) A group may carry `new`, the words of a New button on that group's header (at most 40
-  characters, cleaned like the others).
+  characters, cleaned like the others). (v1.40) The button stands right of the group's title when
+  both fit whole, and else at the end of the header, on its own line under the group's note.
+- (v1.40) A page `button` with `new: true` and optionally `group` (§5.2) is the same New: the hub
+  asks `ui.child.open {panel, new: true, group?}` and nothing else.
 - **`ui.child.open {panel, new?, group?}`** (H → M, call) asks for a child page's tree: when the
   user opens a row, with `{panel: <parent>, new: true}` when the user presses the New button,
   (v1.34) with `group`, the group's id, too when it is a group's, and again for every open child

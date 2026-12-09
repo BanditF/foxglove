@@ -143,6 +143,8 @@ pub(super) struct Children {
     acts: HashMap<u64, PanelKey>,
     act_calls: Vec<ChildActionCall>,
     tabs: Vec<ChildTab>,
+    /// Pages a `new` button's refusal was left on (v1.40): its words go when a New goes out.
+    refused: Vec<PanelKey>,
     /// Page panels whose list arrived since the window last looked (v1.38): a restored tab of a
     /// child the list no longer has is dropped.
     listed: Vec<PanelKey>,
@@ -199,6 +201,7 @@ impl Children {
             |(ChildTab::Open(k) | ChildTab::Close(k) | ChildTab::Gone(k))| k.module != module,
         );
         self.closed.retain(|k| k.module != module);
+        self.refused.retain(|k| k.module != module);
         self.listed.retain(|k| k.module != module);
     }
 }
@@ -381,6 +384,12 @@ impl PanelHost {
             self.child_notice(parent, words);
             return;
         }
+        // A refusal `new_pressed` left on a page, a child's too, goes when a New goes out.
+        for key in std::mem::take(&mut self.children.refused) {
+            if let Some(i) = self.index(&key) {
+                self.panels[i].notice = None;
+            }
+        }
         if let Some(i) = self.index(parent) {
             self.panels[i].notice = None;
         }
@@ -388,6 +397,45 @@ impl PanelHost {
             .children
             .call(&parent.module, &parent.panel, true, group);
         self.children.news.insert(seq, parent.clone());
+    }
+
+    /// The user pressed a `new` button (v1.40) on the page panel `key`, with its `group`: the hub
+    /// does what the list's New does for the app's list, which is the page's own, or for a child
+    /// page the one it is under. A press that can't be answered leaves its words on the page
+    /// the button is on, and sends nothing.
+    pub fn new_pressed(&mut self, key: &PanelKey, group: Option<&str>) {
+        let parent = children::split(&key.panel)
+            .map(|(parent, _)| PanelKey::new(&key.module, parent))
+            .unwrap_or_else(|| key.clone());
+        let name = self.module_name(&key.module);
+        let refusal = self.new_refusal(&key.module).or_else(|| {
+            let Some(list) = self.children.lists.get(&parent) else {
+                return Some(format!(
+                    "{name} hasn't sent its list yet. Wait a moment, then press the button again."
+                ));
+            };
+            let Some(new) = list.new.as_deref() else {
+                return Some(format!(
+                    "{name} can't start a new page from here. Restart {name}, then press the button again."
+                ));
+            };
+            let known = group.is_none_or(|g| list.groups.iter().any(|x| x.id == g));
+            (!known).then(|| {
+                format!(
+                    "That group is no longer in {name}'s list. Press {new} at the top of the list instead."
+                )
+            })
+        });
+        if let Some(words) = refusal {
+            if key != &parent {
+                self.child_notice(key, words.clone());
+                self.children.refused.push(key.clone());
+            }
+            self.child_notice(&parent, words);
+            self.children.refused.push(parent);
+            return;
+        }
+        self.new_child_in(&parent, group);
     }
 
     /// **Try again** on a child page the app did not open.

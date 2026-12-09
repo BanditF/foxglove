@@ -359,6 +359,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     host.breadcrumb = Some(key.clone());
     let mut child_press = None;
     let mut pick = None;
+    let mut new_child = None;
     // A hot swap keeps its streams' last frames at full colour for up to 2 s (UX).
     let swap_grace = host
         .last_seen(&key.module, std::time::Instant::now())
@@ -404,6 +405,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             cell: None,
             sliders: SliderColumns::default(),
             pick: &mut pick,
+            new_child: &mut new_child,
         };
         match catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body))) {
             Ok(press) => child_press = press,
@@ -425,6 +427,9 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     }
     if let Some((node, title)) = pick {
         host.pick_press(key, &node, title.as_deref());
+    }
+    if let Some(group) = new_child {
+        host.new_pressed(key, group.as_deref());
     }
     for g in &go {
         match g {
@@ -586,6 +591,9 @@ struct Draw<'a> {
     /// A `pick` button the user pressed (v1.34), with its `pick_title`: the picker opens once
     /// the panel has drawn.
     pick: &'a mut Option<(String, Option<String>)>,
+    /// A `new` button the user pressed (v1.40), with its `group`: the hub does what the list's
+    /// New does once the panel has drawn.
+    new_child: &'a mut Option<Option<String>>,
 }
 
 impl Draw<'_> {
@@ -1165,6 +1173,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             let opens = s(&p, "opens").map(String::from);
             let launch = s(&p, "launch").map(String::from);
             let pick = s(&p, "pick") == Some("folder");
+            // (v1.40) New for the app's list, from a button on its page.
+            let new = d.page && p.get("new").and_then(Value::as_bool) == Some(true);
             // `disabled` (#1117): drawn greyed, never clicked, never sends. The module says why beside it.
             let off = p.get("disabled").and_then(Value::as_bool).unwrap_or(false);
             ui.horizontal(|ui| {
@@ -1215,9 +1225,10 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 // A declared accessible name beats the visible words ("Reconnect Bandit HUD"),
                 // except on a `launch` button, which is announced as drawn: what it starts is
                 // what the person reads.
-                if let (Some(name), true) =
-                    (s(&p, "name"), bound.is_none() && !off && launch.is_none())
-                {
+                if let (Some(name), true) = (
+                    s(&p, "name"),
+                    bound.is_none() && !off && launch.is_none() && !new,
+                ) {
                     let (enabled, name) = (ui.is_enabled(), name.to_string());
                     button.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name)
@@ -1253,6 +1264,14 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         panel: d.key.panel.clone(),
                         node: n.id.clone(),
                     });
+                    return;
+                }
+                if new {
+                    // As with `launch`: only the user's own press on the app's page, and there is
+                    // no `click` event. The hub does what the list's New does.
+                    if button.clicked() && !off && ui.is_enabled() {
+                        *d.new_child = Some(s(&p, "group").map(String::from));
+                    }
                     return;
                 }
                 if pick {
