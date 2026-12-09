@@ -444,3 +444,92 @@ fn every_input_combination_gives_the_derived_value() {
         }
     }
 }
+
+/// The games class (v1.42): the app watch's bool joins gaming, names itself, and the exit takes
+/// it back. Mock only: the router is told what the watch would say.
+#[test]
+fn a_running_game_holds_gaming_on_until_it_exits() {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.set_gaming_game(true);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("game")));
+    assert_eq!(
+        r.gaming(),
+        View {
+            on: true,
+            why: Some(Why::Game)
+        }
+    );
+    assert_eq!(r.gaming().line(), "on (game running)");
+    // The user's own toggle names itself first, and the game's exit then leaves it on.
+    r.set_gaming_toggle(true);
+    assert_eq!(why(&r), Some(json!("toggle")));
+    r.set_gaming_game(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    r.set_gaming_toggle(false);
+    // Exit clears it.
+    r.set_gaming_game(true);
+    assert_eq!(why(&r), Some(json!("game")));
+    r.set_gaming_game(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), None);
+}
+
+#[test]
+fn turning_it_off_while_a_game_runs_ignores_that_game_until_it_exits() {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.set_gaming_game(true);
+    // The click on the tray item.
+    r.set_gaming_toggle(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), None);
+    // The watch says it again (another process of the game, a window): still ignored.
+    r.set_gaming_game(true);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    // The game exits: the ignore is over, and the next game counts.
+    r.set_gaming_game(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    r.set_gaming_game(true);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("game")));
+}
+
+#[test]
+fn a_game_and_the_game_layer_each_count_and_each_can_be_ignored_alone() {
+    let now = Instant::now();
+    let (mut r, fox) = rig(now);
+    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    r.set_gaming_game(true);
+    assert_eq!(why(&r), Some(json!("game")));
+    // One click ignores both until each ends.
+    r.set_gaming_toggle(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    r.set_gaming_game(false);
+    assert_eq!(
+        r.fact("hub.gaming"),
+        Some(&json!(false)),
+        "the layer is still ignored"
+    );
+    set(&mut r, fox, "keyboard.game_mode", json!(false), now);
+    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    assert_eq!(why(&r), Some(json!("keyboard")));
+}
+
+#[test]
+fn the_hub_watch_hears_a_game_for_the_tray() {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    r.watch_facts(vec![String::new()]);
+    let out = r.set_gaming_game(true);
+    let keys: Vec<(&str, &Value)> = out
+        .iter()
+        .filter_map(|o| match o {
+            Out::Fact { key, value } => Some((key.as_str(), value)),
+            _ => None,
+        })
+        .collect();
+    assert!(keys.contains(&("hub.gaming", &json!(true))), "{keys:?}");
+    assert!(
+        keys.contains(&("hub.gaming.why", &json!("game"))),
+        "{keys:?}"
+    );
+}

@@ -9,12 +9,14 @@
 //!   `keyboard.*` fact route. The cache keeps the last value of an app that quit, so without that
 //!   rule a Foxglove that quit in game mode would hold the fact on for good.
 //!
+//! - a game runs (v1.42): the app watch sees a process of the games list, until it ends.
+//!
 //! `hub.gaming.why` says which one, for Hideout's own tray and the control pipe's `--gaming`:
-//! `toggle` or `keyboard`, and no value while gaming is off. It is not a free read.
+//! `toggle`, `game` or `keyboard`, and no value while gaming is off. It is not a free read.
 //!
 //! The user can turn gaming off while a detection holds it on (the tray item is the one place that
 //! can always be done from). The hub then ignores that input until it ends: here, until the game
-//! layer goes off, or the app that reports it leaves. The override lives in memory only.
+//! layer goes off, or the app that reports it leaves, or the game exits. The override lives in memory only.
 
 /// The fact: a bool, always published.
 pub const FACT: &str = "hub.gaming";
@@ -28,6 +30,8 @@ pub const KEYBOARD_FACT: &str = "keyboard.game_mode";
 pub enum Why {
     /// The user turned Gaming mode on.
     Toggle,
+    /// A game from the games list runs.
+    Game,
     /// Foxglove's keyboard is on its game layer.
     Keyboard,
 }
@@ -37,6 +41,7 @@ impl Why {
     pub fn token(self) -> &'static str {
         match self {
             Why::Toggle => "toggle",
+            Why::Game => "game",
             Why::Keyboard => "keyboard",
         }
     }
@@ -45,6 +50,7 @@ impl Why {
     pub fn words(self) -> &'static str {
         match self {
             Why::Toggle => "you turned it on",
+            Why::Game => "game running",
             Why::Keyboard => "keyboard game layer",
         }
     }
@@ -52,6 +58,7 @@ impl Why {
     pub fn from_token(s: &str) -> Option<Why> {
         match s {
             "toggle" => Some(Why::Toggle),
+            "game" => Some(Why::Game),
             "keyboard" => Some(Why::Keyboard),
             _ => None,
         }
@@ -69,6 +76,10 @@ pub struct Inputs {
     pub keyboard_owner_live: bool,
     /// The user turned gaming off while the keyboard input held it on.
     pub ignore_keyboard: bool,
+    /// The app watch says a game from the list runs.
+    pub game_running: bool,
+    /// The user turned gaming off while a game held it on: ignored until that game ends.
+    pub ignore_game: bool,
 }
 
 impl Inputs {
@@ -82,6 +93,9 @@ impl Inputs {
 pub fn derive(i: Inputs) -> (bool, Option<Why>) {
     if i.toggle {
         return (true, Some(Why::Toggle));
+    }
+    if i.game_running && !i.ignore_game {
+        return (true, Some(Why::Game));
     }
     if i.keyboard_counts() && !i.ignore_keyboard {
         return (true, Some(Why::Keyboard));
@@ -122,17 +136,25 @@ mod tests {
             keyboard_game_mode: game_mode,
             keyboard_owner_live: live,
             ignore_keyboard: ignore,
+            ..Inputs::default()
         }
     }
 
-    /// The whole truth table: 16 rows.
+    /// The whole truth table: 64 rows.
     #[test]
     fn derive_truth_table() {
-        for bits in 0u8..16 {
-            let (t, g, l, x) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-            let got = derive(i(t, g, l, x));
+        for bits in 0u8..64 {
+            let b = |n: u8| bits & (1 << n) != 0;
+            let (t, g, l, x, run, ig) = (b(0), b(1), b(2), b(3), b(4), b(5));
+            let got = derive(Inputs {
+                game_running: run,
+                ignore_game: ig,
+                ..i(t, g, l, x)
+            });
             let want = if t {
                 (true, Some(Why::Toggle))
+            } else if run && !ig {
+                (true, Some(Why::Game))
             } else if g && l && !x {
                 (true, Some(Why::Keyboard))
             } else {
@@ -140,7 +162,7 @@ mod tests {
             };
             assert_eq!(
                 got, want,
-                "toggle {t} game_mode {g} owner_live {l} ignore {x}"
+                "toggle {t} game_mode {g} owner_live {l} ignore {x} game {run} ignore_game {ig}"
             );
         }
     }
@@ -157,14 +179,19 @@ mod tests {
             why: Some(Why::Keyboard),
         };
         assert_eq!(on.line(), "on (keyboard game layer)");
+        let game = View {
+            on: true,
+            why: Some(Why::Game),
+        };
+        assert_eq!(game.line(), "on (game running)");
         assert_eq!(View::OFF.line(), "off");
     }
 
     #[test]
     fn tokens_round_trip() {
-        for w in [Why::Toggle, Why::Keyboard] {
+        for w in [Why::Toggle, Why::Game, Why::Keyboard] {
             assert_eq!(Why::from_token(w.token()), Some(w));
         }
-        assert_eq!(Why::from_token("game"), None);
+        assert_eq!(Why::from_token("something new"), None);
     }
 }

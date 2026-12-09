@@ -13,6 +13,10 @@
 //! new top-level windows, whose process is looked up once per window. An app's start is seen
 //! when it creates its first top-level window (a hidden one counts; apps in the notification
 //! area make one). With no app to watch, no thread starts.
+//!
+//! A second class, games (v1.42): a process whose exe is in the games list ([`GameList`]) counts
+//! as "a game runs" while it lives, by the same events. It is one bool for the hub
+//! ([`GameSink`]), never a name, and the list is data (`games.toml`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +24,7 @@ use std::path::{Path, PathBuf};
 use hideout_contract::module::app_label;
 use serde_json::{json, Value};
 
+mod games;
 mod names;
 #[cfg(windows)]
 mod win;
@@ -28,6 +33,7 @@ mod win;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 
+pub use games::GameList;
 pub use names::{clean_program_name, pick_program_name, program_name};
 
 /// The file in the hub's home that keeps the apps seen (`apps.seen.<name>`), one label a line.
@@ -39,6 +45,10 @@ pub type Changes = Vec<(String, Value)>;
 /// Where the facts go (the router's `publish`).
 pub type Sink = Box<dyn Fn(Changes) + Send>;
 
+/// Where "a game runs" goes: `true` while any game process lives, called on each change (and
+/// once at the start when a game already runs).
+pub type GameSink = Box<dyn Fn(bool) + Send>;
+
 /// The app facts' state, without I/O: which watched apps run (by process id) and which were
 /// seen.
 #[derive(Debug, Default)]
@@ -48,6 +58,11 @@ pub struct Watch {
     seen: BTreeSet<String>,
     /// The facts as last published, so only changes go out.
     published: BTreeMap<String, Value>,
+    /// The games list, when games are watched, and the game processes that live.
+    games: Option<GameList>,
+    game_pids: BTreeSet<u32>,
+    /// What the game sink was last told.
+    game_told: bool,
 }
 
 impl Watch {
@@ -68,6 +83,44 @@ impl Watch {
         app_label(&lower).filter(|l| self.names.contains(l))
     }
 
+    /// Watches games too, by `list`.
+    pub fn set_games(&mut self, list: GameList) {
+        self.games = Some(list);
+    }
+
+    /// Whether games are watched at all.
+    pub fn watches_games(&self) -> bool {
+        self.games.is_some()
+    }
+
+    /// Whether `exe_path` (a full path) is a game by the list.
+    pub fn is_game(&self, exe_path: &str) -> bool {
+        self.games.as_ref().is_some_and(|g| g.is_game(exe_path))
+    }
+
+    /// A game process `pid` runs.
+    pub fn game_started(&mut self, pid: u32) {
+        self.game_pids.insert(pid);
+    }
+
+    /// Whether any game process lives.
+    pub fn game_running(&self) -> bool {
+        !self.game_pids.is_empty()
+    }
+
+    /// The new answer to "does a game run" when it changed since the last call.
+    pub fn game_change(&mut self) -> Option<bool> {
+        let now = self.game_running();
+        (now != std::mem::replace(&mut self.game_told, now)).then_some(now)
+    }
+
+    /// The watch ends: no game can be known to run any more. Returns `Some(false)` when the
+    /// sink was last told one runs, so the hub never keeps a stale `true`.
+    pub fn game_stop(&mut self) -> Option<bool> {
+        self.game_pids.clear();
+        self.game_change()
+    }
+
     /// A watched process `pid` runs (`label` from [`Watch::watched`]). Returns whether the app
     /// was seen for the first time.
     pub fn started(&mut self, pid: u32, label: &str) -> bool {
@@ -78,6 +131,7 @@ impl Watch {
     /// Process `pid` ended.
     pub fn ended(&mut self, pid: u32) {
         self.running.remove(&pid);
+        self.game_pids.remove(&pid);
     }
 
     /// Follows `names` from now on (a module joined or left while the hub runs, #1111).
@@ -99,7 +153,7 @@ impl Watch {
     }
 
     pub fn is_running(&self, pid: u32) -> bool {
-        self.running.contains_key(&pid)
+        self.running.contains_key(&pid) || self.game_pids.contains(&pid)
     }
 
     pub fn seen(&self) -> &BTreeSet<String> {
@@ -179,18 +233,33 @@ pub fn start(
     home: &Path,
     sink: Sink,
 ) -> Option<std::thread::JoinHandle<()>> {
-    if names.is_empty() {
+    start_with(names, None, home, sink)
+}
+
+/// [`start`], and with `games` the watch also runs with no app names, telling the game sink
+/// whether a game runs.
+pub fn start_with(
+    names: BTreeSet<String>,
+    games: Option<(GameList, GameSink)>,
+    home: &Path,
+    sink: Sink,
+) -> Option<std::thread::JoinHandle<()>> {
+    if names.is_empty() && games.is_none() {
         return None;
     }
     let file: PathBuf = home.join(SEEN_FILE);
-    let watch = Watch::new(names, read_seen(&file));
+    let mut watch = Watch::new(names, read_seen(&file));
+    let game_sink = games.map(|(list, s)| {
+        watch.set_games(list);
+        s
+    });
     #[cfg(windows)]
     {
-        win::spawn(watch, file, sink)
+        win::spawn(watch, file, sink, game_sink)
     }
     #[cfg(not(windows))]
     {
-        let _ = (watch, file, sink);
+        let _ = (watch, file, sink, game_sink);
         None
     }
 }
@@ -207,6 +276,7 @@ struct Ctl {
     sink: Option<Sink>,
     by_module: BTreeMap<String, BTreeSet<String>>,
     started: bool,
+    games: Option<(GameList, GameSink)>,
 }
 
 impl Control {
@@ -216,7 +286,15 @@ impl Control {
             sink: Some(sink),
             by_module: BTreeMap::new(),
             started: false,
+            games: None,
         })))
+    }
+
+    /// Also watches games by `list`; `sink` hears every change of "a game runs". Call before
+    /// the first [`Control::set_modules`]: the watch starts then, with or without app names.
+    pub fn with_games(self, list: GameList, sink: GameSink) -> Control {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).games = Some((list, sink));
+        self
     }
 
     /// Module `id` names `names` (empty: it names none). Replaces what it named before.
@@ -250,12 +328,20 @@ impl Ctl {
     fn apply(&mut self) {
         let all: BTreeSet<String> = self.by_module.values().flatten().cloned().collect();
         if !self.started {
-            if all.is_empty() {
+            if all.is_empty() && self.games.is_none() {
                 return;
             }
-            log::info!("appwatch: watching {} app(s)", all.len());
+            log::info!(
+                "appwatch: watching {} app(s){}",
+                all.len(),
+                if self.games.is_some() {
+                    " and games"
+                } else {
+                    ""
+                }
+            );
             if let Some(sink) = self.sink.take() {
-                self.started = start(all, &self.home, sink).is_some();
+                self.started = start_with(all, self.games.take(), &self.home, sink).is_some();
             }
             return;
         }
@@ -389,8 +475,80 @@ mod tests {
         assert!(w.changes().is_empty(), "said once");
     }
 
+    /// What the games class must hold, on the state alone (no window, no process): a game's
+    /// process counts, a helper or a launcher never does, an exit clears it, two games hold it
+    /// until both end.
+    #[test]
+    fn a_game_process_holds_the_bool_until_it_ends() {
+        let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
+        let tarkov = r"C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov";
+        assert!(!w.watches_games() && !w.is_game(&format!(r"{tarkov}\EscapeFromTarkov.exe")));
+        w.set_games(GameList::shipped());
+        assert_eq!(
+            w.game_change(),
+            None,
+            "nothing runs: no change from the start"
+        );
+        // The launcher alone, and a helper of the game, are not games.
+        assert!(!w
+            .is_game(r"C:\Program Files (x86)\Steam\steamapps\common\BsgLauncher\BsgLauncher.exe"));
+        assert!(!w.is_game(&format!(r"{tarkov}\UnityCrashHandler64.exe")));
+        assert!(!w.game_running());
+        // The game starts: said once.
+        assert!(w.is_game(&format!(r"{tarkov}\EscapeFromTarkov.exe")));
+        w.game_started(40);
+        assert!(w.is_running(40));
+        assert_eq!(w.game_change(), Some(true));
+        assert_eq!(w.game_change(), None);
+        w.game_started(41);
+        w.ended(40);
+        assert_eq!(
+            w.game_change(),
+            None,
+            "one of two games ended: still gaming"
+        );
+        w.ended(41);
+        assert_eq!(w.game_change(), Some(false), "the exit clears it");
+        assert_eq!(w.game_change(), None);
+    }
+
+    /// S2: an app a module names that is also a game's exe counts as both, and each ends alone.
+    #[test]
+    fn an_app_named_like_a_game_counts_as_both() {
+        let mut w = Watch::new(names(&["escapefromtarkov"]), BTreeSet::new());
+        w.set_games(GameList::shipped());
+        let exe = r"C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov\EscapeFromTarkov.exe";
+        assert_eq!(w.watched(exe).as_deref(), Some("escapefromtarkov"));
+        assert!(w.is_game(exe));
+        w.started(9, "escapefromtarkov");
+        w.game_started(9);
+        assert_eq!(w.game_change(), Some(true));
+        assert!(w
+            .changes()
+            .contains(&("apps.running.escapefromtarkov".into(), json!(true))));
+        w.ended(9);
+        assert_eq!(w.game_change(), Some(false));
+    }
+
+    /// S3: a watch that ends while a game runs takes its `true` back.
+    #[test]
+    fn a_watch_that_ends_takes_the_game_back() {
+        let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
+        w.set_games(GameList::shipped());
+        assert_eq!(
+            w.game_stop(),
+            None,
+            "nothing was told: nothing to take back"
+        );
+        w.game_started(3);
+        assert_eq!(w.game_change(), Some(true));
+        assert_eq!(w.game_stop(), Some(false));
+        assert_eq!(w.game_stop(), None);
+    }
+
     #[test]
     fn nothing_starts_without_names() {
         assert!(start(BTreeSet::new(), Path::new("."), Box::new(|_| {})).is_none());
+        assert!(start_with(BTreeSet::new(), None, Path::new("."), Box::new(|_| {})).is_none());
     }
 }
