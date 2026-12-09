@@ -19,6 +19,9 @@ use hideout_workbench::settings;
 use hideout_workbench::store::{self, Opened, Store};
 
 fn main() {
+    // Read once, so no linker drops the mark (a `#[used]` static alone was gone from the
+    // debug exe). Costs one pointer read.
+    std::hint::black_box(&PACKAGE_MARK_KEPT);
     if let Err(e) = run() {
         eprintln!("{ID}: {e}");
         std::process::exit(1);
@@ -28,7 +31,21 @@ fn main() {
 /// [`hideout_workbench::PACKAGE_MARK`] kept in the program file whatever the optimiser does:
 /// the deploy script reads it before it ships this exe beside Hideout.
 #[used]
-static PACKAGE_MARK_KEPT: &str = hideout_workbench::PACKAGE_MARK;
+static PACKAGE_MARK_KEPT: [u8; hideout_workbench::PACKAGE_MARK.len()] =
+    bytes_of(hideout_workbench::PACKAGE_MARK);
+
+/// The bytes of `s` as an array (its length is `N`), at compile time: the mark lives in the
+/// static itself, not behind a pointer.
+const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
+    let b = s.as_bytes();
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = store::data_dir()
