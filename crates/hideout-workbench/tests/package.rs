@@ -29,7 +29,12 @@ fn the_package_names_this_crates_program_manifest_and_mark() {
     assert_eq!(app["crate"], env!("CARGO_PKG_NAME"));
     assert_eq!(app["workspace"], "crates/hideout-acp/Cargo.toml");
     assert_eq!(app["manifest"], "crates/hideout-workbench/module.toml");
-    assert_eq!(app["mark"], hideout_workbench::PACKAGE_MARK);
+    // Deploy ships a release build only.
+    assert_eq!(app["mark"], hideout_workbench::PACKAGE_MARK_RELEASE);
+    assert!(hideout_workbench::PACKAGE_MARK_DEBUG
+        .starts_with("hideout-app: hideout.workbench; profile="));
+    assert!(hideout_workbench::PACKAGE_MARK_RELEASE
+        .starts_with("hideout-app: hideout.workbench; profile="));
     // Only these keys: a file list can't creep in beside the two named files.
     let keys: Vec<&str> = app
         .as_object()
@@ -80,7 +85,7 @@ fn the_program_keeps_its_mark_and_test_programs_dont_carry_it() {
     ] {
         let text = std::fs::read_to_string(repo().join(test_program)).unwrap();
         assert!(
-            !text.contains("PACKAGE_MARK") && !text.contains(hideout_workbench::PACKAGE_MARK),
+            !text.contains("PACKAGE_MARK") && !text.contains("hideout-app: hideout.workbench"),
             "{test_program}"
         );
     }

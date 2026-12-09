@@ -1,8 +1,10 @@
 //! The Workbench's conversation store (A3 plan §2.1): `conversations.json`, the index, written
 //! atomically with one `.bak` kept, and one append-only transcript per conversation.
 //!
-//! - The folder is `%LOCALAPPDATA%\Hideout\workbench\`, or `<FOXGLOVE_CONFIG_DIR>\workbench\`
-//!   when that is set (tests and the lab). It is never the user's own Claude folder.
+//! - The folder is `<FOXGLOVE_CONFIG_DIR>\workbench\` when that is set (tests), else the hub's
+//!   folder's `workbench\`: `HIDEOUT_CONFIG_DIR` (a lab hub), `HIDEOUT_HOME`, else
+//!   `%LOCALAPPDATA%\Hideout` ([`hub_home_from`]). A Workbench started by any hub but the user's
+//!   own never falls back to `%LOCALAPPDATA%`. It is never the user's own Claude folder.
 //! - The index is `{"version":1,"conversations":[…],"pending_forget":[…]}`. A write goes to
 //!   `.tmp`, is flushed to the disk, and replaces the index in one move (`MoveFileExW` with
 //!   `REPLACE_EXISTING | WRITE_THROUGH`). The last good index is kept as `.bak` first, so a torn
@@ -187,11 +189,35 @@ pub fn hub_home() -> Option<PathBuf> {
 /// [`hub_home`] with the variables from `var`: `HIDEOUT_CONFIG_DIR` (a lab hub's scratch
 /// profile, which the apps it starts inherit), else `HIDEOUT_HOME` (tests), else
 /// `%LOCALAPPDATA%\Hideout`. (A3 S6) A lab hub's Workbench so never writes the user's folder.
+///
+/// A contained start (AppContainer) gets neither variable from its hub, so the last one would be
+/// the user's folder even under a lab hub. The hub's pipe tells them apart: any hub folder but
+/// the default one names its pipe with the folder's suffix (`.` and 16 hex digits, contract
+/// §8.2), and a user name never holds a `.`. With such a pipe and no hub folder given, there is
+/// no folder (`None`), never the user's.
 pub fn hub_home_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let get = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     get("HIDEOUT_CONFIG_DIR")
         .or_else(|| get("HIDEOUT_HOME"))
-        .or_else(|| get("LOCALAPPDATA").map(|d| d.join("Hideout")))
+        .or_else(|| {
+            let pipe = var("HIDEOUT_PIPE").map(|p| p.to_string_lossy().into_owned());
+            if pipe.as_deref().is_some_and(names_another_hub) {
+                return None;
+            }
+            get("LOCALAPPDATA").map(|d| d.join("Hideout"))
+        })
+}
+
+/// Whether a router pipe name carries a hub folder's suffix: it ends in `.` and 16 lower-case
+/// hex digits (`hideout_router::server::folder_suffix`), which only a hub on another folder
+/// than the default one has.
+pub fn names_another_hub(pipe: &str) -> bool {
+    let b = pipe.as_bytes();
+    b.len() > 17
+        && b[b.len() - 17] == b'.'
+        && b[b.len() - 16..]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Whether `id` names a conversation: 32 lowercase hex digits (also a valid child row id).
@@ -921,6 +947,32 @@ pub(crate) mod tests {
             ]),
             Some(PathBuf::from("C:\\lab\\fox\\workbench"))
         );
+        // A contained start (no HIDEOUT_CONFIG_DIR) from a hub on another folder: its pipe has
+        // the folder's suffix, so there is no folder rather than the user's.
+        const LAB_PIPE: &str = r"\\.\pipe\hideout-u.0123456789abcdef";
+        assert_eq!(
+            with(&[("HIDEOUT_PIPE", LAB_PIPE), ("LOCALAPPDATA", "C:\\L")]),
+            None
+        );
+        assert_eq!(
+            with(&[
+                ("HIDEOUT_PIPE", LAB_PIPE),
+                ("HIDEOUT_CONFIG_DIR", "C:\\scratch\\hub"),
+            ]),
+            Some(PathBuf::from("C:\\scratch\\hub\\workbench"))
+        );
+        // The user's own hub's pipe has no suffix.
+        assert_eq!(
+            with(&[
+                ("HIDEOUT_PIPE", r"\\.\pipe\hideout-u"),
+                ("LOCALAPPDATA", "C:\\L")
+            ]),
+            Some(PathBuf::from("C:\\L\\Hideout\\workbench"))
+        );
+        assert!(names_another_hub(LAB_PIPE));
+        assert!(!names_another_hub(r"\\.\pipe\hideout-u_0123456789abcdef"));
+        assert!(!names_another_hub(r"\\.\pipe\hideout-u.0123456789ABCDEF"));
+        assert!(!names_another_hub(".0123456789abcdef"));
     }
 
     #[test]

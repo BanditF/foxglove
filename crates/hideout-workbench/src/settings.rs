@@ -9,7 +9,9 @@
 //! With no setting, the engine is looked for in the hub's runtime folder for the pinned runtime
 //! module (`hideout.claude-agent` 0.115.1, `crates/hideout-acp/engines/claude-agent-acp/module.toml`):
 //! `<hub folder>\modules\hideout.claude-agent\0.115.1`. Until the hub installs runtimes that
-//! folder doesn't exist, so Send says Claude isn't installed, with the next step.
+//! folder doesn't exist, so Send says Claude isn't installed, with the next step. Once the hub
+//! installs runtimes, its `module.toml` at the top of that folder would fail the engine's verify:
+//! BanditF/foxglove#1770 tracks what must hold then.
 
 use std::path::{Path, PathBuf};
 

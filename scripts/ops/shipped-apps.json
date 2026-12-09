@@ -7,7 +7,7 @@
       "crate": "hideout-workbench",
       "workspace": "crates/hideout-acp/Cargo.toml",
       "program": "hideout-workbench.exe",
-      "mark": "hideout-app: hideout.workbench",
+      "mark": "hideout-app: hideout.workbench; profile=release",
       "manifest": "crates/hideout-workbench/module.toml"
     }
   ]

@@ -17,18 +17,25 @@
 #   -Check <sent|card|allowed|undone|resumed|deleted>   after each On-call step: reads the scratch files, PASS/FAIL.
 #   -Restart         ON-CALL ONLY: asks the lab hub to quit through its tray item (lab control); the guard starts it again.
 #   -RestartApp      ON-CALL ONLY: stops the scratch's own hideout-workbench (exact name, its path in the scratch).
-#   -Down [-Clean]   asks the lab hub to quit; the guard then puts things back. -Clean deletes the scratch folder.
+#   -Down [-Clean]   asks the lab hub to quit; the guard then puts things back. -Clean deletes the scratch folder, only
+#                    one -Prepare made (its marker file), and never follows a link out of it.
 #
 # Processes: the only ones this script or its guard ever stops are named exactly foxglove or hideout-workbench, and
-# only a copy whose file is inside the scratch folder (Stop-ScratchProcess); the lab hub is asked to quit through its own
-# tray item, never killed. Abort: the guard runs on its own with a time limit (-TimeLimitMin, default 90). When the
-# lab hub ends for any reason, or the limit passes, it stops the scratch's hideout-workbench, then starts again, to the
-# tray, each app of the user's (foxglove or hideout, recorded at -Launch) that is no longer running, never a lab
-# build. What it did is added to %LOCALAPPDATA%\Foxglove\lab-restore.log and <Scratch>\guard.log.
+# only a copy whose file is inside the scratch folder (Stop-ScratchProcess); and, only at the guard's time limit after
+# three quit requests went unanswered, the lab hub itself: named exactly hideout, its file exactly
+# <Scratch>\bin\hideout.exe, a lab build (Stop-ScratchHub). Otherwise the lab hub is asked to quit through its own tray
+# item. (Invoke-Bounded ends the `hideout.exe --lab-do` request it started itself, from the scratch, after 30 s.)
+# Abort: the guard runs on its own with a time limit (-TimeLimitMin, default 90). When the lab hub ends for any
+# reason, or the limit passes, it stops the scratch's hideout-workbench, then starts again, to the tray, each app of
+# the user's (foxglove or hideout, recorded at -Launch) that is no longer running, never a lab build. The guard and
+# what it starts run at Normal priority. What it did is added to %LOCALAPPDATA%\Foxglove\lab-restore.log and
+# <Scratch>\guard.log. If the guard is gone, -Down starts the user's apps only for On-call (FOXGLOVE_APP_OK=1, no
+# game), outside this shell's package and job; otherwise it prints them.
 #
 # Isolation: HIDEOUT_CONFIG_DIR = <Scratch>\hub for the lab hub and its apps only (the Workbench keeps its store in
 # <Scratch>\hub\workbench); a scratch inside the user's Hideout folders is refused; the user's
-# %LOCALAPPDATA%\Hideout\workbench is only read, to show it never heard of the lab's conversation.
+# %LOCALAPPDATA%\Hideout\workbench is only read, through \\localhost\<drive>$ so a packaged shell sees the real folder
+# (or the check says it was skipped), to show it never heard of the lab's conversation.
 # Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED (an input is missing or a switch is not given; nothing failed).
 param(
     [string]$HideoutExe,
@@ -55,9 +62,15 @@ $script:FoxgloveLabMark = 'foxglove-build: lab=on'
 $script:EngineToml = if ($EngineSpec) { $EngineSpec } else { Join-Path $script:Repo 'crates\hideout-acp\engines\claude-agent-acp\engine.toml' }
 # The only process names this script may stop, and only a copy inside the scratch folder.
 $script:StoppableNames = @('foxglove', 'hideout-workbench')
+# Written by -Prepare into a scratch folder it made; -Clean deletes no folder without it.
+$script:ScratchMarker = '.workbench-done-scratch'
+$script:StateKind = 'workbench-done' 
 $script:Hello = "hello from the lab`r`n"
 
 # ---- pure helpers (window-free tests: scripts\lab\test-workbench-done.ps1) ------------------------------------------
+
+# The lab takes the Workbench's release build or its debug build; deploy ships only the release one.
+function Get-LabAppMarks($App) { @($App.Mark, ($App.Mark -replace 'profile=release$', 'profile=debug')) | Select-Object -Unique }
 
 function Get-DefaultScratch { Join-Path $script:Repo 'lab-reports\workbench-done' }
 
@@ -77,12 +90,58 @@ function Resolve-Scratch([string]$Requested, $Env = $null) {
     $s
 }
 
+# Why a scratch folder may not be deleted (empty = it may): only a folder -Prepare made, never a link, never the user's
+# profile, a drive root, the repo or a folder holding it, nor the engine folder or a folder holding it.
+function Test-ScratchDeletable([string]$S, $St, [string]$Repo = $script:Repo, $Env = $null) {
+    $get = { param($k) if ($Env) { $Env[$k] } else { [Environment]::GetEnvironmentVariable($k) } }
+    $full = [IO.Path]::GetFullPath($S).TrimEnd('\')
+    $under = { param($a, $b) $a = [IO.Path]::GetFullPath($a).TrimEnd('\'); $a -ieq $b -or $a.StartsWith($b + '\', [StringComparison]::OrdinalIgnoreCase) }
+    if ($full -match '^[A-Za-z]:$') { return "$S is a drive root" }
+    if ((& $get 'USERPROFILE') -and ([IO.Path]::GetFullPath((& $get 'USERPROFILE')).TrimEnd('\') -ieq $full)) { return "$S is the user's profile folder" }
+    if (& $under $Repo $full) { return "$S is the repo or holds it" }
+    if ($St -and $St.engineInstall -and (& $under $St.engineInstall $full)) { return "$S is the engine folder or holds it" }
+    $i = Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+    if (-not $i) { return "$S does not exist" }
+    if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$S is a link" }
+    if (-not (Test-Path -LiteralPath (Join-Path $full $script:ScratchMarker) -PathType Leaf)) { return "$S has no $($script:ScratchMarker): -Prepare did not make it" }
+    if (-not $St -or $St.kind -ne $script:StateKind) { return "$S\state.json is not this script's" }
+    if (-not (Test-Path -LiteralPath (Join-Path $full 'hub') -PathType Container)) { return "$S has no hub folder" }
+    ''
+}
+
+# Deletes a folder and what is in it without following a link: a junction or symbolic link inside is removed as a
+# link, and what it points at is never touched.
+function Remove-TreeNoFollow([string]$Dir) {
+    $d = New-Object IO.DirectoryInfo $Dir
+    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d.FullName, $false); return }
+    foreach ($c in $d.GetFileSystemInfos()) {
+        if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($c -is [IO.DirectoryInfo]) { [IO.Directory]::Delete($c.FullName, $false) } else { [IO.File]::Delete($c.FullName) }
+        } elseif ($c -is [IO.DirectoryInfo]) { Remove-TreeNoFollow $c.FullName }
+        else { if ($c.Attributes -band [IO.FileAttributes]::ReadOnly) { $c.Attributes = [IO.FileAttributes]::Normal }; [IO.File]::Delete($c.FullName) }
+    }
+    [IO.Directory]::Delete($d.FullName, $false)
+}
+
+# The user's own Workbench folder as the real file system has it: a packaged shell (a Claude session) may see a private
+# copy of %LOCALAPPDATA%, so it is read through the admin share \\localhost\<drive>$. @{ Path; Note }: Path is $null
+# when it can't be read that way, and Note says why (the check is then skipped, not passed).
+function Get-UserStoreView($Env = $null, [scriptblock]$Reachable = { param($p) Test-Path -LiteralPath $p }) {
+    $local = if ($Env) { $Env['LOCALAPPDATA'] } else { $env:LOCALAPPDATA }
+    if ($local -notmatch '^([A-Za-z]):\\(.+?)\\?$') { return @{ Path = $null; Note = "LOCALAPPDATA is not a local folder ($local)" } }
+    $share = '\\localhost\{0}$' -f $Matches[1].ToUpperInvariant()
+    $path = '{0}\{1}\Hideout\workbench' -f $share, $Matches[2]
+    if (-not (& $Reachable ($share + '\'))) { return @{ Path = $null; Note = "$share can't be read from this shell" } }
+    @{ Path = $path; Note = '' }
+}
+
 function Get-Layout([string]$S) {
     $bin = Join-Path $S 'bin'
     @{ Scratch = $S; Bin = $bin; Hub = (Join-Path $S 'hub'); Data = (Join-Path $S 'hub\workbench'); Project = (Join-Path $S 'project')
        Hello = (Join-Path $S 'project\hello.txt'); HubExe = (Join-Path $bin 'hideout.exe'); State = (Join-Path $S 'state.json')
        Report = (Join-Path $S 'report.txt'); HubPid = (Join-Path $S 'lab-hub.pid'); GuardPid = (Join-Path $S 'guard.pid')
-       RestartFlag = (Join-Path $S 'restart.flag'); DownFlag = (Join-Path $S 'down.flag'); GuardLog = (Join-Path $S 'guard.log') }
+       RestartFlag = (Join-Path $S 'restart.flag'); DownFlag = (Join-Path $S 'down.flag'); GuardLog = (Join-Path $S 'guard.log')
+       Marker = (Join-Path $S $script:ScratchMarker) }
 }
 
 function Test-BytesHold([string]$Path, [string]$Text) {
@@ -167,7 +226,7 @@ function Get-WorkbenchRows([string]$Hub) {
 # The checks between On-call's steps. $L = Get-Layout, $St = the state written at -Prepare. Returns @(@{Ok; Text}).
 function Invoke-StepCheck([string]$Step, $L, $St) {
     $r = New-Object System.Collections.ArrayList
-    function Row([bool]$ok, [string]$text) { [void]$r.Add(@{ Ok = $ok; Text = $text }) }
+    function Row([bool]$ok, [string]$text) { [void]$r.Add(@{ Ok = $ok; Text = $text; Skip = $false }) }
     $idx = Read-Index $L.Data
     $hello = if (Test-Path -LiteralPath $L.Hello) { Get-Sha $L.Hello } else { $null }
     $convs = @(if ($idx) { $idx.conversations })
@@ -175,7 +234,10 @@ function Invoke-StepCheck([string]$Step, $L, $St) {
     $id = if ($St.conversation) { $St.conversation } elseif ($c) { $c.id } else { $null }
     $tr = @(if ($id) { Read-Jsonl (Join-Path $L.Data "transcripts\$id.jsonl") })
     $journal = @(if ($id) { Read-Jsonl (Join-Path $L.Data "undo\$id\journal.jsonl") })
-    if ($id) { Row (-not (Test-UserStoreHas $St.userStore $id)) "the user's own Workbench folder ($($St.userStore)) doesn't know this conversation" }
+    if ($id) {
+        if ($St.userStore) { Row (-not (Test-UserStoreHas $St.userStore $id)) "the user's own Workbench folder doesn't know this conversation (read at $($St.userStore))" }
+        else { [void]$r.Add(@{ Ok = $true; Skip = $true; Text = "the user's own Workbench folder was not read: $($St.userStoreNote). Check by hand that it doesn't know $id." }) }
+    }
     $copies = @($journal | Where-Object { $_.kind -eq 'copy' -and $_.path -and ([IO.Path]::GetFullPath($_.path) -ieq $L.Hello) })
     switch ($Step) {
         'sent' {
@@ -287,6 +349,37 @@ function Stop-ScratchProcess([string]$Name, [string]$S, [string]$Log) {
     }
 }
 
+# Stops the lab hub, only at the guard's time limit after its quit requests went unanswered: named exactly hideout,
+# its file exactly <Scratch>\bin\hideout.exe, and a lab build. Returns whether it is gone.
+function Stop-ScratchHub($L, $Hub, [string]$Log) {
+    $p = Get-Process -Id $Hub.Id -ErrorAction SilentlyContinue
+    if (-not $p) { return $true }
+    $path = try { $p.Path } catch { $null }
+    if ($p.ProcessName -cne 'hideout' -or $path -ine $L.HubExe -or -not (Test-BytesHold $path $script:LabMark)) {
+        Write-Log $Log "not stopping pid $($p.Id) ($($p.ProcessName), $path): not the scratch's lab hub"; return $false
+    }
+    Write-Log $Log "stopping the scratch's lab hub (pid $($p.Id), $path): it did not quit by the time limit"
+    try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; return $p.WaitForExit(15000) } catch { Write-Log $Log "could not stop it: $($_.Exception.Message)"; return $false }
+}
+
+# Normal priority for what the guard starts: a child takes a lowered class from its parent otherwise.
+function Set-NormalPriority($P) { try { if ($P -and -not $P.HasExited) { $P.PriorityClass = 'Normal' } } catch {} }
+
+# Starts a command line outside this shell's package and job (WMI Win32_Process.Create), hidden, at Normal priority,
+# with the user's own environment rather than this shell's. Returns its pid.
+function Start-Outside([string]$CommandLine, [string]$Dir) {
+    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; PriorityClass = [uint32]32 }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $CommandLine; CurrentDirectory = $Dir; ProcessStartupInformation = $startup }
+    if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }
+    $r.ProcessId
+}
+
+# Exit 3 from game-check.ps1: a game runs, and the lab waits.
+function Test-GameRuns {
+    & (Join-Path $script:Repo 'scripts\ops\game-check.ps1') -Quiet
+    $LASTEXITCODE -eq 3
+}
+
 # The user's own apps running now (read only): processes named exactly foxglove or hideout, outside the scratch.
 function Get-UserApps([string]$S) {
     $inside = [IO.Path]::GetFullPath($S).TrimEnd('\') + '\'
@@ -300,7 +393,7 @@ function Get-UserApps([string]$S) {
 
 # Starts again, to the tray, each recorded app of the user's that no longer runs; never a lab build. Lab variables are
 # cleared first, so the user's app reads its own folders.
-function Restore-UserApps($Apps, [string]$Log) {
+function Restore-UserApps($Apps, [string]$Log, [switch]$Outside) {
     foreach ($k in 'HIDEOUT_LAB', 'HIDEOUT_CONFIG_DIR', 'HIDEOUT_HOME', 'FOXGLOVE_CONFIG_DIR') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     foreach ($a in @($Apps)) {
         if (-not $a -or -not $a.path) { continue }
@@ -309,7 +402,10 @@ function Restore-UserApps($Apps, [string]$Log) {
         if ((Test-BytesHold $a.path $script:LabMark) -or (Test-BytesHold $a.path $script:FoxgloveLabMark)) { Write-Log $Log "not starting $($a.path): it is a lab build. Start your own from the Start menu."; continue }
         if (-not (Test-Path -LiteralPath $a.path)) { Write-Log $Log "not starting $($a.path): the file is gone"; continue }
         Write-Log $Log "starting the user's $($a.name) again, to the tray: $($a.path)"
-        try { $null = Start-Hidden -File $a.path -Arguments @('--tray') -WorkDir (Split-Path -Parent $a.path) } catch { Write-Log $Log "could not start it: $($_.Exception.Message)" }
+        try {
+            if ($Outside) { $null = Start-Outside ((ConvertTo-ArgText $a.path) + ' --tray') (Split-Path -Parent $a.path) }
+            else { Set-NormalPriority (Start-Hidden -File $a.path -Arguments @('--tray') -WorkDir (Split-Path -Parent $a.path)) }
+        } catch { Write-Log $Log "could not start it: $($_.Exception.Message)" }
     }
 }
 
@@ -334,6 +430,15 @@ function Get-LivePid([string]$File, [string]$ExpectPath) {
     $p
 }
 
+# The guard for this scratch, if it runs: the pid it wrote, a powershell whose command line holds -Guard and the scratch.
+function Get-LiveGuard($L) {
+    $p = Get-LivePid $L.GuardPid $null
+    if (-not $p -or $p.ProcessName -ne 'powershell') { return $null }
+    $cl = try { (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)").CommandLine } catch { $null }
+    if (-not $cl -or $cl -notmatch '-Guard' -or $cl.IndexOf($L.Scratch, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $null }
+    $p
+}
+
 function Read-State($L) { if (Test-Path -LiteralPath $L.State) { Get-Content -Raw -Encoding UTF8 -LiteralPath $L.State | ConvertFrom-Json } else { $null } }
 function Save-State($L, $St) { ($St | ConvertTo-Json -Depth 5) | Set-Content -Encoding UTF8 -LiteralPath $L.State }
 
@@ -341,19 +446,26 @@ function Save-State($L, $St) { ($St | ConvertTo-Json -Depth 5) | Set-Content -En
 function Invoke-Guard($L) {
     $st = Read-State $L
     Set-Content -LiteralPath $L.GuardPid -Value $PID
-    try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
     $deadline = (Get-Date).AddMinutes([Math]::Max(1, [Math]::Min($TimeLimitMin, 240)))
     Write-Log $L.GuardLog "guard up (pid $PID), time limit $TimeLimitMin min"
     while ($true) {
         Set-LabEnv $L
         $hub = Start-Hidden -File $L.HubExe -Arguments @('--lab') -WorkDir $L.Bin
+        Set-NormalPriority $hub
         Set-Content -LiteralPath $L.HubPid -Value "$($hub.Id)"
         Write-Log $L.GuardLog "lab hub started (pid $($hub.Id)) on $($L.Hub)"
         $ms = [int][Math]::Max(1000, ($deadline - (Get-Date)).TotalMilliseconds)
         if (-not $hub.WaitForExit($ms)) {
-            Write-Log $L.GuardLog 'time limit reached: asking the lab hub to quit'
-            Write-Log $L.GuardLog (Request-HubQuit $L)
-            if (-not $hub.WaitForExit(60000)) { Write-Log $L.GuardLog "the lab hub (pid $($hub.Id)) did not quit; On-call: quit it from its tray (Quit Hideout). Nothing else is stopped." }
+            foreach ($try in 1..3) {
+                Write-Log $L.GuardLog "time limit reached: asking the lab hub to quit ($try of 3)"
+                Write-Log $L.GuardLog (Request-HubQuit $L)
+                if ($hub.WaitForExit(60000)) { break }
+            }
+            if (-not $hub.HasExited -and -not (Stop-ScratchHub $L $hub $L.GuardLog)) {
+                Write-Log $L.GuardLog "LAB HUB STILL RUNS (pid $($hub.Id), $($L.HubExe)) past the time limit. On-call: quit it from its tray (Quit Hideout), then run -Down. Its Workbench is left alone while it runs; the user's apps are not started beside it."
+                Remove-Item -LiteralPath $L.GuardPid -Force -ErrorAction SilentlyContinue
+                return
+            }
             break
         }
         if ((Test-Path -LiteralPath $L.RestartFlag) -and -not (Test-Path -LiteralPath $L.DownFlag) -and (Get-Date) -lt $deadline) {
@@ -375,10 +487,7 @@ function Invoke-Guard($L) {
 function Start-Guard($L, [string]$Me) {
     $cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {0} -Guard -Scratch {1} -TimeLimitMin {2}' -f `
         (ConvertTo-ArgText $Me), (ConvertTo-ArgText $L.Scratch), $TimeLimitMin
-    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
-    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $L.Scratch; ProcessStartupInformation = $startup }
-    if ($r.ReturnValue -ne 0) { throw "the guard did not start (Win32_Process.Create returned $($r.ReturnValue))" }
-    $r.ProcessId
+    try { Start-Outside $cmd $L.Scratch } catch { throw "the guard did not start ($($_.Exception.Message))" }
 }
 
 # ---- main ---------------------------------------------------------------------------------------------------------
@@ -399,7 +508,7 @@ function Invoke-Main {
             if ($c) { $st | Add-Member -Force conversation $c.id; $st | Add-Member -Force session $c.session; Save-State $L $st }
         }
         $fail = @($rows | Where-Object { -not $_.Ok }).Count
-        $lines = @($rows | ForEach-Object { '{0} {1}' -f $(if ($_.Ok) { 'ok  ' } else { 'FAIL' }), $_.Text })
+        $lines = @($rows | ForEach-Object { '{0} {1}' -f $(if ($_.Skip) { 'skip' } elseif ($_.Ok) { 'ok  ' } else { 'FAIL' }), $_.Text })
         $lines += "-Check $Check : $(if ($fail) { "FAIL ($fail)" } else { 'PASS' })"
         $lines | ForEach-Object { Write-Host $_ }
         Add-Content -Encoding UTF8 -LiteralPath $L.Report -Value (@("== $(Get-Date -Format s) -Check $Check") + $lines)
@@ -407,7 +516,7 @@ function Invoke-Main {
     }
 
     if ($Down) {
-        $guard = Get-LivePid $L.GuardPid $null
+        $guard = Get-LiveGuard $L
         $hub = Get-LivePid $L.HubPid $L.HubExe
         if ($hub) {
             Set-Content -LiteralPath $L.DownFlag -Value 'down'
@@ -416,13 +525,22 @@ function Invoke-Main {
         }
         if ($guard) { $null = $guard.WaitForExit(60000) }
         else {
+            # The guard is gone: put back what it would have, but start the user's apps only for On-call, outside this
+            # shell's package and job (a Claude session's AppData is not the user's), and never during a game.
             $st = Read-State $L
             Stop-ScratchProcess 'hideout-workbench' $S $L.GuardLog
-            if ($st) { Restore-UserApps $st.userApps $L.GuardLog }
+            $apps = @(if ($st) { $st.userApps | Where-Object { $_ -and $_.path } })
+            if ($apps.Count) {
+                $why = if ($env:FOXGLOVE_APP_OK -ne '1') { 'ON-CALL ONLY: set FOXGLOVE_APP_OK=1' } elseif (Test-GameRuns) { 'a game runs' } else { '' }
+                if ($why) { Write-Host "the guard is gone; the user's apps are not started from here ($why). If one doesn't run, start it from the Start menu: $(($apps | ForEach-Object path) -join ', ')" }
+                else { Restore-UserApps $apps $L.GuardLog -Outside }
+            }
         }
-        if ($Clean -and (Test-Path -LiteralPath $L.State)) {
+        if ($Clean -and (Test-Path -LiteralPath $S)) {
             if (Get-LivePid $L.HubPid $L.HubExe) { Write-Host 'BLOCKED: the lab hub still runs; the scratch folder is kept'; return 2 }
-            Remove-Item -LiteralPath $S -Recurse -Force
+            $why = Test-ScratchDeletable $S (Read-State $L)
+            if ($why) { Write-Host "BLOCKED: the scratch folder is kept: $why"; return 2 }
+            Remove-TreeNoFollow $S
             Write-Host "deleted $S"
         }
         Write-Host 'down: PASS'
@@ -433,7 +551,8 @@ function Invoke-Main {
         if ($env:FOXGLOVE_APP_OK -ne '1') { Write-Host 'BLOCKED: ON-CALL ONLY (set FOXGLOVE_APP_OK=1)'; return 2 }
         if ($RestartApp) { Stop-ScratchProcess 'hideout-workbench' $S $L.GuardLog; Write-Host 'the Workbench app stopped; opening its page starts it again'; return 0 }
         $hub = Get-LivePid $L.HubPid $L.HubExe
-        if (-not $hub -or -not (Get-LivePid $L.GuardPid $null)) { Write-Host 'BLOCKED: no lab hub with its guard runs for this scratch (run -Launch)'; return 2 }
+        if (-not $hub -or -not (Get-LiveGuard $L)) { Write-Host 'BLOCKED: no lab hub with its guard runs for this scratch (run -Launch)'; return 2 }
+        if (Test-GameRuns) { Write-Host 'BLOCKED: a game runs; the lab waits (the restart opens the lab hub''s window again)'; return 2 }
         Set-Content -LiteralPath $L.RestartFlag -Value 'restart'
         Write-Host "asking the lab hub to quit: $(Request-HubQuit $L)"
         if (-not $hub.WaitForExit(60000)) { Remove-Item -LiteralPath $L.RestartFlag -Force -ErrorAction SilentlyContinue; Write-Host 'BLOCKED: the lab hub did not quit; answer its question or quit it from its tray, then run -Restart again'; return 2 }
@@ -452,7 +571,7 @@ function Invoke-Main {
     else { Write-Host "ok   lab hub: $HideoutExe" }
     if (-not $WorkbenchExe) { $blocked += "-WorkbenchExe: $($app.Program) (cargo build --release --manifest-path $($app.Workspace) -p $($app.Crate))" }
     elseif (-not (Test-Path -LiteralPath $WorkbenchExe -PathType Leaf)) { $blocked += "-WorkbenchExe not found: $WorkbenchExe" }
-    elseif ((Split-Path -Leaf $WorkbenchExe) -ne $app.Program -or -not (Test-AppMark $WorkbenchExe $app.Mark)) { $problems += "$WorkbenchExe is not $($app.Program) with its mark '$($app.Mark)'" }
+    elseif ((Split-Path -Leaf $WorkbenchExe) -ne $app.Program -or -not (Test-AppMark $WorkbenchExe (Get-LabAppMarks $app))) { $problems += "$WorkbenchExe is not $($app.Program) (a Windows program with its mark '$($app.Mark)', or its debug build's)" }
     else { Write-Host "ok   Workbench: $WorkbenchExe" }
     $mf = Get-Content -Raw -Encoding UTF8 -LiteralPath $app.Manifest
     if ($mf -notmatch '(?m)^id = "hideout\.workbench"\r?$' -or $mf -notmatch ('(?m)^run = \["' + [regex]::Escape($app.Program) + '"\]\r?$')) { $problems += "$($app.Manifest) is not the Workbench's manifest" }
@@ -481,11 +600,16 @@ function Invoke-Main {
     if ($hubNow) { Write-Host "BLOCKED: a lab hub already runs on this scratch (pid $($hubNow.Id)); run -Down first"; return 2 }
     if ($Launch) {
         if ($env:FOXGLOVE_APP_OK -ne '1') { Write-Host 'BLOCKED: -Launch is ON-CALL ONLY: it opens the lab hub''s window (set FOXGLOVE_APP_OK=1)'; return 2 }
-        & (Join-Path $script:Repo 'scripts\ops\game-check.ps1') -Quiet
-        if ($LASTEXITCODE -eq 3) { Write-Host 'BLOCKED: a game runs; the lab waits'; return 2 }
+        if (Test-GameRuns) { Write-Host 'BLOCKED: a game runs; the lab waits'; return 2 }
     }
 
-    # -Prepare (and the start of -Launch): the scratch profile, files only.
+    # -Prepare (and the start of -Launch): the scratch profile, files only, in a folder this script makes (or made).
+    if ((Test-Path -LiteralPath $S) -and -not (Test-Path -LiteralPath $L.Marker -PathType Leaf)) {
+        if (@(Get-ChildItem -LiteralPath $S -Force).Count) { Write-Host "BLOCKED: $S already holds files this script didn't make; give another -Scratch"; return 2 }
+        if ((Get-Item -LiteralPath $S -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Write-Host "BLOCKED: $S is a link; give another -Scratch"; return 2 }
+    }
+    $null = New-Item -ItemType Directory -Force $S
+    if (-not (Test-Path -LiteralPath $L.Marker)) { Set-Content -Encoding ASCII -LiteralPath $L.Marker -Value "made by scripts\lab\workbench-done.ps1 -Prepare, $(Get-Date -Format s); -Down -Clean deletes this folder" }
     foreach ($d in $L.Bin, $L.Hub, $L.Data, $L.Project) { $null = New-Item -ItemType Directory -Force $d }
     Install-File ([IO.Path]::GetFullPath($HideoutExe)) $L.HubExe
     $at = Get-AppPlace @{ Root = $L.Bin } $app
@@ -498,10 +622,12 @@ function Invoke-Main {
     $st = Read-State $L
     if (-not $st -or -not (Test-Path -LiteralPath $L.Hello)) {
         [IO.File]::WriteAllText($L.Hello, $script:Hello)
-        $userStore = Join-Path $env:LOCALAPPDATA 'Hideout\workbench'
-        $st = [pscustomobject]@{ created = (Get-Date -Format s); helloSha = (Get-Sha $L.Hello); userStore = $userStore
+        $view = Get-UserStoreView
+        $st = [pscustomobject]@{ kind = $script:StateKind; created = (Get-Date -Format s); helloSha = (Get-Sha $L.Hello)
+                                 userStore = $view.Path; userStoreNote = $view.Note; engineInstall = $engine
                                  conversation = $null; session = $null; userApps = @() }
     }
+    if ($st.userStore) { Write-Host "the user's own Workbench folder is read at $($st.userStore)" } else { Write-Host "the user's own Workbench folder can't be read ($($st.userStoreNote)): that check will say skipped" }
     Save-State $L $st
     Write-Host "prepared: $S (bin with apps\workbench, hub, workbench.toml, project\hello.txt)"
     if (-not $Launch) { Write-Host 'next (ON-CALL ONLY): -Launch'; return 0 }

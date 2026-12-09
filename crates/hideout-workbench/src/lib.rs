@@ -49,10 +49,20 @@ pub mod undo;
 /// `tests/job_memory.rs` holds the two together.
 pub const JOB_MEMORY_MB: u32 = 6144;
 
-/// What `hideout-workbench.exe` carries in its own bytes (A3 S6): the deploy script ships an exe
-/// beside Hideout only when it holds this line, so a test program (the fake ACP agent, the fake
-/// model server tool) is never packaged in its place. `scripts/ops/shipped-apps.json` names it.
-pub const PACKAGE_MARK: &str = "hideout-app: hideout.workbench";
+/// What `hideout-workbench.exe` carries in its own bytes (A3 S6), with the build's profile: the
+/// deploy script ships an exe beside Hideout only when it is a Windows program holding
+/// [`PACKAGE_MARK_RELEASE`], so neither a test program (the fake ACP agent, the fake model server
+/// tool) nor a debug build is packaged in its place. `scripts/ops/shipped-apps.json` names the
+/// release line; the lab script also takes [`PACKAGE_MARK_DEBUG`].
+#[cfg(not(debug_assertions))]
+pub const PACKAGE_MARK: &str = PACKAGE_MARK_RELEASE;
+/// [`PACKAGE_MARK`] in a debug build.
+#[cfg(debug_assertions)]
+pub const PACKAGE_MARK: &str = PACKAGE_MARK_DEBUG;
+/// The mark of a release build: the only one the deploy script ships.
+pub const PACKAGE_MARK_RELEASE: &str = "hideout-app: hideout.workbench; profile=release";
+/// The mark of a debug build.
+pub const PACKAGE_MARK_DEBUG: &str = "hideout-app: hideout.workbench; profile=debug";
 
 pub use conversation::{Conversation, Notice, Ops, Phase};
 pub use delete::{Kept, KeptAction};

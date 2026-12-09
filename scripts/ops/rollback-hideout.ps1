@@ -46,6 +46,13 @@ if ($Remove) {
     if ((Get-LnkTarget $paths.StartMenuLnk) -eq $paths.Exe) { Say "plan: shortcut   delete $($paths.StartMenuLnk)" }
     if ($ours) { Say 'plan: record     delete the Installer key values (App, Exe, Version, Shortcut)' } elseif ($was) { Say 'plan: record     the record names another exe: left as it is' }
     Say "kept        : $($paths.Previous) (previous versions), %LOCALAPPDATA%\Hideout, %APPDATA%\Hideout, Foxglove."
+    # A running app program can't be deleted: refuse before anything changes.
+    foreach ($app in Get-ShippedApps) {
+        $at = Get-AppPlace $paths $app
+        $name = [IO.Path]::GetFileNameWithoutExtension($app.Program)
+        $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -ieq $at.Program } catch { $false } })
+        if ($running.Count) { Fail "$($app.Program) runs from $($at.Dir) (pid $(($running | ForEach-Object Id) -join ', ')): quit the app in Hideout (or quit Hideout), then run -Remove again. Nothing was removed." }
+    }
     if ($WhatIf) { Say 'dry run done.'; exit 0 }
     if ($autostart -and $haveExe) {
         $r = Invoke-Bounded -File $paths.Exe -Arguments @('--autostart-remove') -TimeoutSec 20
@@ -60,13 +67,19 @@ if ($Remove) {
     if ((Get-LnkTarget $paths.StartMenuLnk) -eq $paths.Exe) { Remove-Item -LiteralPath $paths.StartMenuLnk -Force }
     if ($haveExe) { Remove-Item -LiteralPath $paths.Exe -Force }
     Remove-Item -LiteralPath (Join-Path $paths.Root 'LICENSE-hideout') -Force -ErrorAction SilentlyContinue
+    $left = @()
     foreach ($app in Get-ShippedApps) {
         # Only the two named files; another file there (the user's) keeps the folder.
         $at = Get-AppPlace $paths $app
         Remove-Item -LiteralPath $at.Program, $at.Manifest -Force -ErrorAction SilentlyContinue
+        $left += @($at.Program, $at.Manifest | Where-Object { Test-Path -LiteralPath $_ })
         foreach ($d in $at.Dir, (Split-Path -Parent $at.Dir)) {
             if ((Test-Path -LiteralPath $d) -and -not @(Get-ChildItem -LiteralPath $d -Force).Count) { Remove-Item -LiteralPath $d -Force }
         }
+    }
+    if ($left.Count) {
+        Say "NOT REMOVED: $($left -join ', ') (in use?). Quit the app in Hideout, then run -Remove again; the rest is off."
+        exit 1
     }
     Say 'removed Hideout (previous versions and the user''s data kept).'
     exit 0

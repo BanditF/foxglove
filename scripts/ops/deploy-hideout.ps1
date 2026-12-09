@@ -58,6 +58,7 @@ foreach ($pair in @($AppExe | ForEach-Object { $_ -split ';' } | Where-Object { 
     $appFrom[$k] = $v.Trim()
 }
 
+$toBuild = @()   # apps -Build makes in this run: under -WhatIf, the file there now is an older build, not judged
 if ($Build) {
     if ($WhatIf) { Say 'plan: build  cargo build --release --locked -p hideout --no-default-features  (through scripts\build-slot.ps1)' }
     else {
@@ -83,6 +84,7 @@ if ($Build) {
         }
         $td = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Split-Path -Parent $ws) 'target' }
         $appFrom[$app.Folder] = Join-Path $td "release\$($app.Program)"
+        $toBuild += $app.Folder
     }
 }
 if (-not $Exe) { Fail 'give -Exe <built hideout.exe> (or -Build)' }
@@ -104,10 +106,10 @@ foreach ($app in $shipped | Where-Object { $appFrom.Contains($_.Folder) }) {
     $from = $appFrom[$app.Folder]
     if ($from -notmatch '^[A-Za-z]:[\\/]') { Fail "-AppExe $($app.Folder) must be an absolute local path: $from" }
     $from = [IO.Path]::GetFullPath($from)
-    $haveApp = Test-Path -LiteralPath $from -PathType Leaf
+    $haveApp = (Test-Path -LiteralPath $from -PathType Leaf) -and -not ($WhatIf -and $toBuild -contains $app.Folder)
     if (-not $haveApp -and -not ($Build -and $WhatIf)) { Fail "$($app.Folder): $from not found" }
     if ((Split-Path -Leaf $from) -ne $app.Program) { Fail "$($app.Folder): the program must be named $($app.Program), got $(Split-Path -Leaf $from)" }
-    if ($haveApp -and -not (Test-AppMark $from $app.Mark)) { Fail "$($app.Folder): $from does not carry '$($app.Mark)' (a test program or another build); nothing ships" }
+    if ($haveApp -and -not (Test-AppMark $from $app.Mark)) { Fail "$($app.Folder): $from is not a Windows program carrying '$($app.Mark)' (a test program, a debug build or another file); nothing ships" }
     if (-not (Test-Path -LiteralPath $app.Manifest -PathType Leaf)) { Fail "$($app.Folder): its module.toml is missing at $($app.Manifest)" }
     $at = Get-AppPlace $paths $app
     $same = $haveApp -and (Test-SameFile $from $at.Program) -and (Test-SameFile $app.Manifest $at.Manifest)
@@ -158,8 +160,14 @@ if (-not $same) {
         if ($haveExe) { $kept = Save-Previous $paths $was '' -Apps $movedApps }
         Move-Item -LiteralPath $new -Destination $paths.Exe
     } catch {
-        # put the previous exe back so the recorded exe still exists
+        # put the previous exe back so the recorded exe still exists, and each app program Save-Previous moved
         if ($kept -and -not (Test-Path -LiteralPath $paths.Exe)) { Move-Item -LiteralPath (Join-Path $kept 'hideout.exe') -Destination $paths.Exe }
+        if ($kept) {
+            foreach ($a in $appsChange | Where-Object { $_.Old }) {
+                $back = Join-Path $kept "apps\$($a.App.Folder)\$($a.App.Program)"
+                if ((Test-Path -LiteralPath $back) -and -not (Test-Path -LiteralPath $a.At.Program)) { Move-Item -LiteralPath $back -Destination $a.At.Program }
+            }
+        }
         Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
         throw
     }

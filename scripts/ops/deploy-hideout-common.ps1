@@ -70,11 +70,21 @@ function Get-AppPlace($Paths, $App) {
     @{ Dir = $dir; Program = (Join-Path $dir $App.Program); Manifest = (Join-Path $dir 'module.toml') }
 }
 
-# True when the file's bytes hold the app's mark (what hideout-workbench.exe keeps in itself); a test program never does.
-function Test-AppMark([string]$Exe, [string]$Mark) {
+# True when the bytes are a Windows program: 'MZ' at the start and 'PE\0\0' where its header says (e_lfanew).
+function Test-PeImage([byte[]]$Bytes) {
+    if (-not $Bytes -or $Bytes.Length -lt 0x40 -or $Bytes[0] -ne 0x4D -or $Bytes[1] -ne 0x5A) { return $false }
+    $at = [BitConverter]::ToInt32($Bytes, 0x3C)
+    $at -ge 0x40 -and ($at + 4) -le $Bytes.Length -and $Bytes[$at] -eq 0x50 -and $Bytes[$at + 1] -eq 0x45 -and $Bytes[$at + 2] -eq 0 -and $Bytes[$at + 3] -eq 0
+}
+
+# True when the file is a Windows program whose bytes hold one of the marks (what hideout-workbench.exe keeps in
+# itself, with its build's profile: deploy asks for the release one); a test program never does.
+function Test-AppMark([string]$Exe, [string[]]$Mark) {
     try { $bytes = [IO.File]::ReadAllBytes($Exe) } catch { return $false }
+    if (-not (Test-PeImage $bytes)) { return $false }
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # one char per byte
-    $text.Contains($Mark)
+    foreach ($m in $Mark) { if ($m -and $text.Contains($m)) { return $true } }
+    $false
 }
 
 # Puts the current exe (and its record) into previous\<stamp>-<version><note>\ . Previous folders are never deleted.

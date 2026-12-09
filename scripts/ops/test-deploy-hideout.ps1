@@ -117,16 +117,22 @@ try {
     $regRoot2 = $regRoot + '-apps'
     function D2 { Invoke-HiddenText $ps (@('-NoProfile', '-File', $deploy, '-Root', $root2, '-RegistryRoot', $regRoot2, '-StartMenuDir', $menu2) + $args) }
     function B2 { Invoke-HiddenText $ps (@('-NoProfile', '-File', $back, '-Root', $root2, '-RegistryRoot', $regRoot2, '-StartMenuDir', $menu2, '-StartupDir', $startup) + $args) }
-    $mark = 'hideout-app: hideout.workbench'
-    function New-FakeApp([string]$dir, [string]$text, [string]$name = 'hideout-workbench.exe', [string]$m = $mark) {
+    $mark = 'hideout-app: hideout.workbench; profile=release'
+    # A fake program with the smallest Windows program header the check reads: 'MZ', e_lfanew = 0x40, 'PE\0\0'.
+    function New-FakeApp([string]$dir, [string]$text, [string]$name = 'hideout-workbench.exe', [string]$m = $mark, [switch]$NoHeader) {
         New-Item -ItemType Directory -Force $dir | Out-Null
         $p = Join-Path $dir $name
-        [IO.File]::WriteAllBytes($p, [Text.Encoding]::ASCII.GetBytes("MZ fake app $text`n$m`n")); $p
+        $head = New-Object byte[] 0x44
+        $head[0] = 0x4D; $head[1] = 0x5A; [BitConverter]::GetBytes([int]0x40).CopyTo($head, 0x3C); $head[0x40] = 0x50; $head[0x41] = 0x45
+        $body = [Text.Encoding]::ASCII.GetBytes(" fake app $text`n$m`n")
+        [IO.File]::WriteAllBytes($p, $(if ($NoHeader) { [Text.Encoding]::ASCII.GetBytes("MZ fake app $text`n$m`n") } else { [byte[]]($head + $body) })); $p
     }
     $wb1 = New-FakeApp (Join-Path $tmp 'wb1') 'one'
     $wb2 = New-FakeApp (Join-Path $tmp 'wb2') 'two'
     $noMark = New-FakeApp (Join-Path $tmp 'nomark') 'test program' 'hideout-workbench.exe' 'nothing'
     $wrongName = New-FakeApp (Join-Path $tmp 'fake') 'fake agent' 'fake_acp.exe'
+    $debugBuild = New-FakeApp (Join-Path $tmp 'debug') 'debug build' 'hideout-workbench.exe' 'hideout-app: hideout.workbench; profile=debug'
+    $noHeader = New-FakeApp (Join-Path $tmp 'text') 'a text file holding the mark' 'hideout-workbench.exe' $mark -NoHeader
     $repoManifest = Join-Path $here '..\..\crates\hideout-workbench\module.toml'
     $app2 = Join-Path $root2 'apps\workbench'
     function Prev2 { if (Test-Path "$root2\previous") { @(Get-ChildItem "$root2\previous" -Directory | Sort-Object Name) } else { @() } }
@@ -140,7 +146,11 @@ try {
     $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wrongName"
     Check 'apps: a program of another name (a test program) is refused' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*must be named hideout-workbench\.exe' -and -not (Test-Path $root2))
     $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$noMark"
-    Check 'apps: a hideout-workbench.exe without the mark is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*does not carry' -and -not (Test-Path $root2))
+    Check 'apps: a hideout-workbench.exe without the mark is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$debugBuild"
+    Check 'apps: a debug build (profile=debug) is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$noHeader"
+    Check 'apps: a file holding the mark but no program header is refused, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'REFUSED.*not a Windows program carrying' -and -not (Test-Path $root2))
 
     $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
     $names = @(Get-ChildItem $app2 -Force | ForEach-Object Name | Sort-Object)
@@ -168,6 +178,12 @@ try {
     Check 'apps: rollback puts back that version''s exe and app' ($LASTEXITCODE -eq 0 -and (Text-Of "$root2\hideout.exe") -eq (Text-Of $v1) -and (Text-Of "$app2\hideout-workbench.exe") -eq (Text-Of $wb1))
     Check 'apps: the replaced exe and app are kept in the rolled-back folder' ($rb.Count -eq 1 -and (Text-Of "$($rb[0].FullName)\hideout.exe") -eq (Text-Of $v2) -and (Text-Of "$($rb[0].FullName)\apps\workbench\hideout-workbench.exe") -eq (Text-Of $wb2))
 
+    # A program that can't be deleted (held open here, as a running one would be): not reported as removed.
+    $hold = [IO.File]::Open("$app2\hideout-workbench.exe", 'Open', 'Read', 'None')
+    try { $o = B2 -Remove } finally { $hold.Dispose() }
+    Check 'apps: remove with the program in use says what is left and exits 1' ($LASTEXITCODE -eq 1 -and $o -match 'NOT REMOVED: \S*hideout-workbench\.exe' -and $o -notmatch 'removed Hideout' -and (Test-Path "$app2\hideout-workbench.exe"))
+    Remove-Item "$app2\hideout-workbench.exe"
+    $o = D2 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb1"
     Set-Content "$app2\notes.txt" 'the user''s own file'
     $o = B2 -Remove
     Check 'apps: remove deletes only the two named files' ($LASTEXITCODE -eq 0 -and -not (Test-Path "$app2\hideout-workbench.exe") -and -not (Test-Path "$app2\module.toml") -and (Test-Path "$app2\notes.txt"))

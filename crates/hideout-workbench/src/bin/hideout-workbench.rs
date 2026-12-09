@@ -49,7 +49,9 @@ const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dir = store::data_dir()
-        .ok_or("none of FOXGLOVE_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set")?;
+        .ok_or(
+            "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and              LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
+        )?;
     let (store, opened) = Store::open(&dir);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {

@@ -63,7 +63,9 @@ OPEN = {
     ('crates/hideout-workbench/src/store.rs', 'hub_home'):
         "the hub folder the Workbench app's store and engine runtime folder sit in: "
         "HIDEOUT_CONFIG_DIR (a lab hub's scratch profile, inherited), else HIDEOUT_HOME (tests), "
-        "else LOCALAPPDATA; it moves where the app's own files are read and written, grants nothing",
+        "else LOCALAPPDATA, but not when HIDEOUT_PIPE names another hub's folder (a contained start "
+        "gets neither variable, review-1768 S4); it moves where the app's own files are read and "
+        "written, grants nothing",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'key_values'):
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):

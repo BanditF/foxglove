@@ -18,6 +18,13 @@ function Write-Bytes([string]$path, [string]$text) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
     [IO.File]::WriteAllBytes($path, [Text.Encoding]::ASCII.GetBytes($text))
 }
+# A fake program with the smallest Windows program header the mark check reads: 'MZ', e_lfanew = 0x40, 'PE\0\0'.
+function Write-FakePe([string]$path, [string]$text) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
+    $head = New-Object byte[] 0x44
+    $head[0] = 0x4D; $head[1] = 0x5A; [BitConverter]::GetBytes([int]0x40).CopyTo($head, 0x3C); $head[0x40] = 0x50; $head[0x41] = 0x45
+    [IO.File]::WriteAllBytes($path, [byte[]]($head + [Text.Encoding]::ASCII.GetBytes($text)))
+}
 function Sha([string]$text) {
     $b = [Text.Encoding]::ASCII.GetBytes($text)
     -join ([Security.Cryptography.SHA256]::Create().ComputeHash($b) | ForEach-Object { $_.ToString('x2') })
@@ -60,6 +67,29 @@ try {
     $stopRefused = 0
     foreach ($n in 'hideout', 'node', 'claude', 'explorer') { try { Stop-ScratchProcess $n $tmp $null } catch { $stopRefused++ } }
     Check 'processes: any name but foxglove or hideout-workbench is refused' ($stopRefused -eq 4)
+    $view = Get-UserStoreView @{ LOCALAPPDATA = 'C:\Users\u\AppData\Local' } { param($p) $p -eq '\\localhost\C$\' }
+    Check "user store: read through the admin share, so a packaged shell sees the real folder" ($view.Path -eq '\\localhost\C$\Users\u\AppData\Local\Hideout\workbench')
+    $view = Get-UserStoreView @{ LOCALAPPDATA = 'C:\Users\u\AppData\Local' } { param($p) $false }
+    Check "user store: an unreachable share gives no path and says why" ($null -eq $view.Path -and $view.Note -match "can't be read")
+    Check "user store: a LOCALAPPDATA that isn't a local folder gives no path" ($null -eq (Get-UserStoreView @{ LOCALAPPDATA = 'relative' }).Path)
+    # -Clean's gate and its delete
+    $cs = Join-Path $tmp 'cleanable'
+    New-Item -ItemType Directory -Force "$cs\hub" | Out-Null
+    $okState = [pscustomobject]@{ kind = 'workbench-done'; engineInstall = (Join-Path $tmp 'engine') }
+    Check 'clean: a folder without the marker is kept' ((Test-ScratchDeletable $cs $okState) -match 'no \.workbench-done-scratch')
+    Set-Content "$cs\.workbench-done-scratch" 'x'
+    Check 'clean: a folder -Prepare made may go' ((Test-ScratchDeletable $cs $okState) -eq '')
+    Check "clean: a state.json that isn't this script's keeps it" ((Test-ScratchDeletable $cs ([pscustomobject]@{ kind = 'other' })) -match 'not this script')
+    Check 'clean: the repo, a folder holding it, a drive root, the profile and the engine folder are kept' (
+        (Test-ScratchDeletable $script:Repo $okState) -match 'holds it' -and (Test-ScratchDeletable (Split-Path -Parent $script:Repo) $okState) -match 'holds it' -and
+        (Test-ScratchDeletable 'C:\' $okState) -match 'drive root' -and (Test-ScratchDeletable 'C:\Users\u' $okState -Env @{ USERPROFILE = 'C:\Users\u' }) -match 'profile' -and
+        (Test-ScratchDeletable $tmp $okState) -match 'engine folder')
+    $outside = Join-Path $tmp 'outside'
+    New-Item -ItemType Directory -Force $outside | Out-Null; Set-Content "$outside\keep.txt" 'not the lab''s'
+    New-Item -ItemType Directory -Force "$cs\bin\deep" | Out-Null; Set-Content "$cs\bin\deep\a.txt" 'lab'
+    $null = New-Item -ItemType Junction -Path "$cs\bin\link" -Target $outside
+    Remove-TreeNoFollow $cs
+    Check 'clean: the delete removes the folder and a junction inside it, never what the junction points at' (-not (Test-Path $cs) -and (Test-Path "$outside\keep.txt"))
     $L0 = Get-Layout 'C:\lab\wb'
     $steps = Get-Checklist $L0 'workbench-done.ps1'
     $onCall = @($steps | Where-Object { $_ -match '^\s+\d\.' -and $_ -notmatch '-Prepare|-Down' })
@@ -69,7 +99,11 @@ try {
     # --- static: what the script may stop ---
     $code = (Get-Content -Raw $script_) -split "`n" | Where-Object { $_.TrimStart() -notmatch '^#' }
     $code = $code -join "`n"
-    Check 'static: Stop-Process only inside Stop-ScratchProcess, no taskkill, no kill by name' (([regex]::Matches($code, 'Stop-Process')).Count -eq 1 -and $code -notmatch 'taskkill|\.Kill\(\)|Stop-Process\s+-Name')
+    $stops = @([regex]::Matches($code, '(?m)^function ([\w-]+)|Stop-Process') | ForEach-Object -Begin { $fn = '' } -Process { if ($_.Groups[1].Success) { $fn = $_.Groups[1].Value } else { $fn } })
+    Check 'static: Stop-Process only in Stop-ScratchProcess and Stop-ScratchHub, no taskkill, no kill by name' ((($stops | Sort-Object) -join ',') -eq 'Stop-ScratchHub,Stop-ScratchProcess' -and $code -notmatch 'taskkill|\.Kill\(\)|Stop-Process\s+-Name')
+    Check 'static: Stop-ScratchHub stops only hideout at exactly <Scratch>\bin\hideout.exe, a lab build' ($code -match "ProcessName -cne 'hideout' -or \`$path -ine \`$L\.HubExe -or -not \(Test-BytesHold \`$path \`$script:LabMark\)")
+    Check 'static: nothing lowers a priority; the lab hub, restored apps and outside starts run at Normal' ($code -notmatch 'BelowNormal|Idle' -and $code -match 'PriorityClass = \[uint32\]32' -and ([regex]::Matches($code, 'Set-NormalPriority')).Count -ge 3)
+    Check 'static: -Launch, -Restart and the -Down fallback check for a game' (([regex]::Matches($code, 'Test-GameRuns')).Count -ge 4)
     Check 'static: Stop-ScratchProcess is only called for hideout-workbench' (@([regex]::Matches($code, "Stop-ScratchProcess '([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) -join ',' -eq 'hideout-workbench')
     Check 'static: the lab hub is only asked to quit through its tray item' ($code -match "'--lab-do', 'menu-pick', 'Quit Hideout'")
 
@@ -80,12 +114,18 @@ try {
     Check 'dry run: prints the On-call steps' ($o -match 'ON-CALL ONLY' -and $o -match '-Check deleted')
     $hub = Join-Path $tmp 'build\hideout.exe'; Write-Bytes $hub "MZ hub`nhideout-build: lab-switches=on`n"
     $installed = Join-Path $tmp 'build2\hideout.exe'; Write-Bytes $installed "MZ hub`nhideout-build: lab-switches=off`n"
-    $wb = Join-Path $tmp 'wb\hideout-workbench.exe'; Write-Bytes $wb "MZ wb`nhideout-app: hideout.workbench`n"
-    $fake = Join-Path $tmp 'fake\hideout-workbench.exe'; Write-Bytes $fake "MZ fake agent`n"
+    $wb = Join-Path $tmp 'wb\hideout-workbench.exe'; Write-FakePe $wb "wb`nhideout-app: hideout.workbench; profile=release`n"
+    $wbDebug = Join-Path $tmp 'wbd\hideout-workbench.exe'; Write-FakePe $wbDebug "wb`nhideout-app: hideout.workbench; profile=debug`n"
+    $wbText = Join-Path $tmp 'wbt\hideout-workbench.exe'; Write-Bytes $wbText "MZ text`nhideout-app: hideout.workbench; profile=release`n"
+    $fake = Join-Path $tmp 'fake\hideout-workbench.exe'; Write-FakePe $fake "fake agent`n"
     $spec = Join-Path $tmp 'engine.toml'
     Set-Content -Encoding UTF8 $spec ("[[files]]`npath = `"claude-agent-acp.exe`"`nsha256 = `"$(Sha 'adapter')`"`n`n[[files]]`npath = `"claude.exe`"`nsha256 = `"$(Sha 'cli')`"`n")
     $o = Run -Scratch $S -HideoutExe $installed -WorkbenchExe $fake -EngineInstall $eng -EngineSpec $spec
-    Check 'dry run: an installed hub and a test program fail, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'is not a lab build' -and $o -match 'is not hideout-workbench\.exe with its mark' -and -not (Test-Path $S))
+    Check 'dry run: an installed hub and a test program fail, nothing written' ($LASTEXITCODE -eq 1 -and $o -match 'is not a lab build' -and $o -match 'is not hideout-workbench\.exe \(a Windows program' -and -not (Test-Path $S))
+    $o = Run -Scratch $S -HideoutExe $hub -WorkbenchExe $wbText -EngineInstall $eng -EngineSpec $spec
+    Check 'dry run: a file with the mark but no program header fails' ($LASTEXITCODE -eq 1 -and $o -match 'is not hideout-workbench\.exe')
+    $o = Run -Scratch $S -HideoutExe $hub -WorkbenchExe $wbDebug -EngineInstall $eng -EngineSpec $spec
+    Check 'dry run: the lab takes a debug build of the Workbench' ($LASTEXITCODE -eq 0 -and $o -match 'ok   Workbench')
     $o = Run -Scratch $S -HideoutExe $hub -WorkbenchExe $wb -EngineInstall $eng -EngineSpec $spec
     Check 'dry run with good inputs: exit 0, all ok, writes nothing' ($LASTEXITCODE -eq 0 -and $o -match 'ok   engine' -and -not (Test-Path $S))
 
@@ -97,13 +137,21 @@ try {
     $o = Run -Scratch $S -Check sent
     Check '-Check before -Prepare: BLOCKED' ($LASTEXITCODE -eq 2 -and $o -match 'run -Prepare first')
 
+    # --- -Prepare: only into a folder it makes ---
+    $taken = Join-Path $tmp 'taken'
+    New-Item -ItemType Directory -Force $taken | Out-Null; Set-Content "$taken\state.json" '{}'
+    $o = Run -Scratch $taken -HideoutExe $hub -WorkbenchExe $wb -EngineInstall $eng -EngineSpec $spec -Prepare
+    Check '-Prepare: a folder holding files it didn''t make is refused' ($LASTEXITCODE -eq 2 -and $o -match "didn't make" -and -not (Test-Path "$taken\bin"))
+    $o = Run -Scratch $taken -Down -Clean
+    Check '-Down -Clean: a folder with a state.json but no marker is kept' ($LASTEXITCODE -eq 2 -and $o -match 'kept' -and (Test-Path "$taken\state.json"))
+
     # --- -Prepare: the scratch profile, files only ---
     $o = Run -Scratch $S -HideoutExe $hub -WorkbenchExe $wb -EngineInstall $eng -EngineSpec $spec -Prepare
     $L = Get-Layout $S
     Check '-Prepare: exit 0' ($LASTEXITCODE -eq 0 -and $o -match 'prepared')
     Check '-Prepare: hideout.exe with exactly the shipped Workbench files beside it' ((Test-Path $L.HubExe) -and ((@(Get-ChildItem "$($L.Bin)\apps\workbench" | ForEach-Object Name | Sort-Object)) -join ',') -eq 'hideout-workbench.exe,module.toml')
     Check '-Prepare: workbench.toml names the engine folder' ((Get-Content -Raw "$($L.Data)\workbench.toml") -match [regex]::Escape("engine_install = '$eng'"))
-    Check '-Prepare: hello.txt and the state are written; no hub, no guard' ((Test-Path $L.Hello) -and (Test-Path $L.State) -and -not (Test-Path $L.HubPid) -and -not (Test-Path $L.GuardPid))
+    Check '-Prepare: hello.txt, the state and the marker are written; no hub, no guard' ((Test-Path $L.Hello) -and (Test-Path $L.State) -and (Test-Path $L.Marker) -and -not (Test-Path $L.HubPid) -and -not (Test-Path $L.GuardPid))
     $st = Get-Content -Raw $L.State | ConvertFrom-Json
     $user = Join-Path $tmp 'userstore'
     $st.userStore = $user
@@ -155,6 +203,13 @@ try {
     $o = Run -Scratch $S -Check resumed
     Check "-Check: FAIL when the user's own folder knows the lab's conversation" ($LASTEXITCODE -eq 1 -and $o -match "FAIL the user's own Workbench folder")
     Remove-Item -Recurse -Force $user
+    $st = Get-Content -Raw $L.State | ConvertFrom-Json
+    $st.userStore = $null; $st.userStoreNote = 'test: no share'
+    ($st | ConvertTo-Json -Depth 5) | Set-Content -Encoding UTF8 $L.State
+    $o = Run -Scratch $S -Check resumed
+    Check "-Check: the user-store row says skipped (not ok) when the real folder can't be read" ($LASTEXITCODE -eq 0 -and $o -match "skip the user's own Workbench folder was not read: test: no share")
+    $st.userStore = $user
+    ($st | ConvertTo-Json -Depth 5) | Set-Content -Encoding UTF8 $L.State
     $proj = "$($L.Data)\engine\claude-agent\projects\$(Get-ProjectKey $L.Project)"
     Write-Bytes "$proj\$sess.jsonl" '{}'
     @{ version = 1; conversations = @(); pending_forget = @() } | ConvertTo-Json | Set-Content -Encoding UTF8 "$($L.Data)\conversations.json"
