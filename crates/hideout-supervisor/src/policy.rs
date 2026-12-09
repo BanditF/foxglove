@@ -1576,10 +1576,12 @@ impl Policy {
                     // Its end was already counted (a fault, a ready timeout, a pipe close).
                 } else if code == 0 {
                     // A stop, not a crash (§7.7). A module taken back that gave up waiting for
-                    // the hub starts fresh (§7.9), by the same start rule as one this hub
-                    // started (#1748): the hub expected it to run on.
+                    // the hub starts fresh (§7.9), whatever its activation (#1748, and the
+                    // Workbench, which starts on `open`): it was running because the hub or a
+                    // page wanted it, and nothing would ask for it again, so its page would sit
+                    // on "Starting…". Its own start rule decides only a start from rest.
                     let s = &self.slots[&id];
-                    if adopting && s.enabled && s.at_enable && !self.held(&id) {
+                    if adopting && s.enabled && !self.held(&id) {
                         self.note(
                             &id,
                             now,

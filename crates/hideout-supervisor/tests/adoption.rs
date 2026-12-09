@@ -48,6 +48,11 @@ impl Drop for Reaper {
 
 /// A hub folder with `id` installed (developer mode) and enabled: `run = ping.exe -n 60`.
 fn home_with(id: &str) -> (PathBuf, PathBuf) {
+    home_with_activation(id, "")
+}
+
+/// The same, with `extra` at the end of the manifest (an `[activation]` table, say).
+fn home_with_activation(id: &str, extra: &str) -> (PathBuf, PathBuf) {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
     let base =
         crate::scratch::temp_dir().join(format!("hideout-adopt-{}-{id}", std::process::id()));
@@ -65,7 +70,7 @@ fn home_with(id: &str) -> (PathBuf, PathBuf) {
         format!(
             "id = \"{id}\"\nname = \"Lab\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
              family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
-             run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n"
+             run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n{extra}"
         ),
     )
     .unwrap();
@@ -172,6 +177,76 @@ fn a_taken_back_app_that_exits_0_is_started_again() {
             Some(p) if p != pid => break p,
             _ if since.elapsed() > limit => panic!(
                 "not started again within {limit:?}; history {:?}",
+                sup2.history(id)
+            ),
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    reaper.hold(fresh);
+    assert_eq!(state(&hub2, id).as_deref(), Some("starting"));
+    let h = sup2.history(id);
+    assert!(
+        h.iter()
+            .any(|l| l == "taken back, exited with code 0 before it was back; started again"),
+        "{h:?}"
+    );
+    drop(sup2);
+    drop(reaper);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: the Workbench's start rule (`kind = "service"`, `activation.on = ["open"]`,
+/// read from `crates/hideout-workbench/module.toml`) gives an app that rests until opened. Taken
+/// back after a hub restart, then exiting 0 before it is back, it is started again, not left
+/// idle with its page on "Starting...". The fake app is `ping.exe`; the Workbench never runs.
+#[test]
+fn a_taken_back_open_app_that_exits_0_is_started_again() {
+    let real = hideout_contract::module::Module::parse(
+        include_str!("../../hideout-workbench/module.toml"),
+        &Default::default(),
+    )
+    .expect("the Workbench's manifest reads");
+    assert_eq!(
+        real.activation_on,
+        vec!["open".to_string()],
+        "guards this test's premise: the Workbench starts on open, which the stand-in below copies"
+    );
+    let id = format!("example.lab.openexit0-{}", std::process::id());
+    let id = id.as_str();
+    let (home, _) = home_with_activation(id, "[activation]\non = [\"open\"]\n");
+    let mut reaper = Reaper::default();
+
+    let sup = Supervisor::start(&home, hub());
+    assert_eq!(sup.pid(id), None, "an app on open started with the hub");
+    sup.start_again(id);
+    let since = std::time::Instant::now();
+    let pid = loop {
+        match sup.pid(id) {
+            Some(p) => break p,
+            None if since.elapsed() > std::time::Duration::from_secs(10) => {
+                panic!("not started by hand; history {:?}", sup.history(id))
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    reaper.hold(pid);
+    hub_dies(sup);
+
+    let hub2 = hub();
+    let sup2 = Supervisor::start(&home, hub2.clone());
+    assert_eq!(sup2.pid(id), Some(pid), "not taken back");
+    assert_eq!(state(&hub2, id).as_deref(), Some("starting"));
+    reaper.0[0].kill(0);
+    assert_eq!(reaper.0[0].wait().unwrap(), 0);
+
+    let limit = std::time::Duration::from_secs(hideout_supervisor::policy::BACKOFF[0] + 4);
+    let since = std::time::Instant::now();
+    let fresh = loop {
+        match sup2.pid(id) {
+            Some(p) if p != pid => break p,
+            _ if since.elapsed() > limit => panic!(
+                "not started again within {limit:?}; state {:?}, history {:?}",
+                state(&hub2, id),
                 sup2.history(id)
             ),
             _ => std::thread::sleep(std::time::Duration::from_millis(50)),
