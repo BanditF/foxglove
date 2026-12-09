@@ -18,7 +18,7 @@ family = "hideout"
 hub = "1.15"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
-permissions = ["files", "facts.read:gpu.reserved", "local.service:lm-studio"]
+permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "local.service:lm-studio"]
 
 [activation]
 on = ["open"]

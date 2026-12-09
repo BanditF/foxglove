@@ -821,6 +821,11 @@ pub enum Failure {
     /// The local route (plan A3 §4.2 F): the GPU is set aside for a game. At Send nothing
     /// started; `during_reply` when a reply stopped because the reservation began.
     GpuReserved { during_reply: bool },
+    /// The local route (gaming fact, slice 2): the hub's `hub.gaming` is on, so no model is
+    /// loaded and nothing starts, at Send, Retry, the queue or the warm-up. Words on a failed
+    /// turn: "Paused while you're gaming. Turn off Gaming mode in the tray menu, then press
+    /// Retry." (the status line and the Engines section say "... to continue.").
+    Gaming,
     /// The local route: no model server answers and its command-line tool isn't on this PC.
     /// `server` is the server's name from the route's data.
     ServerMissing { server: String },

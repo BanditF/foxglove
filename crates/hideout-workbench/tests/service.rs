@@ -153,13 +153,19 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
             "module.register",
             "ui.register",
             "module.ready",
-            "ui.children",
             "facts.subscribe",
+            "facts.subscribe",
+            "facts.get",
+            "ui.children",
             "vulpes.conversations.list",
             "ui.children"
         ]
     );
-    assert_eq!(out[5]["params"]["pattern"], "gpu.reserved");
+    // The Gaming mode fact is read once, then subscribed to (never polled).
+    // Subscribed first, then read once, as the app's own loop does.
+    assert_eq!(out[4]["params"]["pattern"], "gpu.reserved");
+    assert_eq!(out[5]["params"]["pattern"], "hub.gaming");
+    assert_eq!(out[6]["params"]["key"], "hub.gaming");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
     assert_eq!(out[0]["params"]["hub"], "1.15");
     let page = &out[2]["params"]["panels"][0];
@@ -187,7 +193,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-engines-title").unwrap()["props"]["text"],
         "## Engines"
     );
-    let list = &out[4]["params"];
+    let list = &out[7]["params"];
     check_list(list);
     assert_eq!(list["new"], words::NEW);
     assert_eq!(list["groups"], json!([]));

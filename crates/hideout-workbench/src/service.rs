@@ -91,6 +91,8 @@ pub const DRAFTS: usize = 64;
 pub const PAGE_EVERY: Duration = Duration::from_millis(100);
 /// The fact the gaming reservation is (Thicket's, contract §8.9).
 pub const RESERVED_FACT: &str = "gpu.reserved";
+/// The hub's Gaming mode fact (contract §8.8, 1.41). No value (an older hub) is not gaming.
+pub const GAMING_FACT: &str = warm::GAMING_FACT;
 /// A conversation's tree stays under these, well inside the hub's caps (2,000 nodes, a 256 KiB
 /// message): older turns are left out past them.
 const TREE_NODES: usize = 1_600;
@@ -370,6 +372,14 @@ pub struct Service {
     gen: u64,
     /// The `gpu.reserved` fact as last told.
     reserved: bool,
+    /// The `hub.gaming` fact as last told: while on, no model load is issued by any path.
+    gaming: bool,
+    /// The request id of the app's own `facts.get hub.gaming`, so its answer isn't taken for
+    /// the reservation's.
+    gaming_get: Option<i64>,
+    /// Starts asked for before that answer: they begin (or are refused) when it arrives, so a
+    /// page opened during a game never loads a model in the first moments.
+    deferred_starts: Vec<(Arc<Setup>, StartJob)>,
     readiness: Readiness,
     /// Conversations whose message waits for room (the live limit), oldest first.
     room: VecDeque<String>,
@@ -670,6 +680,9 @@ impl Service {
             lifecycle: Lifecycle::default(),
             gen: 0,
             reserved: false,
+            gaming: false,
+            gaming_get: None,
+            deferred_starts: Vec::new(),
             readiness: Readiness::NotChecked,
             room: VecDeque::new(),
             held: HashMap::new(),
@@ -939,6 +952,7 @@ impl Service {
         kids.push(crate::engines::section(
             &self.readiness,
             self.reserved,
+            self.gaming,
             &self.engine.short,
         ));
         with_children(node("column", "workbench", json!({})), kids)
@@ -1560,19 +1574,37 @@ impl Service {
             c.waiting_room = false;
             c.route_note = None;
         }
-        live::start(
-            setup,
-            StartJob {
-                id: id.to_string(),
-                gen: self.gen,
-                folder: PathBuf::from(&entry.folder),
-                session: entry.session.clone(),
-                reserved: self.reserved,
-                stop,
-                warm: self.warm().cloned(),
-            },
-            self.tx.clone(),
-        );
+        let job = StartJob {
+            id: id.to_string(),
+            gen: self.gen,
+            folder: PathBuf::from(&entry.folder),
+            session: entry.session.clone(),
+            reserved: self.reserved,
+            stop,
+            warm: self.warm().cloned(),
+        };
+        // The first read of Gaming mode is still out: the start waits for its answer.
+        if self.gaming_get.is_some() {
+            self.deferred_starts.push((setup, job));
+            return;
+        }
+        self.begin_start(setup, job);
+    }
+
+    /// Starts the engine, or, with Gaming mode on, no engine starts and no model loads, from
+    /// Send, Retry or the queue. (Every engine is refused: the shipped Workbench is local only;
+    /// when an API-key route ships, only local starts may be.) The refusal comes back as a
+    /// start's own, so the turn fails with its words and Retry.
+    fn begin_start(&mut self, setup: Arc<Setup>, job: StartJob) {
+        if self.gaming {
+            let _ = self.tx.send(Input::Started {
+                id: job.id,
+                gen: job.gen,
+                result: Err(live::NotStarted::Refused(Failure::Gaming)),
+            });
+            return;
+        }
+        live::start(setup, job, self.tx.clone());
     }
 
     /// Ends `id`'s running turn with `end`, written first.
@@ -1829,7 +1861,7 @@ impl Service {
                 self.warm_turn_ended(id);
                 match why {
                     NotStarted::Refused(f) => {
-                        let f = during_reservation(f, false);
+                        let f = during_reservation(f, false, self.gaming);
                         if let Some(c) = self.convs.get_mut(id) {
                             c.engine_live = false;
                         }
@@ -1946,7 +1978,7 @@ impl Service {
                 end: TurnEnd::Failed(f),
             } => EngineEvent::TurnEnded {
                 session,
-                end: TurnEnd::Failed(during_reservation(f, self.reserved)),
+                end: TurnEnd::Failed(during_reservation(f, self.reserved, self.gaming)),
             },
             ev => ev,
         };
@@ -1957,7 +1989,8 @@ impl Service {
             }
             EngineEvent::Ended => {
                 self.record(id, &transcript::event_line(&ev).expect("kept"));
-                let failure = during_reservation(Failure::EngineStopped, self.reserved);
+                let failure =
+                    during_reservation(Failure::EngineStopped, self.reserved, self.gaming);
                 if self.convs.get(id).is_some_and(transcript::open_turn) {
                     self.end_turn(id, TurnEnd::Failed(failure));
                 }
@@ -2439,13 +2472,53 @@ impl Service {
         if on == self.reserved {
             return;
         }
+        let before = self.reserved || self.gaming;
         self.reserved = on;
-        if self.setup.is_some() {
+        self.hold_changed(before);
+    }
+
+    /// The `hub.gaming` fact changed (or was read at start). On: the same as the reservation,
+    /// with no new mechanics: idle engines close now, the route unloads what it loaded when no
+    /// local reply runs, a running reply isn't cut, and every new load is refused until it is
+    /// off. Off: the page redraws and the refusal clears; nothing is sent again by itself.
+    pub fn set_gaming(&mut self, on: bool) {
+        // The route's flag, read live by every load, is set even when nothing else changes.
+        if let Some(setup) = &self.setup {
+            setup.machine.set_gaming(on);
+        }
+        if on == self.gaming {
+            return;
+        }
+        let before = self.reserved || self.gaming;
+        self.gaming = on;
+        if let Some(w) = self.warm() {
+            w.on_gaming(on);
+        }
+        self.hold_changed(before);
+    }
+
+    /// Whether Gaming mode is on, as last told.
+    pub fn gaming(&self) -> bool {
+        self.gaming
+    }
+
+    /// Notes the request id of the app's own `facts.get hub.gaming`.
+    pub fn gaming_requested(&mut self, id: i64) {
+        self.gaming_get = Some(id);
+        if let Some(w) = self.warm() {
+            w.gaming_wait();
+        }
+    }
+
+    /// The reservation or Gaming mode changed.
+    fn hold_changed(&mut self, before: bool) {
+        let held = self.reserved || self.gaming;
+        if self.setup.is_some() && held != before {
             let now = Instant::now();
-            for id in self.lifecycle.set_gaming(on, now) {
+            for id in self.lifecycle.set_gaming(held, now) {
                 self.close_engine(&id);
             }
-            if on {
+            if held {
                 let working = self.runners.keys().any(|id| {
                     matches!(
                         self.lifecycle.activity(id),
@@ -2681,6 +2754,9 @@ impl Handler for Service {
         if method == "facts.changed" && params["key"] == RESERVED_FACT {
             self.set_reserved(params["value"] == true);
         }
+        if method == "facts.changed" && params["key"] == GAMING_FACT {
+            self.set_gaming(params["value"] == true);
+        }
     }
 
     fn exit(&mut self) {
@@ -2910,6 +2986,32 @@ impl Service {
         if self.earlier.owns(id) {
             self.earlier.answered(id, outcome, Instant::now());
             self.earlier_effects();
+            return;
+        }
+        if method == "facts.get" && self.gaming_get == Some(id) {
+            self.gaming_get = None;
+            // No value, or a hub that refuses it, is not gaming (an older hub, or a permission
+            // not granted yet): the app fails open, and says so once in its log.
+            let on = match &outcome {
+                Ok(v) if !v["value"].is_null() => v["value"] == true,
+                _ => {
+                    log::info!(
+                        "workbench: no hub.gaming fact to read ({}): treated as not gaming",
+                        outcome
+                            .as_ref()
+                            .err()
+                            .map_or("no value", |e| e.message.as_str())
+                    );
+                    false
+                }
+            };
+            self.set_gaming(on);
+            if let Some(w) = self.warm() {
+                w.gaming_answered(on);
+            }
+            for (setup, job) in std::mem::take(&mut self.deferred_starts) {
+                self.begin_start(setup, job);
+            }
             return;
         }
         self.response(method, outcome);
@@ -3245,15 +3347,20 @@ pub fn serve<R: BufRead, W: Write>(
     let reg = service.registration();
     session.call("ui.register", &reg, service)?;
     session.ready(&service.instance.clone())?;
+    // Subscribed first, as `run` does, so no change falls between the read and the subscription.
+    session.subscribe(RESERVED_FACT)?;
+    session.subscribe(GAMING_FACT)?;
     // (A3 S2b) The reservation as it is now, for the warm-up (each change comes as a fact).
     if service.warm().is_some() {
         session.request("facts.get", json!({"key": RESERVED_FACT}))?;
     }
+    // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
+    let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
+    service.gaming_requested(id);
     service.list();
     // (A3 S5) A delete's cleanup that didn't finish is tried again now.
     service.retry_pending();
     service.flush(session)?;
-    session.subscribe(RESERVED_FACT)?;
     // (A3 S7) Thicket's conversations, for the list.
     service.ask_earlier();
     service.flush(session)?;
@@ -3346,10 +3453,14 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     // (A3 S5) A delete's cleanup that didn't finish is tried again now.
     service.retry_pending();
     session.subscribe(RESERVED_FACT)?;
+    session.subscribe(GAMING_FACT)?;
     // (A3 S2b) The reservation as it is now, for the warm-up (each change comes as a fact).
     if service.warm().is_some() {
         session.request("facts.get", json!({"key": RESERVED_FACT}))?;
     }
+    // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
+    let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
+    service.gaming_requested(id);
     // (A3 S7) Thicket's conversations, for the list: after the app's own list, as in `serve`.
     service.flush(&mut session)?;
     service.ask_earlier();

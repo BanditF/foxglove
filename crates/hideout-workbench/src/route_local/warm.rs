@@ -10,6 +10,9 @@
 //!   fact or Thicket's reservation file, the same two S2 and Thicket read. The hub has no fact
 //!   for "a game is running" (`keyboard.game_mode` is a keyboard layer, and the contract says
 //!   nothing acts on it alone), so the reservation is the only signal.
+//! - **Gaming mode.** The hub's `hub.gaming` fact ([`GAMING_FACT`]) holds the warm-up the same
+//!   way, in its own words ([`words::GAMING`]); no fact (an older hub) is not gaming. The
+//!   flag is read live through [`Machine::gaming`], so it holds up to just before the load.
 //! - **Send waits.** [`Warm::for_turn`] waits for a warm-up that runs (or starts one), and gets
 //!   what it got ready, or S2's refusal (with its Retry) when the hub couldn't start the server.
 //! - **Idle.** [`Warm::deadline`] is the one timer: `ttl_s` (S2's 10 minutes) after the last use,
@@ -41,6 +44,8 @@ pub const STOP: &str = "local.service.stop";
 pub const STATE: &str = "local.service.state";
 /// The fact the reservation is told by.
 pub const RESERVED_FACT: &str = "gpu.reserved";
+/// The hub's Gaming mode fact (contract §8.8, 1.41): while it is on, no model is loaded.
+pub const GAMING_FACT: &str = "hub.gaming";
 /// The status line's node and its Retry button.
 pub const LINE: &str = "wb-local";
 pub const RETRY: &str = "wb-local-retry";
@@ -55,6 +60,8 @@ pub mod words {
     pub const STARTING: &str = "Starting local model…";
     pub const RESERVED: &str = "The local model waits while the GPU is set aside for a game. It \
                                 starts when you send a message after the game.";
+    /// Gaming mode is on: the same words as the failed turn and the Engines section.
+    pub const GAMING: &str = crate::engines::GAMING_WORDS;
     pub const FAILED: &str = "The local model didn't start. Press Retry.";
     /// Where the model is named a line above (a new conversation's page).
     pub const READY: &str = "Local model ready.";
@@ -140,6 +147,8 @@ pub enum Warmth {
     Cold,
     /// Skipped: the GPU is set aside for a game.
     Reserved,
+    /// Skipped: Gaming mode is on.
+    Gaming,
     /// The server is being started or the model loaded.
     Starting,
     Ready {
@@ -166,6 +175,7 @@ impl Warmth {
         match self {
             Warmth::Cold => None,
             Warmth::Reserved => line(words::RESERVED.into(), "attention", false),
+            Warmth::Gaming => line(words::GAMING.into(), "attention", false),
             Warmth::Starting => line(words::STARTING.into(), "active", false),
             Warmth::Ready { .. } if model_shown => line(words::READY.into(), "off", false),
             Warmth::Ready { model } => line(words::ready(model), "off", false),
@@ -187,6 +197,12 @@ struct Inner {
     prepared: Option<Prepared>,
     /// The `gpu.reserved` fact as last told.
     reserved: bool,
+    /// The `hub.gaming` fact as last told (no fact is false).
+    gaming: bool,
+    /// The app's first read of `hub.gaming` isn't answered yet: nothing warms until it is.
+    gaming_wait: bool,
+    /// A warm-up was asked for while the read was out.
+    begin_waiting: bool,
     /// The hub's last word on the start being waited on.
     server: Option<Server>,
     asks: Vec<Ask>,
@@ -254,6 +270,9 @@ impl Warm {
                     warmth: Warmth::Cold,
                     prepared: None,
                     reserved: false,
+                    gaming: false,
+                    gaming_wait: false,
+                    begin_waiting: false,
                     server: None,
                     asks: Vec::new(),
                     ours: false,
@@ -343,9 +362,14 @@ impl Warm {
         if matches!(g.warmth, Warmth::Starting | Warmth::Ready { .. }) {
             return false;
         }
-        if g.reserved || self.machine.reserved_file() {
-            if g.warmth != Warmth::Reserved {
-                g.warmth = Warmth::Reserved;
+        if g.gaming_wait {
+            // The first read of the Gaming mode fact is out: begin when it is answered.
+            g.begin_waiting = true;
+            return false;
+        }
+        if let Some(held) = self.held(&g) {
+            if g.warmth != held {
+                g.warmth = held;
                 g.changed = true;
             }
             return false;
@@ -368,6 +392,18 @@ impl Warm {
         true
     }
 
+    /// What holds the warm-up now, read live: Gaming mode (its words win) or the reservation
+    /// (the fact or Thicket's file). None when nothing does.
+    fn held(&self, g: &Inner) -> Option<Warmth> {
+        if g.gaming || self.machine.gaming() {
+            Some(Warmth::Gaming)
+        } else if g.reserved || self.machine.reserved_file() {
+            Some(Warmth::Reserved)
+        } else {
+            None
+        }
+    }
+
     /// The warm-up, on its own thread.
     fn run(&self) {
         let got = self.warm_up();
@@ -377,6 +413,16 @@ impl Warm {
     fn settle(&self, got: Result<Prepared, NotPrepared>) {
         let now = (self.clock)();
         let mut g = self.inner();
+        // A load that finished after Gaming mode (or the reservation) began isn't kept: the model
+        // is unloaded below, and the page doesn't say ready for it.
+        let got = match (got, self.held(&g)) {
+            (Ok(_), Some(Warmth::Gaming)) => Err(NotPrepared::Refused(Failure::Gaming)),
+            (Ok(_), Some(_)) => Err(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            })),
+            (got, _) => got,
+        };
+        let unload = matches!(got, Err(NotPrepared::Refused(_))) && g.turns == 0;
         g.warmth = match got {
             Ok(p) => {
                 let model = p.model.clone();
@@ -384,7 +430,9 @@ impl Warm {
                 g.last_used = now;
                 Warmth::Ready { model }
             }
+            Err(NotPrepared::Refused(Failure::Gaming)) => Warmth::Gaming,
             Err(NotPrepared::Refused(Failure::GpuReserved { .. })) => Warmth::Reserved,
+            Err(NotPrepared::Stopped) if g.gaming => Warmth::Gaming,
             Err(NotPrepared::Stopped) if g.reserved => Warmth::Reserved,
             Err(NotPrepared::Stopped) => Warmth::Cold,
             Err(e) => {
@@ -397,6 +445,14 @@ impl Warm {
         drop(g);
         self.shared.cv.notify_all();
         (self.wake)();
+        if unload && (self.machine.gaming() || self.inner().gaming || self.inner().reserved) {
+            let me = self.clone();
+            let _ = std::thread::Builder::new()
+                .name("workbench-unload".into())
+                .spawn(move || {
+                    locked(&me.route).on_reserved(&*me.machine, false);
+                });
+        }
     }
 
     fn warm_up(&self) -> Result<Prepared, NotPrepared> {
@@ -406,6 +462,9 @@ impl Warm {
                 during_reply: false,
             }))
         };
+        if m.gaming() || self.inner().gaming {
+            return Err(NotPrepared::Refused(Failure::Gaming));
+        }
         if self.inner().reserved || m.reserved_file() {
             return reserved();
         }
@@ -460,8 +519,53 @@ impl Warm {
             return;
         }
         g.reserved = reserved;
-        if !reserved {
-            let again = g.warmth == Warmth::Reserved;
+        self.hold_changed(g);
+    }
+
+    /// `hub.gaming` was told (a missing fact is off). The same as the reservation: on, a
+    /// warm-up stops before its lock and load and the model loaded here is unloaded when no turn
+    /// runs; off, a page on screen warms up again.
+    pub fn on_gaming(&self, on: bool) {
+        self.machine.set_gaming(on);
+        let mut g = self.inner();
+        if g.gaming == on {
+            return;
+        }
+        g.gaming = on;
+        self.hold_changed(g);
+    }
+
+    /// The app's first read of `hub.gaming` was sent: nothing warms until [`Warm::gaming_answered`].
+    pub fn gaming_wait(&self) {
+        self.inner().gaming_wait = true;
+    }
+
+    /// The first read of `hub.gaming` was answered (or refused, `on` false: no value is not
+    /// gaming). A warm-up asked for meanwhile begins now, unless gaming holds it.
+    pub fn gaming_answered(&self, on: bool) {
+        self.inner().gaming_wait = false;
+        self.on_gaming(on);
+        let waiting = std::mem::take(&mut self.inner().begin_waiting);
+        if waiting {
+            self.begin();
+        }
+    }
+
+    /// Whether Gaming mode is on, as last told.
+    pub fn gaming(&self) -> bool {
+        self.inner().gaming
+    }
+
+    /// The reservation or Gaming mode changed (the flag is already set).
+    fn hold_changed(&self, mut g: MutexGuard<'_, Inner>) {
+        let Some(held) = (if g.gaming {
+            Some(Warmth::Gaming)
+        } else if g.reserved {
+            Some(Warmth::Reserved)
+        } else {
+            None
+        }) else {
+            let again = matches!(g.warmth, Warmth::Reserved | Warmth::Gaming);
             if again {
                 g.warmth = Warmth::Cold;
                 g.changed = true;
@@ -472,11 +576,11 @@ impl Warm {
                 self.begin();
             }
             return;
-        }
+        };
         self.shared.stop.store(true, Ordering::SeqCst);
         let unload = matches!(g.warmth, Warmth::Ready { .. }) && g.turns == 0;
-        if !matches!(g.warmth, Warmth::Starting) && (g.turns == 0) {
-            g.warmth = Warmth::Reserved;
+        if !matches!(g.warmth, Warmth::Starting) && (g.turns == 0) && g.warmth != held {
+            g.warmth = held;
             g.prepared = None;
             g.changed = true;
         }
@@ -513,6 +617,7 @@ impl Warm {
                 Ok(p)
             }
             Warmth::Failed(e) => Err(e),
+            Warmth::Gaming => Err(NotPrepared::Refused(Failure::Gaming)),
             Warmth::Reserved => Err(NotPrepared::Refused(Failure::GpuReserved {
                 during_reply: false,
             })),
@@ -562,7 +667,7 @@ impl Warm {
         let g = self.inner();
         let counting = match g.warmth {
             Warmth::Ready { .. } => true,
-            Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved => g.ours,
+            Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved | Warmth::Gaming => g.ours,
             Warmth::Starting => false,
         };
         (counting && g.turns == 0 && !g.idling)
@@ -607,7 +712,8 @@ impl Warm {
         g.idling = false;
         // Only a server the hub said it started, with no model loaded by anyone, and nothing
         // begun meanwhile. A server another job loaded a model on is left to that job.
-        let quiet = matches!(g.warmth, Warmth::Cold | Warmth::Reserved) && g.turns == 0;
+        let quiet =
+            matches!(g.warmth, Warmth::Cold | Warmth::Reserved | Warmth::Gaming) && g.turns == 0;
         if g.ours && quiet && none_loaded == Some(true) {
             g.asks.push(Ask::Stop);
             g.ours = false;

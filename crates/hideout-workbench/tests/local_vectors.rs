@@ -67,6 +67,7 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
             "stopped_reserved",
             refused(Failure::GpuReserved { during_reply: true }),
         ),
+        ("refused_gaming", refused(Failure::Gaming)),
         (
             "refused_no_model",
             refused(Failure::ModelMissing {
@@ -105,11 +106,15 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
 
 /// The Engines section on a stand-in for the Workbench page (S1 draws the real one).
 fn engines_page(r: Readiness, reserved: bool) -> Value {
+    engines_page_in(r, reserved, false)
+}
+
+fn engines_page_in(r: Readiness, reserved: bool, gaming: bool) -> Value {
     json!({"type": "column", "id": "workbench", "children": [
         {"type": "label", "id": "wb-heading", "props": {"text": "Workbench"}},
         {"type": "label", "id": "wb-line",
          "props": {"text": "Start a conversation with Claude about a folder on this PC."}},
-        engines::section(&r, reserved, "Claude"),
+        engines::section(&r, reserved, gaming, "Claude"),
     ]})
 }
 
@@ -154,6 +159,14 @@ fn engine_states() -> Vec<(&'static str, Value)> {
             engines_page(Readiness::NotInstalled, false),
         ),
         ("engines_reserved", engines_page(Readiness::Ready, true)),
+        (
+            "engines_gaming",
+            engines_page_in(Readiness::Ready, false, true),
+        ),
+        (
+            "engines_gaming_and_reserved",
+            engines_page_in(Readiness::Ready, true, true),
+        ),
     ]
 }
 
@@ -269,12 +282,9 @@ fn every_refusal_has_retry_and_names_the_next_step() {
         let Some(why) = find(&tree, "t0-why") else {
             continue;
         };
+        let text = why["props"]["text"].as_str().unwrap().to_lowercase();
         assert!(
-            why["props"]["text"]
-                .as_str()
-                .unwrap()
-                .to_lowercase()
-                .contains("press"),
+            text.contains("press") || text.contains("turn off gaming mode in the tray menu"),
             "{name}"
         );
         assert_eq!(why["props"]["tone"], "attention");
@@ -292,7 +302,8 @@ fn the_engines_section_says_its_state_and_offers_test() {
         let value = find(&tree, engines::LOCAL).unwrap();
         assert_eq!(value["props"]["label"], "Claude on this PC", "{name}");
         let words = value["props"]["value"].as_str().unwrap();
-        if value["props"]["tone"] == "attention" && name != "engines_reserved" {
+        let held = name.starts_with("engines_reserved") || name.starts_with("engines_gaming");
+        if value["props"]["tone"] == "attention" && !held {
             assert!(
                 words.contains("press Test") || words.contains("Press Test"),
                 "{name}"
@@ -310,6 +321,18 @@ fn the_engines_section_says_its_state_and_offers_test() {
         }
         let reserved = find(&tree, "wb-engine-reserved");
         assert_eq!(reserved.is_some(), name == "engines_reserved", "{name}");
+        // Gaming mode's words win; its value is Paused, never Ready in green.
+        let gaming = find(&tree, engines::GAMING_LINE);
+        assert_eq!(
+            gaming.is_some(),
+            name.starts_with("engines_gaming"),
+            "{name}"
+        );
+        if let Some(g) = gaming {
+            assert_eq!(g["props"]["text"], engines::GAMING_WORDS, "{name}");
+            assert_eq!(g["props"]["tone"], "attention");
+            assert_eq!(words, "Paused", "{name}");
+        }
     }
     let tree = engines_page(
         Readiness::ServerStopped {

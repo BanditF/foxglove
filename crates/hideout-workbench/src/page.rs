@@ -261,6 +261,7 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
             "The GPU is set aside for a game, so {engine} can't run on this PC now. Press \
              Release GPU reservation in the tray menu, then press Retry."
         ),
+        Failure::Gaming => crate::engines::GAMING_TURN_WORDS.into(),
         Failure::GpuReserved { during_reply: true } => "The GPU was set aside for a game, so \
              this reply stopped. Nothing was lost. Press Retry after the game."
             .into(),
