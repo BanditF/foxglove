@@ -1903,6 +1903,12 @@ impl Registry {
         self.change_hub(|h| h.set_safe_mode(on))
     }
 
+    /// Saves `[gaming] on` in `hideout.toml` (contract v1.41): the user's **Gaming mode**. Only
+    /// the handler of the user's click on the tray's Gaming mode calls it.
+    pub fn set_gaming_on(&mut self, on: bool) -> Result<(), Failure> {
+        self.change_hub(|h| h.set_gaming_on(on))
+    }
+
     /// Saves `[modules.<id>] enabled` in `hideout.toml`, a lab module's too (in a registry
     /// opened in lab mode, [`Registry::open_from_env`]). Whether `id` is still listed is read
     /// again with the settings file held, so a [`Registry::remove`] meanwhile leaves no entry

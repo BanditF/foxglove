@@ -32,6 +32,46 @@ pub const USAGE: i32 = 2;
 pub const NEEDS_OK: i32 = 3;
 pub const BUSY: i32 = 4;
 pub const NO_HUB: i32 = 5;
+/// `hideout.exe --gaming`: gaming is on (the hub answers 0 when it is off), like `NEEDS_OK` in
+/// the table above and like `scripts/ops/game-check.ps1`.
+pub const GAMING_ON: i32 = 3;
+
+/// The request line of `hideout.exe --gaming` (contract v1.41, section 7.4): a read of the fact
+/// `hub.gaming`, answered for any process of the user that reaches the pipe: a caller that may
+/// not grant (an app's own process) gets a bare `on` or `off`, `hideout.exe` callers also get the
+/// reason. No other verb is answered to a caller that may not grant.
+pub const GAMING_VERB: &str = "gaming";
+
+/// What the hub tells a program that asks `gaming`: `off` and 0, or `on (<why>)` and 3.
+pub fn gaming_reply(hub: &hideout_router::server::Hub, with_reason: bool) -> (i32, String) {
+    let v = hub.read(|r| r.gaming());
+    let line = if with_reason {
+        v.line()
+    } else if v.on {
+        "on".to_string()
+    } else {
+        "off".to_string()
+    };
+    (
+        if v.on { GAMING_ON } else { DONE },
+        format!(
+            "{line}
+"
+        ),
+    )
+}
+
+/// Said when no hub answers `--gaming`.
+const GAMING_NO_HUB: &str = "hideout: Hideout isn't running, so there is no Gaming mode to read. Start Hideout, then run this again.
+";
+/// Said when `--gaming` can't be answered (a foreign pipe, an older hub that refuses the caller,
+/// or a reply that couldn't be read): nothing is known about Gaming mode.
+const GAMING_REFUSED: &str = "hideout: couldn't read Gaming mode from Hideout, so it isn't known. Update Hideout, then run this again.
+";
+/// Said when the hub doesn't know `--gaming` (it answers a usage error).
+const GAMING_OLD_HUB: &str =
+    "hideout: this Hideout is too old to know --gaming. Update Hideout, then run this again.
+";
 
 /// `\\.\pipe\hideout-control-<user><suffix>`.
 pub fn pipe_name(paths: &hideout_shell::paths::HubPaths) -> String {
@@ -394,6 +434,9 @@ pub fn handle(
     queue: &crate::grant_queue::GrantQueue,
     auto_confirm: bool,
 ) -> (i32, String) {
+    if line.trim() == GAMING_VERB {
+        return gaming_reply(hub, caller_ok);
+    }
     if !caller_ok {
         log::warn!(
             "permissions: control pipe: refused a client inside a module job or not hideout"
@@ -750,14 +793,22 @@ pub fn caller_ok(sup: &hideout_supervisor::driver::Supervisor, pid: u32) -> bool
 
 /// How long a permitted client has to send its request line.
 const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+/// A caller that may not grant can only ask `gaming`: a few bytes and a short wait, so it can
+/// never hold the one-at-a-time pipe from a grant for long.
+const PLAIN_READ_DEADLINE: std::time::Duration = std::time::Duration::from_millis(200);
+const PLAIN_READ_MAX: usize = 16;
 
-/// Reads one request line (at most 4096 bytes) before `READ_DEADLINE`; `None` when the client
+/// Reads one request line (at most `max` bytes) before `wait` is over; `None` when the client
 /// said nothing in time or closed without a line.
-fn read_line_before(conn: &foxglove_plugin::channel::PipeConn) -> Option<String> {
-    let end = std::time::Instant::now() + READ_DEADLINE;
+fn read_line_before(
+    conn: &foxglove_plugin::channel::PipeConn,
+    max: usize,
+    wait: std::time::Duration,
+) -> Option<String> {
+    let end = std::time::Instant::now() + wait;
     let mut line = Vec::new();
     let mut buf = [0u8; 256];
-    while line.len() < 4096 && !line.contains(&b'\n') {
+    while line.len() < max && !line.contains(&b'\n') {
         match conn.read_before(&mut buf, end) {
             Ok(0) | Err(_) => break,
             Ok(n) => line.extend_from_slice(&buf[..n]),
@@ -795,12 +846,15 @@ pub fn serve(
                 let conn = pipe.accept();
                 if let Ok(mut conn) = conn {
                     let ok = conn.client_pid().is_ok_and(|p| caller_ok(&sup, p));
-                    // A caller that may not grant is refused without reading its request.
+                    // Every caller's line is read: `gaming` is answered to any of them. A caller
+                    // that may not grant gets a few bytes and about 200 ms; `handle` refuses
+                    // every other request of it without parsing it.
                     let line = if ok {
-                        read_line_before(&conn).unwrap_or_default()
+                        read_line_before(&conn, 4096, READ_DEADLINE)
                     } else {
-                        String::new()
-                    };
+                        read_line_before(&conn, PLAIN_READ_MAX, PLAIN_READ_DEADLINE)
+                    }
+                    .unwrap_or_default();
                     let (code, text) = if ok && line.is_empty() {
                         usage("no request line")
                     } else {
@@ -874,6 +928,45 @@ pub fn request_to(pipe: &str, line: &str, expect: foxglove_plugin::owner::Expect
         Some((code, text)) => (code.parse().unwrap_or(REFUSED), text.to_string()),
         None => (REFUSED, "hideout: no answer\n".into()),
     }
+}
+
+/// `hideout.exe --gaming`: prints `off` (exit 0) or `on (<why>)` (exit 3), read from the running
+/// hub; exit 5 when none runs, 2 for a usage error or a running hub too old to know it. Any code
+/// other than 0 and 3 means "can't tell". `None` for any other command line.
+pub fn gaming_client(
+    paths: &hideout_shell::paths::HubPaths,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<i32> {
+    gaming_client_as(paths, args, foxglove_plugin::owner::Expect::HIDEOUT)
+}
+
+/// The words a hub's answer to `gaming` is printed with. No hub: say so and what to do. A usage
+/// error is an older hub, which reads the word as a malformed request.
+fn gaming_answer(answer: (i32, String)) -> (i32, String) {
+    match answer {
+        (NO_HUB, _) => (NO_HUB, GAMING_NO_HUB.into()),
+        (USAGE, _) => (USAGE, GAMING_OLD_HUB.into()),
+        (REFUSED, _) => (REFUSED, GAMING_REFUSED.into()),
+        (BUSY, _) => (BUSY, BUSY_LINE.into()),
+        other => other,
+    }
+}
+
+fn gaming_client_as(
+    paths: &hideout_shell::paths::HubPaths,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    expect: foxglove_plugin::owner::Expect,
+) -> Option<i32> {
+    if args.next()? != "--gaming" {
+        return None;
+    }
+    let (code, text) = if args.next().is_some() {
+        usage("usage: --gaming (no other argument)")
+    } else {
+        gaming_answer(request_to(&pipe_name(paths), GAMING_VERB, expect))
+    };
+    crate::say(&text);
+    Some(code)
 }
 
 /// `hideout.exe --modules <step> <id> ...`: `None` for any other command line.
@@ -1130,6 +1223,149 @@ mod tests {
             .unwrap()
             .code()
             .to_string()
+    }
+
+    /// `hideout.exe --gaming` (v1.41): `off` and 0, `on (<why>)` and 3, read from the hub's own
+    /// router; any caller is answered (the fact is free to read), while every other request of a
+    /// caller that may not grant stays refused. Isolated hub folder, no window.
+    #[test]
+    fn gaming_is_read_over_the_pipe_with_exit_codes_0_and_3() {
+        let f = fx("gaming", &own());
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                DONE,
+                "off
+"
+                .to_string()
+            )
+        );
+        f.hub.act(|r| r.set_gaming_toggle(true));
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                GAMING_ON,
+                "on (you turned it on)
+"
+                .to_string()
+            )
+        );
+        // The command line as the product runs it.
+        let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            gaming_client_as(&f.paths, args(&["--gaming"]).into_iter(), own_exe()),
+            Some(GAMING_ON)
+        );
+        f.hub.act(|r| r.set_gaming_toggle(false));
+        assert_eq!(
+            gaming_client_as(&f.paths, args(&["--gaming"]).into_iter(), own_exe()),
+            Some(DONE)
+        );
+        // Another word is not this verb; an extra argument is a usage error.
+        assert_eq!(
+            gaming_client_as(&f.paths, args(&["--modules"]).into_iter(), own_exe()),
+            None
+        );
+        assert_eq!(
+            gaming_client_as(&f.paths, args(&["--gaming", "x"]).into_iter(), own_exe()),
+            Some(USAGE)
+        );
+        // The pipe's read is read-only: the router holds what it held.
+        assert!(!f.hub.read(|r| r.gaming().on));
+    }
+
+    /// A caller inside a module's job (a program an app runs) may read gaming but nothing else.
+    #[test]
+    fn a_caller_that_may_not_grant_still_reads_gaming_and_nothing_else() {
+        let f = fx("gamingcaller", &own());
+        let q = &f.queue;
+        // On: a bare `on`, never the reason.
+        f.hub.act(|r| r.set_gaming_toggle(true));
+        let (c, t) = handle(&f.paths.root, &f.hub, None, false, "gaming", q, false);
+        assert_eq!(
+            (c, t.as_str()),
+            (
+                GAMING_ON, "on
+"
+            )
+        );
+        f.hub.act(|r| r.set_gaming_toggle(false));
+        let (c, t) = handle(&f.paths.root, &f.hub, None, false, "gaming", q, false);
+        assert_eq!(
+            (c, t.as_str()),
+            (
+                DONE, "off
+"
+            )
+        );
+        let (c, t) = handle(
+            &f.paths.root,
+            &f.hub,
+            None,
+            false,
+            " gaming 
+",
+            q,
+            false,
+        );
+        assert_eq!(
+            (c, t.as_str()),
+            (
+                DONE, "off
+"
+            )
+        );
+        for line in [
+            format!("grant {} --all-listed", f.id),
+            "gaming x".to_string(),
+        ] {
+            let (c, t) = handle(&f.paths.root, &f.hub, None, false, &line, q, false);
+            assert_eq!(c, REFUSED, "{line}: {t}");
+            assert!(t.contains("permission.caller"), "{t}");
+        }
+    }
+
+    /// No hub on the folder: exit 5 with words that say what to do; an older hub's usage error
+    /// (it doesn't know the word) is exit 2 with its own words.
+    #[test]
+    fn gaming_without_a_hub_exits_5_and_an_older_hub_exits_2_each_with_what_to_do() {
+        let root = crate::scratch::temp_dir().join("hideout-gaming-nohub");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = hideout_shell::paths::HubPaths {
+            root,
+            overridden: true,
+        };
+        let args = ["--gaming"].map(std::ffi::OsString::from);
+        assert_eq!(
+            gaming_client_as(&paths, args.into_iter(), own_exe()),
+            Some(NO_HUB)
+        );
+        let (c, t) = gaming_answer((
+            NO_HUB,
+            "hideout: the hub isn't running; nothing changed
+"
+            .into(),
+        ));
+        assert_eq!(c, NO_HUB);
+        assert!(t.contains("Start Hideout"), "{t}");
+        let (c, t) = gaming_answer((
+            USAGE,
+            "hideout: expected `<grant|deny|revoke> <id> ...`
+"
+            .into(),
+        ));
+        assert_eq!(c, USAGE);
+        assert!(t.contains("Update Hideout"), "{t}");
+        assert_eq!(
+            gaming_answer((
+                GAMING_ON,
+                "on
+"
+                .into()
+            ))
+            .0,
+            GAMING_ON
+        );
     }
 
     #[test]

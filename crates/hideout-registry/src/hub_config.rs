@@ -136,6 +136,43 @@ impl HubConfig {
             .unwrap_or(false)
     }
 
+    /// `[gaming] on` (contract v1.41): the user's **Gaming mode** from the tray. Off when absent
+    /// or `false`, on when `true`. Any other value (a hand edit) reads as **on**: the side that
+    /// loads no model. The user's next click rewrites it.
+    pub fn gaming_on(&self) -> bool {
+        match self.table.get("gaming") {
+            None => false,
+            Some(toml::Value::Table(g)) => match g.get("on") {
+                None => false,
+                Some(v) => v.as_bool() != Some(false),
+            },
+            Some(_) => true,
+        }
+    }
+
+    /// Sets [`HubConfig::gaming_on`]: off removes the key (and an empty table), on writes
+    /// `on = true`. A `gaming` entry that is not a table is replaced: the click is the user's
+    /// own word and wins over a hand edit. Only [`crate::Registry::set_gaming_on`] calls it.
+    pub fn set_gaming_on(&mut self, on: bool) {
+        if !on {
+            if let Some(toml::Value::Table(g)) = self.table.get_mut("gaming") {
+                g.remove("on");
+                if g.is_empty() {
+                    self.table.remove("gaming");
+                }
+            } else {
+                self.table.remove("gaming");
+            }
+            return;
+        }
+        let mut t = match self.table.remove("gaming") {
+            Some(toml::Value::Table(t)) => t,
+            _ => toml::Table::new(),
+        };
+        t.insert("on".into(), toml::Value::Boolean(true));
+        self.table.insert("gaming".into(), toml::Value::Table(t));
+    }
+
     /// `[dev] on`: dev folders, **on by default** (slice 8b, #1700: a development-phase rule for
     /// this PC's one user). Absent, or exactly `true`, is on; exactly `false` turns them off (a
     /// line written by hand, or by [`crate::Registry::set_dev_on`]); any other value, or a `dev`
@@ -399,5 +436,52 @@ mod safe_mode_tests {
             "{text}"
         );
         assert!(!HubConfig::default().safe_mode());
+    }
+}
+
+#[cfg(test)]
+mod gaming_tests {
+    use super::*;
+
+    /// `[gaming] on` (v1.41): off unless the file says `true`; a value that isn't a bool counts
+    /// as on, the side that loads no model.
+    #[test]
+    fn gaming_on_reads_absent_false_true_and_anything_else() {
+        assert!(!HubConfig::default().gaming_on());
+        for (text, want) in [
+            ("", false),
+            ("[gaming]\n", false),
+            ("[gaming]\non = false\n", false),
+            ("[gaming]\non = true\n", true),
+            ("[gaming]\non = \"yes\"\n", true),
+            ("[gaming]\non = 1\n", true),
+            ("gaming = 3\n", true),
+        ] {
+            let c = HubConfig::parse(text).unwrap();
+            assert_eq!(c.gaming_on(), want, "{text:?}");
+        }
+    }
+
+    /// The click's write keeps every other table, removes the key when it turns off and replaces
+    /// a `gaming` that is not a table.
+    #[test]
+    fn set_gaming_on_round_trips_and_keeps_the_rest() {
+        let mut c = HubConfig::parse("theme = \"dark\"\n[dev]\non = false\n").unwrap();
+        c.set_gaming_on(true);
+        let text = c.text().unwrap();
+        let back = HubConfig::parse(&text).unwrap();
+        assert!(back.gaming_on() && !back.dev_on(), "{text}");
+        assert!(text.contains("dark"), "{text}");
+        let mut c = back;
+        c.set_gaming_on(false);
+        let text = c.text().unwrap();
+        assert!(!text.contains("gaming") && text.contains("dark"), "{text}");
+        assert!(!HubConfig::parse(&text).unwrap().gaming_on());
+        // A hand edit that is not a table: the click wins.
+        let mut c = HubConfig::parse("gaming = 3\n").unwrap();
+        assert!(c.gaming_on());
+        c.set_gaming_on(false);
+        assert!(!c.gaming_on());
+        assert!(!c.text().unwrap().contains("gaming"));
     }
 }

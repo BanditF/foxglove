@@ -16,6 +16,17 @@ pub const NONE_RUNNING: &str = "No app is running";
 /// The menu's status line while Hideout is paused.
 pub const PAUSED_LINE: &str = "Paused";
 
+/// The tray's **Gaming mode** item (contract v1.41): checked while `hub.gaming` is on, whatever
+/// the reason. The words name the reason when it isn't the user's own click.
+pub const GAMING_LABEL: &str = "Gaming mode";
+
+/// What the tray's Gaming mode item shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GamingItem {
+    pub checked: bool,
+    pub text: String,
+}
+
 /// The longest module name a tray line shows whole.
 const NAME_MAX: usize = 30;
 
@@ -117,6 +128,11 @@ pub struct Marks {
     shown_on_its_own: Vec<(String, String)>,
     /// This hub runs on a folder of its own: "Hideout (lab)".
     lab: bool,
+    /// `hub.gaming` and `hub.gaming.why` as the hub published them (contract v1.41).
+    gaming: bool,
+    gaming_why: Option<hideout_router::gaming::Why>,
+    /// What the menu's Gaming mode item shows now (the last `take_gaming_change`).
+    shown_gaming: Option<GamingItem>,
 }
 
 impl Marks {
@@ -229,6 +245,16 @@ impl Marks {
     /// A hub fact. Only `module.<id>.state`, `.failed`, `.held` and `.lease_holders`,
     /// `apps.seen.<name>` and `hub.safe_mode` matter here.
     pub fn fact(&mut self, key: &str, value: &serde_json::Value) {
+        if key == hideout_router::gaming::FACT {
+            self.gaming = value.as_bool() == Some(true);
+            return;
+        }
+        if key == hideout_router::gaming::WHY_FACT {
+            self.gaming_why = value
+                .as_str()
+                .and_then(hideout_router::gaming::Why::from_token);
+            return;
+        }
         if key == "hub.safe_mode" {
             self.safe_mode = value.as_bool() == Some(true);
             return;
@@ -311,6 +337,35 @@ impl Marks {
     /// The search's tray words (#1033).
     pub fn set_search(&mut self, s: Option<hideout_supervisor::bisect::Tray>) {
         self.search = s;
+    }
+
+    /// Whether gaming is on now, whatever the reason (the strip says so).
+    pub fn gaming_on(&self) -> bool {
+        self.gaming
+    }
+
+    /// The Gaming mode item: checked while gaming is on, and the reason in its words when it
+    /// isn't the user's own click ("Gaming mode: keyboard game layer").
+    pub fn gaming_item(&self) -> GamingItem {
+        use hideout_router::gaming::Why;
+        let text = match (self.gaming, self.gaming_why) {
+            (true, Some(Why::Keyboard)) => format!("{GAMING_LABEL}: {}", Why::Keyboard.words()),
+            _ => GAMING_LABEL.to_string(),
+        };
+        GamingItem {
+            checked: self.gaming,
+            text,
+        }
+    }
+
+    /// The Gaming mode item, when it differs from what the menu has.
+    pub fn take_gaming_change(&mut self) -> Option<GamingItem> {
+        let now = self.gaming_item();
+        if self.shown_gaming.as_ref() == Some(&now) {
+            return None;
+        }
+        self.shown_gaming = Some(now.clone());
+        Some(now)
     }
 
     /// The menu's Resume item (#1142): its words while a family it has words for is held.
@@ -464,7 +519,12 @@ impl Marks {
         // The dot stays quiet (nothing here needs a decision); the line always says where
         // things stand.
         let line = self.quiet_line();
-        let tip = format!("{product} \u{b7} {line}");
+        let mut tip = format!("{product} \u{b7} {line}");
+        if self.gaming {
+            // A reminder for the user who never opens the menu; the glyph and line stay as they
+            // are. Paused, needs-you and safe mode keep their own tooltips above.
+            tip.push_str(" \u{b7} gaming mode");
+        }
         (State::Normal, line, tip)
     }
 
@@ -506,6 +566,11 @@ impl Marks {
             || self.shown_search.clone().unwrap_or(None) != self.search
             || self.shown_resume.clone().unwrap_or(None) != self.resume_item()
             || self.shown_on_its_own != self.on_its_own_items()
+            || self.shown_gaming.clone().unwrap_or_else(|| GamingItem {
+                // The tray starts with the item unchecked and plain.
+                checked: false,
+                text: GAMING_LABEL.into(),
+            }) != self.gaming_item()
     }
 }
 
@@ -516,6 +581,11 @@ static RESUMER: Mutex<Option<Resumer>> = Mutex::new(None);
 
 /// Ends the leases of `family` at `provider` (the tray's Resume, #1142).
 pub type Resumer = Box<dyn Fn(&str, &str) + Send>;
+
+/// Applies the user's Gaming mode click (the hub's router and `hideout.toml`).
+pub type GamingSetter = Box<dyn Fn(bool) + Send + Sync>;
+static GAMING_SETTER: Mutex<Option<SharedGamingSetter>> = Mutex::new(None);
+type SharedGamingSetter = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 
 fn with<R>(f: impl FnOnce(&mut Marks) -> R) -> R {
     let mut g = MARKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -566,6 +636,63 @@ pub fn note_fact(key: &str, value: &serde_json::Value) {
 pub(crate) fn note_paused(on: bool) {
     with(|m| m.set_paused(on));
     wake_if_changed();
+}
+
+/// Whether gaming is on (contract v1.41), for the status strip.
+pub(crate) fn gaming_on() -> bool {
+    with(|m| m.gaming_on())
+}
+
+/// The Gaming mode item, when it changed.
+pub(crate) fn take_gaming_change() -> Option<GamingItem> {
+    with(|m| m.take_gaming_change())
+}
+
+/// How the tray's Gaming mode click reaches the hub: `f(on)` is the user's word, applied at once
+/// and saved in `hideout.toml`.
+pub fn set_gaming_setter(f: GamingSetter) {
+    *GAMING_SETTER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::from(f));
+}
+
+/// Said when a click on Gaming mode finds no hub to tell (never in a shipped Hideout, whose tray
+/// and router start together; kept so a check never flicks back without a word).
+const NO_HUB_TO_TELL: &str =
+    "Gaming mode didn't change, because Hideout isn't ready. Start Hideout, then click it again.";
+
+/// The user's click on the tray's Gaming mode: `on` is the state the click left the item in. With
+/// no hub to tell, the item goes back to what the hub last said.
+pub(crate) fn gaming_click(on: bool) {
+    let f = GAMING_SETTER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match f {
+        Some(f) => {
+            log::info!(
+                "Gaming mode {} from the tray",
+                if on { "on" } else { "off" }
+            );
+            f(on)
+        }
+        None => {
+            log::warn!("Gaming mode from the tray: no hub in this Hideout; the item is put back");
+            crate::notify::toast(
+                "Gaming mode".into(),
+                NO_HUB_TO_TELL.into(),
+                Vec::new(),
+                String::new(),
+                std::sync::Arc::new(|_: &str| {}),
+            );
+            // A sentinel no item equals, so the tray is told its true state again.
+            with(|m| {
+                m.shown_gaming = Some(GamingItem {
+                    checked: !on,
+                    text: String::new(),
+                })
+            });
+            wake_if_changed();
+        }
+    }
 }
 
 /// The search's tray words (#1033); the hub calls it on every change of the search.
@@ -1183,5 +1310,95 @@ mod tests {
             m.resume_item().unwrap(),
             "Resume wallpapers (paused by Arete and \u{201c}Arete\u{201d})"
         );
+    }
+
+    /// The tray's Gaming mode item (v1.41): the words of the item are its accessible name, the
+    /// check follows `hub.gaming`, and the reason is said when it isn't the user's own click.
+    #[test]
+    fn the_gaming_item_follows_the_fact_and_names_a_reason_that_is_not_the_users_click() {
+        let mut m = Marks::default();
+        let off = GamingItem {
+            checked: false,
+            text: "Gaming mode".into(),
+        };
+        // Before the hub says anything (or an older hub never does): unchecked.
+        assert_eq!(m.take_gaming_change(), Some(off.clone()));
+        assert_eq!(m.take_gaming_change(), None);
+        m.fact("hub.gaming", &json!(true));
+        m.fact("hub.gaming.why", &json!("toggle"));
+        assert!(m.changed() && m.gaming_on());
+        assert_eq!(
+            m.take_gaming_change(),
+            Some(GamingItem {
+                checked: true,
+                text: "Gaming mode".into()
+            })
+        );
+        m.fact("hub.gaming.why", &json!("keyboard"));
+        assert_eq!(
+            m.take_gaming_change(),
+            Some(GamingItem {
+                checked: true,
+                text: "Gaming mode: keyboard game layer".into()
+            })
+        );
+        // A reason this build doesn't know is checked, with the plain words.
+        m.fact("hub.gaming.why", &json!("something new"));
+        assert_eq!(m.gaming_item().text, "Gaming mode");
+        assert!(m.gaming_item().checked);
+        // The tooltip carries a reminder in the normal state only; paused keeps its own.
+        let normal = m.look().2;
+        assert!(normal.ends_with(" \u{b7} gaming mode"), "{normal}");
+        m.set_paused(true);
+        assert!(!m.look().2.contains("gaming"));
+        m.set_paused(false);
+        // Off: the reason goes with it.
+        m.fact("hub.gaming", &json!(false));
+        m.fact("hub.gaming.why", &serde_json::Value::Null);
+        assert_eq!(m.take_gaming_change(), Some(off));
+        assert!(!m.gaming_on());
+    }
+
+    /// The click reaches the setter the hub registered with the state the click left the item
+    /// in; with none registered it only logs and puts the item back (nothing to apply).
+    #[test]
+    fn a_gaming_click_goes_to_the_setter_the_hub_registered() {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        // No setter yet: nothing to call, and no panic.
+        gaming_click(true);
+        let s = seen.clone();
+        set_gaming_setter(Box::new(move |on| s.lock().unwrap().push(on)));
+        gaming_click(true);
+        gaming_click(false);
+        assert_eq!(*seen.lock().unwrap(), [true, false]);
+    }
+
+    /// The review image's data (v1.41): the Gaming mode item in each state, from this model,
+    /// written to `HIDEOUT_REVIEW_DIR/tray-menu-gaming.json` for the Pillow mock (the native menu
+    /// can't be drawn window-free). Without the variable it only checks the states.
+    #[test]
+    fn review_states_of_the_gaming_item() {
+        let mut m = Marks::default();
+        let mut states = Vec::new();
+        states.push(("A", m.gaming_item()));
+        m.fact("hub.gaming", &json!(true));
+        m.fact("hub.gaming.why", &json!("toggle"));
+        states.push(("B", m.gaming_item()));
+        m.fact("hub.gaming.why", &json!("keyboard"));
+        states.push(("C", m.gaming_item()));
+        assert_eq!(states[0].1.text, "Gaming mode");
+        assert!(!states[0].1.checked && states[1].1.checked && states[2].1.checked);
+        assert_eq!(states[2].1.text, "Gaming mode: keyboard game layer");
+        let Some(dir) = std::env::var_os("HIDEOUT_REVIEW_DIR") else {
+            return;
+        };
+        let doc: Vec<serde_json::Value> = states
+            .iter()
+            .map(|(k, i)| json!({"state": k, "checked": i.checked, "text": i.text}))
+            .collect();
+        let path = std::path::Path::new(&dir).join("tray-menu-gaming.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        println!("{}", path.display());
     }
 }

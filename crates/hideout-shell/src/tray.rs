@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The tray icon and its fixed menu frame (design UX8): a status line, Open Hideout; then the
 //! pinned quick actions (the modules' `action` panels, `crate::quick_actions`, between two
-//! separators, none without any); then Pause Hideout, Quit Hideout (Open log folder lives in
+//! separators, none without any); then Gaming mode (v1.41), Pause Hideout, Quit Hideout (Open log folder lives in
 //! Settings, About). The icon has three states (`icon::State`). In safe mode **Start
 //! normally** comes right under the status line (docs/hideout-supervisor-ux.md, column Tr).
 //! While a search for the module that breaks Hideout runs (#1033), **Start round k** (between
@@ -25,6 +25,8 @@ pub enum Command {
     /// window opens (#997, #1076).
     DoubleClick,
     Pause(bool),
+    /// **Gaming mode** (contract v1.41): the user's word, the state the click left the item in.
+    Gaming(bool),
     Quit,
     /// **Start normally** (safe mode only): safe mode ends and the enabled modules start.
     StartNormally,
@@ -54,6 +56,7 @@ fn quick_number(id: &str) -> Option<u32> {
 
 const OPEN: &str = "hideout.open";
 const PAUSE: &str = "hideout.pause";
+const GAMING: &str = "hideout.gaming";
 const QUIT: &str = "hideout.quit";
 const START_NORMALLY: &str = "hideout.start-normally";
 const START_ROUND: &str = "hideout.start-round";
@@ -69,6 +72,8 @@ struct Tray {
     menu: Menu,
     status: MenuItem,
     pause: CheckMenuItem,
+    /// **Gaming mode**, right above Pause Hideout.
+    gaming: CheckMenuItem,
     start_normally: MenuItem,
     /// Whether `start_normally` is in the menu now.
     safe_shown: bool,
@@ -95,12 +100,13 @@ thread_local! {
 /// The icon's message window (tray-icon's), for lab control (#1003); 0 while there is no icon.
 static MESSAGE_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-/// The menu pick for a menu id, if it is one of ours. `pause_now` reads the Pause item's state
-/// after the click toggled it.
-fn command_for(id: &str, pause_now: impl Fn() -> bool) -> Option<Command> {
+/// The menu pick for a menu id, if it is one of ours. `checked_now` reads the state of the check
+/// item that was picked (Pause Hideout, Gaming mode) after the click toggled it.
+fn command_for(id: &str, checked_now: impl Fn() -> bool) -> Option<Command> {
     Some(match id {
         OPEN => Command::Open,
-        PAUSE => Command::Pause(pause_now()),
+        PAUSE => Command::Pause(checked_now()),
+        GAMING => Command::Gaming(checked_now()),
         QUIT => Command::Quit,
         START_NORMALLY => Command::StartNormally,
         START_ROUND => Command::StartRound,
@@ -242,6 +248,7 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
     let status = MenuItem::new(crate::marks::QUIET_LINE, false, None);
     let open = MenuItem::with_id(OPEN, "Open Hideout", true, None);
     let pause = CheckMenuItem::with_id(PAUSE, "Pause Hideout", true, false, None);
+    let gaming = CheckMenuItem::with_id(GAMING, crate::marks::GAMING_LABEL, true, false, None);
     let quit = MenuItem::with_id(QUIT, QUIT_LABEL, true, None);
     let start_normally = MenuItem::with_id(START_NORMALLY, START_NORMALLY_LABEL, true, None);
     let start_round = MenuItem::with_id(START_ROUND, "", true, None);
@@ -257,6 +264,7 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
         &status,
         &open,
         &PredefinedMenuItem::separator(),
+        &gaming,
         &pause,
         &quit,
     ])
@@ -278,6 +286,7 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
             menu,
             status,
             pause,
+            gaming,
             start_normally,
             safe_shown: false,
             start_round,
@@ -298,8 +307,19 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
     refresh_model();
     let _ = ON_COMMAND.set(on_command.clone());
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-        let pause_now = || TRAY.with(|t| t.borrow().as_ref().is_some_and(|t| t.pause.is_checked()));
-        if let Some(cmd) = command_for(ev.id.0.as_str(), pause_now) {
+        let id = ev.id.0.as_str();
+        let checked_now = || {
+            TRAY.with(|t| {
+                t.borrow().as_ref().is_some_and(|t| {
+                    if id == GAMING {
+                        t.gaming.is_checked()
+                    } else {
+                        t.pause.is_checked()
+                    }
+                })
+            })
+        };
+        if let Some(cmd) = command_for(id, checked_now) {
             menu_cmd(cmd);
         }
     }));
@@ -417,6 +437,20 @@ pub fn set_state(state: State, status_line: &str, tooltip: &str) {
             refresh_items(t);
         }
     });
+}
+
+/// The Gaming mode item's check and words (contract v1.41). A no-op off the UI thread or before
+/// `install`.
+pub fn set_gaming(item: &crate::marks::GamingItem) {
+    TRAY.with(|t| {
+        if let Some(t) = t.borrow().as_ref() {
+            if t.gaming.text() != item.text {
+                t.gaming.set_text(&item.text);
+            }
+            t.gaming.set_checked(item.checked);
+        }
+    });
+    refresh_model();
 }
 
 /// Whether this is the thread that owns the icon (the UI thread, after `install`).
@@ -633,6 +667,8 @@ mod tests {
             Some(Command::Pause(true))
         ));
         assert!(matches!(command_for(QUIT, || false), Some(Command::Quit)));
+        assert_eq!(command_for(GAMING, || true), Some(Command::Gaming(true)));
+        assert_eq!(command_for(GAMING, || false), Some(Command::Gaming(false)));
         assert_eq!(
             command_for("hideout.on-its-own.foxglove", || false),
             Some(Command::RunOnItsOwn("foxglove".into()))

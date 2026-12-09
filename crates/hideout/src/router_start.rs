@@ -361,6 +361,11 @@ pub fn start(
                 log::warn!("router: safe mode (hideout.toml); no module starts by itself");
                 router.set_safe_mode(true);
             }
+            // (v1.41) The user's Gaming mode survives a restart, also a hub update in a game.
+            if reg.hub.gaming_on() {
+                log::info!("router: Gaming mode is on (hideout.toml)");
+                router.set_gaming_toggle(true);
+            }
             router.load_registry(&reg);
             manifests.extend(
                 reg.inventory

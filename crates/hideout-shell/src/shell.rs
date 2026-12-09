@@ -270,6 +270,9 @@ fn tray_sync() {
     if let Some(items) = crate::marks::take_on_its_own_change() {
         tray::set_on_its_own(&items);
     }
+    if let Some(item) = crate::marks::take_gaming_change() {
+        tray::set_gaming(&item);
+    }
 }
 
 /// When the crash bar's countdown next needs a frame: once a second while it counts, never at
@@ -682,6 +685,9 @@ fn on_tray(cmd: tray::Command, shared: &Shared, ctx: &egui::Context) {
             crate::quick_actions::note_paused(on);
             tray_sync();
         }
+        // The user's word (contract v1.41): the hub applies it and saves it; the item then
+        // follows `hub.gaming`.
+        tray::Command::Gaming(on) => crate::marks::gaming_click(on),
         tray::Command::Quit => shared.ask_quit(ctx),
         tray::Command::StartNormally => match &shared.start_normally {
             Some(f) => {
@@ -2569,6 +2575,10 @@ impl Hub {
         let mut items = Vec::new();
         if self.shared.paused.load(Ordering::Acquire) {
             items.push(Item::new("hub.paused", "Paused"));
+        }
+        // Gaming mode, for whatever reason it is on (the tray's item says which).
+        if crate::marks::gaming_on() {
+            items.push(Item::new("hub.gaming", crate::marks::GAMING_LABEL));
         }
         if let Some(n) = &self.removed_notice {
             items.push(Item::new("hub.removed", n.text.clone()));

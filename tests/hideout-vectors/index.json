@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.40",
+  "contract": "1.41",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -2073,6 +2073,15 @@
       ],
       "result": "table",
       "note": "Each row is its own vector. result valid | invalid (with id) | never (with id permission.never, depending on context). 'sensitive' lists the red-dialog strings (6.1)."
+    },
+    "transcripts/facts/gaming-free-read.json": {
+      "spec": [
+        "6.4",
+        "8.8"
+      ],
+      "note": "(v1.41) An outside tool reads hub.gaming without approval, and nobody outside the hub writes it.",
+      "result": "valid",
+      "final": {}
     },
     "transcripts/facts/hub-state-facts.json": {
       "spec": [
