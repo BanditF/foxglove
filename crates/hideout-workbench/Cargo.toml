@@ -16,6 +16,8 @@ path = "src/bin/hideout-workbench.rs"
 test = false
 
 [dependencies]
+# (A3 S7) An earlier conversation's pictures go to the hub as assets, base64 on the wire.
+base64 = "0.22"
 # The module side of the router wire (contract §7.5, §8), with an in-process Session for tests.
 foxglove-plugin = { path = "../plugin-sdk" }
 hideout-acp = { path = "../hideout-acp" }
@@ -24,7 +26,10 @@ hideout-contract = { path = "../hideout-contract" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Undo (A3 S4): a file's mark as Claude left it.
+# (A3 S7) Thumbnails of an earlier conversation's pictures (MIT/Apache-2.0): decoded in bounds,
+# made small, sent as PNG or JPEG. The same formats the hub draws.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Undo (A3 S4): a file's mark as Claude left it; (A3 S7) a thumbnail's asset name.
 sha2 = "0.10"
 toml = "0.9"
 

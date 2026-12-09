@@ -1671,7 +1671,7 @@ impl Undo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hideout_acp::model::{ToolKind, Turn};
 

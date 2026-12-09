@@ -1,0 +1,1172 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "own": {
+    "page_before": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "3 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_earlier_in_use": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "3 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-old-1f2e3d4c5b6a79880796a5b4c3d2e1f0-box",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-old-1f2e3d4c5b6a79880796a5b4c3d2e1f0",
+              "props": {
+                "text": "\"Why does the left half stop typing after a flash?\" isn't deleted yet: 2 of its files are open in other apps. Close them there, then press Try again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-old-1f2e3d4c5b6a79880796a5b4c3d2e1f0-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-old-1f2e3d4c5b6a79880796a5b4c3d2e1f0-again",
+                  "props": {
+                    "label": "Try again",
+                    "focus_after": "wb-delete-status"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_earlier_deleted": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "3 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-delete-status",
+          "props": {
+            "value": "Deleted \"Why does the left half stop typing after a flash?\"",
+            "tone": "neutral",
+            "live": true
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "lists": {
+    "list_earlier_asking": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000001",
+              "title": "Create hello.txt with one line.",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "c0000000000000000000000000000002",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-f3148cae20954858",
+          "title": "keeb-firmware",
+          "note": "C:\\dev\\keeb-firmware",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000003",
+              "title": "Add a battery dimming step for the right half",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Add a battery dimming step for the right half\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "earlier",
+          "title": "Earlier conversations",
+          "note": "Asking Thicket for its conversations…",
+          "rows": []
+        }
+      ]
+    },
+    "list_earlier": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000001",
+              "title": "Create hello.txt with one line.",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "c0000000000000000000000000000002",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-f3148cae20954858",
+          "title": "keeb-firmware",
+          "note": "C:\\dev\\keeb-firmware",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000003",
+              "title": "Add a battery dimming step for the right half",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Add a battery dimming step for the right half\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "earlier",
+          "title": "Earlier conversations",
+          "rows": [
+            {
+              "id": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+              "title": "Sort the seed list by sowing month",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "e-1f2e3d4c5b6a79880796a5b4c3d2e1f0",
+              "title": "Why does the left half stop typing after a flash?",
+              "mark": "running",
+              "said": "Working",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Why does the left half stop typing after a flash?\" forever? Its messages and pictures are removed from this PC. Files in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
+              "title": "Untitled conversation",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Untitled conversation\" forever? Its messages and pictures are removed from this PC.",
+                "confirm": "Delete forever"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "list_after_earlier_delete": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000001",
+              "title": "Create hello.txt with one line.",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "c0000000000000000000000000000002",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-f3148cae20954858",
+          "title": "keeb-firmware",
+          "note": "C:\\dev\\keeb-firmware",
+          "rows": [
+            {
+              "id": "c0000000000000000000000000000003",
+              "title": "Add a battery dimming step for the right half",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Add a battery dimming step for the right half\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "earlier",
+          "title": "Earlier conversations",
+          "rows": [
+            {
+              "id": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+              "title": "Sort the seed list by sowing month",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
+            },
+            {
+              "id": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
+              "title": "Untitled conversation",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Untitled conversation\" forever? Its messages and pictures are removed from this PC.",
+                "confirm": "Delete forever"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "list_earlier_missing": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "earlier",
+          "title": "Earlier conversations",
+          "note": "Thicket, the AI app, isn't installed or is too old to list them. Install its newest version to read them here.",
+          "rows": []
+        }
+      ]
+    },
+    "list_earlier_silent": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "earlier",
+          "title": "Earlier conversations",
+          "note": "Thicket didn't answer. Open the Workbench page again in a few seconds to ask again.",
+          "rows": []
+        }
+      ]
+    }
+  },
+  "pages": {
+    "earlier_reading": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "D:\\notes\\garden plan"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-use-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-use-folder",
+                "props": {
+                  "label": "Use this folder for New conversation",
+                  "focus_after": "wb-folder-used"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "value": "Reading the conversation…",
+              "tone": "active",
+              "live": true
+            }
+          }
+        ]
+      }
+    },
+    "earlier_pictures": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "D:\\notes\\garden plan"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-use-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-use-folder",
+                "props": {
+                  "label": "Use this folder for New conversation",
+                  "focus_after": "wb-folder-used"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m1-p0",
+            "props": {
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
+          }
+        ]
+      }
+    },
+    "earlier_picture_lines": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "earlier_folder_used": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "D:\\notes\\garden plan"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-use-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-use-folder",
+                "props": {
+                  "label": "Use this folder for New conversation",
+                  "focus_after": "wb-folder-used"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-folder-used",
+            "props": {
+              "value": "New conversation now starts in D:\\notes\\garden plan. Press New conversation at the top of the list.",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m1-p0",
+            "props": {
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
+          }
+        ]
+      }
+    },
+    "earlier_running": {
+      "child": "e-1f2e3d4c5b6a79880796a5b4c3d2e1f0",
+      "title": "Why does the left half stop typing after a flash?",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "C:\\dev\\keeb-firmware"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-use-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-use-folder",
+                "props": {
+                  "label": "Use this folder for New conversation",
+                  "focus_after": "wb-folder-used"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-running",
+            "props": {
+              "text": "A reply is being written in this conversation now, so this page shows what was saved so far. Open it again later to see the rest.",
+              "tone": "active"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Why does the left half stop typing after a flash?"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Flash the left half first, then"
+            }
+          }
+        ]
+      }
+    },
+    "earlier_unreachable": {
+      "child": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
+      "title": "Untitled conversation",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "value": "Couldn't reach Thicket to read this. Press Try again.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-again-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-again",
+                "props": {
+                  "label": "Try again",
+                  "focus_after": "wb-state"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "assets": {
+    "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735": {
+      "mime": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAWZq/8AAAHWklEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/CowGBQAAIBAIBIBAIBIBAIBAAAoFAAAgEAgEgEAgEgEAgEAACgUAACAQCASAQCASAQCAQAAKBQAAIBAJAIBAIAIFAIAAEAoEAEAgEAkAgEAgAgUAgAAQCgQAQCAQCQCAQCACBQCAABAKBABAIBAJAIBAAAoFAAAgEAgEgEAgEgEAgEAACgUAACAQCASAQCASAQCAQAAKBQAAIBAIBIBAIBIBAIBAAAoEAEAgEAkAgEAgAgUAgAAQCgQAQCAQCQCAQCACBQCAABAKBABAIBAJAIBAIAIFAIAAEAoEAEAgEgEAgEAACgUAACAQCASAQCASAQCAQAAKBQAAIBAIBIBAIBIBAIBAAAoFAAAgEAgEgEAgq4qqrrvrfiYq46qqr/neiIq666qr/nagEV1111f9OVMRVV131vxMVcdVVV/3vREVcddVV/ztRCa666qr/naiIq6666n8nKuKqq67634lKcNVVV/3vREVcddVV/ztREVddddX/TlTEVVdd9b8TleCqq67634mKuOqqq/53oiKuuuqq/52oiKuuuup/JyrBVVdd9b8TFXHVVVf970RFXHXVVf87UQmuuuqq/52oiKuuuup/Jyriqquu+t+Jirjqqqv+d6ISXHXVVf87URFXXXXV/05UxFVXXfW/ExVx1VVX/e9EJbjqqqv+d6Iirrrqqv+dqIirrrrqfycqwVVXXfW/ExVx1VVX/e9ERVx11VX/O1ERV1111f9OVIKrrrrqfycq4qqrrvrfiYq46qqr/neiElx11VX/O1ERV1111f9OVMRVV131vxMVcdVVV/3vRCW46qqr/neiIq666qr/naiIq6666n8nKuKqq67634lKcNVVV/3vREVcddVV/ztREVddddX/TlSCq6666n8nKuKqq67634mKuOqqq/53oiKuuuqq/52oBFddddX/TlTEVVdd9b8TFXHVVVf970RFXHXVVf87UQmuuuqq/52oiKuuuup/Jyriqquu+t+JSnDVVVf970RFXHXVVf87URFXXXXV/05UxFVXXfW/E5Xgqquu+t+Jirjqqqv+d6Iirrrqqv+dqIirrrrqfycqwVVXXfW/ExVx1VVX/e9ERVx11VX/O1EJrrrqqv+dqIirrrrqfycq4qqrrvrfiYq46qqr/neiElx11VX/O1ERV1111f9OVMRVV131vxOV4KqrrvrfiYq46qqr/neiIq666qr/naiIq6666n8nKsFVV131vxMVcdVVV/3vREVcddVV/ztREVddddX/TlSCq6666n8nKuKqq67634mKuOqqq/53ohJcddVV/ztREVddddX/TlTEVVdd9b8TFXHVVVf970QluOqqq/53oiKuuuqq/52oiKuuuup/Jyriqquu+t+JSnDVVVf970RFXHXVVf87URFXXXXV/05Ugquuuup/Jyriqquu+t+Jirjqqqv+d6Iirrrqqv+dqARXXXXV/05UxFVXXfW/ExVx1VVX/e9ERVx11VX/O1EJrrrqqv+dqIirrrrqfycq4qqrrvrfiUpw1VVX/e9ERVx11VX/O1ERV1111f9OVMRVV131vxOV4KqrrvrfiYq46qqr/neiIq666qr/nagEV1111f9OVMRVV131vxMVcdVVV/3vREVcddVV/ztRCa666qr/naiIq6666n8nKuKqq67634mKuOqqq/53ohJcddVV/ztREVddddX/TlTEVVdd9b8TleCqq67634mKuOqqq/53oiKuuuqq/52oiKuuuup/JyrBVVdd9b8TFXHVVVf970RFXHXVVf87URFXXXXV/05Ugquuuup/Jyriqquu+t+Jirjqqqv+d6ISXHXVVf87URFXXXXV/05UxFVXXfW/ExVx1VVX/e9EJbjqqqv+d6Iirrrqqv+dqIirrrrqfycq4qqrrvrfiUpw1VVX/e9ERVx11VX/O1ERV1111f9OVIKrrrrqfycq4qqrrvrfiYq46qqr/neiIq666qr/nagEV1111f9OVMRVV131vxMVcdVVV/3vRCW46qqr/neiIq666qr/naiIq6666n8nKuKqq67634lKcNVVV/3vREVcddVV/ztREVddddX/TlTEVVdd9b8TleCqq67634mKuOqqq/53oiKuuuqq/52oBFddddX/TlTEVVdd9b8TFXHVVVf970RFXHXVVf87UQmuuuqq/52oiKuuuup/Jyriqquu+t+Jirjqqqv+d6ISXHXVVf87URFXXXXV/05UxFVXXfW/E5Xgqquu+t+Jirjqqqv+d6Iirrrqqv+dqIirrrrqfycqwVVXXfW/ExVx1VVX/e9ERVx11VX/O1ERV1111f9OVIKrrrrqfycq4qqrrvrfiYq46qqr/neiElx11VX/O1ERV1111f9OVMRVV131vxMVcdVVV/3vRCW46qqr/neiIq666qr/naiIq6666n8n/hFqvwVEULE5CQAAAABJRU5ErkJggg=="
+    },
+    "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d": {
+      "mime": "image/png",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAIAAACxN37FAAAHJElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/CHwsEAoFAIBAIBAKBQCAIEAgEAoFAIBAIBAKBQBAgEAgEAoFAIBAIBAKBIEAgEAgEAoFAIBAIBAJBgEAgEAgEAoFAIBAIBIIAgUAgEAgEAoFAIBAIBAECgUAgEAgEAoFAIBAIAgQCgUAgEAgEAoFAIBAECAQCgUAgEAgEAoFAIAgQCAQCgUAgEAgEAoFAECAQCAQCgUAgEAgEAoEgQCAQCAQCgUAgEAgEAkGAQCAQCAQCgUAgEAgEggCBQCAQCAQCgUAgEAgEAQKBQCAQCAQCgUAgEAgq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voBJcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BJbjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4JKcNVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BZXgqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKsFVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUgquu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6gEV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUAmuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gElx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0EluOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/gkpw1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FFXHVVf9XUBFXXfV/BRVx1VX/V1ARV131fwUVcdVV/1dQEVdd9X8FleCqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woq4qqr/q+gIq666v8KKuKqq/6voCKuuur/Ciriqqv+r6Airrrq/woqwVVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVTEVVf9X0FFXHXV/xVUxFVX/V9BRVx11f8VVMRVV/1fQUVcddX/FVSCq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8rqIirrvq/goq46qr/K6iIq676v4KKuOqq/yuoiKuu+r+Cirjqqv8r+EeizQaDPlJppwAAAABJRU5ErkJggg=="
+    }
+  }
+}

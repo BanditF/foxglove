@@ -23,6 +23,9 @@
 //!   list by folder, a new conversation's page with its folder, and (S3) live conversations.
 //! - [`live`] (A3 S3): an engine's start off the page's thread, and the app's one channel.
 //! - [`transcript`] (A3 S3): every event as a transcript line, and a conversation read back.
+//! - [`earlier`] (A3 S7): the earlier Workbench's conversations, read through its methods:
+//!   listed, opened read-only with their pictures ([`pictures`]: checked on the disk, made
+//!   small, sent once), and deleted forever through it.
 //! - [`undo`] (A3 S4): Undo and Redo of Claude's file edits: a copy before each edit, a mark
 //!   after it, a journal per conversation, and the note to Claude after an Undo.
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
@@ -30,9 +33,11 @@
 
 pub mod conversation;
 pub mod delete;
+pub mod earlier;
 pub mod engines;
 pub mod live;
 pub mod page;
+pub mod pictures;
 pub mod route_local;
 pub mod service;
 pub mod settings;

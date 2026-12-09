@@ -469,6 +469,8 @@ fn renders_the_workbench_for_review() {
 mod acp;
 #[path = "workbench_delete_tests.rs"]
 mod delete;
+#[path = "workbench_earlier_tests.rs"]
+mod earlier;
 #[path = "workbench_engines_tests.rs"]
 mod engines;
 #[path = "workbench_live_tests.rs"]

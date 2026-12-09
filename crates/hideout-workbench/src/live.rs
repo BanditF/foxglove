@@ -78,6 +78,8 @@ pub enum Input {
         path: std::path::PathBuf,
         shown: crate::service::Shown,
     },
+    /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
+    Earlier(crate::earlier::Made),
 }
 
 /// A started engine, its session open and safe.

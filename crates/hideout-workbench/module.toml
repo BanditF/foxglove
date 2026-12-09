@@ -4,6 +4,12 @@
 #
 # [limits]: the Workbench's measured cap (A3 S0 sizing, review/workbench/a3-engine-footprint.md):
 # three engines plus the service fit in 6 GiB; the CPU keeps the hub's default.
+#
+# (A3 S7) Earlier conversations: the app calls the earlier Workbench's own methods,
+# `vulpes.conversations.list`, `.read` and `.forget`, through the hub (Thicket provides
+# `method:vulpes.*` and starts on a call, with no window). A method an app provides outside
+# the v1 table needs no caller permission (hideout-router `checks::may_call`), so nothing is
+# added to `permissions` for them.
 id = "hideout.workbench"
 name = "Workbench"
 version = "0.1.0"
