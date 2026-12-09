@@ -114,6 +114,13 @@ impl Watch {
         (now != std::mem::replace(&mut self.game_told, now)).then_some(now)
     }
 
+    /// The watch ends: no game can be known to run any more. Returns `Some(false)` when the
+    /// sink was last told one runs, so the hub never keeps a stale `true`.
+    pub fn game_stop(&mut self) -> Option<bool> {
+        self.game_pids.clear();
+        self.game_change()
+    }
+
     /// A watched process `pid` runs (`label` from [`Watch::watched`]). Returns whether the app
     /// was seen for the first time.
     pub fn started(&mut self, pid: u32, label: &str) -> bool {
@@ -503,6 +510,40 @@ mod tests {
         w.ended(41);
         assert_eq!(w.game_change(), Some(false), "the exit clears it");
         assert_eq!(w.game_change(), None);
+    }
+
+    /// S2: an app a module names that is also a game's exe counts as both, and each ends alone.
+    #[test]
+    fn an_app_named_like_a_game_counts_as_both() {
+        let mut w = Watch::new(names(&["escapefromtarkov"]), BTreeSet::new());
+        w.set_games(GameList::shipped());
+        let exe = r"C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov\EscapeFromTarkov.exe";
+        assert_eq!(w.watched(exe).as_deref(), Some("escapefromtarkov"));
+        assert!(w.is_game(exe));
+        w.started(9, "escapefromtarkov");
+        w.game_started(9);
+        assert_eq!(w.game_change(), Some(true));
+        assert!(w
+            .changes()
+            .contains(&("apps.running.escapefromtarkov".into(), json!(true))));
+        w.ended(9);
+        assert_eq!(w.game_change(), Some(false));
+    }
+
+    /// S3: a watch that ends while a game runs takes its `true` back.
+    #[test]
+    fn a_watch_that_ends_takes_the_game_back() {
+        let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
+        w.set_games(GameList::shipped());
+        assert_eq!(
+            w.game_stop(),
+            None,
+            "nothing was told: nothing to take back"
+        );
+        w.game_started(3);
+        assert_eq!(w.game_change(), Some(true));
+        assert_eq!(w.game_stop(), Some(false));
+        assert_eq!(w.game_stop(), None);
     }
 
     #[test]

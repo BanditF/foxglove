@@ -47,12 +47,16 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   runs, and `hub.gaming.why` then reads `game` (§8.8). A game is a process whose program file is in
   a folder of the games list, a data file (§8.8, "The games list"). No message, no permission, no
   manifest key and no new error id. What must hold:
-  - the list is data: the built-in list, plus the user's own `games.toml` in Hideout's folder, which
-    only adds to it;
+  - the list is data: the built-in list, plus the user's own `games.toml` in `%LOCALAPPDATA%\Hideout`,
+    which only adds folders to it (a built-in folder always stays);
   - a launcher, a helper or a crash handler never counts, also when it lies in a game's folder, and a
     launcher whose folder is not listed (the Battlestate launcher) never counts on its own;
-  - a list file that can't be used is refused whole, the built-in list stays, and the app's log says
-    what to do (fix the line or delete the file, then restart the app);
+  - a list file that can't be used is refused whole, the built-in list stays, and Hideout's log says
+    what to do (fix the line or delete the file, then restart Hideout);
+  - reading the file can never stop the hub from starting, whatever the file holds, and is bounded
+    (64 KiB, 256 `games` lines, 64 `not_games` words);
+  - if the watch stops while a game runs, the hub is told no game runs, so `hub.gaming` is never
+    held on by a watch that can't say any more;
   - the game's exit takes it back, from the process ending and with no poll; the hub keeps no name
     or path of any game, and publishes nothing but the bool;
   - turning Gaming mode off while a game holds it on ignores that game until it exits (memory only),
@@ -700,6 +704,7 @@ The hub MUST NOT contain:
 %LOCALAPPDATA%\Hideout\
   hideout.toml            the hub's own preferences (§7.3); written only by the hub;
                           (v1.6) its [windows] table keeps pop-out placement (§2.5)
+  games.toml              (v1.42) the user's additions to the games list (§8.8); written only by the user; read at start
   inventory.json          machine state: install records and grants (§7.3); written only by hideout-core
   modules\<id>\<version>\ an installed version; manifest at the top
   modules\<id>\<version>\data\
@@ -3965,24 +3970,31 @@ or (v1.42) a game from the games list runs. What must hold:
   only: after a hub restart the layer counts again, if the app reports it again.
 
 (v1.42) **The games list.** What counts as a game is data, not code. The hub holds two lists and
-joins them: the built-in one (shipped inside the app: the folders of Escape from Tarkov and
-Escape from Tarkov Arena under `C:\Program Files (x86)\Steam\steamapps\common`), and the user's own
-`games.toml` in Hideout's folder, next to `hideout.toml`, which may be absent. Both are TOML with
+joins them: the built-in one (shipped inside Hideout: the Steam folders of Escape from Tarkov,
+Escape from Tarkov Arena, Arc Raiders, Call of Duty HQ, Deep Rock Galactic, Destiny 2, Rust, ZERO
+Sievert and Zenless Zone Zero under `C:\Program Files (x86)\Steam\steamapps\common`), and the user's own
+`games.toml` in `%LOCALAPPDATA%\Hideout`, next to `hideout.toml`, which may be absent. Both are TOML with
 two keys: `games`, a list of full folder paths; `not_games`, a list of words. What must hold:
 - a process is a game when its program file lies inside one listed folder, at any depth, and its
-  file name has none of the `not_games` words (upper and lower case alike). A folder is matched
-  whole: `...\Escape from Tarkov` does not match `...\Escape from Tarkov Arena`;
+  file name has none of the `not_games` words anywhere in it (upper and lower case alike). A folder
+  is matched whole: `...\Escape from Tarkov` does not match `...\Escape from Tarkov Arena`. Any program in a listed
+  folder counts, so a folder others can write to lets any program of the user hold gaming on (it
+  can only pause local model loads);
 - the built-in words keep launchers, Steam's helpers (`steamwebhelper`, `steam`, `GameOverlayUI`),
-  redistributables and crash handlers out; a user's words add to them and nothing takes one away;
+  redistributables and crash handlers out; a user's words add to them. A user's word can keep a program
+  out, and never removes a built-in folder;
 - a Steam library folder as a whole is not a game folder, because it also holds tools (Wallpaper
   Engine, SteamVR) that no word list can tell apart. A game is listed by its own folder;
-- each `games` line is a full path that starts with a drive letter and names a folder under the
-  drive's root, with no `..`, wildcard or empty part; a `not_games` word has no folder in it; no other key is
-  allowed;
+- each `games` line is a full path that starts with a drive letter, at least two folders deep (three
+  under Users, and never under Windows), with no
+  `.` or `..` part, wildcard or empty part. Write the folder the way the game's own shortcut shows
+  it: short names, junctions and network paths are not followed, and case is folded for ASCII
+  letters only. A `not_games` word is at least four characters, with no folder and no dot in it. The
+  file holds at most 64 KiB, 256 `games` lines and 64 `not_games` words, and no other key is allowed;
 - a file that breaks any of these is refused whole: the built-in list is used alone, and the log
-  says "The games list ... isn't used: <what is wrong>. ... Fix that line or delete the file, then
-  restart the app.";
-- the file is read at start only; a change takes effect after the app restarts.
+  says "The games list <path> isn't used: <what is wrong>. Hideout uses its built-in list only. Fix
+  that line or delete the file, then restart Hideout.";
+- the file is read at start only; a change takes effect after Hideout restarts.
 
 How it is seen: the app watch (§4.6) already wakes for each new top-level window and for the end of
 each process it waits on; a window's process whose program file is a game is then waited on the same

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -59,16 +59,25 @@ unsafe extern "system" fn on_event(
 
 /// The full exe path of process `pid`, when it can be read.
 pub(crate) fn exe_of(pid: u32) -> Option<String> {
+    exe_of_err(pid).ok()
+}
+
+/// [`exe_of`], with the Windows error when it can't be read.
+fn exe_of_err(pid: u32) -> Result<String, u32> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return None;
+            return Err(GetLastError());
         }
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        let code = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(h);
-        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+        if ok == 0 {
+            return Err(code);
+        }
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 
@@ -102,66 +111,74 @@ struct Watcher {
     sink: Sink,
     /// Hears whether a game runs, when games are watched.
     game_sink: Option<GameSink>,
+    /// Processes whose program couldn't be read, said once each.
+    unreadable: std::collections::BTreeSet<u32>,
     /// The handle of each watched process, by pid, in wait order.
     handles: Vec<(u32, HANDLE)>,
 }
 
 impl Watcher {
-    /// Process `pid` (exe `exe`) is new to the watch: waited on when it is a watched app.
+    /// Process `pid` (exe `exe`) is new to the watch: waited on once when it is a watched app, a
+    /// game, or both (an app named after a game's exe is both, and counts as each).
     fn consider(&mut self, pid: u32, exe: &str) -> bool {
         if self.watch.is_running(pid) {
             return false;
         }
-        let Some(label) = self.watch.watched(exe) else {
-            return self.consider_game(pid, exe);
-        };
+        let label = self.watch.watched(exe);
+        let game = self.watch.watches_games() && self.is_game_process(pid, exe);
+        if label.is_none() && !game {
+            return false;
+        }
+        let what = label.clone().unwrap_or_else(|| "a game".to_string());
         if self.handles.len() >= MAX_PROCESSES {
-            log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; {label} ({pid}) not waited on");
+            log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; {what} ({pid}) not waited on");
             return false;
         }
         let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if h.is_null() {
-            log::info!("appwatch: {label} ({pid}) can't be waited on");
+            let code = unsafe { GetLastError() };
+            log::warn!("appwatch: {what} ({pid}) can't be waited on (Windows error {code})");
             return false;
         }
         self.handles.push((pid, h));
-        if self.watch.started(pid, &label) {
-            write_seen(&self.file, self.watch.seen());
+        if let Some(label) = &label {
+            if self.watch.started(pid, label) {
+                write_seen(&self.file, self.watch.seen());
+            }
+            log::info!("appwatch: {label} runs ({pid})");
         }
-        log::info!("appwatch: {label} runs ({pid})");
+        if game {
+            self.watch.game_started(pid);
+            log::info!("appwatch: a game runs ({pid})");
+        }
         true
     }
 
-    /// A process that is no watched app: waited on when its exe is in the games list. `exe` is
-    /// a full path (a window's process) or a bare file name (the snapshot), then the path is read.
-    fn consider_game(&mut self, pid: u32, exe: &str) -> bool {
-        if !self.watch.watches_games() {
-            return false;
-        }
+    /// Whether process `pid` is a game. `exe` is a full path (a window's process) or a bare file
+    /// name (the snapshot), then the path is read. A path that can't be read is said once per
+    /// process, with the Windows error and no path: the hub then can't know it is a game.
+    fn is_game_process(&mut self, pid: u32, exe: &str) -> bool {
         let path = if exe.contains(['\\', '/']) {
             exe.to_string()
         } else {
-            match exe_of(pid) {
-                Some(p) => p,
-                None => return false,
+            match exe_of_err(pid) {
+                Ok(p) => p,
+                Err(code) => {
+                    self.warn_unreadable(pid, code);
+                    return false;
+                }
             }
         };
-        if !self.watch.is_game(&path) {
-            return false;
+        self.watch.is_game(&path)
+    }
+
+    fn warn_unreadable(&mut self, pid: u32, code: u32) {
+        if self.unreadable.len() >= 512 {
+            self.unreadable.clear();
         }
-        if self.handles.len() >= MAX_PROCESSES {
-            log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; a game ({pid}) not waited on");
-            return false;
+        if self.unreadable.insert(pid) {
+            log::warn!("appwatch: the program of process {pid} can't be read (Windows error {code}); if it is a game, Hideout can't tell");
         }
-        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if h.is_null() {
-            log::info!("appwatch: a game ({pid}) can't be waited on");
-            return false;
-        }
-        self.handles.push((pid, h));
-        self.watch.game_started(pid);
-        log::info!("appwatch: a game runs ({pid})");
-        true
     }
 
     /// The names changed (`post_names`, #1111): wait no longer on a dropped app's processes,
@@ -207,11 +224,8 @@ impl Watcher {
         // before is waiting in PENDING.
         let mut first: MSG = unsafe { std::mem::zeroed() };
         unsafe { PeekMessageW(&mut first, std::ptr::null_mut(), 0, 0, 0) };
-        self.take_names();
-        for (pid, exe) in processes() {
-            self.consider(pid, &exe);
-        }
-        self.publish();
+        // The hook first, then the scan: a game that starts between the two is in the hook's
+        // queue (handled in the loop) or in the scan, never in neither.
         let hook = unsafe {
             SetWinEventHook(
                 EVENT_OBJECT_CREATE,
@@ -226,6 +240,11 @@ impl Watcher {
         if hook.is_null() {
             log::warn!("appwatch: no window hook; app starts after this one aren't seen");
         }
+        self.take_names();
+        for (pid, exe) in processes() {
+            self.consider(pid, &exe);
+        }
+        self.publish();
         loop {
             let handles: Vec<HANDLE> = self.handles.iter().map(|(_, h)| *h).collect();
             let n = handles.len() as u32;
@@ -268,8 +287,10 @@ impl Watcher {
                     if self.watch.is_running(pid) {
                         continue;
                     }
-                    if let Some(exe) = exe_of(pid) {
-                        changed |= self.consider(pid, &exe);
+                    match exe_of_err(pid) {
+                        Ok(exe) => changed |= self.consider(pid, &exe),
+                        Err(code) if self.watch.watches_games() => self.warn_unreadable(pid, code),
+                        Err(_) => {}
                     }
                 }
             } else {
@@ -279,6 +300,18 @@ impl Watcher {
             if changed {
                 self.publish();
             }
+        }
+    }
+}
+
+impl Drop for Watcher {
+    /// The watch ends (a stop, a failed wait, a panic): it can no longer say a game exits, so
+    /// the hub is told none runs, rather than keeping a stale `true`.
+    fn drop(&mut self) {
+        if let (Some(on), Some(sink)) = (self.watch.game_stop(), &self.game_sink) {
+            log::warn!("appwatch: the watch ended; telling the hub no game runs");
+            // Never a second panic while one unwinds.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(on)));
         }
     }
 }
@@ -429,6 +462,7 @@ pub(crate) fn spawn(
                 file,
                 sink,
                 game_sink,
+                unreadable: Default::default(),
                 handles: Vec::new(),
             }
             .run()

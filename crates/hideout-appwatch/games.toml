@@ -1,24 +1,35 @@
-# The games Hideout knows (data, not code). The app reads this list built in; to add games, put a
-# file with the same two keys named games.toml in Hideout's folder (next to hideout.toml). Your
-# lines are added to these; nothing here can be taken away.
+# The games Hideout knows (data, not code). Hideout reads this list built in; to add games, put a
+# file with the same two keys named games.toml in %LOCALAPPDATA%\Hideout (next to hideout.toml). Your
+# lines are added to these, and the folders here always stay.
 #
 # What must hold:
 # - games: each line is a full folder path starting with a drive letter, such as
-#   'D:\Games\Example Game'. An app whose file is inside that folder (any depth) is a game.
-#   A folder is never matched by a shared start: 'Example' does not match 'Example Arena'.
+#   'D:\Games\Example Game', at least two folders deep (never under Windows; under Users, three). A program whose file is inside that folder (any depth) is a game.
+#   A folder is matched whole: 'Example' does not match 'Example Arena'. Write the folder as the
+#   game's own shortcut shows it; short names, junctions and network paths are not followed.
 #   Use single quotes so the backslashes stay as they are.
-# - not_games: words; an app whose file name has one of them is never a game, even inside a game
-#   folder (launchers, helpers, crash handlers). Upper and lower case are the same.
-# - Nothing else is allowed in the file. If the file can't be used, the app says so in its log,
-#   uses this built-in list only, and tells you to fix the line or delete the file.
+# - not_games: words of at least four letters; a program whose file name has one of them anywhere
+#   in it is never a game, even inside a game folder (launchers, helpers, crash handlers). Upper
+#   and lower case are the same. Your own words can keep a program out; they can't remove a folder.
+# - The file is at most 64 KiB, with at most 256 games and 64 not_games. Nothing else is allowed.
+#   If the file can't be used, Hideout says so in its log, uses this built-in list only, and tells
+#   you to fix the line or delete the file.
 #
-# Not listed on purpose: BsgLauncher. It is a launcher, not a game. Other Steam games are not
-# matched by their library folder: that folder also holds tools (Wallpaper Engine, SteamVR, ...)
-# that are not games, and no list of words can tell them apart. Add the game's folder instead.
+# Not listed on purpose: BsgLauncher, TarkovTools, Project Zomboid Modding Tools, wallpaper_engine,
+# Steamworks Shared and Steam Controller Configs: launchers and tools, not games. Steam's library
+# folder as a whole is not matched either: it also holds tools that no list of words can tell
+# apart. Add a game's own folder instead.
 
 games = [
   'C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov',
   'C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov Arena',
+  'C:\Program Files (x86)\Steam\steamapps\common\Arc Raiders',
+  'C:\Program Files (x86)\Steam\steamapps\common\Call of Duty HQ',
+  'C:\Program Files (x86)\Steam\steamapps\common\Deep Rock Galactic',
+  'C:\Program Files (x86)\Steam\steamapps\common\Destiny 2',
+  'C:\Program Files (x86)\Steam\steamapps\common\Rust',
+  'C:\Program Files (x86)\Steam\steamapps\common\ZERO Sievert',
+  'C:\Program Files (x86)\Steam\steamapps\common\Zenless Zone Zero',
 ]
 
 not_games = [
