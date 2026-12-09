@@ -232,6 +232,8 @@ pub struct Engine {
     child: Child,
     pid: u32,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// Ended by [`Engine::shutdown`]: the drop has nothing left to do.
+    stopped: bool,
     shared: Arc<Shared>,
     /// The checked install, held open against change while the engine runs.
     install: VerifiedInstall,
@@ -388,6 +390,7 @@ impl Engine {
             child,
             pid,
             threads,
+            stopped: false,
             shared,
             install,
             open: OpenSpec {
@@ -844,12 +847,18 @@ impl Engine {
     }
 
     /// Ends the engine and every process it started (the Job Object), and waits for the
-    /// connection's threads.
-    pub fn shutdown(mut self) {
-        self.stop();
+    /// connection's threads. True once the engine and every process of its job have ended
+    /// (each bounded at 10 s): only then are the files they held free.
+    pub fn shutdown(mut self) -> bool {
+        let ended = self.stop();
+        self.stopped = true;
+        ended
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self) -> bool {
+        if self.stopped {
+            return true;
+        }
         // Held cards are answered `cancelled` before the engine goes.
         let (done, wait) = mpsc::channel();
         if self.cmd.unbounded_send(Cmd::Shutdown { done }).is_ok() {
@@ -859,7 +868,7 @@ impl Engine {
         #[cfg(windows)]
         let ended = {
             self.job.kill();
-            crate::job::wait_exit(&self.child, 10_000)
+            crate::job::wait_exit(&self.child, 10_000) && self.job.empty_within(10_000)
         };
         #[cfg(not(windows))]
         let ended = {
@@ -868,18 +877,19 @@ impl Engine {
         };
         if !ended {
             log::warn!("acp: engine {} did not end in time", self.pid);
-            return;
+            return false;
         }
         let _ = self.child.try_wait();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+        true
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
 }
 

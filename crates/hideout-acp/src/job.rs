@@ -174,6 +174,28 @@ mod win {
             Ok(child)
         }
 
+        /// After [`EngineJob::kill`]: waits up to `ms` for the job to hold no process (the
+        /// kill ends each process on its own time, and a grandchild can still hold files when
+        /// the engine itself is gone). A bounded look every 25 ms, only during a stop; true once
+        /// none is left.
+        pub fn empty_within(&self, ms: u32) -> bool {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(ms));
+            loop {
+                match self.active_processes() {
+                    Ok(0) => return true,
+                    Ok(_) => {}
+                    Err(e) => {
+                        log::warn!("acp: an engine's job can't be read: {e}");
+                        return false;
+                    }
+                }
+                if std::time::Instant::now() >= end {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
         /// Ends every process in the job.
         pub fn kill(&self) {
             // SAFETY: an owned job handle.

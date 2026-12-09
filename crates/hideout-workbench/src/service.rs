@@ -3,8 +3,8 @@
 //! the live conversations.
 //!
 //! - **The Workbench page** (panel `workbench`): its heading, how many conversations there are
-//!   and the next step, and the Engines section with Test (S2's [`crate::engines`]). (S5 adds
-//!   the lines about copies a delete kept.)
+//!   and the next step, the last delete's line and one line per copy a delete kept (with Try
+//!   again or Show folder, S5), and the Engines section with Test (S2's [`crate::engines`]).
 //! - **The list** (`ui.children`): one group per folder, newest first, with the hub's New button
 //!   on top and a New button per folder. A row's title is the engine's title, else the first
 //!   line of the first message, else "New conversation"; its mark says Working or Waits for you.
@@ -24,6 +24,16 @@
 //!   the conversation, drawn on its page if the page is open (at most one `ui.child.set` a page
 //!   per 100 ms, with no timer when nothing changed) and shown as the row's mark.
 //! - **Cards**: an answer is written to the transcript before it goes to the engine.
+//! - **Delete forever** (S5): each saved row carries the hub's Delete with its confirm
+//!   (contract 1.38). The confirmed `ui.child.action` removes the index entry and records the
+//!   cleanup in one write, ends the conversation's engine, answers `{}` and sends
+//!   `ui.child.gone` and a fresh list. Once every engine of it has ended, with all of its
+//!   processes (one still closing or starting is waited for; one that didn't end keeps the
+//!   cleanup for Try again), off the page's thread the engine's own copy (by key,
+//!   [`hideout_acp::forget::same_project`]), the transcript and Undo's copies go
+//!   ([`crate::delete::cleanup`]). A copy Windows won't let go stays recorded and is tried again
+//!   at the next start and on Try again; one in a folder Hideout doesn't manage offers Show
+//!   folder.
 //! - **Undo** (S4, [`crate::undo`]): a card's files are copied before the card is drawn, so
 //!   before any answer can go; an edit announced without a card is copied when it is announced,
 //!   and one never announced from its diff. A completed step that changed files gets Undo (and
@@ -45,8 +55,8 @@ use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::{
     code, ChildGroup, ChildOpened, ChildRow, Handler, Incoming, InitializeModule, Mark,
-    ModuleRegister, Register, RpcError, Session, SessionError, UiChildGone, UiChildOpen,
-    UiChildSet, UiChildren, UiEvent, MAX_MESSAGE,
+    ModuleRegister, Register, RowAction, RpcError, Session, SessionError, UiChildAction,
+    UiChildGone, UiChildOpen, UiChildSet, UiChildren, UiEvent, MAX_MESSAGE,
 };
 use hideout_acp::lifecycle::Activity;
 use hideout_acp::model::{Answer, Approval, Failure, Item, ToolStatus, TurnEnd, INTERRUPTED};
@@ -54,11 +64,12 @@ use hideout_acp::{visible, EngineEvent, Lifecycle};
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Phase};
+use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::page::{folder_name, heading, page_from};
 use crate::route_local::warm::{self, Alarm, Server, Warm};
 use crate::route_local::{during_reservation, Readiness};
-use crate::store::{self, Entry, ModelPin, Store, TitleFrom};
+use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
 use crate::transcript;
 use crate::undo::{Refusal, Source, Undo};
 
@@ -125,6 +136,47 @@ pub mod words {
         "You pressed Stop, so Claude was told no. Send your message again to have Claude ask again.";
     pub const MODE_REFUSED: &str =
         "Claude didn't switch Mode. Pick it again; if it still doesn't switch, press Stop first.";
+    // S5: delete forever (§4.2 A, C, L).
+    pub const DELETE: &str = "Delete";
+    pub const DELETE_FOREVER: &str = "Delete forever";
+    /// The refusal of a delete (`data.reason`, at most 64 bytes).
+    pub const DELETE_FAILED: &str = "Couldn't delete it. Press Delete again.";
+
+    /// "Deleted "{title}"." — no second stop after a title that ends in one.
+    pub fn deleted(title: &str) -> String {
+        if title.ends_with(['.', '?', '!', '\u{2026}']) {
+            format!("Deleted \"{title}\"")
+        } else {
+            format!("Deleted \"{title}\".")
+        }
+    }
+
+    /// Try again was pressed: the line says so until the cleanup ends.
+    pub fn removing(engine: &str, title: &str) -> String {
+        format!("Removing {engine}'s copy of \"{title}\"\u{2026}")
+    }
+
+    /// Try again kept it again.
+    pub fn still_kept(engine: &str, title: &str) -> String {
+        format!(
+            "{engine}'s copy of \"{title}\" is still on this PC. The line below says what to do."
+        )
+    }
+
+    /// Show folder found nothing left.
+    pub fn already_gone(engine: &str, title: &str) -> String {
+        format!("{engine}'s copy of \"{title}\" is already gone.")
+    }
+
+    /// Show folder: Explorer didn't open.
+    pub fn no_explorer(path: &str) -> String {
+        format!("Couldn't open the folder. Open {path} in File Explorer to remove it yourself.")
+    }
+
+    /// "Claude's copy of "{title}" is removed."
+    pub fn copy_removed(engine: &str, title: &str) -> String {
+        format!("{engine}'s copy of \"{title}\" is removed.")
+    }
 
     /// "{n} conversations." or "1 conversation."
     pub fn count(n: usize) -> String {
@@ -317,12 +369,127 @@ pub struct Service {
     local: Option<(Warm, Alarm)>,
     /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
     warm_turns: HashSet<String>,
+    /// (A3 S5) Opens Explorer on a folder: Show folder. Tests record it instead.
+    show_folder: ShowFolder,
+    /// (A3 S5) Deleted conversations whose cleanup runs now.
+    forgetting: HashSet<String>,
+    /// (A3 S5) Engines of a conversation still ending, off this thread (a close, a delete,
+    /// or a start that was stopped and may still open a session): how many. A delete's
+    /// cleanup waits for none to be left (review 1767 S1).
+    closing: HashMap<String, usize>,
+    /// (A3 S5) Starts stopped before their engine came: conversation and gen. Each counts in
+    /// `closing` until it ends.
+    stale_starts: HashSet<(String, u64)>,
+    /// (A3 S5) Deleted conversations whose cleanup waits for their engines to end; false once
+    /// one of them wasn't released (then nothing is removed: Try again).
+    parked: HashMap<String, (Pending, bool)>,
+    /// (A3 S5) Deleted conversations whose Try again runs now: its end is said.
+    retrying: HashSet<String>,
+    /// (A3 S5) The folders still in use, read by a cleanup just before it removes.
+    in_use: delete::InUse,
+    /// (A3 S5) Copies a delete kept, shown on the Workbench page with Try again or Show
+    /// folder, oldest first.
+    leftovers: Vec<(Pending, Kept)>,
+    /// (A3 S5) The Workbench page's line about the last delete, and its tone.
+    delete_status: Option<(String, &'static str)>,
     /// (A3 S4) Every conversation's undo journal, under `<data>\undo`.
     undo: Undo,
     /// (A3 S4) The last Undo or Redo press that was refused, per conversation and step.
     undo_refused: HashMap<String, HashMap<String, Refusal>>,
     /// (A3 S4) Show file.
     reveal: Reveal,
+}
+
+/// Opens Explorer on a folder (Show folder), off the page's thread, and says how it went.
+pub type ShowFolder = Arc<dyn Fn(&Path) -> Shown + Send + Sync>;
+
+/// The Workbench page's line about the last delete: Try again and Show folder give it the
+/// keyboard.
+pub const DELETE_STATUS: &str = "wb-delete-status";
+
+/// A kept copy's line and buttons on the Workbench page: `wb-kept-<id>`, `-again`, `-show`.
+fn kept_node(id: &str, what: &str) -> String {
+    if what.is_empty() {
+        format!("wb-kept-{id}")
+    } else {
+        format!("wb-kept-{id}-{what}")
+    }
+}
+
+/// Opens Explorer on `path` if it is a folder, else on the folder it is in. Only a folder is
+/// ever opened (the shell's "explore" verb, the path ending in a separator), never a file,
+/// which could run it. Blocks: call it off the page's thread.
+pub fn open_folder(path: &Path) -> Shown {
+    let folder = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Shown::Gone,
+        _ if path.is_dir() => path.to_path_buf(),
+        _ => match path.parent() {
+            Some(p) if p.is_dir() => p.to_path_buf(),
+            _ => {
+                log::warn!("workbench: no folder to show at {}", path.display());
+                return Shown::Failed;
+            }
+        },
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
+        let mut dir = folder.clone().into_os_string();
+        if !dir.to_string_lossy().ends_with('\\') {
+            dir.push("\\");
+        }
+        let (verb, file) = (wide("explore".as_ref()), wide(&dir));
+        // SAFETY: COM is set up for this thread and undone below when it was; both strings are
+        // NUL-terminated and live across the call.
+        let r = unsafe {
+            let com = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            let r = ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            if com >= 0 {
+                CoUninitialize();
+            }
+            r
+        };
+        // ShellExecute returns a value above 32 on success.
+        if (r as isize) <= 32 {
+            log::warn!(
+                "workbench: Explorer didn't open {}: {}",
+                folder.display(),
+                r as isize
+            );
+            return Shown::Failed;
+        }
+        Shown::Opened
+    }
+    #[cfg(not(windows))]
+    {
+        log::info!("workbench: show {}", folder.display());
+        Shown::Opened
+    }
+}
+
+/// How Show folder went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Opened,
+    /// Nothing is there any more.
+    Gone,
+    Failed,
 }
 
 /// `s` as one line of plain text, at most `max` characters, ending in "…" when cut.
@@ -498,7 +665,22 @@ impl Service {
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
             reveal: Arc::new(show_in_explorer),
+            show_folder: Arc::new(open_folder),
+            forgetting: HashSet::new(),
+            closing: HashMap::new(),
+            stale_starts: HashSet::new(),
+            parked: HashMap::new(),
+            retrying: HashSet::new(),
+            in_use: Arc::default(),
+            leftovers: Vec::new(),
+            delete_status: None,
         }
+    }
+
+    /// (A3 S5) What Show folder does (tests record it).
+    pub fn with_show_folder(mut self, show: ShowFolder) -> Service {
+        self.show_folder = show;
+        self
     }
 
     /// The app with its engines: Send starts one through `setup`.
@@ -651,6 +833,16 @@ impl Service {
         self.runners.contains_key(id)
     }
 
+    /// (A3 S5) Whether a deleted conversation's cleanup runs or waits for its start.
+    pub fn cleaning(&self) -> bool {
+        !self.forgetting.is_empty() || !self.parked.is_empty()
+    }
+
+    /// (A3 S5) The copies deletes kept, as the Workbench page shows them.
+    pub fn kept(&self) -> &[(Pending, Kept)] {
+        &self.leftovers
+    }
+
     /// What waits to be sent, oldest first.
     pub fn take_out(&mut self) -> Vec<Out> {
         std::mem::take(&mut self.out)
@@ -713,12 +905,57 @@ impl Service {
             kids.push(node("label", "wb-count", json!({"text": words::count(n)})));
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
         }
+        kids.extend(self.delete_lines());
         kids.push(crate::engines::section(
             &self.readiness,
             self.reserved,
             &self.engine.short,
         ));
         with_children(node("column", "workbench", json!({})), kids)
+    }
+
+    /// (A3 S5) The last delete's line, then one line per copy a delete kept, each with Try
+    /// again or Show folder (§4.2 C, L).
+    fn delete_lines(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        if let Some((text, tone)) = &self.delete_status {
+            out.push(node(
+                "value",
+                DELETE_STATUS,
+                json!({"value": text, "tone": tone, "live": true}),
+            ));
+        }
+        for (p, kept) in &self.leftovers {
+            let action = kept.action();
+            // Try again says what happens on the status line; Show folder leaves the keyboard
+            // on the line it is about (both always there when pressed).
+            let (button, focus) = match action {
+                KeptAction::TryAgain => (kept_node(&p.id, "again"), DELETE_STATUS.to_string()),
+                KeptAction::ShowFolder => (kept_node(&p.id, "show"), kept_node(&p.id, "")),
+            };
+            out.push(with_children(
+                node("column", &kept_node(&p.id, "box"), json!({})),
+                vec![
+                    node(
+                        "label",
+                        &kept_node(&p.id, ""),
+                        json!({
+                            "text": kept.words(&self.engine.short, &pending_title(p)),
+                            "tone": "attention",
+                        }),
+                    ),
+                    with_children(
+                        node("row", &kept_node(&p.id, "buttons"), json!({})),
+                        vec![node(
+                            "button",
+                            &button,
+                            json!({"label": action.label(), "focus_after": focus}),
+                        )],
+                    ),
+                ],
+            ));
+        }
+        out
     }
 
     /// A row's title: the conversation's title, else "New conversation"; cut at 60.
@@ -731,7 +968,7 @@ impl Service {
         }
     }
 
-    fn row(&self, id: &str, title: String) -> ChildRow {
+    fn row(&self, id: &str, title: String, action: Option<RowAction>) -> ChildRow {
         let (mark, said) = match self.marks.get(id).copied().unwrap_or_default() {
             RowMark::None => (Mark::None, None),
             RowMark::Working => (Mark::Running, Some(words::WORKING.to_string())),
@@ -742,7 +979,22 @@ impl Service {
             title,
             mark,
             said,
-            action: None,
+            action,
+        }
+    }
+
+    /// (A3 S5) A saved conversation's row action: Delete, with the hub's confirm.
+    fn delete_action(&self, e: &Entry, title: &str) -> RowAction {
+        let name = shown(&folder_name(Path::new(&e.folder)), TITLE_CHARS);
+        let folder = if name.is_empty() {
+            shown(&e.folder, TITLE_CHARS)
+        } else {
+            name
+        };
+        RowAction {
+            label: words::DELETE.into(),
+            ask: delete::ask(title, &folder, &self.engine.short),
+            confirm: words::DELETE_FOREVER.into(),
         }
     }
 
@@ -762,15 +1014,14 @@ impl Service {
             None => groups.push((folder.to_string(), at, vec![(at, row)])),
         };
         for e in self.store.entries() {
-            add(
-                &e.folder,
-                e.last_active,
-                self.row(&e.id, Self::row_title(e)),
-            );
+            let title = Self::row_title(e);
+            let action = Some(self.delete_action(e, &title));
+            add(&e.folder, e.last_active, self.row(&e.id, title, action));
         }
+        // A draft has nothing to delete: closing its page drops it.
         for (id, d) in &self.drafts {
             if let Some(folder) = &d.folder {
-                add(folder, d.created, self.row(id, words::NEW.into()));
+                add(folder, d.created, self.row(id, words::NEW.into(), None));
             }
         }
         groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -805,6 +1056,7 @@ impl Service {
     }
 
     fn list(&mut self) {
+        self.share_in_use();
         let list = self.children();
         // One list waiting is enough: a newer one replaces it.
         self.out.retain(|o| !matches!(o, Out::Children(_)));
@@ -1246,6 +1498,7 @@ impl Service {
                 text: text.to_string(),
             },
         );
+        self.share_in_use();
         // A start counts against the live limit from now.
         self.lifecycle.started(id, Instant::now());
         if let Some(c) = self.convs.get_mut(id) {
@@ -1310,24 +1563,56 @@ impl Service {
         if !self.visible.contains(id) {
             self.convs.remove(id);
         }
-        self.after_close(r.engine, session);
+        match r.engine {
+            Some(engine) => self.after_close(Some(id), Some(engine), session, false),
+            None => {
+                // Still starting: it may open a session yet, which `started` ends.
+                self.stale_start(id, r.gen);
+                self.after_close(None, None, None, false);
+            }
+        }
         self.changed(id);
     }
 
-    /// An engine is let go: its session closed, then dropped (its job ends), then, when no
-    /// engine is left, the route's own loads unloaded. Off this thread.
-    fn after_close(&self, engine: Option<Arc<hideout_acp::Engine>>, session: Option<String>) {
+    /// A start of `id` (`gen`) was stopped before its engine came: it counts as an engine
+    /// still ending until `started` hears from it.
+    fn stale_start(&mut self, id: &str, gen: u64) {
+        if self.stale_starts.insert((id.to_string(), gen)) {
+            *self.closing.entry(id.to_string()).or_default() += 1;
+        }
+    }
+
+    /// An engine is let go, off this thread: its reply cancelled (`cancel`), its session
+    /// closed, then the engine and every process of its job ended and waited for; then, when
+    /// no engine is left, the route's own loads unloaded. With `id`, the engine counts in
+    /// `closing` until [`Input::Closed`] says it ended.
+    fn after_close(
+        &mut self,
+        id: Option<&str>,
+        engine: Option<Arc<hideout_acp::Engine>>,
+        session: Option<String>,
+        cancel: bool,
+    ) {
+        if let Some(id) = id {
+            *self.closing.entry(id.to_string()).or_default() += 1;
+        }
         let release = self.runners.is_empty();
         let setup = self.setup.clone();
         let warm = self.warm().cloned();
-        live::background("workbench-close", move || {
-            if let Some(e) = engine {
-                if let Some(s) = session {
-                    if let Err(err) = e.close_session(&s) {
-                        log::info!("workbench: closing a session: {err}");
-                    }
-                }
-                drop(e);
+        let tx = self.tx.clone();
+        let tracked = id.map(str::to_string);
+        let said = session.clone();
+        let started = live::background("workbench-close", move || {
+            let released = match engine {
+                Some(e) => end_engine(e, session.as_deref(), cancel),
+                None => true,
+            };
+            if let Some(id) = tracked {
+                let _ = tx.send(Input::Closed {
+                    id,
+                    session,
+                    released,
+                });
             }
             if let (true, Some(setup)) = (release, setup) {
                 setup.route().release(&*setup.machine);
@@ -1337,6 +1622,51 @@ impl Service {
                 }
             }
         });
+        if let (false, Some(id)) = (started, id) {
+            self.on_closed(id, said, false);
+        }
+    }
+
+    /// (A3 S5) One of `id`'s engines ended (`released`: all of its processes too). A delete
+    /// waiting for it learns the session it had, and its cleanup runs once none is left.
+    fn on_closed(&mut self, id: &str, session: Option<String>, released: bool) {
+        if let Some(n) = self.closing.get_mut(id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.closing.remove(id);
+            }
+        }
+        if let Some((p, all)) = self.parked.get_mut(id) {
+            *all &= released;
+            if let (None, Some(s)) = (&p.session, session) {
+                p.session = Some(s);
+                // The cleanup record names the session the engine opened meanwhile.
+                if let Err(e) = self.store.remove(&p.id, p.clone()) {
+                    log::warn!("workbench: couldn't record the new session: {e}");
+                }
+            }
+        }
+        if self.closing.contains_key(id) {
+            return;
+        }
+        if let Some((p, all)) = self.parked.remove(id) {
+            if all {
+                self.launch_cleanup(p);
+            } else {
+                // An engine that may still hold or write its files: nothing is removed.
+                log::warn!("workbench: {id}'s engine didn't end: its cleanup waits");
+                self.forgetting.insert(id.to_string());
+                self.forgot(
+                    id,
+                    Err(Kept::Busy {
+                        path: PathBuf::from(&p.folder),
+                        why: delete::Why::Other,
+                        removed: Vec::new(),
+                        ours: false,
+                    }),
+                );
+            }
+        }
     }
 
     /// One message waiting for room may start now.
@@ -1405,6 +1735,13 @@ impl Service {
                 self.readiness = r;
                 self.page_changed();
             }
+            Input::Forgot { id, result } => self.forgot(&id, result),
+            Input::Closed {
+                id,
+                session,
+                released,
+            } => self.on_closed(&id, session, released),
+            Input::Shown { id, path, shown } => self.shown_folder(&id, &path, shown),
         }
     }
 
@@ -1414,10 +1751,16 @@ impl Service {
 
     fn started(&mut self, id: &str, gen: u64, result: Result<Box<Started>, NotStarted>) {
         if !self.current(id, gen) {
-            // Stopped or closed meanwhile: an engine that started anyway goes.
+            // Stopped, closed or deleted meanwhile: an engine that started anyway ends, and
+            // a delete waiting for it learns its session (A3 S5).
+            let stale = self.stale_starts.remove(&(id.to_string(), gen));
             if let Ok(s) = result {
                 let session = Some(s.opened.session.clone());
-                self.after_close(Some(s.engine), session);
+                let deleted = self.parked.contains_key(id);
+                self.after_close(Some(id), Some(s.engine), session, deleted);
+            }
+            if stale {
+                self.on_closed(id, None, true);
             }
             return;
         }
@@ -1441,7 +1784,7 @@ impl Service {
                 }
                 if self.runners.is_empty() {
                     // A start that loaded and then failed leaves nothing loaded behind.
-                    self.after_close(None, None);
+                    self.after_close(None, None, None, false);
                 }
                 self.changed(id);
                 self.next_in_room();
@@ -1575,7 +1918,7 @@ impl Service {
                 }
                 self.runners.remove(id);
                 self.lifecycle.closed(id);
-                self.after_close(Some(engine), None);
+                self.after_close(Some(id), Some(engine), None, false);
                 self.changed(id);
                 self.next_in_room();
                 return;
@@ -2174,6 +2517,7 @@ impl Handler for Service {
         if event.panel == PANEL {
             return match (event.node.as_str(), event.kind.as_str()) {
                 (crate::engines::TEST, "click") => self.test(),
+                (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
                 _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
             };
         }
@@ -2233,6 +2577,359 @@ impl Handler for Service {
 
     fn exit(&mut self) {
         self.exit = true;
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            // (A3 S5, contract 1.38) The user confirmed a row's Delete.
+            "ui.child.action" => {
+                let a: UiChildAction = serde_json::from_value(params)
+                    .map_err(|e| RpcError::new(code::INVALID_PARAMS, e.to_string()))?;
+                self.delete(&a.panel)
+            }
+            _ => Err(RpcError::new(
+                code::METHOD_NOT_FOUND,
+                format!("no method {method}"),
+            )),
+        }
+    }
+}
+
+impl Service {
+    /// (A3 S5) Delete forever, confirmed in the hub (plan A3 §2.4). In one index write the
+    /// entry goes and its cleanup is recorded; then the engine ends and, off this thread, the
+    /// engine's copy, the transcript and Undo's copies go ([`delete::cleanup`]). The answer
+    /// `{}` and `ui.child.gone` close its tabs; a fresh list follows. What can't go yet stays
+    /// recorded and is tried again at the next start and on Try again.
+    fn delete(&mut self, panel: &str) -> Result<Value, RpcError> {
+        let Some(id) = Self::child_of(panel).map(str::to_string) else {
+            // Nothing of ours: nothing to delete.
+            return Ok(json!({}));
+        };
+        if self.drafts.remove(&id).is_some() {
+            self.forget_page(&id);
+            self.gone(&id);
+            return Ok(json!({}));
+        }
+        let Some(entry) = self.store.get(&id).cloned() else {
+            // Already gone (a second press, another way): its tabs close all the same.
+            self.forget_page(&id);
+            self.gone(&id);
+            return Ok(json!({}));
+        };
+        if !self.store.writable() {
+            return Err(refused(words::DELETE_FAILED));
+        }
+        let pending = Pending {
+            id: id.clone(),
+            title: Self::row_title(&entry),
+            folder: entry.folder.clone(),
+            session: entry.session.clone(),
+            since: store::now_ms(),
+        };
+        // The entry and its cleanup in one write: nothing is removed until this holds.
+        if let Err(e) = self.store.remove(&id, pending.clone()) {
+            log::warn!("workbench: couldn't delete {id} from the index: {e}");
+            return Err(refused(words::DELETE_FAILED));
+        }
+        // Its engine ends first: a message waiting for room is let go, a start is stopped,
+        // and an engine still closing or starting is waited for (review 1767 S1).
+        self.room.retain(|r| r != &id);
+        let runner = self.runners.remove(&id);
+        self.lifecycle.closed(&id);
+        self.warm_turn_ended(&id);
+        let live_session = self
+            .convs
+            .get(&id)
+            .and_then(|c| c.session.clone())
+            .or_else(|| entry.session.clone());
+        self.forget_page(&id);
+        self.leftovers.retain(|(p, _)| p.id != id);
+        // (A3 S4) Its refused Undo presses go; its journal is let go when its cleanup runs.
+        self.undo_refused.remove(&id);
+        if let Some(r) = runner {
+            r.stop.store(true, Ordering::SeqCst);
+            match r.engine {
+                Some(engine) => self.after_close(Some(&id), Some(engine), live_session, true),
+                None => self.stale_start(&id, r.gen),
+            }
+        }
+        self.cleanup_when_ended(pending);
+        self.delete_status = Some((words::deleted(&Self::row_title(&entry)), "neutral"));
+        self.gone(&id);
+        self.page_changed();
+        self.next_in_room();
+        Ok(json!({}))
+    }
+
+    /// Child `id` is gone for good: `ui.child.gone`, then a list without it.
+    fn gone(&mut self, id: &str) {
+        let panel = format!("{PANEL}.{id}");
+        self.out
+            .retain(|o| !matches!(o, Out::Set(s) if s.panel == panel));
+        self.out.push(Out::Gone(UiChildGone { panel }));
+        self.list();
+    }
+
+    /// Everything held for child `id`'s page goes.
+    fn forget_page(&mut self, id: &str) {
+        self.convs.remove(id);
+        self.visible.remove(id);
+        self.held.remove(id);
+        self.sent_at.remove(id);
+        self.marks.remove(id);
+    }
+
+    /// Deleted conversation `p`'s cleanup runs once none of its engines is still ending.
+    fn cleanup_when_ended(&mut self, p: Pending) {
+        if self.closing.contains_key(&p.id) {
+            self.parked.entry(p.id.clone()).or_insert((p, true));
+        } else {
+            self.launch_cleanup(p);
+        }
+    }
+
+    /// The folders of the conversations still using an engine's copy, for a cleanup that runs
+    /// now (nothing is kept up while none runs).
+    fn share_in_use(&self) {
+        if self.forgetting.is_empty() && self.parked.is_empty() {
+            return;
+        }
+        let list: Vec<(String, PathBuf)> = self
+            .store
+            .entries()
+            .iter()
+            .filter(|o| {
+                o.session.is_some()
+                    || self.runners.contains_key(&o.id)
+                    || self.closing.contains_key(&o.id)
+            })
+            .map(|o| (o.id.clone(), PathBuf::from(&o.folder)))
+            .collect();
+        match self.in_use.lock() {
+            Ok(mut l) => *l = list,
+            Err(p) => *p.into_inner() = list,
+        }
+    }
+
+    /// Runs deleted conversation `p`'s cleanup off this thread ([`delete::cleanup`]), its
+    /// engines ended already. One at a time per conversation; the answer comes back as
+    /// [`Input::Forgot`], also when the cleanup can't start or fails on its own.
+    fn launch_cleanup(&mut self, p: Pending) {
+        if !self.forgetting.insert(p.id.clone()) {
+            return;
+        }
+        // (A3 S4) The loaded journal goes now; its copies go with the cleanup, off this thread.
+        self.undo.close(&p.id);
+        self.share_in_use();
+        let engine_copy = match (&self.setup, &p.session) {
+            (Some(setup), Some(session)) => Some(EngineCopy {
+                config_dir: setup.config_dir.clone(),
+                folder: PathBuf::from(&p.folder),
+                session: session.clone(),
+                in_use: self.in_use.clone(),
+                parent: setup.parent.clone(),
+            }),
+            _ => None,
+        };
+        let job = Cleanup {
+            id: p.id.clone(),
+            transcript: self.store.transcript(&p.id),
+            undo_dir: self.undo.dir(&p.id),
+            engine: engine_copy,
+        };
+        let tx = self.tx.clone();
+        let started = live::background("workbench-delete", move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| delete::cleanup(&job)))
+                    .unwrap_or_else(|_| {
+                        log::warn!("workbench: {}'s cleanup failed", job.id);
+                        Err(couldnt_run(&job.transcript))
+                    });
+            let _ = tx.send(Input::Forgot {
+                id: job.id.clone(),
+                result,
+            });
+        });
+        if !started {
+            let path = self.store.transcript(&p.id);
+            self.forgot(&p.id, Err(couldnt_run(&path)));
+        }
+    }
+
+    /// A deleted conversation's cleanup ended.
+    fn forgot(&mut self, id: &str, result: Result<(), Kept>) {
+        self.forgetting.remove(id);
+        let retried = self.retrying.remove(id);
+        let shown = self.leftovers.iter().position(|(p, _)| p.id == id);
+        match result {
+            Ok(()) => {
+                if let Err(e) = self.store.settle(id) {
+                    log::warn!("workbench: couldn't record {id}'s cleanup as done: {e}");
+                }
+                if let Some(i) = shown {
+                    let (p, _) = self.leftovers.remove(i);
+                    let line = words::copy_removed(&self.engine.short, &pending_title(&p));
+                    self.delete_status = Some((line, "ok"));
+                    self.page_changed();
+                }
+            }
+            Err(kept) => {
+                let p = self
+                    .store
+                    .pending()
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .or_else(|| shown.map(|i| self.leftovers[i].0.clone()));
+                // A folder Hideout doesn't manage: trying again can't help, the user checks
+                // it (Show folder). A busy one stays recorded for the next start.
+                if kept.action() == KeptAction::ShowFolder {
+                    if let Err(e) = self.store.settle(id) {
+                        log::warn!("workbench: couldn't record {id}'s cleanup as done: {e}");
+                    }
+                }
+                if let Some(p) = p {
+                    if retried {
+                        let line = words::still_kept(&self.engine.short, &pending_title(&p));
+                        self.delete_status = Some((line, "attention"));
+                    }
+                    match shown {
+                        Some(i) => self.leftovers[i] = (p, kept),
+                        None => self.leftovers.push((p, kept)),
+                    }
+                }
+                self.page_changed();
+            }
+        }
+    }
+
+    /// (A3 S5) Cleanups a delete couldn't finish are tried again, once, at the app's start
+    /// (the next try is the user's Try again, or the next start). Never on a store another
+    /// Workbench writes.
+    pub fn retry_pending(&mut self) {
+        if !self.store.writable() {
+            return;
+        }
+        for p in self.store.pending() {
+            if self.store.get(&p.id).is_none() {
+                self.cleanup_when_ended(p);
+            }
+        }
+    }
+
+    /// Try again or Show folder on a kept copy's line.
+    fn kept_pressed(&mut self, node: &str) -> Result<Value, RpcError> {
+        let Some((i, what)) = self.leftovers.iter().enumerate().find_map(|(i, (p, _))| {
+            if node == kept_node(&p.id, "again") {
+                Some((i, KeptAction::TryAgain))
+            } else if node == kept_node(&p.id, "show") {
+                Some((i, KeptAction::ShowFolder))
+            } else {
+                None
+            }
+        }) else {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        };
+        let (p, kept) = self.leftovers[i].clone();
+        let title = pending_title(&p);
+        match what {
+            KeptAction::TryAgain => {
+                // Said at once, and again when it ends (UX review 1767 must-fix 4).
+                self.retrying.insert(p.id.clone());
+                let line = words::removing(&self.engine.short, &title);
+                self.delete_status = Some((line, "neutral"));
+                self.cleanup_when_ended(p);
+            }
+            KeptAction::ShowFolder => {
+                let (reveal, tx, id) = (self.show_folder.clone(), self.tx.clone(), p.id.clone());
+                let path = kept.path().to_path_buf();
+                let at = path.clone();
+                let started = live::background("workbench-show", move || {
+                    let shown = reveal(&at);
+                    let _ = tx.send(Input::Shown {
+                        id,
+                        path: at,
+                        shown,
+                    });
+                });
+                if !started {
+                    self.shown_folder(&p.id, &path, Shown::Failed);
+                }
+            }
+        }
+        self.page_changed();
+        Ok(json!({}))
+    }
+
+    /// Show folder ended: nothing more to say when Explorer opened.
+    fn shown_folder(&mut self, id: &str, path: &Path, shown: Shown) {
+        let Some(i) = self.leftovers.iter().position(|(p, _)| p.id == id) else {
+            return;
+        };
+        let title = pending_title(&self.leftovers[i].0);
+        match shown {
+            Shown::Opened => return,
+            Shown::Gone => {
+                self.leftovers.remove(i);
+                let line = words::already_gone(&self.engine.short, &title);
+                self.delete_status = Some((line, "ok"));
+            }
+            Shown::Failed => {
+                let at = shown_path(path);
+                self.delete_status = Some((words::no_explorer(&at), "attention"));
+            }
+        }
+        self.page_changed();
+    }
+}
+
+/// A kept copy's conversation, as its line names it: the title the row had, read again (the
+/// index is untrusted after a restart).
+fn pending_title(p: &Pending) -> String {
+    let t = shown(&p.title, TITLE_CHARS);
+    if t.is_empty() {
+        words::NEW.into()
+    } else {
+        t
+    }
+}
+
+/// A path as a line shows it: one line, cut.
+fn shown_path(path: &Path) -> String {
+    shown(&path.display().to_string(), 200)
+}
+
+/// A cleanup that couldn't run: kept, Try again.
+fn couldnt_run(path: &Path) -> Kept {
+    Kept::Busy {
+        path: path.to_path_buf(),
+        why: delete::Why::Other,
+        removed: Vec::new(),
+        ours: true,
+    }
+}
+
+/// An engine ends: its reply cancelled (`cancel`), its session closed, then the process and
+/// every process of its job ended and waited for. True when all of them ended, so nothing of
+/// it still holds or writes files (review 1767 S4).
+fn end_engine(engine: Arc<hideout_acp::Engine>, session: Option<&str>, cancel: bool) -> bool {
+    if let Some(s) = session {
+        if cancel {
+            let _ = engine.cancel(s);
+        }
+        if let Err(e) = engine.close_session(s) {
+            log::info!("workbench: closing a session: {e}");
+        }
+    }
+    match Arc::try_unwrap(engine) {
+        Ok(e) => e.shutdown(),
+        // Held elsewhere a moment longer: it ends when that lets go, and until then it
+        // counts as not ended.
+        Err(e) => {
+            log::warn!("workbench: an engine that should end is still held");
+            drop(e);
+            false
+        }
     }
 }
 
@@ -2300,6 +2997,8 @@ pub fn serve<R: BufRead, W: Write>(
         session.request("facts.get", json!({"key": RESERVED_FACT}))?;
     }
     service.list();
+    // (A3 S5) A delete's cleanup that didn't finish is tried again now.
+    service.retry_pending();
     service.flush(session)?;
     session.subscribe(RESERVED_FACT)?;
     while let Some(line) = session.read_line()? {
@@ -2395,6 +3094,8 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     call_via(&mut session, service, "ui.register", &reg)?;
     session.ready(&service.instance.clone())?;
     service.list();
+    // (A3 S5) A delete's cleanup that didn't finish is tried again now.
+    service.retry_pending();
     session.subscribe(RESERVED_FACT)?;
     // (A3 S2b) The reservation as it is now, for the warm-up (each change comes as a fact).
     if service.warm().is_some() {

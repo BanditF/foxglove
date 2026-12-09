@@ -1,0 +1,695 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "own": {
+    "page_before_delete": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "3 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_with_leftover": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "2 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-delete-status",
+          "props": {
+            "value": "Deleted \"Create hello.txt with one line.\"",
+            "tone": "neutral",
+            "live": true
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-kept-00000000000000000000000000000001-box",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-kept-00000000000000000000000000000001",
+              "props": {
+                "text": "\"Create hello.txt with one line.\" is deleted, but Claude's own copy of it is still on this PC: a file in it is in use. Close it in other apps, then press Try again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-kept-00000000000000000000000000000001-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-kept-00000000000000000000000000000001-again",
+                  "props": {
+                    "label": "Try again",
+                    "focus_after": "wb-delete-status"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_kept_after_restart": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "2 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-kept-00000000000000000000000000000001-box",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-kept-00000000000000000000000000000001",
+              "props": {
+                "text": "\"Create hello.txt with one line.\" is deleted, but Claude's own copy of it is still on this PC: a file in it is in use. Close it in other apps, then press Try again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-kept-00000000000000000000000000000001-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-kept-00000000000000000000000000000001-again",
+                  "props": {
+                    "label": "Try again",
+                    "focus_after": "wb-delete-status"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_trying_again": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "2 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-delete-status",
+          "props": {
+            "value": "Removing Claude's copy of \"Create hello.txt with one line.\"…",
+            "tone": "neutral",
+            "live": true
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-kept-00000000000000000000000000000001-box",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-kept-00000000000000000000000000000001",
+              "props": {
+                "text": "\"Create hello.txt with one line.\" is deleted, but Claude's own copy of it is still on this PC: a file in it is in use. Close it in other apps, then press Try again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-kept-00000000000000000000000000000001-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-kept-00000000000000000000000000000001-again",
+                  "props": {
+                    "label": "Try again",
+                    "focus_after": "wb-delete-status"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_kept_not_ours": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "1 conversation."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-delete-status",
+          "props": {
+            "value": "Deleted \"Why does the left half stop typing after a flash?\"",
+            "tone": "neutral",
+            "live": true
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-kept-00000000000000000000000000000002-box",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "wb-kept-00000000000000000000000000000002",
+              "props": {
+                "text": "\"Why does the left half stop typing after a flash?\" is deleted, but Claude's own copy of it was kept, because it's in a folder Hideout doesn't manage and Hideout never deletes there. Press Show folder to check it and remove it yourself.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-kept-00000000000000000000000000000002-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-kept-00000000000000000000000000000002-show",
+                  "props": {
+                    "label": "Show folder",
+                    "focus_after": "wb-kept-00000000000000000000000000000002"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_copy_removed": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "2 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-delete-status",
+          "props": {
+            "value": "Claude's copy of \"Create hello.txt with one line.\" is removed.",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "lists": {
+    "list_with_delete": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-402e5a7eb40b66f2",
+          "title": "garden plan",
+          "note": "D:\\notes\\garden plan",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000003",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000002",
+              "title": "Why does the left half stop typing after a flash?",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Why does the left half stop typing after a flash?\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-8e233f3815fec231",
+          "title": "fox den",
+          "note": "C:\\dev\\fox den",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000001",
+              "title": "Create hello.txt with one line.",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        }
+      ]
+    },
+    "list_after_delete": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-402e5a7eb40b66f2",
+          "title": "garden plan",
+          "note": "D:\\notes\\garden plan",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000003",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000002",
+              "title": "Why does the left half stop typing after a flash?",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Why does the left half stop typing after a flash?\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        }
+      ]
+    },
+    "list_after_not_ours": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-402e5a7eb40b66f2",
+          "title": "garden plan",
+          "note": "D:\\notes\\garden plan",
+          "rows": [
+            {
+              "id": "00000000000000000000000000000003",
+              "title": "Rename the palette settings to match the docs",
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
+            }
+          ],
+          "new": "New conversation here"
+        }
+      ]
+    }
+  },
+  "pages": {}
+}

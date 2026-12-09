@@ -233,17 +233,32 @@
               "id": "c0000000000000000000000000000001",
               "title": "Create hello.txt with one line.",
               "mark": "running",
-              "said": "Working"
+              "said": "Working",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
             },
             {
               "id": "c0000000000000000000000000000002",
               "title": "Why does the left half stop typing after a flash?",
-              "mark": "none"
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Why does the left half stop typing after a flash?\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
             },
             {
               "id": "c0000000000000000000000000000003",
               "title": "Rename the palette settings to match the docs",
-              "mark": "none"
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Rename the palette settings to match the docs\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in fox-den stay as they are.",
+                "confirm": "Delete forever"
+              }
             }
           ],
           "new": "New conversation here"
@@ -257,12 +272,22 @@
               "id": "c0000000000000000000000000000004",
               "title": "Add a battery dimming step for the right half",
               "mark": "attention",
-              "said": "Waits for you"
+              "said": "Waits for you",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Add a battery dimming step for the right half\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
             },
             {
               "id": "c0000000000000000000000000000005",
               "title": "New conversation",
-              "mark": "none"
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"New conversation\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in keeb-firmware stay as they are.",
+                "confirm": "Delete forever"
+              }
             }
           ],
           "new": "New conversation here"
@@ -275,7 +300,12 @@
             {
               "id": "c0000000000000000000000000000006",
               "title": "Sort the seed list by sowing month and add a column for whe…",
-              "mark": "none"
+              "mark": "none",
+              "action": {
+                "label": "Delete",
+                "ask": "Delete \"Sort the seed list by sowing month and add a column for whe…\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in garden plan stay as they are.",
+                "confirm": "Delete forever"
+              }
             }
           ],
           "new": "New conversation here"

@@ -60,6 +60,14 @@ pub struct Scenario {
     /// Answer `session/new`, `session/load` and `session/resume` with the request as received
     /// in `_meta.request` (the settings-sources and project-notes tests).
     pub echo_request: bool,
+    /// Keep each session as Claude Agent does (A0): ids are UUIDs, and opening a session writes
+    /// `<CLAUDE_CONFIG_DIR>\projects\<key>\<id>.jsonl` and the project's `memory\` and holds
+    /// the transcript open without delete sharing until the process ends (the delete-forever
+    /// tests: a live engine's files can't go until it is closed).
+    pub keep_sessions: bool,
+    /// `session/close` waits this long before it answers (the delete-during-close test: an
+    /// engine that is closing still holds its files).
+    pub close_delay_ms: u64,
 }
 
 /// A JSON-RPC error to answer with.

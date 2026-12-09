@@ -15,24 +15,64 @@
 //! Hideout doesn't manage: it never deletes there).
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use hideout_acp::forget::{forget, ForgetError, Scope};
+use hideout_acp::forget::{forget, real_path, ForgetError, Scope};
 
-/// The engine's copy, or part of it, stayed on this PC.
+use crate::live::ParentEnv;
+
+/// Why Windows wouldn't remove a file, and so what the user does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Another app has a file in it open.
+    InUse,
+    Denied,
+    ReadOnly,
+    /// Anything else: no reason is said.
+    Other,
+}
+
+impl Why {
+    /// The reason in plain words, said after "still on this PC: ".
+    pub fn words(self) -> Option<&'static str> {
+        match self {
+            Why::InUse => Some("a file in it is in use"),
+            Why::Denied => Some("Windows denied access"),
+            Why::ReadOnly => Some("the drive is read-only"),
+            Why::Other => None,
+        }
+    }
+
+    /// The next step that fits the reason (review 1767 UX must-fix 3).
+    pub fn next(self) -> &'static str {
+        match self {
+            Why::Denied => "Check that its files aren't read-only, then press Try again.",
+            Why::ReadOnly => "Make it writable, then press Try again.",
+            Why::InUse | Why::Other => "Close it in other apps, then press Try again.",
+        }
+    }
+}
+
+/// The engine's copy, or Hideout's own files of a conversation, or part of them, stayed on
+/// this PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
-    /// Windows wouldn't let it go: `reason` in plain words. Try again.
+    /// Windows wouldn't let it go. Try again. `ours`: Hideout's own files (the transcript,
+    /// Undo's copies), not the engine's copy.
     Busy {
         path: PathBuf,
-        reason: String,
+        why: Why,
         removed: Vec<PathBuf>,
+        ours: bool,
     },
     /// In a folder Hideout doesn't manage (not the engine's own, or a link out of it). Show
     /// folder.
     NotOurs {
         path: PathBuf,
         removed: Vec<PathBuf>,
+        ours: bool,
     },
 }
 
@@ -76,38 +116,51 @@ impl Kept {
         }
     }
 
-    /// The words, naming the engine as a conversation does (`EngineSpec::short`: "Claude").
-    /// Part of the copy when something went before it stopped.
-    pub fn words(&self, engine: &str) -> String {
+    /// The line about conversation `title` (shown words already), naming the engine as a
+    /// conversation does (`EngineSpec::short`: "Claude"). Part of the copy when something went
+    /// before it stopped.
+    pub fn words(&self, engine: &str, title: &str) -> String {
         let part = if self.removed().is_empty() {
             ""
         } else {
             "part of "
         };
         match self {
-            Kept::Busy { reason, .. } => format!(
-                "The conversation is deleted, but {part}{engine}'s own copy of it is still on \
-                 this PC: {reason}. Press Try again."
+            Kept::Busy { why, ours, .. } => {
+                let what = if *ours {
+                    "some of its files are".to_string()
+                } else {
+                    format!("{part}{engine}'s own copy of it is")
+                };
+                let reason = why.words().map(|w| format!(": {w}")).unwrap_or_default();
+                format!(
+                    "\"{title}\" is deleted, but {what} still on this PC{reason}. {}",
+                    why.next()
+                )
+            }
+            Kept::NotOurs { ours: true, .. } => format!(
+                "\"{title}\" is deleted, but some of its files were kept, because they're in a \
+                 folder Hideout doesn't manage and Hideout never deletes there. Press Show folder \
+                 to check them and remove them yourself."
             ),
             Kept::NotOurs { .. } => format!(
-                "The conversation is deleted, but {part}{engine}'s own copy of it was kept, \
-                 because it's in a folder Hideout doesn't manage and Hideout never deletes \
-                 there. Press Show folder to check it and remove it yourself."
+                "\"{title}\" is deleted, but {part}{engine}'s own copy of it was kept, because \
+                 it's in a folder Hideout doesn't manage and Hideout never deletes there. Press \
+                 Show folder to check it and remove it yourself."
             ),
         }
     }
 }
 
-/// Why Windows wouldn't remove a file, in plain words.
-pub fn plain_reason(e: &std::io::Error) -> String {
+/// Why Windows wouldn't remove a file.
+pub fn plain_reason(e: &std::io::Error) -> Why {
     use std::io::ErrorKind::*;
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED
     match (e.raw_os_error(), e.kind()) {
-        (Some(32 | 33), _) | (_, ResourceBusy) => "a file in it is in use".into(),
-        (Some(5), _) | (_, PermissionDenied) => "Windows denied access".into(),
-        (_, DirectoryNotEmpty) => "a file in it is in use".into(),
-        (_, ReadOnlyFilesystem) => "the drive is read-only".into(),
-        _ => "Windows couldn't remove it".into(),
+        (Some(32 | 33), _) | (_, ResourceBusy) | (_, DirectoryNotEmpty) => Why::InUse,
+        (Some(5), _) | (_, PermissionDenied) => Why::Denied,
+        (_, ReadOnlyFilesystem) => Why::ReadOnly,
+        _ => Why::Other,
     }
 }
 
@@ -135,15 +188,189 @@ pub fn engine_copy(
             ForgetError::NotEngineFolder => Kept::NotOurs {
                 path: config_dir.to_path_buf(),
                 removed,
+                ours: false,
             },
-            ForgetError::Outside(path) => Kept::NotOurs { path, removed },
+            ForgetError::Outside(path) => Kept::NotOurs {
+                path,
+                removed,
+                ours: false,
+            },
             ForgetError::Io(path, e) => Kept::Busy {
                 path,
-                reason: plain_reason(&e),
+                why: plain_reason(&e),
                 removed,
+                ours: false,
             },
         }
     })
+}
+
+/// The most bytes of the hub's confirm question (contract §5.10, v1.38).
+pub use hideout_contract::children::ASK_BYTES;
+/// Fewer characters than this of a name are never left when the question is made to fit.
+const ASK_KEEP: usize = 12;
+
+/// `s` cut to `n` characters, ending in "…" when cut.
+fn cut(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut c: String = s.chars().take(n.saturating_sub(1)).collect();
+    c.push('…');
+    c
+}
+
+/// The row action's question (plan A3 §4.2 A), made to fit the hub's 240 bytes by shortening
+/// the folder's name first, then the title, so the hub never cuts the sentence that says what
+/// stays. `title` and `folder` are shown words already (one line, cleaned); `engine` is
+/// "Claude".
+pub fn ask(title: &str, folder: &str, engine: &str) -> String {
+    let words = |t: &str, f: &str| {
+        format!(
+            "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed from \
+             this PC. Files {engine} changed in {f} stay as they are."
+        )
+    };
+    let (mut t, mut f) = (title.chars().count(), folder.chars().count());
+    loop {
+        let s = words(&cut(title, t), &cut(folder, f));
+        if s.len() <= ASK_BYTES {
+            return s;
+        }
+        if f > ASK_KEEP {
+            f -= 1;
+        } else if t > ASK_KEEP {
+            t -= 1;
+        } else {
+            // Only an engine name far longer than any we ship gets here.
+            let mut end = ASK_BYTES - '…'.len_utf8();
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            return format!("{}…", &s[..end]);
+        }
+    }
+}
+
+/// The folders of the conversations that still use an engine's copy (a session, or an engine
+/// running): conversation id and folder as picked. The Workbench keeps it current while a
+/// cleanup runs; the cleanup reads it just before it removes, off the page's thread (review
+/// 1767 S3, S6).
+pub type InUse = Arc<Mutex<Vec<(String, PathBuf)>>>;
+
+/// The engine's copy a delete removes ([`engine_copy`]'s arguments).
+pub struct EngineCopy {
+    /// The engine's `CLAUDE_CONFIG_DIR`.
+    pub config_dir: PathBuf,
+    /// The conversation's folder as picked.
+    pub folder: PathBuf,
+    pub session: String,
+    /// Who else uses an engine copy; another conversation on the same project folder (asked
+    /// by key, [`hideout_acp::forget::same_project`]) keeps it.
+    pub in_use: InUse,
+    /// This process's variables; None: read them.
+    pub parent: Option<ParentEnv>,
+}
+
+impl EngineCopy {
+    /// Whether a conversation other than `id` uses the same project folder, now.
+    fn others(&self, id: &str) -> bool {
+        let folders = match self.in_use.lock() {
+            Ok(f) => f.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        folders.iter().any(|(other, folder)| {
+            other != id && hideout_acp::forget::same_project(folder, &self.folder)
+        })
+    }
+}
+
+/// Everything a deleted conversation leaves on this PC, removed once its engine has ended:
+/// the engine's copy, the transcript and Undo's copies. Every step is safe to run again, so a
+/// cleanup that stopped is simply run again.
+pub struct Cleanup {
+    pub id: String,
+    /// `<data>\transcripts\<id>.jsonl`.
+    pub transcript: PathBuf,
+    /// `<data>\undo\<id>` (S4's [`crate::undo::Undo::dir`]): Undo's copies of it, removed
+    /// with [`crate::undo::Undo::remove_copies`] (its journal was let go already).
+    pub undo_dir: PathBuf,
+    /// None: the conversation had no session, or no engine folder is known.
+    pub engine: Option<EngineCopy>,
+}
+
+/// Whether `dir` (`<data>\transcripts` or `<data>\undo`) is a plain folder right inside the
+/// data folder `data`, or isn't there: never a link out of it, so nothing a removal under it
+/// reaches is outside the data folder (review 1767 S5, as `forget` checks `projects`).
+fn plain_inside(dir: &Path, data: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(m) => {
+            !hideout_acp::forget::is_link(&m)
+                && m.is_dir()
+                && real_path(dir).parent() == Some(real_path(data).as_path())
+        }
+    }
+}
+
+/// Runs `c`: Hideout's own files go even when the engine's copy is kept, and what was kept is
+/// said (Hideout's own files first: Try again handles both). Files Claude changed in the
+/// user's folder are never touched.
+pub fn cleanup(c: &Cleanup) -> Result<(), Kept> {
+    let engine = match &c.engine {
+        Some(e) => {
+            let parent = e.parent.clone();
+            // `forget` reads only these, and only to refuse a config folder that is the
+            // user's own.
+            let read = move |n: &str| {
+                if !matches!(n, "USERPROFILE" | "APPDATA" | "CLAUDE_CONFIG_DIR") {
+                    return None;
+                }
+                match &parent {
+                    Some(p) => p(n),
+                    None => std::env::var_os(n),
+                }
+            };
+            let others = e.others(&c.id);
+            engine_copy(&e.config_dir, &e.folder, &e.session, others, read).map(|_| ())
+        }
+        None => Ok(()),
+    };
+    let busy = |path: &Path, e: io::Error| {
+        log::warn!("workbench: {} wasn't removed: {e}", path.display());
+        Kept::Busy {
+            path: path.to_path_buf(),
+            why: plain_reason(&e),
+            removed: Vec::new(),
+            ours: true,
+        }
+    };
+    for dir in [c.transcript.parent(), c.undo_dir.parent()]
+        .into_iter()
+        .flatten()
+    {
+        let Some(data) = dir.parent() else { continue };
+        if !plain_inside(dir, data) {
+            log::warn!(
+                "workbench: {} isn't a plain folder in Hideout's data folder: nothing is \
+                 removed there",
+                dir.display()
+            );
+            return Err(Kept::NotOurs {
+                path: dir.to_path_buf(),
+                removed: Vec::new(),
+                ours: true,
+            });
+        }
+    }
+    if let Err(e) = std::fs::remove_file(&c.transcript) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(busy(&c.transcript, e));
+        }
+    }
+    crate::undo::Undo::remove_copies(&c.undo_dir).map_err(|e| busy(&c.undo_dir, e))?;
+    engine
 }
 
 #[cfg(test)]
@@ -195,41 +422,225 @@ mod tests {
         assert_eq!(kept.action(), KeptAction::ShowFolder);
         assert_eq!(kept.path(), Path::new("relative"));
         assert_eq!(
-            kept.words("Claude"),
-            "The conversation is deleted, but Claude's own copy of it was kept, because it's \
-             in a folder Hideout doesn't manage and Hideout never deletes there. Press Show \
-             folder to check it and remove it yourself."
+            kept.words("Claude", "Plan the garden"),
+            "\"Plan the garden\" is deleted, but Claude's own copy of it was kept, because \
+             it's in a folder Hideout doesn't manage and Hideout never deletes there. Press \
+             Show folder to check it and remove it yourself."
         );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn a_busy_copy_says_why_in_plain_words_and_what_went() {
-        let busy = Kept::Busy {
-            path: PathBuf::from(r"C:\e\projects\C--w"),
-            reason: plain_reason(&std::io::Error::from_raw_os_error(32)),
-            removed: vec![],
-        };
-        assert_eq!(busy.action().label(), "Try again");
+    fn the_confirm_question_fits_the_hubs_240_bytes() {
+        let short = ask("Create hello.txt with one line.", "fox den", "Claude");
         assert_eq!(
-            busy.words("Claude"),
-            "The conversation is deleted, but Claude's own copy of it is still on this PC: a \
-             file in it is in use. Press Try again."
+            short,
+            "Delete \"Create hello.txt with one line.\" forever? Its messages and Claude's own \
+             copy of it are removed from this PC. Files Claude changed in fox den stay as they \
+             are."
+        );
+        // A 60-character title (the list's cut) and a long folder name: the folder gives way.
+        let title = format!("{}…", "a".repeat(59));
+        let long = ask(&title, &"keyboard-firmware-".repeat(5), "Claude");
+        assert!(long.len() <= ASK_BYTES, "{} bytes: {long}", long.len());
+        assert!(long.contains(&title), "the title is whole: {long}");
+        assert!(long.ends_with(" stay as they are."), "{long}");
+        // Wide characters in both: still within, still ending in what stays.
+        let wide = ask(&"Grüße".repeat(12), &"日本語のフォルダ".repeat(8), "Claude");
+        assert!(wide.len() <= ASK_BYTES, "{} bytes: {wide}", wide.len());
+        assert!(wide.ends_with(" stay as they are."), "{wide}");
+    }
+
+    #[test]
+    fn undos_copies_go_with_a_valid_id_only() {
+        let d = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("hideout-workbench-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let id = "0123456789abcdef0123456789abcdef";
+        std::fs::create_dir_all(d.join(id).join("1")).unwrap();
+        std::fs::write(d.join(id).join("1").join("0.before"), "x").unwrap();
+        std::fs::write(d.join("keep.txt"), "x").unwrap();
+        let forget = |id: &str| crate::undo::Undo::remove_copies(&d.join(id));
+        forget("..").unwrap();
+        forget("").unwrap();
+        assert!(d.join("keep.txt").exists() && d.join(id).exists());
+        forget(id).unwrap();
+        assert!(!d.join(id).exists());
+        forget(id).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_busy_copy_says_why_its_next_step_and_what_went() {
+        let busy = |code: i32, ours: bool| {
+            Kept::Busy {
+                path: PathBuf::from(r"C:\e\projects\C--w"),
+                why: plain_reason(&std::io::Error::from_raw_os_error(code)),
+                removed: vec![],
+                ours,
+            }
+            .words("Claude", "Fox den")
+        };
+        assert_eq!(
+            busy(32, false),
+            "\"Fox den\" is deleted, but Claude's own copy of it is still on this PC: a file in \
+             it is in use. Close it in other apps, then press Try again."
         );
         assert_eq!(
-            plain_reason(&std::io::Error::from_raw_os_error(5)),
-            "Windows denied access"
+            busy(5, false),
+            "\"Fox den\" is deleted, but Claude's own copy of it is still on this PC: Windows \
+             denied access. Check that its files aren't read-only, then press Try again."
+        );
+        assert_eq!(
+            plain_reason(&std::io::Error::from(
+                std::io::ErrorKind::ReadOnlyFilesystem
+            ))
+            .next(),
+            "Make it writable, then press Try again."
+        );
+        // No reason worth saying: the sentence ends after "this PC".
+        assert_eq!(
+            busy(87, false),
+            "\"Fox den\" is deleted, but Claude's own copy of it is still on this PC. Close it \
+             in other apps, then press Try again."
+        );
+        // Hideout's own files are never called Claude's copy.
+        assert_eq!(
+            busy(32, true),
+            "\"Fox den\" is deleted, but some of its files are still on this PC: a file in it \
+             is in use. Close it in other apps, then press Try again."
         );
         let part = Kept::NotOurs {
             path: PathBuf::from(r"C:\e\projects\C--w\x"),
             removed: vec![PathBuf::from(r"C:\e\projects\C--w\x.jsonl")],
+            ours: false,
         };
-        let words = part.words("Claude");
+        let words = part.words("Claude", "Fox den");
         assert!(
             words.starts_with(
-                "The conversation is deleted, but part of Claude's own copy of it was kept, "
+                "\"Fox den\" is deleted, but part of Claude's own copy of it was kept, "
             ),
             "{words}"
         );
+    }
+
+    /// `<data>\undo` (or `transcripts`) made a junction to a folder outside: nothing there is
+    /// removed, and the line offers Show folder (review 1767 S5).
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_undo_or_transcripts_folder_is_never_removed_under() {
+        let d = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("hideout-workbench-undolink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let id = "0123456789abcdef0123456789abcdef";
+        let (data, outside) = (d.join("data"), d.join("outside"));
+        std::fs::create_dir_all(outside.join(id)).unwrap();
+        std::fs::write(outside.join(id).join("keep.txt"), "x").unwrap();
+        std::fs::write(outside.join(format!("{id}.jsonl")), "x").unwrap();
+        std::fs::create_dir_all(data.join("transcripts")).unwrap();
+        junction(&data.join("undo"), &outside);
+        let job = |data: &Path| Cleanup {
+            id: id.into(),
+            transcript: data.join("transcripts").join(format!("{id}.jsonl")),
+            undo_dir: data.join(crate::undo::FOLDER).join(id),
+            engine: None,
+        };
+        let kept = cleanup(&job(&data)).unwrap_err();
+        assert_eq!(kept.action(), KeptAction::ShowFolder);
+        assert_eq!(kept.path(), data.join("undo"));
+        assert!(outside.join(id).join("keep.txt").exists());
+        // The same with `transcripts` as the link.
+        let data2 = d.join("data2");
+        std::fs::create_dir_all(data2.join("undo")).unwrap();
+        junction(&data2.join("transcripts"), &outside);
+        let kept = cleanup(&job(&data2)).unwrap_err();
+        assert_eq!(kept.path(), data2.join("transcripts"));
+        assert!(outside.join(format!("{id}.jsonl")).exists());
+        // Plain folders: everything goes.
+        let data3 = d.join("data3");
+        std::fs::create_dir_all(data3.join("undo").join(id)).unwrap();
+        std::fs::create_dir_all(data3.join("transcripts")).unwrap();
+        std::fs::write(data3.join("transcripts").join(format!("{id}.jsonl")), "x").unwrap();
+        cleanup(&job(&data3)).unwrap();
+        assert!(!data3.join("undo").join(id).exists());
+        assert!(!data3
+            .join("transcripts")
+            .join(format!("{id}.jsonl"))
+            .exists());
+        let _ = std::fs::remove_dir(data.join("undo"));
+        let _ = std::fs::remove_dir(data2.join("transcripts"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Makes `link` a junction to `target` (no admin right needed, unlike a symbolic link).
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+        const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+        std::fs::create_dir(link).unwrap();
+        let target = real_path(target);
+        let sub: Vec<u16> = format!(r"\??\{}", target.display())
+            .encode_utf16()
+            .collect();
+        let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+        let mut names = sub.clone();
+        names.push(0);
+        names.extend(&print);
+        names.push(0);
+        let mut buf = Vec::new();
+        buf.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf.extend(((8 + names.len() * 2) as u16).to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(((sub.len() * 2) as u16).to_le_bytes());
+        buf.extend((((sub.len() + 1) * 2) as u16).to_le_bytes());
+        buf.extend(((print.len() * 2) as u16).to_le_bytes());
+        for u in names {
+            buf.extend(u.to_le_bytes());
+        }
+        let wide: Vec<u16> = link.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a handle opened here and closed below; the buffers outlive the calls.
+        unsafe {
+            let h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            );
+            assert!(
+                h != INVALID_HANDLE_VALUE,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+            let mut got = 0u32;
+            let ok = DeviceIoControl(
+                h,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut got,
+                std::ptr::null_mut(),
+            );
+            let err = std::io::Error::last_os_error();
+            CloseHandle(h);
+            assert!(ok != 0, "junction: {err}");
+        }
     }
 }

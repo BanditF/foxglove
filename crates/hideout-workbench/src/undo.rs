@@ -1565,16 +1565,36 @@ impl Undo {
     /// Removes conversation `id`'s copies and journal (delete forever, S5). The folder is
     /// removed only when it is a plain folder under the undo folder, never through a link.
     pub fn forget(&mut self, id: &str) -> io::Result<()> {
-        self.open.remove(id);
+        self.close(id);
         if !crate::store::id_ok(id) {
             return Ok(());
         }
-        let dir = self.dir(id);
-        match fs::symlink_metadata(&dir) {
+        Undo::remove_copies(&self.dir(id))
+    }
+
+    /// Lets go of conversation `id`'s journal; its copies stay on disk. Delete forever (S5)
+    /// does this on the page's thread, then removes the copies off it
+    /// ([`Undo::remove_copies`]).
+    pub fn close(&mut self, id: &str) {
+        self.open.remove(id);
+    }
+
+    /// The file work of [`Undo::forget`] for a conversation's folder of copies `dir`
+    /// ([`Undo::dir`]): a link is removed itself, never what it points at. Only a folder named
+    /// with a conversation's id is ever removed.
+    pub fn remove_copies(dir: &Path) -> io::Result<()> {
+        if !dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(crate::store::id_ok)
+        {
+            return Ok(());
+        }
+        match fs::symlink_metadata(dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
-            Ok(m) if is_link(&m) => fs::remove_dir(&dir),
-            Ok(_) => fs::remove_dir_all(&dir),
+            Ok(m) if is_link(&m) => fs::remove_dir(dir),
+            Ok(_) => fs::remove_dir_all(dir),
         }
     }
 

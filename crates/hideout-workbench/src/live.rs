@@ -61,6 +61,23 @@ pub enum Input {
     /// (A3 S2b) The local route's warm-up has news: the loop sends its hub calls, draws its
     /// status line and takes its idle deadline again.
     Wake,
+    /// (A3 S5) A deleted conversation's cleanup ended: all gone, or what was kept.
+    Forgot {
+        id: String,
+        result: Result<(), crate::delete::Kept>,
+    },
+    /// (A3 S5) One of `id`'s engines ended, off the loop (`released`: every process of it).
+    Closed {
+        id: String,
+        session: Option<String>,
+        released: bool,
+    },
+    /// (A3 S5) Show folder on `id`'s kept line ended.
+    Shown {
+        id: String,
+        path: std::path::PathBuf,
+        shown: crate::service::Shown,
+    },
 }
 
 /// A started engine, its session open and safe.
@@ -312,8 +329,12 @@ fn forward(id: String, gen: u64, rx: mpsc::Receiver<EngineEvent>, tx: Sender<Inp
 
 /// Runs `work` on a thread of its own (closing an engine, unloading, Test): the page's thread
 /// never waits on an engine or the model server.
-pub fn background(name: &str, work: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(work) {
-        log::warn!("workbench: couldn't start {name}: {e}");
+pub fn background(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(work) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("workbench: couldn't start {name}: {e}");
+            false
+        }
     }
 }
