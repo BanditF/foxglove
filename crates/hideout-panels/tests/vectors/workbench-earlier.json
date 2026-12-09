@@ -509,7 +509,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
             }
           },
           {
@@ -519,21 +519,6 @@
               "label": "Folder",
               "value": "D:\\notes\\garden plan"
             }
-          },
-          {
-            "type": "row",
-            "id": "wb-use-folder-row",
-            "props": {},
-            "children": [
-              {
-                "type": "button",
-                "id": "wb-use-folder",
-                "props": {
-                  "label": "Use this folder for New conversation",
-                  "focus_after": "wb-folder-used"
-                }
-              }
-            ]
           },
           {
             "type": "value",
@@ -559,7 +544,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
             }
           },
           {
@@ -569,21 +554,6 @@
               "label": "Folder",
               "value": "D:\\notes\\garden plan"
             }
-          },
-          {
-            "type": "row",
-            "id": "wb-use-folder-row",
-            "props": {},
-            "children": [
-              {
-                "type": "button",
-                "id": "wb-use-folder",
-                "props": {
-                  "label": "Use this folder for New conversation",
-                  "focus_after": "wb-folder-used"
-                }
-              }
-            ]
           },
           {
             "type": "label",
@@ -751,7 +721,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
             }
           },
           {
@@ -839,7 +809,127 @@
         ]
       }
     },
-    "earlier_folder_used": {
+    "earlier_running": {
+      "child": "e-1f2e3d4c5b6a79880796a5b4c3d2e1f0",
+      "title": "Why does the left half stop typing after a flash?",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "C:\\dev\\keeb-firmware"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-new-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-new",
+                "props": {
+                  "label": "New conversation here",
+                  "new": true,
+                  "group": "f-f3148cae20954858"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-running",
+            "props": {
+              "text": "A reply is being written in this conversation now, so this page shows what was saved so far. Open it again later to see the rest.",
+              "tone": "active"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Why does the left half stop typing after a flash?"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Flash the left half first, then"
+            }
+          }
+        ]
+      }
+    },
+    "earlier_unreachable": {
+      "child": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
+      "title": "Untitled conversation",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "value": "Couldn't reach Thicket to read this. Press Try again.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-again-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-again",
+                "props": {
+                  "label": "Try again",
+                  "focus_after": "wb-state"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "earlier_new_here": {
       "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
       "title": "Sort the seed list by sowing month",
       "tree": {
@@ -864,26 +954,19 @@
           },
           {
             "type": "row",
-            "id": "wb-use-folder-row",
+            "id": "wb-new-row",
             "props": {},
             "children": [
               {
                 "type": "button",
-                "id": "wb-use-folder",
+                "id": "wb-new",
                 "props": {
-                  "label": "Use this folder for New conversation",
-                  "focus_after": "wb-folder-used"
+                  "label": "New conversation here",
+                  "new": true,
+                  "group": "f-402e5a7eb40b66f2"
                 }
               }
             ]
-          },
-          {
-            "type": "value",
-            "id": "wb-folder-used",
-            "props": {
-              "value": "New conversation now starts in D:\\notes\\garden plan. Press New conversation at the top of the list.",
-              "live": true
-            }
           },
           {
             "type": "label",
@@ -1039,9 +1122,9 @@
         ]
       }
     },
-    "earlier_running": {
-      "child": "e-1f2e3d4c5b6a79880796a5b4c3d2e1f0",
-      "title": "Why does the left half stop typing after a flash?",
+    "earlier_new_pressed": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
       "tree": {
         "type": "column",
         "id": "earlier",
@@ -1059,30 +1142,31 @@
             "id": "wb-folder",
             "props": {
               "label": "Folder",
-              "value": "C:\\dev\\keeb-firmware"
+              "value": "D:\\notes\\garden plan"
             }
           },
           {
             "type": "row",
-            "id": "wb-use-folder-row",
+            "id": "wb-new-row",
             "props": {},
             "children": [
               {
                 "type": "button",
-                "id": "wb-use-folder",
+                "id": "wb-new",
                 "props": {
-                  "label": "Use this folder for New conversation",
-                  "focus_after": "wb-folder-used"
+                  "label": "New conversation here",
+                  "new": true,
+                  "group": "f-402e5a7eb40b66f2"
                 }
               }
             ]
           },
           {
-            "type": "label",
-            "id": "wb-running",
+            "type": "value",
+            "id": "wb-new-hint",
             "props": {
-              "text": "A reply is being written in this conversation now, so this page shows what was saved so far. Open it again later to see the rest.",
-              "tone": "active"
+              "value": "This button needs a newer Hideout. Press New conversation at the top of the list instead.",
+              "live": true
             }
           },
           {
@@ -1096,64 +1180,145 @@
             "type": "markdown",
             "id": "m0-text",
             "props": {
-              "text": "Why does the left half stop typing after a flash?"
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
             }
           },
           {
             "type": "label",
             "id": "m1-who",
             "props": {
-              "text": "Claude"
+              "text": "Model"
             }
           },
           {
             "type": "markdown",
             "id": "m1-text",
             "props": {
-              "text": "Flash the left half first, then"
-            }
-          }
-        ]
-      }
-    },
-    "earlier_unreachable": {
-      "child": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
-      "title": "Untitled conversation",
-      "tree": {
-        "type": "column",
-        "id": "earlier",
-        "props": {},
-        "children": [
-          {
-            "type": "label",
-            "id": "wb-from",
-            "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
             }
           },
           {
-            "type": "value",
-            "id": "wb-state",
+            "type": "image",
+            "id": "m1-p0",
             "props": {
-              "value": "Couldn't reach Thicket to read this. Press Try again.",
-              "tone": "attention",
-              "live": true
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
             }
           },
           {
-            "type": "row",
-            "id": "wb-again-row",
+            "type": "column",
+            "id": "m1-p1",
             "props": {},
             "children": [
               {
-                "type": "button",
-                "id": "wb-again",
+                "type": "label",
+                "id": "m1-p1-line",
                 "props": {
-                  "label": "Try again",
-                  "focus_after": "wb-state"
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
                 }
               }
             ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
           }
         ]
       }

@@ -172,10 +172,12 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-lead").unwrap()["props"]["text"],
         words::EMPTY
     );
+    // The page's own button starts a new conversation (contract 1.40), no click goes to the app.
     assert_eq!(
-        find(&page["tree"], "wb-next").unwrap()["props"]["text"],
-        "Press New conversation above the list to start one."
+        find(&page["tree"], "wb-new").unwrap()["props"],
+        json!({"label": "New conversation", "new": true})
     );
+    assert!(find(&page["tree"], "wb-new-hint").is_none());
     // The page's own heading, and its Engines section's (review 1761 S9; A3 S3).
     assert_eq!(
         find(&page["tree"], "wb-heading").unwrap()["props"]["text"],
@@ -474,6 +476,35 @@ fn a_list_read_from_its_copy_says_where_the_unread_one_is() {
     assert_eq!(
         find(tree, "wb-count").unwrap()["props"]["text"],
         "1 conversation."
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_plain_press_of_the_new_button_says_where_the_working_one_is() {
+    // A hub of contract 1.39 or older draws the button without the new-page behaviour and sends
+    // a click: the page answers with a line that has a next step.
+    let root = scratch("plain-press");
+    let mut a = app(&root.join("data"));
+    handshake(&mut a);
+    let out = hub(
+        &mut a,
+        call(
+            1,
+            "ui.event",
+            json!({"panel": PANEL, "node": "wb-new", "kind": "click", "value": null}),
+        ),
+    );
+    assert_eq!(out[0]["result"], json!({}));
+    let page = of(&out, "ui.register")
+        .into_iter()
+        .next_back()
+        .expect("the page again");
+    let tree = &page["params"]["panels"][0]["tree"];
+    check_tree(tree);
+    assert_eq!(
+        find(tree, "wb-new-hint").unwrap()["props"]["value"],
+        "This button needs a newer Hideout. Press New conversation at the top of the list instead."
     );
     let _ = std::fs::remove_dir_all(&root);
 }

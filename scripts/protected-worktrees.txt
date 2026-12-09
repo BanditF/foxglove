@@ -16,3 +16,6 @@ fox-rm
 fmain
 lamp-lab
 rel01
+# On-call's release and lab hub targets (cargo target folders, no worktree of their own)
+rel-main-hub
+rel-main-labhub

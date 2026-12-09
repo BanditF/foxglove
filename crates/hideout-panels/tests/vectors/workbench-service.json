@@ -24,11 +24,19 @@
           }
         },
         {
-          "type": "label",
-          "id": "wb-next",
-          "props": {
-            "text": "Press New conversation above the list to start one."
-          }
+          "type": "row",
+          "id": "wb-new-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-new",
+              "props": {
+                "label": "New conversation",
+                "new": true
+              }
+            }
+          ]
         },
         {
           "type": "column",
@@ -166,11 +174,19 @@
           }
         },
         {
-          "type": "label",
-          "id": "wb-next",
-          "props": {
-            "text": "Press New conversation above the list to start one."
-          }
+          "type": "row",
+          "id": "wb-new-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-new",
+              "props": {
+                "label": "New conversation",
+                "new": true
+              }
+            }
+          ]
         },
         {
           "type": "column",

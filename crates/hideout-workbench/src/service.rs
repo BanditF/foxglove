@@ -105,7 +105,12 @@ pub mod words {
     pub const HEADING: &str = "Workbench";
     pub const EMPTY: &str = "Start a conversation with Claude about a folder on this PC.";
     pub const OPEN_ONE: &str = "Open one from the list, or press New conversation.";
-    pub const NEXT: &str = "Press New conversation above the list to start one.";
+    /// The page's New button, when there is no conversation yet.
+    pub const NEW_BUTTON: &str = "New conversation";
+    /// The answer to a plain press of it (an older hub draws the button without the
+    /// new-page behaviour).
+    pub const PRESS_NEW: &str =
+        "This button needs a newer Hideout. Press New conversation at the top of the list instead.";
     pub const NEWER: &str =
         "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.";
     pub const IN_USE: &str =
@@ -352,6 +357,8 @@ pub struct Service {
     marks: HashMap<String, RowMark>,
     /// The folder last picked this run; else the newest conversation's.
     last_folder: Option<String>,
+    /// A plain press of the page's New button reached the app (an older hub).
+    new_pressed: bool,
     out: Vec<Out>,
     pub exit: bool,
     // S3: the live side. None: nothing starts (S1's tests and renders).
@@ -510,7 +517,7 @@ pub fn shown(s: &str, max: usize) -> String {
 }
 
 /// A stable group id for a folder: `f-` and 16 hex digits of its lowercase path (FNV-1a).
-fn group_id(folder: &str) -> String {
+pub(crate) fn group_id(folder: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in folder.to_lowercase().bytes() {
         h ^= u64::from(b);
@@ -653,6 +660,7 @@ impl Service {
             visible: HashSet::new(),
             marks: HashMap::new(),
             last_folder,
+            new_pressed: false,
             out: Vec::new(),
             exit: false,
             setup: None,
@@ -907,7 +915,21 @@ impl Service {
         kids.extend(self.warm_line(false));
         if n == 0 {
             kids.push(node("label", "wb-lead", json!({"text": words::EMPTY})));
-            kids.push(node("label", "wb-next", json!({"text": words::NEXT})));
+            kids.push(with_children(
+                node("row", "wb-new-row", json!({})),
+                vec![node(
+                    "button",
+                    "wb-new",
+                    json!({"label": words::NEW_BUTTON, "new": true}),
+                )],
+            ));
+            if self.new_pressed {
+                kids.push(node(
+                    "value",
+                    "wb-new-hint",
+                    json!({"value": words::PRESS_NEW, "live": true}),
+                ));
+            }
         } else {
             kids.push(node("label", "wb-count", json!({"text": words::count(n)})));
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
@@ -1073,6 +1095,9 @@ impl Service {
     fn list(&mut self) {
         self.share_in_use();
         let list = self.children();
+        // An earlier conversation's New button carries its folder's group, when it has one.
+        let ids = list.groups.iter().map(|g| g.id.clone()).collect();
+        self.earlier.set_groups(ids);
         // One list waiting is enough: a newer one replaces it.
         self.out.retain(|o| !matches!(o, Out::Children(_)));
         self.out.push(Out::Children(list));
@@ -2571,6 +2596,12 @@ impl Handler for Service {
         if event.panel == PANEL {
             return match (event.node.as_str(), event.kind.as_str()) {
                 (crate::engines::TEST, "click") => self.test(),
+                // A hub of contract 1.39 or older draws the New button plainly and sends this.
+                ("wb-new", "click") => {
+                    self.new_pressed = true;
+                    self.page_changed();
+                    Ok(json!({}))
+                }
                 (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
                 (n, "click") if self.earlier.try_again(n, Instant::now()) => {
                     self.earlier_effects();
@@ -2817,7 +2848,6 @@ impl Service {
                             });
                         }
                     }
-                    Effect::UseFolder(folder) => self.last_folder = Some(folder),
                 }
             }
         }

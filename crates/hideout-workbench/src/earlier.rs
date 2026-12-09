@@ -47,6 +47,8 @@ pub const FORGET: &str = "vulpes.conversations.forget";
 
 /// The group's id in the list (folder groups are `f-…`).
 pub const GROUP: &str = "earlier";
+/// The id of a page's New button (a hub of contract 1.40 never sends a click for it).
+const NEW_NODE: &str = "wb-new";
 /// A row's id: `e-` and Thicket's 32 hex digits (the app's own are 32 hex digits alone).
 pub const ROW: &str = "e-";
 /// Rows listed at most: the rest of the list's 500 stay the app's own.
@@ -98,9 +100,18 @@ pub mod words {
     pub const DELETE_FOREVER: &str = "Delete forever";
     pub const FROM: &str = "This conversation is from Thicket and can only be read here. To go \
                             on, start a new conversation in the same folder.";
+    /// The folder has no group in the list, so no button keeps it: the way on is the list's New
+    /// and the draft's own folder button.
+    pub const FROM_NO_GROUP: &str = "This conversation is from Thicket and can only be read here. \
+        To go on, press New conversation at the top of the list, then use Choose folder… \
+        to pick the folder below.";
     pub const FOLDER: &str = "Folder";
-    /// The button under the folder: the next New conversation starts in it.
-    pub const USE_FOLDER: &str = "Use this folder for New conversation";
+    /// The page button under the folder when the folder has a group in the list.
+    pub const NEW_HERE: &str = "New conversation here";
+    /// The answer to a plain press (an older hub draws the button without the new-page
+    /// behaviour): this button can't work there, and where the working one is.
+    pub const PRESS_NEW: &str =
+        "This button needs a newer Hideout. Press New conversation at the top of the list instead.";
     pub const RUNNING: &str = "A reply is being written in this conversation now, so this page \
                                shows what was saved so far. Open it again later to see the rest.";
     pub const READING: &str = "Reading the conversation\u{2026}";
@@ -168,11 +179,6 @@ pub mod words {
                  Thicket to see them."
             )
         }
-    }
-
-    /// The next New conversation starts in `folder`.
-    pub fn folder_used(folder: &str) -> String {
-        format!("New conversation now starts in {folder}. Press New conversation at the top of the list.")
     }
 
     /// The newest `n` are listed.
@@ -457,7 +463,7 @@ struct Page {
     gen: u64,
     title: String,
     folder: Option<String>,
-    /// The folder as a path (Use this folder), when it can be used as one.
+    /// The folder as a path, when it can be used as one (its group id comes from it).
     path: Option<String>,
     running: bool,
     /// The messages kept, oldest first, each with its pictures' states.
@@ -468,8 +474,17 @@ struct Page {
     status: Status,
     /// Show file couldn't open File Explorer: the line says where the picture is.
     note: Option<String>,
-    /// Use this folder was pressed: the line says so.
-    used: bool,
+    /// A plain press of the page's New button reached the app: the line says where the
+    /// working one is.
+    hint: bool,
+    /// The folder's group in the app's list, when it has one: the button carries it.
+    group: Option<String>,
+}
+
+/// The folder's group id, when the app's list has that group.
+fn group_of(groups: &HashSet<String>, path: Option<&str>) -> Option<String> {
+    let id = crate::service::group_id(path?);
+    groups.contains(&id).then_some(id)
 }
 
 /// A thumbnail to make.
@@ -557,8 +572,6 @@ pub enum Effect {
         k: usize,
         path: PathBuf,
     },
-    /// The next New conversation starts in this folder.
-    UseFolder(String),
 }
 
 /// The earlier conversations: the list, the open pages, the deletes and the thumbnails.
@@ -587,6 +600,8 @@ pub struct Earlier {
     /// Hashes sent, oldest first, with their sizes ([`SENT_BYTES`] in all at most).
     sent: VecDeque<(String, usize)>,
     effects: Vec<Effect>,
+    /// The ids of the groups the app's list has now.
+    groups: HashSet<String>,
 }
 
 impl Default for Earlier {
@@ -617,6 +632,28 @@ impl Earlier {
             assets: Vec::new(),
             sent: VecDeque::new(),
             effects: Vec::new(),
+            groups: HashSet::new(),
+        }
+    }
+
+    /// The app's list now has these groups: a page whose folder has one carries it on its New
+    /// button; the others are drawn again when that changes.
+    pub fn set_groups(&mut self, ids: HashSet<String>) {
+        if ids == self.groups {
+            return;
+        }
+        self.groups = ids;
+        let mut changed = Vec::new();
+        for (id, p) in &mut self.pages {
+            let group = group_of(&self.groups, p.path.as_deref());
+            if group != p.group {
+                p.group = group;
+                changed.push(id.clone());
+            }
+        }
+        changed.sort();
+        for id in changed {
+            self.set(&id);
         }
     }
 
@@ -832,8 +869,11 @@ impl Earlier {
             reads: 1,
             status: Status::Reading,
             note: None,
-            used: false,
+            hint: false,
+            group: None,
         };
+        let mut page = page;
+        page.group = group_of(&self.groups, page.path.as_deref());
         self.asks.push(Ask::Read {
             id: id.into(),
             from: 0,
@@ -883,6 +923,7 @@ impl Earlier {
                     if let Some(f) = folder_of(&v["folder"]) {
                         p.folder = Some(f);
                         p.path = path_of(&v["folder"]);
+                        p.group = group_of(&self.groups, p.path.as_deref());
                     }
                     p.running = v["running"] == true;
                     let fresh: Vec<Message> = v["messages"]
@@ -1148,7 +1189,7 @@ impl Earlier {
         }
     }
 
-    /// A control of `id`'s page was used: Try again, Use this folder, or Show file (checked and
+    /// A control of `id`'s page was used: Try again, a plain New press, or Show file (checked and
     /// shown off the app's thread: [`Effect::Show`]).
     pub fn event(&mut self, id: &str, node: &str, kind: &str) -> Result<Value, RpcError> {
         if kind != "click" || !self.pages.contains_key(id) {
@@ -1174,14 +1215,11 @@ impl Earlier {
             self.set(id);
             return Ok(json!({}));
         }
-        if node == "wb-use-folder" {
-            let Some(folder) = self.pages.get(id).and_then(|p| p.path.clone()) else {
-                return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
-            };
+        // A hub of contract 1.39 or older draws the page's New button plainly and sends this.
+        if node == NEW_NODE {
             if let Some(p) = self.pages.get_mut(id) {
-                p.used = true;
+                p.hint = true;
             }
-            self.effects.push(Effect::UseFolder(folder));
             self.set(id);
             return Ok(json!({}));
         }
@@ -1566,7 +1604,14 @@ fn message_nodes(m: &Message, states: &[PicState]) -> Vec<Value> {
 
 /// The page's lines above the messages.
 fn head(p: &Page) -> Vec<Value> {
-    let mut out = vec![node("label", "wb-from", json!({"text": words::FROM}))];
+    // With a path but no group there is no button that keeps the folder (a plain one would
+    // start in another folder): the line gives the way on instead.
+    let from = if p.path.is_some() && p.group.is_none() {
+        words::FROM_NO_GROUP
+    } else {
+        words::FROM
+    };
+    let mut out = vec![node("label", "wb-from", json!({"text": from}))];
     if let Some(f) = &p.folder {
         out.push(node(
             "value",
@@ -1574,20 +1619,17 @@ fn head(p: &Page) -> Vec<Value> {
             json!({"label": words::FOLDER, "value": f}),
         ));
     }
-    if let (Some(f), Some(_)) = (&p.folder, &p.path) {
+    if let (Some(_), Some(g)) = (&p.path, &p.group) {
+        let button = json!({"label": words::NEW_HERE, "new": true, "group": g});
         out.push(with_children(
-            node("row", "wb-use-folder-row", json!({})),
-            vec![node(
-                "button",
-                "wb-use-folder",
-                json!({"label": words::USE_FOLDER, "focus_after": "wb-folder-used"}),
-            )],
+            node("row", "wb-new-row", json!({})),
+            vec![node("button", NEW_NODE, button)],
         ));
-        if p.used {
+        if p.hint {
             out.push(node(
                 "value",
-                "wb-folder-used",
-                json!({"value": words::folder_used(f), "live": true}),
+                "wb-new-hint",
+                json!({"value": words::PRESS_NEW, "live": true}),
             ));
         }
     }

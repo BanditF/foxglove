@@ -205,7 +205,8 @@ fn the_earlier_pages_are_taken_with_their_pictures() {
         "earlier_running",
         "earlier_unreachable",
         "earlier_picture_lines",
-        "earlier_folder_used",
+        "earlier_new_pressed",
+        "earlier_new_here",
     ] {
         let mut b = shown(&format!("page-{name}"), "page_before", "list_earlier", TALL);
         open(&mut b, name);
@@ -269,7 +270,8 @@ fn renders_earlier_conversations_for_review() {
         "earlier_running",
         "earlier_unreachable",
         "earlier_picture_lines",
-        "earlier_folder_used",
+        "earlier_new_pressed",
+        "earlier_new_here",
     ] {
         let mut b = shown(
             &format!("png-{name}"),
