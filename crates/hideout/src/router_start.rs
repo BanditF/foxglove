@@ -416,6 +416,17 @@ pub fn start(
             })
         })
     });
+    // Games (v1.42): the same watch also tells the hub whether a game from games.toml runs. Not
+    // on a lab hub: it must not read the user's real games.
+    let apps = if lab {
+        apps
+    } else {
+        let h = hub.clone();
+        apps.with_games(
+            hideout_appwatch::GameList::load(home),
+            Box::new(move |on| h.act(|r| r.set_gaming_game(on))),
+        )
+    };
     // Modules that join or leave later add and drop their names through the same control
     // (the inventory watch, #1111).
     apps.set_modules(manifests.iter().map(|m| (m.id.clone(), m.watched_apps())));

@@ -663,6 +663,10 @@ pub struct Router {
     /// keyboard's game layer held it on (memory only): see [`crate::gaming`].
     gaming_toggle: bool,
     gaming_ignore_keyboard: bool,
+    /// A game from the games list runs (the app watch), and the user turned gaming off while it
+    /// did: ignored until it exits.
+    gaming_game: bool,
+    gaming_ignore_game: bool,
     /// Method areas the accepted root-signed catalogs assign, with the module id (§6.3, §13.6):
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
@@ -824,6 +828,8 @@ impl Router {
             fact_writers: HashMap::new(),
             gaming_toggle: false,
             gaming_ignore_keyboard: false,
+            gaming_game: false,
+            gaming_ignore_game: false,
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
             // made anywhere else never reaches the user's own store.
@@ -2527,6 +2533,8 @@ impl Router {
                 .iter()
                 .any(|r| key_matches(&r.pattern, KEYBOARD_FACT)),
             ignore_keyboard: self.gaming_ignore_keyboard,
+            game_running: self.gaming_game,
+            ignore_game: self.gaming_ignore_game,
         }
     }
 
@@ -2537,6 +2545,16 @@ impl Router {
     pub fn set_gaming_toggle(&mut self, on: bool) -> Vec<Out> {
         self.gaming_toggle = on;
         self.gaming_ignore_keyboard = !on && self.gaming_inputs().keyboard_counts();
+        self.gaming_ignore_game = !on && self.gaming_game;
+        let mut out = Vec::new();
+        self.gaming_sync(&mut out);
+        out
+    }
+
+    /// The app watch says whether a game from the games list runs (v1.42). Turning on joins
+    /// gaming; the exit takes it back, and ends the user's off click for that game.
+    pub fn set_gaming_game(&mut self, running: bool) -> Vec<Out> {
+        self.gaming_game = running;
         let mut out = Vec::new();
         self.gaming_sync(&mut out);
         out
@@ -2547,6 +2565,9 @@ impl Router {
         // The override ends with the input it overrides.
         if self.gaming_ignore_keyboard && !self.gaming_inputs().keyboard_counts() {
             self.gaming_ignore_keyboard = false;
+        }
+        if !self.gaming_game {
+            self.gaming_ignore_game = false;
         }
         let v = self.gaming();
         self.set_fact(crate::gaming::FACT, json!(v.on), out);

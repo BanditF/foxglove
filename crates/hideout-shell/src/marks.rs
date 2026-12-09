@@ -349,7 +349,9 @@ impl Marks {
     pub fn gaming_item(&self) -> GamingItem {
         use hideout_router::gaming::Why;
         let text = match (self.gaming, self.gaming_why) {
-            (true, Some(Why::Keyboard)) => format!("{GAMING_LABEL}: {}", Why::Keyboard.words()),
+            (true, Some(w @ (Why::Keyboard | Why::Game))) => {
+                format!("{GAMING_LABEL}: {}", w.words())
+            }
             _ => GAMING_LABEL.to_string(),
         };
         GamingItem {
@@ -1340,6 +1342,14 @@ mod tests {
             Some(GamingItem {
                 checked: true,
                 text: "Gaming mode: keyboard game layer".into()
+            })
+        );
+        m.fact("hub.gaming.why", &json!("game"));
+        assert_eq!(
+            m.take_gaming_change(),
+            Some(GamingItem {
+                checked: true,
+                text: "Gaming mode: game running".into()
             })
         );
         // A reason this build doesn't know is checked, with the plain words.

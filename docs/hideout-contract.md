@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.41** (v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.42** (v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,21 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.42** (the gaming fact, slice 1b), hub stays 1.15: `hub.gaming` is also true while a game
+  runs, and `hub.gaming.why` then reads `game` (§8.8). A game is a process whose program file is in
+  a folder of the games list, a data file (§8.8, "The games list"). No message, no permission, no
+  manifest key and no new error id. What must hold:
+  - the list is data: the built-in list, plus the user's own `games.toml` in Hideout's folder, which
+    only adds to it;
+  - a launcher, a helper or a crash handler never counts, also when it lies in a game's folder, and a
+    launcher whose folder is not listed (the Battlestate launcher) never counts on its own;
+  - a list file that can't be used is refused whole, the built-in list stays, and the app's log says
+    what to do (fix the line or delete the file, then restart the app);
+  - the game's exit takes it back, from the process ending and with no poll; the hub keeps no name
+    or path of any game, and publishes nothing but the bool;
+  - turning Gaming mode off while a game holds it on ignores that game until it exits (memory only),
+    as it does for the game layer;
+  - a hub started for a lab run never reads the games of the user's PC.
 - **1.41** (the gaming fact, slice 1a), hub stays 1.15: the hub fact `hub.gaming` (§8.8), a bool the
   hub always publishes, `false` included, that is true while the user has Gaming mode on or the
   keyboard's game layer is on; `hub.gaming.why` (§8.8) says which; the `[gaming] on` key of
@@ -2848,7 +2863,7 @@ Object too. That is by design: any process of the user can read whether Hideout 
 so an app's `facts.read:hub.gaming` consent line is informational, not a gate. A caller that may
 not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its request, within about
 200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
-the reason in words (`you turned it on`, `keyboard game layer`), and exits **0** when gaming is off
+the reason in words (`you turned it on`, `game running`, `keyboard game layer`), and exits **0** when gaming is off
 and **3** when it is on. **Only 0 means off and only 3 means on; every other code means "can't
 tell"** and MUST NOT be read as off: **5** no hub is running (nothing changed), **2** a usage
 error or a running hub too old to know the word, **4** the pipe was busy, **1** a foreign pipe or an
@@ -3933,8 +3948,8 @@ passes on at all is §8.5's *Who may send*.
 
 **`hub.gaming` (v1.41).** A bool the hub always publishes, `false` included. It is true while any
 of these holds: the user's own **Gaming mode** (the tray item, saved as `[gaming] on`, §7.3), or
-Foxglove's game mode (`keyboard.game_mode`) while a connected app owns the `keyboard.*` fact route.
-What must hold:
+Foxglove's game mode (`keyboard.game_mode`) while a connected app owns the `keyboard.*` fact route,
+or (v1.42) a game from the games list runs. What must hold:
 - only the hub writes it (`facts.set` on `hub.*` answers error 5);
 - it is true or false, never missing, on a hub that has it; no value means a hub older than 1.41,
   which a reader treats as not gaming;
@@ -3949,7 +3964,31 @@ What must hold:
   ignores the layer until it goes off, or the app that reports it leaves. That is held in memory
   only: after a hub restart the layer counts again, if the app reports it again.
 
-`hub.gaming.why` is a string, `toggle` or `keyboard`, while `hub.gaming` is true, and has no value
+(v1.42) **The games list.** What counts as a game is data, not code. The hub holds two lists and
+joins them: the built-in one (shipped inside the app: the folders of Escape from Tarkov and
+Escape from Tarkov Arena under `C:\Program Files (x86)\Steam\steamapps\common`), and the user's own
+`games.toml` in Hideout's folder, next to `hideout.toml`, which may be absent. Both are TOML with
+two keys: `games`, a list of full folder paths; `not_games`, a list of words. What must hold:
+- a process is a game when its program file lies inside one listed folder, at any depth, and its
+  file name has none of the `not_games` words (upper and lower case alike). A folder is matched
+  whole: `...\Escape from Tarkov` does not match `...\Escape from Tarkov Arena`;
+- the built-in words keep launchers, Steam's helpers (`steamwebhelper`, `steam`, `GameOverlayUI`),
+  redistributables and crash handlers out; a user's words add to them and nothing takes one away;
+- a Steam library folder as a whole is not a game folder, because it also holds tools (Wallpaper
+  Engine, SteamVR) that no word list can tell apart. A game is listed by its own folder;
+- each `games` line is a full path that starts with a drive letter and names a folder under the
+  drive's root, with no `..`, wildcard or empty part; a `not_games` word has no folder in it; no other key is
+  allowed;
+- a file that breaks any of these is refused whole: the built-in list is used alone, and the log
+  says "The games list ... isn't used: <what is wrong>. ... Fix that line or delete the file, then
+  restart the app.";
+- the file is read at start only; a change takes effect after the app restarts.
+
+How it is seen: the app watch (§4.6) already wakes for each new top-level window and for the end of
+each process it waits on; a window's process whose program file is a game is then waited on the same
+way, and its end clears it. No timer runs. The hub holds only whether any game runs.
+
+`hub.gaming.why` is a string, `toggle`, `game` or `keyboard`, while `hub.gaming` is true, and has no value
 while it is false. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
 an app asks `facts.read:hub.gaming.why` like any fact. The pipe is a different path: any process
 of the user can read `hub.gaming` through `hideout.exe --gaming` (§7.4), so the consent line for

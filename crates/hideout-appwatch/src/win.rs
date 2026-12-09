@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WM_QUIT,
 };
 
-use crate::{write_seen, Sink, Watch};
+use crate::{write_seen, GameSink, Sink, Watch};
 
 /// `WaitForMultipleObjects` takes at most 64 handles; the queue is the 64th.
 const MAX_PROCESSES: usize = 63;
@@ -100,6 +100,8 @@ struct Watcher {
     watch: Watch,
     file: PathBuf,
     sink: Sink,
+    /// Hears whether a game runs, when games are watched.
+    game_sink: Option<GameSink>,
     /// The handle of each watched process, by pid, in wait order.
     handles: Vec<(u32, HANDLE)>,
 }
@@ -111,7 +113,7 @@ impl Watcher {
             return false;
         }
         let Some(label) = self.watch.watched(exe) else {
-            return false;
+            return self.consider_game(pid, exe);
         };
         if self.handles.len() >= MAX_PROCESSES {
             log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; {label} ({pid}) not waited on");
@@ -127,6 +129,38 @@ impl Watcher {
             write_seen(&self.file, self.watch.seen());
         }
         log::info!("appwatch: {label} runs ({pid})");
+        true
+    }
+
+    /// A process that is no watched app: waited on when its exe is in the games list. `exe` is
+    /// a full path (a window's process) or a bare file name (the snapshot), then the path is read.
+    fn consider_game(&mut self, pid: u32, exe: &str) -> bool {
+        if !self.watch.watches_games() {
+            return false;
+        }
+        let path = if exe.contains(['\\', '/']) {
+            exe.to_string()
+        } else {
+            match exe_of(pid) {
+                Some(p) => p,
+                None => return false,
+            }
+        };
+        if !self.watch.is_game(&path) {
+            return false;
+        }
+        if self.handles.len() >= MAX_PROCESSES {
+            log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; a game ({pid}) not waited on");
+            return false;
+        }
+        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if h.is_null() {
+            log::info!("appwatch: a game ({pid}) can't be waited on");
+            return false;
+        }
+        self.handles.push((pid, h));
+        self.watch.game_started(pid);
+        log::info!("appwatch: a game runs ({pid})");
         true
     }
 
@@ -162,6 +196,9 @@ impl Watcher {
         let changes = self.watch.changes();
         if !changes.is_empty() {
             (self.sink)(changes);
+        }
+        if let (Some(on), Some(sink)) = (self.watch.game_change(), &self.game_sink) {
+            sink(on);
         }
     }
 
@@ -377,6 +414,7 @@ pub(crate) fn spawn(
     watch: Watch,
     file: PathBuf,
     sink: Sink,
+    game_sink: Option<GameSink>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("hideout-appwatch".into())
@@ -390,6 +428,7 @@ pub(crate) fn spawn(
                 watch,
                 file,
                 sink,
+                game_sink,
                 handles: Vec::new(),
             }
             .run()
