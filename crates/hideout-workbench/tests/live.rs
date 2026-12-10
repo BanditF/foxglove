@@ -24,7 +24,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::Session;
@@ -33,9 +34,10 @@ use hideout_acp::model::{Failure, Item, TurnEnd, INTERRUPTED};
 use hideout_acp::scenario::{from_transcript, RpcError, Scenario, Step};
 use hideout_acp::{EngineSpec, Lifecycle, Limits};
 use hideout_workbench::conversation::Phase;
-use hideout_workbench::live::Setup;
+use hideout_workbench::live::{self, Input, Setup, StartJob};
 use hideout_workbench::page::{closed_before_answer, INTERRUPTED_WORDS};
 use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
+use hideout_workbench::search::{SearchSettings, SearchSetup};
 use hideout_workbench::service::{self, Engine, Service, PANEL};
 use hideout_workbench::store::Store;
 use serde_json::{json, Value};
@@ -263,14 +265,8 @@ fn app(w: &World, name: &str, sc: &Scenario, lifecycle: Option<Lifecycle>) -> Se
     app_with(w, name, sc, lifecycle, |_| {})
 }
 
-/// [`app`], with `tweak` applied to its setup.
-fn app_with(
-    w: &World,
-    name: &str,
-    sc: &Scenario,
-    lifecycle: Option<Lifecycle>,
-    tweak: impl FnOnce(&mut Setup),
-) -> Service {
+/// The app's setup for the fake agent and `sc`'s scenario.
+fn setup_for(w: &World, name: &str, sc: &Scenario) -> Setup {
     let path = w.root.join(format!("{name}.json"));
     std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
     // The parent's own variables: what Windows needs to run a program, and a key the engine
@@ -285,7 +281,7 @@ fn app_with(
         )
         .collect();
     let route = LocalSpec::shipped();
-    let mut setup = Setup {
+    Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
         config_dir: w.root.join("engine-config"),
@@ -298,7 +294,19 @@ fn app_with(
         route: Arc::new(Mutex::new(LocalRoute::new(route))),
         machine: w.machine.clone(),
         settings: Some(w.data.join("workbench.toml")),
-    };
+        search: None,
+    }
+}
+
+/// [`app`], with `tweak` applied to its setup.
+fn app_with(
+    w: &World,
+    name: &str,
+    sc: &Scenario,
+    lifecycle: Option<Lifecycle>,
+    tweak: impl FnOnce(&mut Setup),
+) -> Service {
+    let mut setup = setup_for(w, name, sc);
     tweak(&mut setup);
     let mut a = Service::live(
         Store::open(&w.data).0,
@@ -1218,4 +1226,141 @@ fn one_wrong_field_keeps_the_rest_of_the_record() {
         e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "-",
         "the wrong one is the default"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// C5: project search. The engine is given the tool server for its folder; Gaming mode and the
+// reservation write the pause file the tool watches.
+
+/// A search setup whose program is a file in `w`'s scratch root.
+fn search_for(w: &World, settings: SearchSettings) -> SearchSetup {
+    let exe = w.root.join("thicket.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    SearchSetup::new(
+        &w.root.join("wb-data"),
+        SearchSettings {
+            command: Some(exe),
+            ..settings
+        },
+        None,
+    )
+    .expect("search is offered")
+}
+
+/// What `session/new` carried as `mcpServers` for a start in `w.den`, as the fake agent echoed it.
+fn mcp_servers_of_a_start(w: &World, name: &str, search: Option<SearchSetup>) -> Value {
+    let sc = Scenario {
+        echo_request: true,
+        ..scenario(vec![])
+    };
+    let mut setup = setup_for(w, name, &sc);
+    setup.search = search;
+    let (tx, rx) = mpsc::channel();
+    live::start(
+        Arc::new(setup),
+        StartJob {
+            id: "a".repeat(32),
+            gen: 1,
+            folder: w.den.clone(),
+            session: None,
+            reserved: false,
+            stop: Arc::new(AtomicBool::new(false)),
+            warm: None,
+        },
+        tx,
+    );
+    let end = Instant::now() + WAIT;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left).expect("the start ended") {
+            Input::Started { result, .. } => {
+                let started = result.unwrap_or_else(|_| panic!("the engine started"));
+                let req = started.opened.raw["_meta"]["request"].clone();
+                drop(started);
+                return req["mcpServers"].clone();
+            }
+            _ => continue,
+        }
+    }
+}
+
+#[test]
+fn the_engine_is_given_the_search_tool_for_its_folder_and_only_when_search_is_offered() {
+    let w = world("search-mcp");
+    let search = search_for(&w, SearchSettings::default());
+    let data = search.data.clone();
+    let got = mcp_servers_of_a_start(&w, "on", Some(search));
+    let one = &got[0];
+    assert_eq!(got.as_array().map(Vec::len), Some(1), "{got}");
+    assert_eq!(one["name"], "project-search");
+    assert_eq!(one["command"], json!(w.root.join("thicket.exe")));
+    let args: Vec<String> = serde_json::from_value(one["args"].clone()).unwrap();
+    assert_eq!(
+        args[..3],
+        ["search-mcp", "--folder", &w.den.display().to_string()]
+    );
+    assert_eq!(
+        args[3..5],
+        ["--data".to_string(), data.display().to_string()]
+    );
+    assert_eq!(
+        one["env"],
+        json!([]),
+        "no variable of Hideout's goes to the tool"
+    );
+    // The key the app never gives away is not in what the engine was told.
+    assert!(!got.to_string().contains(CANARY));
+
+    // Off for this folder, off everywhere, or no program: no tool, as before.
+    let off_here = SearchSettings {
+        off_folders: vec![w.den.display().to_string().to_uppercase()],
+        ..SearchSettings::default()
+    };
+    assert_eq!(
+        mcp_servers_of_a_start(&w, "off-here", Some(search_for(&w, off_here))),
+        json!([])
+    );
+    assert_eq!(mcp_servers_of_a_start(&w, "none", None), json!([]));
+    let off = SearchSettings {
+        enabled: false,
+        ..SearchSettings::default()
+    };
+    assert!(SearchSetup::new(&w.root, off, None).is_none());
+}
+
+#[test]
+fn gaming_and_the_reservation_write_the_pause_file_the_tool_watches() {
+    let w = world("search-pause");
+    let search = search_for(&w, SearchSettings::default());
+    let file = search.data.join("pause.json");
+    let sc = scenario(vec![]);
+    let mut a = app_with(&w, "sc", &sc, None, |s| s.search = Some(search));
+    let read = || std::fs::read_to_string(&file).unwrap();
+    let fact = |a: &mut Service, key: &str, on: bool| {
+        hub(
+            a,
+            json!({"jsonrpc": "2.0", "method": "facts.changed",
+                   "params": {"subscription": 1, "key": key, "value": on}}),
+        );
+    };
+    // Starting says nothing is held, whatever an earlier run left.
+    assert_eq!(read(), r#"{"paused":false,"why":""}"#);
+    fact(&mut a, "hub.gaming", true);
+    assert_eq!(read(), r#"{"paused":true,"why":"gaming"}"#);
+    fact(&mut a, "gpu.reserved", true);
+    assert_eq!(read(), r#"{"paused":true,"why":"gaming"}"#);
+    // Gaming mode off while the reservation is still on: still paused, and says why.
+    fact(&mut a, "hub.gaming", false);
+    assert_eq!(read(), r#"{"paused":true,"why":"reserved"}"#);
+    fact(&mut a, "gpu.reserved", false);
+    assert_eq!(read(), r#"{"paused":false,"why":""}"#);
+    // A value that isn't `true` is not gaming (an older hub, a null).
+    fact(&mut a, "hub.gaming", true);
+    hub(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "facts.changed",
+               "params": {"subscription": 1, "key": "hub.gaming", "value": null}}),
+    );
+    assert_eq!(read(), r#"{"paused":false,"why":""}"#);
+    a.shutdown();
 }

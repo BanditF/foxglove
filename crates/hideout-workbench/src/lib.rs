@@ -28,6 +28,8 @@
 //!   small, sent once), and deleted forever through it.
 //! - [`undo`] (A3 S4): Undo and Redo of Claude's file edits: a copy before each edit, a mark
 //!   after it, a journal per conversation, and the note to Claude after an Undo.
+//! - [`search`] (C5): project search: the tool server the engine is given for a conversation's
+//!   folder, and the pause file Gaming mode and the reservation write for it.
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
 //!   hub's runtime folder for the pinned engine.
 
@@ -40,6 +42,7 @@ pub mod live;
 pub mod page;
 pub mod pictures;
 pub mod route_local;
+pub mod search;
 pub mod service;
 pub mod settings;
 pub mod store;

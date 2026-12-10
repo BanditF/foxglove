@@ -714,6 +714,11 @@ impl Service {
     /// The app with its engines: Send starts one through `setup`.
     pub fn live(store: Store, engine: Engine, instance: &str, setup: Setup) -> Service {
         let mut s = Service::new(store, engine, instance);
+        // (C5) What an earlier run left in the pause file is not true now: nothing is held
+        // until the hub says so.
+        if let Some(search) = &setup.search {
+            search.write_pause(false, false);
+        }
         s.setup = Some(Arc::new(setup));
         s
     }
@@ -2513,6 +2518,10 @@ impl Service {
     /// The reservation or Gaming mode changed.
     fn hold_changed(&mut self, before: bool) {
         let held = self.reserved || self.gaming;
+        // (C5) Project search pauses with either, and says which.
+        if let Some(search) = self.setup.as_ref().and_then(|s| s.search.as_ref()) {
+            search.write_pause(self.gaming, self.reserved);
+        }
         if self.setup.is_some() && held != before {
             let now = Instant::now();
             for id in self.lifecycle.set_gaming(held, now) {

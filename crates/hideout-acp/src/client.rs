@@ -216,6 +216,9 @@ pub struct StartSpec<'a> {
     pub limits: Limits,
     pub client_name: String,
     pub client_version: String,
+    /// (C5) Tool servers every session of this engine gets in its `mcpServers`, `{folder}` in
+    /// an argument filled with the session's folder. Empty: none, as before.
+    pub mcp_servers: Vec<crate::mcp::McpServer>,
 }
 
 /// One running engine. Dropping it ends the engine and everything it started.
@@ -248,6 +251,7 @@ pub struct Engine {
 struct OpenSpec {
     meta: serde_json::Map<String, Value>,
     notes_files: Vec<String>,
+    mcp: Vec<crate::mcp::McpServer>,
 }
 
 /// The params of a `session/new`, `session/load` or `session/resume`: `base` plus the spec's
@@ -396,6 +400,7 @@ impl Engine {
             open: OpenSpec {
                 meta: start.spec.session_meta.clone(),
                 notes_files: start.spec.notes_files.clone(),
+                mcp: start.mcp_servers.clone(),
             },
             route,
         };
@@ -490,8 +495,9 @@ impl Engine {
     }
 
     /// [`open_params`] with this engine's spec and `cwd`'s project notes.
-    fn session_params(&self, base: Value, cwd: &Path) -> Value {
+    fn session_params(&self, mut base: Value, cwd: &Path) -> Value {
         let notes = crate::notes::read(cwd, &self.open.notes_files);
+        base["mcpServers"] = crate::mcp::wire_all(&self.open.mcp, cwd);
         open_params(
             base,
             &self.open.meta,
@@ -500,12 +506,12 @@ impl Engine {
         )
     }
 
-    /// `session/new` in `cwd`, with no MCP servers of ours, the spec's `_meta` and the project
+    /// `session/new` in `cwd`, with the start's MCP servers (none unless asked), the spec's `_meta` and the project
     /// notes (see [`open_params`]).
     /// Then the safe mode (see [`Engine::reapply_safe`]); a session the engine would not
     /// switch is [`CallError::ModeNotSet`] and never gets a prompt.
     pub fn new_session(&self, cwd: &Path) -> Result<Opened, CallError> {
-        let params = self.session_params(json!({"cwd": cwd, "mcpServers": []}), cwd);
+        let params = self.session_params(json!({"cwd": cwd}), cwd);
         let raw = self.call(Method::NewSession, params)?;
         let mut opened = Engine::opened(raw, None, false);
         self.track(&opened);
@@ -724,10 +730,7 @@ impl Engine {
         session: &str,
         cwd: &Path,
     ) -> Result<Opened, Failure> {
-        let params = self.session_params(
-            json!({"sessionId": session, "cwd": cwd, "mcpServers": []}),
-            cwd,
-        );
+        let params = self.session_params(json!({"sessionId": session, "cwd": cwd}), cwd);
         // Marked unsafe and the resume queued under one lock: a prompt checked before this
         // is on the wire before the resume, one checked after is refused.
         let answer = {
