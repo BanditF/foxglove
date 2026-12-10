@@ -37,7 +37,7 @@ use hideout_workbench::conversation::Phase;
 use hideout_workbench::live::{self, Input, Setup, StartJob};
 use hideout_workbench::page::{closed_before_answer, INTERRUPTED_WORDS};
 use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
-use hideout_workbench::search::{SearchSettings, SearchSetup};
+use hideout_workbench::search::{Search, SearchSettings, SearchSetup};
 use hideout_workbench::service::{self, Engine, Service, PANEL};
 use hideout_workbench::store::Store;
 use serde_json::{json, Value};
@@ -1232,32 +1232,51 @@ fn one_wrong_field_keeps_the_rest_of_the_record() {
 // C5: project search. The engine is given the tool server for its folder; Gaming mode and the
 // reservation write the pause file the tool watches.
 
-/// A search setup whose program is a file in `w`'s scratch root.
-fn search_for(w: &World, settings: SearchSettings) -> SearchSetup {
+/// Writes `settings` as `<w.root>\wb-data\workbench.toml` (the program is a file in `w`'s
+/// scratch root) and returns the app's search handle over that folder: it reads the file at each
+/// engine start.
+fn search_for(w: &World, settings: SearchSettings) -> Search {
     let exe = w.root.join("thicket.exe");
     std::fs::write(&exe, b"x").unwrap();
-    SearchSetup::new(
-        &w.root.join("wb-data"),
-        SearchSettings {
-            command: Some(exe),
-            ..settings
-        },
-        None,
-    )
-    .expect("search is offered")
+    let data = w.root.join("wb-data");
+    write_search_settings(&data, &settings, &exe);
+    Search::new(&data, None, None)
+}
+
+fn write_search_settings(data: &std::path::Path, s: &SearchSettings, exe: &std::path::Path) {
+    std::fs::create_dir_all(data).unwrap();
+    let mut t = toml::Table::new();
+    t.insert("project_search".into(), s.enabled.into());
+    t.insert(
+        "project_search_off".into(),
+        toml::Value::Array(s.off_folders.iter().map(|f| f.as_str().into()).collect()),
+    );
+    t.insert("search_max_files".into(), (s.max_files as i64).into());
+    t.insert("search_max_text_mb".into(), (s.max_text_mb as i64).into());
+    t.insert(
+        "search_command".into(),
+        exe.to_string_lossy().as_ref().into(),
+    );
+    std::fs::write(data.join("workbench.toml"), toml::to_string(&t).unwrap()).unwrap();
 }
 
 /// What `session/new` carried as `mcpServers` for a start in `w.den`, as the fake agent echoed it.
-fn mcp_servers_of_a_start(w: &World, name: &str, search: Option<SearchSetup>) -> Value {
+fn mcp_servers_of_a_start(w: &World, name: &str, search: Option<Search>) -> Value {
     let sc = Scenario {
         echo_request: true,
         ..scenario(vec![])
     };
     let mut setup = setup_for(w, name, &sc);
     setup.search = search;
+    mcp_servers_via(w, Arc::new(setup))
+}
+
+/// One engine start through `setup` (kept by the caller, so a later start reads the settings
+/// again through the same setup), as [`mcp_servers_of_a_start`].
+fn mcp_servers_via(w: &World, setup: Arc<Setup>) -> Value {
     let (tx, rx) = mpsc::channel();
     live::start(
-        Arc::new(setup),
+        setup,
         StartJob {
             id: "a".repeat(32),
             gen: 1,
@@ -1288,7 +1307,7 @@ fn mcp_servers_of_a_start(w: &World, name: &str, search: Option<SearchSetup>) ->
 fn the_engine_is_given_the_search_tool_for_its_folder_and_only_when_search_is_offered() {
     let w = world("search-mcp");
     let search = search_for(&w, SearchSettings::default());
-    let data = search.data.clone();
+    let data = search.data();
     let got = mcp_servers_of_a_start(&w, "on", Some(search));
     let one = &got[0];
     assert_eq!(got.as_array().map(Vec::len), Some(1), "{got}");
@@ -1332,7 +1351,7 @@ fn the_engine_is_given_the_search_tool_for_its_folder_and_only_when_search_is_of
 fn gaming_and_the_reservation_write_the_pause_file_the_tool_watches() {
     let w = world("search-pause");
     let search = search_for(&w, SearchSettings::default());
-    let file = search.data.join("pause.json");
+    let file = search.data().join("pause.json");
     let sc = scenario(vec![]);
     let mut a = app_with(&w, "sc", &sc, None, |s| s.search = Some(search));
     let read = || std::fs::read_to_string(&file).unwrap();
@@ -1363,4 +1382,426 @@ fn gaming_and_the_reservation_write_the_pause_file_the_tool_watches() {
     );
     assert_eq!(read(), r#"{"paused":false,"why":""}"#);
     a.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// C4a: the Long conversations section. The page reads `workbench.toml` when it is drawn, a press
+// is saved at once, and the next engine start reads the file again: no restart.
+
+fn find_node<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
+    if tree["id"] == id {
+        return Some(tree);
+    }
+    tree["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|c| find_node(c, id))
+}
+
+fn ids_of(tree: &Value, out: &mut Vec<String>) {
+    out.extend(tree["id"].as_str().map(str::to_string));
+    for c in tree["children"].as_array().into_iter().flatten() {
+        ids_of(c, out);
+    }
+}
+
+/// The Long conversations section's node ids, top to bottom.
+fn long_ids(a: &Service) -> Vec<String> {
+    let page = a.page_tree();
+    let mut ids = Vec::new();
+    ids_of(find_node(&page, "wb-lc").expect("the section"), &mut ids);
+    ids
+}
+
+/// A control of the Workbench page itself.
+fn page_event(a: &mut Service, node: &str, value: Value) -> Value {
+    let out = hub(
+        a,
+        call(
+            "ui.event",
+            json!({"panel": PANEL, "node": node, "kind": "change", "value": value}),
+        ),
+    );
+    answer(&out).clone()
+}
+
+fn long_prop(a: &Service, id: &str, prop: &str) -> Value {
+    find_node(&a.page_tree(), id).map_or(Value::Null, |n| n["props"][prop].clone())
+}
+
+fn toml_of(w: &World) -> toml::Table {
+    toml::from_str(&std::fs::read_to_string(w.data.join("workbench.toml")).unwrap()).unwrap()
+}
+
+fn fact(a: &mut Service, key: &str, on: bool) {
+    hub(
+        a,
+        json!({"jsonrpc": "2.0", "method": "facts.changed",
+               "params": {"subscription": 1, "key": key, "value": on}}),
+    );
+}
+
+#[test]
+fn the_page_shows_the_section_as_the_file_says_at_first_run_and_after_a_hand_edit() {
+    let w = world("lc-first");
+    // The search program is where Thicket installs it, so no line about it.
+    let lad = w.root.join("local-app-data");
+    let exe = hideout_workbench::search::default_command(&lad);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"x").unwrap();
+    let search = Search::new(&w.data, Some(lad), None);
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search)
+    });
+    // First run: no file, everything on, the defaults, the keyboard order the plan gives.
+    assert!(!w.data.join("workbench.toml").exists());
+    let ids = long_ids(&a);
+    assert_eq!(
+        ids,
+        [
+            "wb-lc",
+            "wb-lc-title",
+            "wb-lc-summarize",
+            "wb-lc-summarize-note",
+            "wb-lc-history",
+            "wb-lc-history-note",
+            "wb-lc-search",
+            "wb-lc-search-note",
+            "wb-lc-max-files",
+            "wb-lc-max-text",
+            "wb-lc-limits-note",
+            "wb-lc-applies"
+        ]
+    );
+    // It is the last child of the page, under Engines.
+    let page = a.page_tree();
+    let kids: Vec<&str> = page["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(kids[kids.len() - 2..], ["wb-engines", "wb-lc"]);
+    assert_eq!(long_prop(&a, "wb-lc-summarize", "value"), json!(true));
+    assert_eq!(long_prop(&a, "wb-lc-search", "value"), json!(true));
+    assert_eq!(long_prop(&a, "wb-lc-max-files", "value"), json!("20,000"));
+    assert_eq!(long_prop(&a, "wb-lc-max-text", "value"), json!("200 MB"));
+    assert_eq!(
+        long_prop(&a, "wb-lc-max-text", "options"),
+        json!(["50 MB", "200 MB", "500 MB"]),
+        "the page offers up to 500 MB"
+    );
+    // The page reads the file each time it is drawn: a hand edit shows with no restart, a
+    // value that isn't an option is an option, and search off hides its rows.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "search_max_files = 35000\nsearch_max_text_mb = 1024\n[context.claude-agent]\nauto_compact = false\n",
+    )
+    .unwrap();
+    assert_eq!(long_prop(&a, "wb-lc-summarize", "value"), json!(false));
+    assert_eq!(
+        long_prop(&a, "wb-lc-summarize-note", "text"),
+        json!(hideout_workbench::long::SUMMARIZE_OFF)
+    );
+    assert_eq!(long_prop(&a, "wb-lc-max-files", "value"), json!("35,000"));
+    assert_eq!(
+        long_prop(&a, "wb-lc-max-files", "options"),
+        json!(["5,000", "20,000", "35,000", "50,000", "100,000"])
+    );
+    assert_eq!(long_prop(&a, "wb-lc-max-text", "value"), json!("1 GB"));
+    std::fs::write(w.data.join("workbench.toml"), "project_search = false\n").unwrap();
+    let ids = long_ids(&a);
+    for gone in ["wb-lc-max-files", "wb-lc-max-text", "wb-lc-limits-note"] {
+        assert!(!ids.iter().any(|i| i == gone), "{gone}: {ids:?}");
+    }
+    assert_eq!(
+        long_prop(&a, "wb-lc-search-note", "text"),
+        json!(hideout_workbench::long::SEARCH_OFF)
+    );
+    a.shutdown();
+}
+
+#[test]
+fn the_search_line_says_gaming_then_the_reservation_then_a_missing_program() {
+    use hideout_workbench::long::{NO_PROGRAM, PAUSED_GAMING, PAUSED_RESERVED};
+    let w = world("lc-hold");
+    let exe = w.root.join("thicket.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    let search = Search::new(&w.data, None, None);
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search)
+    });
+    let line = |a: &Service| long_prop(a, "wb-lc-search-state", "text");
+    // No program on this PC: the page says so, with the next step; the caps stay.
+    assert_eq!(line(&a), json!(NO_PROGRAM));
+    assert!(NO_PROGRAM.contains("Thicket, the AI app"));
+    assert!(long_ids(&a).iter().any(|i| i == "wb-lc-max-files"));
+    // The program is there (the file names it): no line, with no restart of the app.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("search_command = '{}'\n", exe.display()),
+    )
+    .unwrap();
+    assert_eq!(line(&a), Value::Null);
+    // Reservation, then Gaming mode on top of it (its words win), then back down.
+    fact(&mut a, "gpu.reserved", true);
+    assert_eq!(line(&a), json!(PAUSED_RESERVED));
+    fact(&mut a, "hub.gaming", true);
+    assert_eq!(line(&a), json!(PAUSED_GAMING));
+    fact(&mut a, "hub.gaming", false);
+    assert_eq!(line(&a), json!(PAUSED_RESERVED));
+    fact(&mut a, "gpu.reserved", false);
+    assert_eq!(line(&a), Value::Null);
+    // Search off: no state line at all, even with Gaming mode on.
+    fact(&mut a, "hub.gaming", true);
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!(
+            "project_search = false\nsearch_command = '{}'\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(line(&a), Value::Null);
+    a.shutdown();
+}
+
+#[test]
+fn a_damaged_file_or_setting_is_said_on_the_page_and_a_save_clears_it() {
+    use hideout_workbench::long::{DAMAGED_FIELD, DAMAGED_FILE};
+    let w = world("lc-damaged");
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |_| {});
+    let line = |a: &Service| long_prop(a, "wb-lc-damaged", "text");
+    assert_eq!(line(&a), Value::Null);
+    // A wrong field, in the engine's record or at the top: defaults for it, the rest is used.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "search_max_files = 'lots'\n[context.claude-agent]\nauto_compact = false\n",
+    )
+    .unwrap();
+    assert_eq!(line(&a), json!(DAMAGED_FIELD));
+    assert_eq!(long_prop(&a, "wb-lc-summarize", "value"), json!(false));
+    assert_eq!(long_prop(&a, "wb-lc-max-files", "value"), json!("20,000"));
+    let answer = page_event(&mut a, "wb-lc-max-files", json!("50,000"));
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(line(&a), Value::Null, "the save wrote the set cleanly");
+    let t = toml_of(&w);
+    assert_eq!(t["search_max_files"].as_integer(), Some(50_000));
+    assert_eq!(
+        t["context"]["claude-agent"]["auto_compact"].as_bool(),
+        Some(false)
+    );
+    // A file that isn't TOML: all defaults, the line says the old file is kept; a save sets it
+    // aside and starts a new one.
+    std::fs::write(w.data.join("workbench.toml"), "engine_install = [\n").unwrap();
+    assert_eq!(line(&a), json!(DAMAGED_FILE));
+    assert_eq!(long_prop(&a, "wb-lc-summarize", "value"), json!(true));
+    let answer = page_event(&mut a, "wb-lc-summarize", json!(false));
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(line(&a), Value::Null);
+    let aside: Vec<_> = std::fs::read_dir(&w.data)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("unreadable"))
+        .collect();
+    assert_eq!(aside.len(), 1);
+    // The page keeps saying where the old file went.
+    let said = long_prop(&a, "wb-lc-aside", "text");
+    assert!(said.as_str().unwrap().contains("unreadable-"), "{said}");
+    assert_eq!(
+        std::fs::read(aside[0].path()).unwrap(),
+        b"engine_install = [\n"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_press_is_saved_and_refused_values_and_unsaved_presses_say_so() {
+    use hideout_workbench::long::{save_locked_words, SAVE_FAILED, STALE};
+    let w = world("lc-press");
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |_| {});
+    // Each control saves its own key.
+    for (node, value) in [
+        ("wb-lc-summarize", json!(false)),
+        ("wb-lc-search", json!(false)),
+        ("wb-lc-search", json!(true)),
+        ("wb-lc-max-files", json!("100,000")),
+        ("wb-lc-max-text", json!("500 MB")),
+    ] {
+        let r = page_event(&mut a, node, value);
+        assert!(r.get("error").is_none(), "{node}: {r}");
+    }
+    let t = toml_of(&w);
+    assert_eq!(
+        t["context"]["claude-agent"]["auto_compact"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(t["project_search"].as_bool(), Some(true));
+    assert_eq!(t["search_max_files"].as_integer(), Some(100_000));
+    assert_eq!(t["search_max_text_mb"].as_integer(), Some(500));
+    assert_eq!(long_prop(&a, "wb-lc-max-files", "value"), json!("100,000"));
+    // A value the box doesn't offer, and a toggle given words, are not saved.
+    for (node, value) in [
+        ("wb-lc-max-files", json!("7")),
+        ("wb-lc-max-text", json!("2 GB")),
+        ("wb-lc-search", json!("on")),
+    ] {
+        let r = page_event(&mut a, node, value);
+        assert_eq!(r["error"]["data"]["reason"], STALE, "{node}: {r}");
+    }
+    let r = page_event(&mut a, "wb-lc-nothing", json!(true));
+    assert!(r.get("error").is_some(), "{r}");
+    assert_eq!(toml_of(&w)["search_max_text_mb"].as_integer(), Some(500));
+    // A target that can't be replaced: refused with the page's line, which says what to do, the
+    // file as it was.
+    let file = w.data.join("workbench.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let writable = std::fs::metadata(&file).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&file, locked).unwrap();
+    let r = page_event(&mut a, "wb-lc-summarize", json!(true));
+    std::fs::set_permissions(&file, writable).unwrap();
+    let reason = r["error"]["data"]["reason"].as_str().unwrap_or_default();
+    // Read-only: the next step is to clear it, and the path says where.
+    assert_eq!(reason, save_locked_words(&file), "{r}");
+    assert!(reason.contains("Read-only") && reason.contains("workbench.toml"));
+    assert!(SAVE_FAILED.contains("try again") && !reason.contains("drive has space"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(long_prop(&a, "wb-lc-summarize", "value"), json!(false));
+    a.shutdown();
+}
+
+/// What one conversation's engine says `DISABLE_AUTO_COMPACT` is: `1` or `-` (not set).
+fn compaction_var(a: &mut Service, w: &World) -> String {
+    let id = send_new(a, w, "env");
+    until(a, "the reply", |a| turn_ended(a, &id, 0));
+    let text = reply(a, &id, 0);
+    text.split(' ')
+        .find_map(|kv| kv.strip_prefix("DISABLE_AUTO_COMPACT="))
+        .unwrap_or_else(|| panic!("no variable in {text:?}"))
+        .to_string()
+}
+
+#[test]
+fn a_summarize_press_reaches_the_next_engine_start_in_the_same_run() {
+    let w = world("lc-summarize");
+    let sc = scenario(vec![vec![Step::EchoEnv(vec![
+        "DISABLE_AUTO_COMPACT".to_string()
+    ])]]);
+    let mut a = app_with(&w, "sc", &sc, None, |_| {});
+    assert_eq!(compaction_var(&mut a, &w), "-", "on at first run");
+    let r = page_event(&mut a, "wb-lc-summarize", json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(compaction_var(&mut a, &w), "1", "off: the next start");
+    let r = page_event(&mut a, "wb-lc-summarize", json!(true));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(compaction_var(&mut a, &w), "-", "on again, no restart");
+    a.shutdown();
+}
+
+#[test]
+fn turning_search_on_or_off_reaches_the_next_engine_start_without_a_restart() {
+    let w = world("lc-search");
+    let exe = w.root.join("thicket.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!(
+            "project_search = false\nsearch_command = '{}'\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    let sc = Scenario {
+        echo_request: true,
+        ..scenario(vec![])
+    };
+    // One setup for the whole run: the search handle is made once, as the app does at start.
+    let mut setup = setup_for(&w, "sc", &sc);
+    setup.search = Some(Search::new(&w.data, None, None));
+    let setup = Arc::new(setup);
+    let pause = w.data.join("search").join("pause.json");
+    assert_eq!(
+        mcp_servers_via(&w, setup.clone()),
+        json!([]),
+        "off at start"
+    );
+    assert!(pause.exists(), "the pause file is written with search off");
+
+    // The page turns it on (another app over the same folder stands for the page's press).
+    let mut page = app_with(&w, "sc2", &sc, None, |_| {});
+    let r = page_event(&mut page, "wb-lc-search", json!(true));
+    assert!(r.get("error").is_none(), "{r}");
+    page.shutdown();
+    let got = mcp_servers_via(&w, setup.clone());
+    assert_eq!(got.as_array().map(Vec::len), Some(1), "{got}");
+    assert_eq!(got[0]["name"], "project-search");
+    // The caps the page saved are the ones the tool is told.
+    let mut page = app_with(&w, "sc3", &sc, None, |_| {});
+    page_event(&mut page, "wb-lc-max-files", json!("5,000"));
+    page_event(&mut page, "wb-lc-max-text", json!("50 MB"));
+    page.shutdown();
+    let got = mcp_servers_via(&w, setup.clone());
+    let args: Vec<String> = serde_json::from_value(got[0]["args"].clone()).unwrap();
+    let after = |flag: &str| {
+        let at = args.iter().position(|a| a == flag).unwrap();
+        args[at + 1].clone()
+    };
+    assert_eq!(after("--max-files"), "5000");
+    assert_eq!(after("--max-text-mb"), "50");
+    // And off again.
+    let mut page = app_with(&w, "sc4", &sc, None, |_| {});
+    page_event(&mut page, "wb-lc-search", json!(false));
+    page.shutdown();
+    assert_eq!(mcp_servers_via(&w, setup), json!([]), "off again");
+    // Every other key the file had is still there.
+    assert_eq!(
+        toml_of(&w)["search_command"].as_str(),
+        Some(exe.to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_means_search_off_at_engine_start() {
+    let w = world("lc-unreadable");
+    // The program is where Thicket installs it, so only the file decides.
+    let lad = w.root.join("local-app-data");
+    let exe = hideout_workbench::search::default_command(&lad);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"x").unwrap();
+    let sc = Scenario {
+        echo_request: true,
+        ..scenario(vec![])
+    };
+    let mut setup = setup_for(&w, "sc", &sc);
+    setup.search = Some(Search::new(&w.data, Some(lad), None));
+    let setup = Arc::new(setup);
+    let file = w.data.join("workbench.toml");
+    let on = |s: &Arc<Setup>| mcp_servers_via(&w, s.clone()).as_array().map(Vec::len);
+    assert_eq!(on(&setup), Some(1), "no file: on");
+    std::fs::write(
+        &file,
+        "project_search = false
+",
+    )
+    .unwrap();
+    assert_eq!(on(&setup), Some(0), "set off: off");
+    std::fs::write(
+        &file,
+        "project_search = [
+",
+    )
+    .unwrap();
+    assert_eq!(on(&setup), Some(0), "broken: off, not on");
+    std::fs::write(&file, "#".repeat(70 * 1024)).unwrap();
+    assert_eq!(on(&setup), Some(0), "over the cap: off");
+    std::fs::write(
+        &file,
+        "search_max_files = 'many'
+",
+    )
+    .unwrap();
+    assert_eq!(on(&setup), Some(1), "one wrong key: the rest is used");
 }
