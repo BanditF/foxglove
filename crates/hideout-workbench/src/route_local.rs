@@ -22,7 +22,9 @@
 //!
 //! Only a model loaded here is ever unloaded here ([`LocalRoute::release`]): when the last local
 //! engine closes, when the GPU is set aside for a game and no local reply runs, and when Hideout
-//! quits. The server's own TTL unloads it too, even if Hideout was killed.
+//! quits. The server's own TTL unloads it too, even if Hideout was killed; and the loads are kept
+//! in a small record in the app's data folder ([`record`], SD2), so a restarted Workbench takes
+//! over what a dead one left ([`LocalRoute::adopt`]) and lets it go on the ordinary idle timer.
 //!
 //! Every outside effect goes through [`Machine`]: the real one ([`real::RealMachine`]) in the
 //! app, a recorder in tests. Nothing here polls: each wait is one event with a time limit.
@@ -30,7 +32,9 @@
 pub mod http;
 pub mod ladder;
 pub mod lock;
+pub mod proc;
 pub mod real;
+pub mod record;
 pub mod tool;
 pub mod vram;
 pub mod warm;
@@ -363,9 +367,26 @@ pub trait Machine {
     /// The `hub.gaming` fact was told ([`crate::service::Service`] and [`warm::Warm`] call it;
     /// they are the only writers).
     fn set_gaming(&self, _on: bool) {}
+    /// Whether process `pid` is alive and when it started (SD2, read-only: a process is never
+    /// ended from here). A machine that can't tell says [`Proc::Unknown`], so a leftover load is
+    /// never taken over on a guess.
+    fn process(&self, _pid: u32) -> Proc {
+        Proc::Unknown
+    }
     /// Takes Thicket's GPU lock for `purpose`, waiting at most `wait`. `waiting` is called
     /// once if it is held by someone else when asked. None when it stayed held.
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held>;
+}
+
+/// What is known of a process (SD2): whether it is alive, and when it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proc {
+    /// No such process.
+    Gone,
+    /// It runs, and started at this time (an opaque number: equal means the same process).
+    Running { started: u64 },
+    /// It can't be told (access refused, a platform that can't read it): never taken for gone.
+    Unknown,
 }
 
 /// One model the server lists.
@@ -618,6 +639,18 @@ struct Picked<'a> {
 pub struct LocalRoute {
     pub spec: LocalSpec,
     ours: BTreeSet<String>,
+    /// The ownership record (SD2), when the app has a data folder to keep it in.
+    record: Option<record::Record>,
+}
+
+/// What [`LocalRoute::adopt`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Adopted {
+    /// Leftover loads taken over: they spin down on the ordinary timer.
+    pub taken: usize,
+    /// The record had entries and the server's list was read: the server answers, so the hub is
+    /// asked about it (it runs nothing for a server that is up and says whether it is its own).
+    pub server_up: bool,
 }
 
 impl LocalRoute {
@@ -625,6 +658,124 @@ impl LocalRoute {
         LocalRoute {
             spec,
             ours: BTreeSet::new(),
+            record: None,
+        }
+    }
+
+    /// Keeps the ownership record (SD2) in the file `path` (`local-loads.json` in the app's own
+    /// data folder), and reads it once: a damaged file is set aside and ignored. What it lists
+    /// waits for [`LocalRoute::adopt`].
+    pub fn with_record(mut self, path: PathBuf) -> LocalRoute {
+        let mut rec = record::Record::new(path);
+        rec.open(&self.spec);
+        self.record = Some(rec);
+        self
+    }
+
+    /// Whether a list answer has the shape the route reads: an array at the list key, short of
+    /// the most read. Anything else (an error body with status 200, a half-started server, a list
+    /// cut at the limit) is no reading, never "nothing loaded".
+    fn list_ok(spec: &ListSpec, body: &Value) -> bool {
+        body.get(&spec.list_key)
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.len() < MAX_LISTED)
+    }
+
+    /// The loads the record holds, for tests and the log.
+    pub fn recorded(&self) -> Vec<record::Entry> {
+        self.record
+            .as_ref()
+            .map(|r| r.entries.clone())
+            .unwrap_or_default()
+    }
+
+    /// A load of ours was made (or may finish on the server): in memory and in the record.
+    fn remember(&mut self, m: &dyn Machine, identifier: &str, model: &str, context: u64) {
+        self.ours.insert(identifier.to_string());
+        if let Some(r) = self.record.as_mut() {
+            r.add(m, identifier, model, context);
+            r.save();
+        }
+    }
+
+    /// A load of ours is gone for certain (the server doesn't list it, or the unload ran).
+    fn forget(&mut self, identifier: &str) {
+        self.ours.remove(identifier);
+        if let Some(r) = self.record.as_mut() {
+            if r.remove(identifier) {
+                r.save();
+            }
+        }
+    }
+
+    /// Takes over the loads a Workbench that is gone left behind (SD2). One read of the server's
+    /// list, once. For each entry of the record that another process owned:
+    /// - not listed loaded under that exact identifier (and model): dropped from the record;
+    /// - listed, and its owner is gone, or its id is now another process (a different start
+    ///   time): adopted into `ours`, so the ordinary idle timer unloads it, and the record is
+    ///   this process's from now on;
+    /// - listed, and its owner is alive (or can't be told): left alone, never adopted.
+    ///
+    /// A list that can't be read adopts nothing and keeps the record whole for the next start
+    /// (unknown is never "not loaded"). A model loaded under a name that is not in the record is
+    /// never looked at. A process is only looked at, never ended.
+    pub fn adopt(&mut self, m: &dyn Machine) -> Adopted {
+        let Some(rec) = self.record.as_mut() else {
+            return Adopted::default();
+        };
+        // A record that couldn't be read at start is read again now.
+        rec.reopen(&self.spec);
+        // Mine: this process's id and start time (an id that was reused is not mine).
+        let (me, my_start) = rec.me(m);
+        let mine = |e: &record::Entry| e.pid == me && e.pid_started == my_start;
+        if rec.entries.iter().all(mine) {
+            return Adopted::default();
+        }
+        let Some(body) = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .filter(|b| LocalRoute::list_ok(&self.spec.list, b))
+        else {
+            log::warn!("workbench: the server's list couldn't be read; the record is kept for the next start");
+            return Adopted::default();
+        };
+        let list = listed(&self.spec.list, &body);
+        let mut taken = Vec::new();
+        let mut changed = false;
+        let mut kept = Vec::new();
+        for mut e in std::mem::take(&mut rec.entries) {
+            if mine(&e) {
+                kept.push(e);
+                continue;
+            }
+            let loaded = list
+                .iter()
+                .any(|l| l.id == e.model && l.instances.contains(&e.identifier));
+            if !loaded {
+                changed = true;
+                continue;
+            }
+            let ownerless = match m.process(e.pid) {
+                Proc::Gone => true,
+                Proc::Running { started } => e.pid_started.is_some_and(|s| s != started),
+                Proc::Unknown => false,
+            };
+            if ownerless {
+                e.pid = me;
+                e.pid_started = my_start;
+                taken.push(e.identifier.clone());
+                changed = true;
+            }
+            kept.push(e);
+        }
+        rec.entries = kept;
+        if changed {
+            rec.save();
+        }
+        let n = taken.len();
+        self.ours.extend(taken);
+        Adopted {
+            taken: n,
+            server_up: true,
         }
     }
 
@@ -874,11 +1025,11 @@ impl LocalRoute {
         drop(held);
         match ran {
             Ran::Exited(0) => {
-                self.ours.insert(identifier.clone());
+                self.remember(m, &identifier, &id, asked);
             }
             Ran::TimedOut => {
                 // It may still finish on the server: ours to unload, and its TTL ends it.
-                self.ours.insert(identifier);
+                self.remember(m, &identifier, &id, asked);
                 return Err(Failure::LoadTimedOut {
                     model: id,
                     server,
@@ -946,8 +1097,12 @@ impl LocalRoute {
         if wanted.is_empty() {
             return false;
         }
-        let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) else {
-            // Nothing answers: they are gone with the server.
+        let Some(body) = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .filter(|b| LocalRoute::list_ok(&self.spec.list, b))
+        else {
+            // Nothing (readable) answers: they are gone with the server.
+            // (The record keeps them: the next start looks at the list again.)
             for i in &wanted {
                 self.ours.remove(i);
             }
@@ -966,7 +1121,7 @@ impl LocalRoute {
         // What the server doesn't list any more is gone: no need to remember it.
         for i in &wanted {
             if !loaded.iter().any(|(_, l)| l == i) {
-                self.ours.remove(i);
+                self.forget(i);
             }
         }
         if loaded.is_empty() || !m.tool_present() {
@@ -988,7 +1143,7 @@ impl LocalRoute {
                 0,
             );
             if m.run_tool(&args, LocalSpec::secs(self.spec.unload_s)) == Ran::Exited(0) {
-                self.ours.remove(identifier);
+                self.forget(identifier);
             }
         }
         drop(held);
@@ -1114,10 +1269,10 @@ impl LocalRoute {
         drop(held);
         match ran {
             Ran::Exited(0) => {
-                self.ours.insert(p.api_id.clone());
+                self.remember(m, &p.api_id, &p.model, p.context);
             }
             Ran::TimedOut => {
-                self.ours.insert(p.api_id.clone());
+                self.remember(m, &p.api_id, &p.model, p.context);
                 return Reload::Refused(
                     Failure::LoadTimedOut {
                         model: p.model.clone(),

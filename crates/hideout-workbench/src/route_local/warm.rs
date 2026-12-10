@@ -32,6 +32,10 @@
 //!   still loaded, and loads it again under the same name and context when it isn't, with the
 //!   same gaming and reservation reads as any load, and a load that ends after gaming began is
 //!   unloaded and refused.
+//! - **Take-over.** [`Warm::adopt`] (SD2, once at start): a leftover load of a Workbench that is
+//!   gone, found through the ownership record and still listed under its exact identifier, joins
+//!   `ours` and spins down on the same timer. It never loads; while gaming or the reservation is
+//!   on and no turn runs, it is unloaded at once by the reservation's own path.
 //! - **No polling.** Each wait is one event or one deadline: the hub's answer and its
 //!   `local.service.state` event wake the waiting thread through a condition variable; the
 //!   app's loop sleeps on its [`Feed`] until a line from the hub, a [`Wake`], or the deadline.
@@ -240,6 +244,11 @@ struct Inner {
     starts: usize,
     /// Conversations waiting for room (the live limit).
     room: usize,
+    /// A leftover load of a Workbench that is gone was taken over (SD2): the timer counts for it
+    /// like for a ready model, until the spindown has let it go.
+    adopted: bool,
+    /// The hub's ask about the server waits for the first answer of the Gaming mode read.
+    start_after_gaming: bool,
 }
 
 struct Shared {
@@ -307,6 +316,8 @@ impl Warm {
                     spin_count: 0,
                     starts: 0,
                     room: 0,
+                    adopted: false,
+                    start_after_gaming: false,
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -630,6 +641,19 @@ impl Warm {
     pub fn gaming_answered(&self, on: bool) {
         self.inner().gaming_wait = false;
         self.on_gaming(on);
+        let ask = {
+            let mut g = self.inner();
+            let held =
+                g.gaming || g.reserved || self.machine.gaming() || self.machine.reserved_file();
+            let ask = std::mem::take(&mut g.start_after_gaming) && !held;
+            if ask {
+                g.asks.push(Ask::Start);
+            }
+            ask
+        };
+        if ask {
+            (self.wake)();
+        }
         let waiting = std::mem::take(&mut self.inner().begin_waiting);
         if waiting {
             self.begin();
@@ -663,7 +687,10 @@ impl Warm {
             return;
         };
         self.shared.stop.store(true, Ordering::SeqCst);
-        let unload = matches!(g.warmth, Warmth::Ready { .. }) && g.turns == 0;
+        let unload = (matches!(g.warmth, Warmth::Ready { .. }) || g.adopted) && g.turns == 0;
+        if unload {
+            g.adopted = false;
+        }
         if !matches!(g.warmth, Warmth::Starting) && (g.turns == 0) && g.warmth != held {
             g.warmth = held;
             g.prepared = None;
@@ -727,6 +754,10 @@ impl Warm {
     /// Send warms up again. A server the hub started stays up until idle ends it.
     pub fn released(&self) {
         let mut g = self.inner();
+        if g.turns == 0 {
+            // Whatever was adopted went with it.
+            g.adopted = false;
+        }
         if matches!(g.warmth, Warmth::Ready { .. }) && g.turns == 0 {
             g.warmth = Warmth::Cold;
             g.prepared = None;
@@ -751,7 +782,9 @@ impl Warm {
     fn counting(g: &Inner) -> bool {
         let up = match g.warmth {
             Warmth::Ready { .. } => true,
-            Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved | Warmth::Gaming => g.ours,
+            Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved | Warmth::Gaming => {
+                g.ours || g.adopted
+            }
             Warmth::Starting => false,
         };
         up && Warm::free(g) && !g.idling
@@ -804,6 +837,7 @@ impl Warm {
             let go = g.spin == Some(gen) && Warm::free(&g);
             g.spin = None;
             if go {
+                g.adopted = false;
                 if matches!(g.warmth, Warmth::Ready { .. } | Warmth::Failed(_)) {
                     g.warmth = Warmth::Cold;
                     g.changed = true;
@@ -862,6 +896,46 @@ impl Warm {
         drop(g);
         drop(held);
         (self.wake)();
+    }
+
+    /// Takes over what a Workbench that is gone left loaded (SD2), once at start, on a thread of
+    /// the caller's (it reads the server's list once, under the route's lock). What it takes joins
+    /// `ours`, the timer counts for it from now, and it spins down on the ordinary idle time. The
+    /// gaming flag, the reservation fact and Thicket's file are read live after the take-over:
+    /// while any is on, and no turn runs, it is unloaded now by the reservation's own path
+    /// ([`LocalRoute::on_reserved`]); a later turn on the hub's `hub.gaming` reaches it through
+    /// the service's `on_reserved` and [`Warm::on_gaming`], like a load of ours. It never loads.
+    /// When the record had entries and the server answers, the hub is asked once about the server
+    /// (`local.service.start` runs nothing for one that is up and says whether it is the hub's),
+    /// unless gaming or the reservation holds. Returns how many loads it took over.
+    pub fn adopt(&self) -> usize {
+        let m = &*self.machine;
+        let mut route = locked(&self.route);
+        let got = route.adopt(m);
+        let mut g = self.inner();
+        let held = g.gaming || g.reserved || m.gaming() || m.reserved_file();
+        if got.server_up && g.gaming_wait {
+            // The first read of the Gaming mode fact is still out: ask when it is answered.
+            g.start_after_gaming = true;
+        } else if got.server_up && !held {
+            g.asks.push(Ask::Start);
+        }
+        if got.taken > 0 {
+            g.adopted = true;
+            // Taking over counts as input: one idle time from now.
+            self.touch(&mut g);
+        }
+        let unload = got.taken > 0 && held && g.turns == 0;
+        if unload {
+            g.adopted = false;
+        }
+        drop(g);
+        if unload {
+            route.on_reserved(m, false);
+        }
+        drop(route);
+        (self.wake)();
+        got.taken
     }
 
     /// A Send on an engine that still runs (SD1): checks that its model is still loaded and

@@ -179,7 +179,7 @@ pub fn save_with(
 
 /// Writes `bytes` to a new file at `to` (never through a link, never over a file) and flushes it,
 /// so a power loss can't leave an empty settings file after the move.
-fn write_synced(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_synced(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
