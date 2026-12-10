@@ -98,8 +98,15 @@ and causes quoted from it). The other types need `input:` or `prompt:` and pass 
 template. Skipped with a note: no or unknown `type:`, a path outside the allowed folders, and issues
 already labelled `local-review` or `needs-claude`.
 
-**Limits:** a game running holds the whole batch (exit 0, `held: game running`), checked at the start and
-between jobs; BelowNormal priority; 10 minutes per job (`-JobTimeoutSec`), 45 minutes per batch
+**Limits:** a game running (game-check) or Hideout's Gaming mode being on holds the whole batch (exit 0,
+`held: ...` with the reason and the next step), checked at the start and between jobs. The Gaming mode check
+runs `hideout.exe --gaming` (3 = on, 0 = off, anything else = can't tell). Can't tell, and any error starting
+the exe, fails open because game-check still runs; the summary line says so in plain words. The exe is run only
+if it is named `hideout.exe` (`-HideoutExe`, env `FOXGLOVE_HIDEOUT_EXE`, default
+`%LOCALAPPDATA%\Programs\Hideout\hideout.exe`) and its bytes contain `--gaming`, so an older one is never run
+(it would start Hideout). The check is before each job only: a switch to Gaming mode during a running job (up to
+10 minutes), or a direct run of the git-ignored `tools\local-llm.ps1`, is covered only once that wrapper gets the
+same call (On-call). BelowNormal priority; 10 minutes per job (`-JobTimeoutSec`), 45 minutes per batch
 (`-BatchTimeoutSec`), 5 jobs (`-MaxJobs`). A job that overruns is killed by exact PID and the model is
 unloaded with `lms.exe` (the server stopped if the run found it down), so nothing stays resident. The
 wrapper writes the `local-llm-usage.csv` row (task `local-queue:<type>`). The summary line goes to

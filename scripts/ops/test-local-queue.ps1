@@ -10,11 +10,16 @@ $fails = 0
 function Check([string]$name, $cond) {
     if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ }
 }
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("lq-test-" + [guid]::NewGuid().ToString('N'))
+# Scratch lives under the worktree's target folder (git-ignored), never in %TEMP%.
+$scratchRoot = Join-Path $here '..\..\target\test-scratch'
+New-Item -ItemType Directory -Force $scratchRoot | Out-Null
+$tmp = Join-Path ([IO.Path]::GetFullPath($scratchRoot)) ("lq-test-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $tmp | Out-Null
 $ps = (Get-Command powershell).Source
 $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 $env:LQ_DIR = $tmp
+$env:LQ_HUB_CODE = '0'
+$env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'   # the stubs are .cmd files; the name rule is tested on its own below
 $env:LQ_SERVER_UP = '0'   # never probe the real LM Studio port (a pilot may have left it up)
 try {
     # --- stubs ---
@@ -52,15 +57,27 @@ switch ($env:LQ_LLM) {
 }
 '@
     Set-Content (Join-Path $stub 'lms.cmd') "@echo off`r`necho %* >> `"%LQ_DIR%\lms.log`"`r`nexit /b 0"
+    # fake hideout: a .cmd whose text carries "--gaming" (so the capability probe passes). Every run is logged.
+    # Exit code = %LQ_HUB_CODE%; LQ_HUB_ON_AT=n makes the n-th and later runs exit 3; LQ_HUB_CODE=hang sleeps (ping, 31 s).
+    Set-Content (Join-Path $stub 'hideout-new.cmd') @(
+        '@echo off', 'echo %* >> "%LQ_DIR%\hub.log"', 'rem --gaming',
+        'if "%LQ_HUB_CODE%"=="hang" ping -n 31 127.0.0.1 >nul',
+        'if "%LQ_HUB_CODE%"=="hang" exit /b 0',
+        'set n=0', 'if exist "%LQ_DIR%\hub.cnt" set /p n=<"%LQ_DIR%\hub.cnt"', 'set /a n+=1', '>"%LQ_DIR%\hub.cnt" echo %n%',
+        'if not "%LQ_HUB_ON_AT%"=="0" if %n% GEQ %LQ_HUB_ON_AT% exit /b 3',
+        'exit /b %LQ_HUB_CODE%')
+    # an older hideout: no "--gaming" anywhere in it. Running it at all is a failure (it would start Hideout).
+    Set-Content (Join-Path $stub 'hideout-old.cmd') "@echo off`r`necho %* >> `"%LQ_DIR%\hub.log`"`r`nexit /b 0"
+    $script:hubExe = Join-Path $stub 'hideout-new.cmd'
     $log = Join-Path $tmp 'logs'; New-Item -ItemType Directory $log | Out-Null
     $myLog = Join-Path $log 'gate.log'; Set-Content $myLog "test a ... ok`ntest b ... FAILED`n"
     $issuesFile = Join-Path $tmp 'issues.json'
     function Set-Issues($arr) { $arr | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $issuesFile }
     function Issue($n, $body, $labels = @('compute:local-llm')) { @{ number = $n; title = "t$n"; body = $body; labels = @($labels | ForEach-Object { @{ name = $_ } }) } }
-    function Reset-State { Remove-Item (Join-Path $tmp '*.txt'), (Join-Path $tmp '*.log') -ErrorAction SilentlyContinue; $env:LQ_GAME_AT = '0'; $env:LQ_LLM = 'ok' }
+    function Reset-State { Remove-Item (Join-Path $tmp '*.txt'), (Join-Path $tmp '*.log'), (Join-Path $tmp '*.cnt') -ErrorAction SilentlyContinue; $env:LQ_GAME_AT = '0'; $env:LQ_LLM = 'ok'; $env:LQ_HUB_CODE = '0'; $env:LQ_HUB_ON_AT = '0'; $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'; $script:hubExe = Join-Path $stub 'hideout-new.cmd' }
     function Run-Queue([string[]]$More = @()) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $queue, '-OpsScripts', $stub, '-Gh', (Join-Path $stub 'gh.cmd'),
-            '-LlmScript', (Join-Path $stub 'llm.ps1'), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log) + $More
+            '-LlmScript', (Join-Path $stub 'llm.ps1'), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log, '-HideoutExe', $script:hubExe) + $More
         $script:out = Invoke-HiddenText $ps $a
         $script:code = $LASTEXITCODE
     }
@@ -129,6 +146,82 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'wrapper exit 3: held, exit 0, nothing posted' ($code -eq 0 -and $out -match 'held: game running' -and -not ((Read-Log 'gh.log') -match 'comment'))
 
+
+    # --- the hub's gaming fact (slice 2b): `hideout.exe --gaming`, only from an exe that carries the word ---
+    $oneJob = @((Issue 1 "type: log-triage`ninput: $myLog"))
+    Reset-State; Set-Issues $oneJob
+    Run-Queue
+    Check 'hub off (0): runs, asked with --gaming only' ($code -eq 0 -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (@(Read-Log 'hub.log') | Where-Object { $_ -notmatch '^--gaming\s*$' }).Count -eq 0 -and (Read-Log 'hub.log').Count -ge 1)
+    Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '3'
+    Run-Queue
+    Check 'hub on (3): held with the plain sentence, exit 0' ($code -eq 0 -and $out -match "held: .*Paused while you're gaming\. Turn off Gaming mode in the tray menu to continue\.")
+    Check 'hub on (3): no model load, no lms, no gh write' (-not (Read-Log 'llm.log').Count -and -not (Read-Log 'lms.log').Count -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+    Check 'hub on (3): the reason does not blame a game' ($out -notmatch 'game running')
+    Run-Queue @('-DryRun')
+    Check 'hub on (3): dry run says it would hold' ($code -eq 0 -and $out -match 'would hold, Paused while you.re gaming')
+    foreach ($c in 5, 2, 4, 1) {
+        Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = "$c"
+        Run-Queue
+        Check "hub $c (cannot tell): fails open, job runs, note says so" ($code -eq 0 -and $out -match 'posted 1' -and $out -match "Couldn't ask the app about Gaming mode" -and $out -notmatch 'code \d' -and $out -notmatch 'hideout\.exe' -and (Read-Log 'llm.log').Count -eq 1)
+        Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = "$c"; $env:LQ_GAME_AT = '1'
+        Run-Queue
+        Check "hub $c + game-check says game: still held by game-check" ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count)
+    }
+    Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '3'; $env:LQ_GAME_AT = '1'
+    Run-Queue
+    Check 'both say gaming: held, reason names both' ($code -eq 0 -and $out -match 'game running' -and $out -match 'Gaming mode in the tray menu' -and -not (Read-Log 'llm.log').Count)
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    $env:LQ_HUB_CODE = '0'; $script:hubExe = Join-Path $stub 'hideout-new.cmd'
+    $env:LQ_GAME_AT = '0'
+    # between jobs: the hub is asked again before each job (call count grows), so a late turn-on holds the second job.
+    Run-Queue
+    Check 'between jobs: the hub is asked before each job' ((Read-Log 'hub.log').Count -ge 3 -and $out -match 'posted 2')
+    # an older exe (no --gaming in it) is never run
+    Reset-State; Set-Issues $oneJob; $script:hubExe = Join-Path $stub 'hideout-old.cmd'; $env:LQ_HUB_CODE = '3'
+    Run-Queue
+    Check 'older exe: never run, fails open, note says so' ($code -eq 0 -and -not (Read-Log 'hub.log').Count -and $out -match 'posted 1' -and $out -match "Couldn't check whether the app's Gaming mode" -and $out -notmatch 'hideout\.exe|Hideout check' )
+    Reset-State; Set-Issues $oneJob; $script:hubExe = Join-Path $stub 'no-such-hideout.exe'
+    Run-Queue
+    Check 'missing exe: never run, fails open' ($code -eq 0 -and $out -match 'posted 1' -and $out -match "Couldn't check whether the app's Gaming mode" -and $out -notmatch 'hideout\.exe|Hideout check' )
+    Check 'probe: finds the word, also across a read boundary' ((Test-ExeKnowsGaming (Join-Path $stub 'hideout-new.cmd')) -and -not (Test-ExeKnowsGaming (Join-Path $stub 'hideout-old.cmd')) -and -not (Test-ExeKnowsGaming (Join-Path $stub 'nothing.exe')))
+    $big = Join-Path $tmp 'big.bin'
+    $bytes = New-Object byte[] (1048576 * 2); $w = [Text.Encoding]::ASCII.GetBytes('--gaming'); [Array]::Copy($w, 0, $bytes, 1048576 - 3, 8)
+    [IO.File]::WriteAllBytes($big, $bytes)
+    Check 'probe: word split over the 1 MiB buffer edge is found' (Test-ExeKnowsGaming $big)
+
+
+    # --- review fixes: a throw, a mid-batch turn-on, a hung exe, the file-name rule ---
+    # a file named hideout.exe that holds the word but cannot run: Start-Process throws, the check fails open
+    $bad = Join-Path $tmp 'badexe'; New-Item -ItemType Directory $bad | Out-Null
+    Set-Content (Join-Path $bad 'hideout.exe') 'not a program --gaming'
+    Reset-State; Set-Issues $oneJob; $script:hubExe = Join-Path $bad 'hideout.exe'
+    Run-Queue
+    Check 'unrunnable exe: fails open, job runs, plain note, no batch crash' ($code -eq 0 -and $out -match 'posted 1' -and $out -match "Couldn't ask the app about Gaming mode" -and (Read-Log 'llm.log').Count -eq 1)
+    Reset-State; Set-Issues $oneJob; $script:hubExe = Join-Path $bad 'hideout.exe'; $env:LQ_GAME_AT = '1'
+    Run-Queue
+    Check 'unrunnable exe + game-check says game: still held, summary written' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count)
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    $script:hubExe = Join-Path $bad 'hideout.exe'; $env:LQ_GAME_AT = '3'
+    Run-Queue
+    Check 'unrunnable exe between jobs: game-check still holds job 2, clean summary' ($code -eq 0 -and $out -match 'local-queue held: game running' -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1)
+    # the hub turns on after job 1 (stub: 3rd call = before job 2)
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    $env:LQ_HUB_ON_AT = '3'
+    Run-Queue
+    Check 'hub turns on after job 1: job 2 held, clean summary' ($code -eq 0 -and $out -match 'local-queue held: ' -and $out -match "Paused while you're gaming" -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (Read-Log 'comment-2.txt').Count -eq 0 -and -not (Read-Log 'lms.log').Count)
+    # a hung exe: killed at the time limit (HubTimeoutSec 1), fails open, nothing left running
+    Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = 'hang'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Run-Queue @('-HubTimeoutSec', '1')
+    $sw.Stop()
+    Check 'hung exe: fails open at the limit, job runs, plain note' ($code -eq 0 -and $out -match 'posted 1' -and $out -match "didn't answer in 1 s" -and $sw.Elapsed.TotalSeconds -lt 25)
+    Start-Sleep -Milliseconds 500
+    Check 'hung exe: the stub process is gone' (-not (Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match 'ping -n 31 127\.0\.0\.1' }))
+    # file-name rule: outside tests only hideout.exe is run
+    Reset-State; Set-Issues $oneJob; $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '0'; $env:LQ_HUB_CODE = '3'
+    Run-Queue
+    Check 'name rule: a file not named hideout.exe is never run' ($code -eq 0 -and -not (Read-Log 'hub.log').Count -and $out -match 'posted 1' -and $out -match "Couldn't check whether the app's Gaming mode")
+
     # --- caps ---
     Reset-State
     Set-Issues @(1..4 | ForEach-Object { Issue $_ "type: log-triage`ninput: $myLog" })
@@ -145,7 +238,7 @@ switch ($env:LQ_LLM) {
     Check 'wrapper failure: exit 1, no comment, no label' ($code -eq 1 -and $out -match 'failed 1' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
 }
 finally {
-    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP -ErrorAction SilentlyContinue
+    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails local-queue test(s) failed"; exit 1 }
