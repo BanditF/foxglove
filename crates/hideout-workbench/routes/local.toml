@@ -40,6 +40,10 @@ reservation = 'C:\AI\config\arete-gpu.reserved'
 # GPU memory (MiB) kept back for the context and the server when a model's need is worked out from
 # its size (local_models.toml [load] reserve_mib). A measured vram_mib wins over it.
 reserve_mib = 1024
+# The context sizes a model is tried at, largest first (plan W3-1): at the model's everyday size,
+# then each step below it while the free graphics memory is short. A load that was thought to fit
+# and fails is not tried again at a smaller step: it fails with its own words and Retry.
+ladder = [262144, 131072, 65536, 32768]
 # The name each load of the Workbench's own is given ({pid} of this app, {n} counting its loads), so
 # only that instance is ever unloaded, never another job's load of the same model.
 identifier = "hideout-workbench-{pid}-{n}"
@@ -99,15 +103,18 @@ API_TIMEOUT_MS = "1800000"
 # The models, first choice first: the first that is on this PC and fits the free graphics memory is
 # loaded; one already loaded is used as it is. Copied from Thicket's local_models.toml. `match` is a
 # pattern on the server's id (* is anything, case ignored); `name` is what the page says when the
-# server doesn't list it. vram_mib is the measured peak on this PC, context included.
+# server doesn't list it. everyday_context is the size it is tried at first (the old name
+# context_length still reads). vram_mib is the measured peak on this PC at that size, context
+# included; vram_mib_at = { 131072 = N } gives the measured peak at another ladder step, which
+# beats the straight-line estimate (the weights alone, scaled up to vram_mib).
 [[model]]
 match = "*qwen4-35b-a3b*"
 name = "qwen/qwen4-35b-a3b"
-context_length = 262144
+everyday_context = 262144
 gpu_offload = 1.0
 vram_mib = 28200
 
 [[model]]
 match = "*qwen3.8-27b*"
 name = "qwen/qwen3.8-27b"
-context_length = 32768
+everyday_context = 32768

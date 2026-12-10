@@ -360,6 +360,7 @@ mod tests {
             context,
             context_known: true,
             note: None,
+            short: None,
             address: "http://127.0.0.1:1234".into(),
         }
     }

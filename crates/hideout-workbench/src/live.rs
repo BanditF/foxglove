@@ -29,6 +29,7 @@ use hideout_acp::model::Failure;
 use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, StartSpec};
 
 use crate::context::ContextSettings;
+use crate::route_local::ladder::short_words;
 use crate::route_local::warm::Warm;
 use crate::route_local::{step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness};
 
@@ -43,6 +44,9 @@ pub enum Input {
         id: String,
         gen: u64,
         note: Option<String>,
+        /// The shorter-memory line (plan W3-1), when Claude starts with less memory than the
+        /// everyday size.
+        short: Option<String>,
         model: String,
     },
     /// A start ended: the engine with its session open, or why not.
@@ -260,6 +264,10 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         id: job.id.clone(),
         gen: job.gen,
         note: prepared.note.clone(),
+        short: prepared
+            .short
+            .as_ref()
+            .map(|s| short_words(s, route_spec.ttl_s)),
         model: prepared.model.clone(),
     });
     stopped(&job.stop)?;
