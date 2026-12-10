@@ -335,6 +335,7 @@ fn app(
         },
         route: route.clone(),
         machine: w.machine.clone(),
+        settings: None,
     };
     let mut a = Service::live(
         Store::open(&w.data).0,

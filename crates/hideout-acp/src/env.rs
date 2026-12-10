@@ -73,6 +73,26 @@ pub const ROUTE_ENV_NAMES: &[&str] = &[
     "API_TIMEOUT_MS",
 ];
 
+/// The only names the Workbench's context settings may set ([`ChildEnv::add_context_env`], plan
+/// C1): when the engine summarizes a long conversation, how many helpers run at once, and (on
+/// the local route only) the window the loaded model really has. Exact names, compared ignoring
+/// case. Never a key, token, base address or config folder.
+pub const CONTEXT_ENV_NAMES: &[&str] = &[
+    "DISABLE_AUTO_COMPACT",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+];
+
+/// The allowlisted spelling of `name`, if the context settings may set it.
+pub fn context_env_name(name: &str) -> Option<&'static str> {
+    CONTEXT_ENV_NAMES
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(name))
+        .copied()
+}
+
 /// The allowlisted spelling of `name`, if a route may set it.
 pub fn route_env_name(name: &str) -> Option<&'static str> {
     ROUTE_ENV_NAMES
@@ -277,6 +297,55 @@ impl ChildEnv {
             if value.contains("://") || value.chars().any(|c| c.is_control()) {
                 return Err(EngineProblem::Spec(format!(
                     "{name} must be one plain value, not an address"
+                )));
+            }
+            checked.push((name, value));
+        }
+        for (name, value) in checked {
+            self.vars.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            self.vars.push((name.to_string(), value.into()));
+        }
+        Ok(())
+    }
+
+    /// Adds the Workbench's context variables (plan C1), each replacing one of the same name.
+    ///
+    /// What must hold:
+    /// - Every name is one of [`CONTEXT_ENV_NAMES`], exactly; a key, token, base address or
+    ///   config folder name is refused.
+    /// - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is for the local route only: with the user's own
+    ///   key the engine uses the window of the Claude model it runs, and none is set here.
+    /// - A value is one plain line of at most 256 bytes with no NUL and no `://`; the three
+    ///   numeric names take digits only.
+    /// - On any refusal nothing is added.
+    pub fn add_context_env(&mut self, vars: &[(String, String)]) -> Result<(), EngineProblem> {
+        let local = self.route == Some(crate::engine::ROUTE_LOCAL);
+        let mut checked = Vec::with_capacity(vars.len());
+        for (name, value) in vars {
+            let Some(name) = context_env_name(name) else {
+                return Err(EngineProblem::Spec(format!(
+                    "the context settings may not set {}",
+                    crate::visible::cut(&crate::visible::one_line(name), 64)
+                )));
+            };
+            if name == "CLAUDE_CODE_MAX_CONTEXT_TOKENS" && !local {
+                return Err(EngineProblem::Spec(format!(
+                    "{name} is for the local route only"
+                )));
+            }
+            let numeric = [
+                "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+                "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+            ]
+            .contains(&name);
+            if value.len() > 256
+                || (numeric && (value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit())))
+                || value.contains("://")
+                || value.chars().any(|c| c.is_control())
+            {
+                return Err(EngineProblem::Spec(format!(
+                    "{name} must be one short plain value (digits for a number), not an address"
                 )));
             }
             checked.push((name, value));
@@ -734,6 +803,63 @@ mod tests {
             let mut e = build(auth);
             assert!(e.add_route_env(&route_vars()).is_err());
             assert!(e.get("ANTHROPIC_MODEL").is_none());
+        }
+    }
+
+    #[test]
+    fn context_variables_are_allowlisted_and_the_window_is_local_only() {
+        let local = || {
+            build(Auth::Route {
+                base_url: "http://127.0.0.1:1234".into(),
+            })
+        };
+        let mut e = local();
+        e.add_context_env(&[
+            ("disable_auto_compact".into(), "1".into()),
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), "131072".into()),
+        ])
+        .unwrap();
+        assert_eq!(e.get("DISABLE_AUTO_COMPACT"), Some(OsStr::new("1")));
+        assert_eq!(
+            e.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+            Some(OsStr::new("131072"))
+        );
+        // Not a key, token, address, folder or anything else; nothing is added on a refusal.
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CONFIG_DIR",
+            "PATH",
+        ] {
+            let mut e = local();
+            let before = e.names();
+            assert!(e
+                .add_context_env(&[
+                    ("DISABLE_AUTO_COMPACT".into(), "1".into()),
+                    (name.into(), "x".into())
+                ])
+                .is_err());
+            assert_eq!(e.names(), before, "{name}");
+        }
+        assert!(local()
+            .add_context_env(&[(
+                "CLAUDE_CODE_SUBAGENT_MODEL".into(),
+                "http://x.invalid".into()
+            )])
+            .is_err());
+        // With the user's key (or no route) the window is refused, the rest is fine.
+        for auth in [Auth::ApiKey(Secret::new("k".into())), Auth::None] {
+            let mut e = build(auth);
+            assert!(e
+                .add_context_env(&[("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), "1".into())])
+                .is_err());
+            assert!(e.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none());
+            e.add_context_env(&[("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "60".into())])
+                .unwrap();
+            assert_eq!(
+                e.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
+                Some(OsStr::new("60"))
+            );
         }
     }
 

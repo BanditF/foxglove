@@ -70,6 +70,9 @@ OPEN = {
         "the test-only fake ACP agent echoing its own *_KEY values for the key canary test; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'echo_env'):
         "the test-only fake ACP agent writing its own variable names to stderr for the canary test",
+    ('crates/hideout-acp/src/bin/fake_acp.rs', 'env_line'):
+        "the test-only fake ACP agent saying the value of the variables a test names (never a key), "
+        "for the context-settings tests; acts on none",
     ('crates/hideout-acp/src/bin/fake_acp.rs', 'keep_session'):
         "the test-only fake ACP agent reading the CLAUDE_CONFIG_DIR it was started with, to keep "
         'its sessions where Claude Agent does; acts on nothing else',

@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use hideout_acp::model::Failure;
 use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, StartSpec};
 
+use crate::context::ContextSettings;
 use crate::route_local::warm::Warm;
 use crate::route_local::{step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness};
 
@@ -122,6 +123,9 @@ pub struct Setup {
     pub limits: Limits,
     pub route: Arc<Mutex<LocalRoute>>,
     pub machine: Arc<dyn Machine + Send + Sync>,
+    /// The Workbench's own settings file (`<data>\workbench.toml`), where the engine's context
+    /// settings are ([`crate::context`], plan C1); read at every start. None: the defaults.
+    pub settings: Option<PathBuf>,
 }
 
 impl Setup {
@@ -146,6 +150,12 @@ impl Setup {
             log::warn!("workbench: the route's variables: {e}");
             Failure::NotInstalled
         })?;
+        // The context settings (plan C1): the file is read now, so a change takes effect on the
+        // next conversation. A refusal leaves the block as it was; it never stops the engine.
+        let context = ContextSettings::load(self.settings.as_deref(), &self.spec.id);
+        if let Err(e) = context.apply(&mut env, Some(p)) {
+            log::warn!("workbench: the context variables: {e}");
+        }
         Ok(env)
     }
 

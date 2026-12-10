@@ -109,6 +109,10 @@ pub enum Step {
     /// Say the prompt's text as agent text: `prompt: <text>` (the Workbench's note after an
     /// Undo, A3 S4).
     EchoPrompt,
+    /// Say `env: NAME=value` (`NAME=-` when it is not set) for each named variable as agent text
+    /// (the Workbench's context-settings tests, plan C1). A name outside a short fixed list is
+    /// answered `NAME=(hidden)`.
+    EchoEnv(Vec<String>),
     /// Move the session to this mode by itself and say so with a `current_mode_update`.
     OwnMode(String),
     /// Write this many bytes to stdout with no newline (the overlong-line test).
