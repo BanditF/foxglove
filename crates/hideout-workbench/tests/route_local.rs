@@ -12,6 +12,11 @@
 //! - Only a model loaded here is unloaded, and only while the server answers.
 //! - The engine's variables carry the model and its context, the route's address is the only
 //!   base address, and a parent's key never passes.
+//! - (SD1) The idle time is data (10 to 3600 seconds, 600 when missing or damaged), a load's
+//!   `--ttl` is the longer of `ttl_s` and the idle time plus a minute, a Send on a running engine
+//!   whose model is gone loads it again under the same name and context (or says to start as
+//!   usual), gaming and the reservation win at every step, and another app's model and an
+//!   unload that didn't happen are never forgotten or touched.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -23,8 +28,8 @@ use hideout_acp::{ChildEnv, Lifecycle};
 use hideout_workbench::page::failure_words;
 use hideout_workbench::route_local::ladder::{short_words, Cause, Short};
 use hideout_workbench::route_local::{
-    during_reservation, step_words, Held, LocalRoute, LocalSpec, Machine, NotPrepared, Ran,
-    Readiness, Step, LOCAL_TOML,
+    during_reservation, step_words, Held, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared,
+    Ran, Readiness, Reload, Step, LOCAL_TOML,
 };
 use serde_json::{json, Value};
 
@@ -43,6 +48,8 @@ struct Fake {
     /// Thicket sets the GPU aside while this waits for the lock.
     reserves_while_waiting: bool,
     load: Ran,
+    /// What an unload ends as (a failed one leaves the instance loaded).
+    unload: Ran,
     /// The context the server really loads with, when it says one.
     loaded_with: Option<u64>,
     /// An instance of someone else's, with this context, listed before ours after a load.
@@ -72,6 +79,7 @@ impl Fake {
             lock_held: false,
             reserves_while_waiting: false,
             load: Ran::Exited(0),
+            unload: Ran::Exited(0),
             loaded_with: Some(262_144),
             other_first: None,
             echo_context: false,
@@ -181,12 +189,14 @@ impl Machine for Fake {
                 self.load
             }
             Some("unload") => {
-                for m in self.models.borrow_mut().iter_mut() {
-                    if let Some(a) = m["loaded_instances"].as_array_mut() {
-                        a.retain(|i| i["id"] != args[1].as_str());
+                if self.unload == Ran::Exited(0) {
+                    for m in self.models.borrow_mut().iter_mut() {
+                        if let Some(a) = m["loaded_instances"].as_array_mut() {
+                            a.retain(|i| i["id"] != args[1].as_str());
+                        }
                     }
                 }
-                Ran::Exited(0)
+                self.unload
             }
             _ => Ran::Exited(0),
         }
@@ -376,7 +386,7 @@ fn the_load_carries_the_ttl_the_whole_context_and_the_gpu_share() {
             "--identifier",
             p.api_id.as_str(),
             "--ttl",
-            "600",
+            "660",
             "--context-length",
             "262144",
             "--gpu",
@@ -1397,4 +1407,427 @@ vram_mib_at = {{ {key} = 25000 }}"
     for bad in ["0131072", "\"+131072\"", "\"13e3\"", "0", "\"\""] {
         assert!(with(bad).is_err(), "{bad}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SD1: the idle time as data, the load's TTL, the reload for a running engine, and what is
+// never unloaded.
+
+fn with_idle(value: &str) -> Result<LocalSpec, hideout_acp::EngineProblem> {
+    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 600", &format!("idle_s = {value}")))
+}
+
+#[test]
+fn the_idle_time_is_data_ten_to_thirty_six_hundred_and_a_damaged_one_is_the_default() {
+    // Shipped: nothing said means 10 minutes; the Hub's answer until On-call measures.
+    let s = LocalSpec::shipped();
+    assert_eq!((s.idle_s, s.ttl_s), (600, 600));
+    for (text, want) in [("10", 10), ("30", 30), ("600", 600), ("3600", 3600)] {
+        assert_eq!(with_idle(text).unwrap().idle_s, want, "{text}");
+    }
+    // Damaged or out of range: the default, never an error that would stop the app.
+    for text in [
+        "0",
+        "9",
+        "3601",
+        "-30",
+        "30.5",
+        "\"30\"",
+        "true",
+        "[30]",
+        "{ a = 1 }",
+        "99999999999",
+    ] {
+        let s = with_idle(text).unwrap_or_else(|e| panic!("{text} stopped the route: {e:?}"));
+        assert_eq!(s.idle_s, 600, "{text} is the default");
+    }
+}
+
+#[test]
+fn a_load_is_told_the_longer_of_ttl_s_and_the_idle_time_plus_a_minute() {
+    for (idle, want) in [
+        (10, "600"),
+        (30, "600"),
+        (540, "600"),
+        (600, "660"),
+        (3600, "3660"),
+    ] {
+        let spec = with_idle(&idle.to_string()).unwrap();
+        assert_eq!(spec.load_ttl_s().to_string(), want, "idle {idle}");
+        let m = Fake::new();
+        let mut r = LocalRoute::new(spec);
+        prepare(&mut r, &m).0.unwrap();
+        let load = &m.runs()[0];
+        let at = load.iter().position(|a| a == "--ttl").unwrap();
+        assert_eq!(load[at + 1], want, "the load for idle {idle}: {load:?}");
+    }
+}
+
+/// A route that loaded the model (the whole context), and what it got ready.
+fn loaded_route(m: &Fake) -> (LocalRoute, Prepared) {
+    let mut r = route();
+    let p = prepare(&mut r, m).0.unwrap();
+    (r, p)
+}
+
+/// The server let our load go (its own TTL, or another tool's `unload --all`).
+fn let_go(m: &Fake) {
+    for model in m.models.borrow_mut().iter_mut() {
+        model["loaded_instances"] = json!([]);
+    }
+}
+
+fn reload(r: &mut LocalRoute, m: &Fake, p: &Prepared) -> Reload {
+    r.reload(m, false, &AtomicBool::new(false), p, &mut |_| {})
+}
+
+fn loads(m: &Fake) -> Vec<Vec<String>> {
+    m.runs().into_iter().filter(|r| r[0] == "load").collect()
+}
+
+#[test]
+fn a_model_that_is_still_loaded_is_found_with_one_list_read_and_nothing_runs() {
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    let (lists, runs, locks) = (m.lists.get(), m.runs().len(), m.locks.borrow().len());
+    assert_eq!(reload(&mut r, &m, &p), Reload::Present);
+    assert_eq!(m.lists.get(), lists + 1, "one read of the list");
+    assert_eq!((m.runs().len(), m.locks.borrow().len()), (runs, locks));
+    // Even while gaming: nothing is loaded for a model that is there.
+    m.gaming.set(true);
+    assert_eq!(reload(&mut r, &m, &p), Reload::Present);
+    assert_eq!(m.runs().len(), runs);
+}
+
+#[test]
+fn a_model_that_was_let_go_is_loaded_again_under_the_same_name_and_context() {
+    for (free, context) in [(30_000, 262_144), (26_000, 131_072)] {
+        let m = Fake {
+            echo_context: true,
+            free: Some(free),
+            ..Fake::new()
+        };
+        let (mut r, p) = loaded_route(&m);
+        assert_eq!(p.context, context, "the step the free memory allowed");
+        let_go(&m);
+        let mut steps = vec![];
+        let got = r.reload(&m, false, &AtomicBool::new(false), &p, &mut |s| {
+            steps.push(s)
+        });
+        assert_eq!(got, Reload::Reloaded);
+        let all = loads(&m);
+        assert_eq!(all.len(), 2, "{all:?}");
+        let (first, again) = (&all[0], &all[1]);
+        assert_eq!(
+            first, again,
+            "the same model, identifier, TTL, context and share"
+        );
+        assert!(again.contains(&p.api_id) && again.contains(&context.to_string()));
+        assert!(m.is_loaded(QWEN4));
+        assert_eq!(r.ours().collect::<Vec<_>>(), [p.api_id.as_str()]);
+        assert_eq!(
+            steps,
+            [Step::Loading {
+                model: QWEN4.into()
+            }]
+        );
+        // The load took the GPU lock, as every load does.
+        assert_eq!(
+            m.locks
+                .borrow()
+                .iter()
+                .filter(|l| l.0.contains("load a model"))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn what_a_reload_cannot_do_says_to_start_as_usual_and_loads_nothing() {
+    // (what, how the world differs, expected loads after the first)
+    type Change = Box<dyn Fn(&mut Fake)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("the server doesn't answer", Box::new(|m| m.up.set(false))),
+        (
+            "not enough free graphics memory for the same context",
+            Box::new(|m| m.free = Some(10_000)),
+        ),
+        ("its tool isn't here", Box::new(|m| m.tool = false)),
+    ];
+    for (what, change) in cases {
+        let m = Fake::new();
+        let (mut r, p) = loaded_route(&m);
+        let_go(&m);
+        let mut m = m;
+        change(&mut m);
+        assert_eq!(reload(&mut r, &m, &p), Reload::Restart, "{what}");
+        assert_eq!(loads(&m).len(), 1, "{what}: no second load");
+    }
+    // The model is loaded some other way (another conversation's newer load of ours, or
+    // another app's): no second copy beside it.
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    let_go(&m);
+    m.set_loaded_as(QWEN4, "someone-else", Some(8192));
+    assert_eq!(reload(&mut r, &m, &p), Reload::Restart);
+    assert_eq!(loads(&m).len(), 1);
+    // The engine's model was another app's load, now gone: it is never loaded under its name.
+    let m = Fake::new();
+    m.set_loaded(QWEN4, Some(131_072));
+    let mut r = route();
+    let p = prepare(&mut r, &m).0.unwrap();
+    assert_eq!(p.api_id, QWEN4, "used as it is");
+    let_go(&m);
+    assert_eq!(reload(&mut r, &m, &p), Reload::Restart);
+    assert!(m.runs().is_empty(), "nothing ran for another app's model");
+    // An unknown free reading is not a shortage (S2's rule): it loads.
+    let m = Fake {
+        echo_context: true,
+        ..Fake::new()
+    };
+    let (mut r, p) = loaded_route(&m);
+    let_go(&m);
+    let m = Fake {
+        free: None,
+        models: m.models.clone(),
+        echo_context: true,
+        ..Fake::new()
+    };
+    assert_eq!(reload(&mut r, &m, &p), Reload::Reloaded);
+}
+
+#[test]
+fn a_reload_the_server_gave_less_context_is_unloaded_and_starts_as_usual() {
+    let m = Fake {
+        echo_context: true,
+        ..Fake::new()
+    };
+    let (mut r, p) = loaded_route(&m);
+    let_go(&m);
+    // The server now loads it with less than the engine was told it has.
+    let m = Fake {
+        echo_context: false,
+        loaded_with: Some(65_536),
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    assert_eq!(reload(&mut r, &m, &p), Reload::Restart);
+    assert_eq!(loads(&m).len(), 1);
+    assert_eq!(
+        m.count("unload"),
+        1,
+        "the smaller load was ours and is gone"
+    );
+    assert!(!m.is_loaded(QWEN4));
+    assert_eq!(r.ours().count(), 0);
+}
+
+#[test]
+fn gaming_and_the_reservation_win_at_every_step_of_a_reload() {
+    let gaming = NotPrepared::Refused(Failure::Gaming);
+    let reserved = NotPrepared::Refused(Failure::GpuReserved {
+        during_reply: false,
+    });
+    type World = Box<dyn Fn(&Fake) -> Fake>;
+    let setups: Vec<(&str, NotPrepared, World)> = vec![
+        (
+            "gaming before the list",
+            gaming.clone(),
+            Box::new(|m| {
+                m.gaming.set(true);
+                clone_fake(m)
+            }),
+        ),
+        (
+            "gaming after the list",
+            gaming.clone(),
+            Box::new(|m| Fake {
+                gaming_after_list: true,
+                ..clone_fake(m)
+            }),
+        ),
+        (
+            "gaming in the lock wait",
+            gaming.clone(),
+            Box::new(|m| Fake {
+                gaming_in_lock: true,
+                ..clone_fake(m)
+            }),
+        ),
+        (
+            "the reservation file",
+            reserved.clone(),
+            Box::new(|m| {
+                m.reserved_file.set(true);
+                clone_fake(m)
+            }),
+        ),
+        (
+            "the reservation in the lock wait",
+            reserved.clone(),
+            Box::new(|m| Fake {
+                reserves_while_waiting: true,
+                ..clone_fake(m)
+            }),
+        ),
+    ];
+    for (what, refusal, change) in setups {
+        let m = Fake {
+            echo_context: true,
+            ..Fake::new()
+        };
+        let (mut r, p) = loaded_route(&m);
+        let_go(&m);
+        let m2 = change(&m);
+        assert_eq!(reload(&mut r, &m2, &p), Reload::Refused(refusal), "{what}");
+        assert_eq!(m2.count("load"), 0, "{what}: no load ran");
+        assert!(!m2.is_loaded(QWEN4), "{what}");
+    }
+    // And the reservation's fact, as the hub told it.
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    let_go(&m);
+    assert_eq!(
+        r.reload(&m, true, &AtomicBool::new(false), &p, &mut |_| {}),
+        Reload::Refused(reserved)
+    );
+    assert_eq!(loads(&m).len(), 1);
+}
+
+/// The same world in a new machine (the models, the settings that matter).
+fn clone_fake(m: &Fake) -> Fake {
+    Fake {
+        models: m.models.clone(),
+        echo_context: true,
+        free: m.free,
+        gaming: Cell::new(m.gaming.get()),
+        reserved_file: Cell::new(m.reserved_file.get()),
+        ..Fake::new()
+    }
+}
+
+#[test]
+fn a_pressed_stop_a_busy_lock_and_a_failed_load_load_nothing_more() {
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    let_go(&m);
+    let stop = AtomicBool::new(true);
+    assert_eq!(
+        r.reload(&m, false, &stop, &p, &mut |_| {}),
+        Reload::Refused(NotPrepared::Stopped)
+    );
+    assert_eq!(loads(&m).len(), 1);
+    // The lock is held by another AI job past the wait: refused, said as waiting once.
+    let busy = Fake {
+        lock_held: true,
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    let mut waited = 0;
+    let got = r.reload(&busy, false, &AtomicBool::new(false), &p, &mut |s| {
+        waited += usize::from(s == Step::WaitingGpu)
+    });
+    assert_eq!(got, Reload::Refused(Failure::GpuBusy.into()));
+    assert_eq!((waited, busy.count("load")), (1, 0));
+    // A load that fails says so (with Retry) and is not tried smaller.
+    let failing = Fake {
+        load: Ran::Exited(1),
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    assert!(matches!(
+        reload(&mut r, &failing, &p),
+        Reload::Refused(NotPrepared::Refused(Failure::LoadFailed { .. }))
+    ));
+    assert_eq!(failing.count("load"), 1);
+    // One that ran past its limit may still finish: it is ours to unload.
+    let slow = Fake {
+        load: Ran::TimedOut,
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    assert!(matches!(
+        reload(&mut r, &slow, &p),
+        Reload::Refused(NotPrepared::Refused(Failure::LoadTimedOut { .. }))
+    ));
+    assert_eq!(r.ours().collect::<Vec<_>>(), [p.api_id.as_str()]);
+}
+
+#[test]
+fn only_this_apps_names_are_loaded_again_and_only_ours_are_ever_unloaded() {
+    let r = route();
+    let pid = std::process::id();
+    for good in [
+        format!("hideout-workbench-{pid}-1"),
+        format!("hideout-workbench-{pid}-42"),
+    ] {
+        assert!(r.is_own_identifier(&good), "{good}");
+    }
+    for bad in [
+        QWEN4.to_string(),
+        "someone-else".to_string(),
+        format!("hideout-workbench-{}-1", pid + 1),
+        format!("hideout-workbench-{pid}-"),
+        format!("hideout-workbench-{pid}-1x"),
+        format!("xhideout-workbench-{pid}-1"),
+        String::new(),
+    ] {
+        assert!(!r.is_own_identifier(&bad), "{bad:?}");
+    }
+    // Another app's instance of the same model, loaded beside ours, is never unloaded.
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    for model in m.models.borrow_mut().iter_mut() {
+        if model["key"] == QWEN4 {
+            model["loaded_instances"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": "someone-else", "config": {"context_length": 8192}}));
+        }
+    }
+    assert!(r.release(&m));
+    let unloads: Vec<_> = m.runs().into_iter().filter(|r| r[0] == "unload").collect();
+    assert_eq!(unloads, [vec!["unload".to_string(), p.api_id.clone()]]);
+    assert!(
+        m.is_loaded(QWEN4),
+        "the other app's instance is still loaded"
+    );
+    // And with nothing of ours, nothing runs at all.
+    assert!(!r.release(&m));
+    assert_eq!(m.count("unload"), 1);
+}
+
+#[test]
+fn an_unload_that_didnt_happen_is_remembered_and_never_left_half_done() {
+    // No lock within the wait, or an unload that fails: the load stays in the record, so the
+    // next release (or the idle one) tries again.
+    let m = Fake::new();
+    let (mut r, p) = loaded_route(&m);
+    let held = Fake {
+        lock_held: true,
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    assert!(!r.release(&held));
+    assert_eq!(held.count("unload"), 0);
+    assert_eq!(r.ours().collect::<Vec<_>>(), [p.api_id.as_str()]);
+    let failing = Fake {
+        unload: Ran::Exited(1),
+        models: m.models.clone(),
+        ..Fake::new()
+    };
+    r.release(&failing);
+    assert_eq!(failing.count("unload"), 1);
+    assert_eq!(r.ours().collect::<Vec<_>>(), [p.api_id.as_str()]);
+    assert!(m.is_loaded(QWEN4));
+    // The server answers and lists it gone: nothing to remember.
+    let_go(&m);
+    assert!(!r.release(&m));
+    assert_eq!(r.ours().count(), 0);
+    // The server doesn't answer: it is gone with it.
+    let (mut r, _) = loaded_route(&m);
+    m.up.set(false);
+    assert!(!r.release(&m));
+    assert_eq!(r.ours().count(), 0);
 }

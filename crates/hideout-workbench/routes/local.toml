@@ -6,7 +6,7 @@
 # The server is shared (Hub, 12/08): the Local AI queue, tools\local-llm.ps1 and On-call's tests use it
 # too. The Workbench never starts or stops it itself: it asks the hub (A3 S2b, #1762; [service]
 # below), which starts it apart from every job and stops it only if the hub started it. When the hub
-# can't, Send says to start it in LM Studio. It unloads only a model it loaded itself: after ttl_s idle (the server does that), when
+# can't, Send says to start it in LM Studio. It unloads only a model it loaded itself: after idle_s idle (and the server's ttl_s, if Hideout was killed), when
 # its last local engine closes, when the GPU is set aside for a game, and when Hideout quits.
 
 # The server's name, said only where the user must act in it.
@@ -18,9 +18,17 @@ address = "http://127.0.0.1:1234"
 # Its command-line tool. %NAME% is this user's environment variable.
 lms = '%USERPROFILE%\.lmstudio\bin\lms.exe'
 
-# Seconds idle, then the server unloads a model the Workbench loaded (lms load --ttl), even if
-# Hideout was killed.
+# The server's own backstop (lms load --ttl), in seconds: it unloads a model the Workbench loaded
+# after this long unused, even if Hideout was killed. A load is given the longer of this and
+# idle_s + 60, so the server never ends a load before the Workbench's own idle time does.
 ttl_s = 600
+# Seconds the Workbench waits after the last use (a Send, a Retry, a page coming into sight, the
+# end of a reply) with nothing holding it (a reply, a tool, an open permission card, a start in
+# progress, a conversation waiting for room), then lets its model go (the spindown), and the
+# server too when the hub started it and nothing else is loaded on it. 10 to 3600; a missing or
+# damaged value is 600 (one log line, the app goes on). Read at each start of the app. Stays 10
+# minutes until On-call has measured the cold start; a later one-line change makes it shorter.
+idle_s = 600
 # Time limits, in seconds, for each step. Each wait ends on its own event or at its limit.
 check_s = 3
 load_s = 240
@@ -53,7 +61,7 @@ default_gpu = "max"
 # The server as the hub starts it (A3 S2b): the Workbench manifest's [[local_service]] of this id,
 # whose start, stop and health commands are the hub's to run (a test keeps this table and that entry
 # the same). The Workbench only asks: `local.service.start` when the route needs the server and
-# nothing answers at `address`, and `local.service.stop` once it has been idle for ttl_s with no
+# nothing answers at `address`, and `local.service.stop` once it has been idle for idle_s with no
 # model loaded, and only when the hub said it started it.
 [service]
 id = "lm-studio"

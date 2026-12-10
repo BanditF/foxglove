@@ -31,7 +31,9 @@ use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, Sta
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
 use crate::route_local::warm::Warm;
-use crate::route_local::{step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness};
+use crate::route_local::{
+    step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness, Reload,
+};
 
 /// Everything the app's loop hears, in one channel.
 pub enum Input {
@@ -60,6 +62,12 @@ pub enum Input {
         id: String,
         gen: u64,
         ev: EngineEvent,
+    },
+    /// (SD1) A Send on a running engine: its model was looked for and, if gone, loaded again.
+    Reloaded {
+        id: String,
+        gen: u64,
+        result: Reload,
     },
     /// The Engines section's Test answered.
     Tested(Readiness),
@@ -97,6 +105,9 @@ pub struct Started {
     pub how: &'static str,
     /// The route's cost figures are real ones.
     pub show_cost: bool,
+    /// What the local route got ready for this engine (its model, identifier and context): a
+    /// Send on the running engine checks that model is still loaded (SD1). None without a route.
+    pub prepared: Option<Prepared>,
 }
 
 /// Why a start ended without an engine.
@@ -213,6 +224,54 @@ pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
     }
 }
 
+/// (SD1) Checks that the model of conversation `id`'s running engine is still loaded, and loads
+/// it again under the same name and context if it isn't, on a thread of its own; the answer is
+/// [`Input::Reloaded`]. The caller has counted a turn on the warm-up.
+pub fn reload(
+    warm: Warm,
+    prepared: Prepared,
+    id: String,
+    gen: u64,
+    stop: Arc<AtomicBool>,
+    tx: Sender<Input>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("workbench-reload".into())
+        .spawn({
+            let (tx, id) = (tx.clone(), id.clone());
+            move || {
+                // A panic must not leave the turn counted and the conversation waiting for
+                // ever: it ends as a refusal, like a thread that couldn't start.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    warm.reload(&prepared, &stop, &mut |step| {
+                        let _ = tx.send(Input::Step {
+                            id: id.clone(),
+                            gen,
+                            words: step_words(&step),
+                        });
+                    })
+                }))
+                .unwrap_or_else(|_| {
+                    log::warn!("workbench: the model check of a Send panicked");
+                    Reload::Refused(NotPrepared::Refused(Failure::Other(
+                        "Hideout couldn't start a thread".into(),
+                    )))
+                });
+                let _ = tx.send(Input::Reloaded { id, gen, result });
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("workbench: couldn't start a thread: {e}");
+        let _ = tx.send(Input::Reloaded {
+            id,
+            gen,
+            result: Reload::Refused(NotPrepared::Refused(Failure::Other(
+                "Hideout couldn't start a thread".into(),
+            ))),
+        });
+    }
+}
+
 fn stopped(stop: &AtomicBool) -> Result<(), NotStarted> {
     if stop.load(Ordering::SeqCst) {
         Err(NotStarted::Stopped)
@@ -267,7 +326,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         short: prepared
             .short
             .as_ref()
-            .map(|s| short_words(s, route_spec.ttl_s)),
+            .map(|s| short_words(s, route_spec.idle_s)),
         model: prepared.model.clone(),
     });
     stopped(&job.stop)?;
@@ -338,6 +397,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         replayed,
         how,
         show_cost,
+        prepared: Some(prepared),
     })
 }
 
