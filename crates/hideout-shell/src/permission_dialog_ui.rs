@@ -36,25 +36,8 @@ fn fine(ui: &egui::Ui, text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).size(body - 1.0)
 }
 
-/// Gives checkboxes drawn inside `add` an outline in the muted text colour (at least 3:1 on the
-/// window, light and dark), so an unchecked box is visible.
-fn outlined<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = egui::Stroke::new(1.5_f32, c(t.text_muted));
-        w.hovered.bg_stroke = egui::Stroke::new(1.5_f32, c(t.text));
-        add(ui)
-    })
-    .inner
-}
-
-fn check(
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    on: &mut bool,
-    text: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    outlined(ui, t, |ui| ui.checkbox(on, text))
+fn check(ui: &mut egui::Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    hideout_panels::render::toggle_box(ui, |ui| ui.checkbox(on, text))
 }
 
 /// The dialog. `first`: the first frame, when Not now takes the focus.
@@ -375,7 +358,7 @@ fn everyday_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<
     let label = d.everyday_label();
     let shown = d.everyday_shown();
     ui.horizontal(|ui| {
-        let all = outlined(ui, t, |ui| {
+        let all = hideout_panels::render::toggle_box(ui, |ui| {
             ui.add(
                 egui::Checkbox::new(
                     &mut all_on,
@@ -454,7 +437,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                 }
                 ui.add_space(4.0);
                 let mut on = d.group_understood();
-                let u = check(ui, t, &mut on, UNDERSTAND);
+                let u = check(ui, &mut on, UNDERSTAND);
                 let said = format!("{UNDERSTAND}: {}", d.sensitive_note());
                 ui.ctx().accesskit_node_builder(u.id, |n| n.set_label(said));
                 if u.changed() {
@@ -500,7 +483,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                         // greyed: a tick would show as on and count for nothing.
                         let waits = item.sensitive && grouped == Some(false);
                         let r = ui
-                            .add_enabled_ui(!waits, |ui| check(ui, t, &mut item.checked, text))
+                            .add_enabled_ui(!waits, |ui| check(ui, &mut item.checked, text))
                             .inner;
                         if item.new {
                             ui.label(fine(ui, "New").strong().color(c(t.attention)));
@@ -568,7 +551,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                             ui.label(
                                 egui::RichText::new(item.confirm_line(&name)).color(c(t.attention)),
                             );
-                            let u = check(ui, t, &mut item.confirmed, UNDERSTAND);
+                            let u = check(ui, &mut item.confirmed, UNDERSTAND);
                             ids.push(u.id);
                         });
                     });
@@ -612,7 +595,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                         let f = if n == 0 && !local { OWN_PERMISSION } else { f };
                         ui.label(egui::RichText::new(f).color(c(t.text_muted)));
                     }
-                    let on = check(ui, t, &mut k.on, "Allow this too");
+                    let on = check(ui, &mut k.on, "Allow this too");
                     ids.push(on.id);
                 });
             });

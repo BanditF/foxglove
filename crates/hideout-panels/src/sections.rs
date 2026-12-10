@@ -215,7 +215,7 @@ fn setting_row(
     match s.kind {
         ModuleSettingKind::Bool => {
             let mut on = current.as_bool().unwrap_or(false);
-            ui.checkbox(&mut on, &s.label)
+            crate::render::toggle_box(ui, |ui| ui.checkbox(&mut on, &s.label))
                 .changed()
                 .then_some(Value::Bool(on))
         }

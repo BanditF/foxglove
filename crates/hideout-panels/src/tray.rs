@@ -937,7 +937,7 @@ pub fn tray_panel_ui(
         for t in &tiles {
             let mut on = t.shown;
             let name = host.module_name(&t.key.module);
-            if ui.checkbox(&mut on, &name).changed() {
+            if crate::render::toggle_box(ui, |ui| ui.checkbox(&mut on, &name)).changed() {
                 let n = tile_name(&t.key);
                 if on {
                     layout.hidden.remove(&n);

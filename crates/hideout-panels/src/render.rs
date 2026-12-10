@@ -517,6 +517,40 @@ pub fn off_color(v: &egui::Visuals) -> Color32 {
     text
 }
 
+/// The edge of an unchecked toggle: the resting edge colour pulled toward the text colour only as
+/// far as needed for 3:1 (WCAG 1.4.11) on the page, the card and the box's own fill.
+pub fn toggle_edge(v: &egui::Visuals) -> Color32 {
+    let fills = [
+        v.panel_fill.to_opaque(),
+        v.window_fill.to_opaque(),
+        v.faint_bg_color.to_opaque(),
+        v.widgets.inactive.bg_fill.to_opaque(),
+    ];
+    let (from, text) = (v.widgets.inactive.bg_stroke.color, v.text_color());
+    for i in 0..=20 {
+        let c = from.lerp_to_gamma(text, i as f32 / 20.0);
+        if fills.iter().all(|f| contrast(c, *f) >= 3.0) {
+            return c;
+        }
+    }
+    text
+}
+
+/// Draws `add` (a checkbox): its edge is the [`toggle_edge`] at rest and the full text colour under
+/// the pointer, with the keyboard focus or a press (the `active` style).
+pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let edge = toggle_edge(ui.visuals());
+        let text = ui.visuals().text_color();
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
+        w.hovered.bg_stroke = Stroke::new(1.5_f32, text);
+        w.active.bg_stroke = Stroke::new(1.5_f32, text);
+        add(ui)
+    })
+    .inner
+}
+
 /// `top` (premultiplied, maybe translucent) drawn over the opaque `fill`.
 fn over(top: Color32, fill: Color32) -> Color32 {
     let k = 1.0 - f32::from(top.a()) / 255.0;
@@ -1309,7 +1343,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         }
         "toggle" => {
             let mut on = p.get("value").and_then(Value::as_bool).unwrap_or(false);
-            let r = ui.checkbox(&mut on, &label);
+            let r = toggle_box(ui, |ui| ui.checkbox(&mut on, &label));
             if let Some(name) = s(&p, "name") {
                 let (enabled, name) = (ui.is_enabled(), name.to_string());
                 r.widget_info(|| {

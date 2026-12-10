@@ -359,12 +359,6 @@ fn note_label(ui: &mut egui::Ui, t: &Tokens, n: &Note, live: bool) {
     }
 }
 
-/// A checkbox of this section: the empty box must read against the page (3:1), so its border is
-/// at full strength.
-fn boxed(ui: &mut egui::Ui, t: &Tokens) {
-    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.5_f32, c(t.text_muted));
-}
-
 /// Dev folders are on by default (slice 8b): while on, the section's line only; the **Use dev
 /// folders** switch shows only while they are off (`[dev] on = false`), to turn them back on.
 /// And what was last said about it.
@@ -382,9 +376,10 @@ fn use_switch(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Opt
     }
     let changed = ui
         .horizontal_wrapped(|ui| {
-            boxed(ui, t);
             let switch = egui::Checkbox::new(&mut on, dev_settings::USE_SWITCH);
-            let switch = ui.add_enabled(saving.is_none() && !v.from_env, switch);
+            let switch = hideout_panels::render::toggle_box(ui, |ui| {
+                ui.add_enabled(saving.is_none() && !v.from_env, switch)
+            });
             let described = if v.from_env {
                 format!("{} {}", dev_settings::USE_SUB, dev_settings::FROM_ENV)
             } else {
@@ -610,9 +605,10 @@ fn folder_rows(ui: &mut egui::Ui, t: &Tokens, v: &DevView, st: &mut DevUi) -> Op
     let mut restart = v.restart;
     let changed = ui
         .horizontal_wrapped(|ui| {
-            boxed(ui, t);
             let switch = egui::Checkbox::new(&mut restart, dev_settings::RESTART_SWITCH);
-            let switch = ui.add_enabled(saving.is_none(), switch);
+            let switch = hideout_panels::render::toggle_box(ui, |ui| {
+                ui.add_enabled(saving.is_none(), switch)
+            });
             if saving == Some(&Saving::Restart) {
                 st.refocus = Some(switch.id);
                 saving_label(ui, t);
