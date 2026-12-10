@@ -17,13 +17,17 @@
 //! - The history row is a fact, not a switch: the full history is the conversation itself.
 //! - The page offers text limits up to 500 MB (a file may say up to 2048). A value written by hand
 //!   that isn't an option is shown as it is, in its place, so the box never lies.
-//! - Folders, the memory picker and pruning are not here (C4b to C4d).
+//! - Under the search toggle each folder of the user's conversations has its own toggle and the
+//!   folder's state in words (C4b): off for one folder is `project_search_off`. A folder's name
+//!   and the search program's line are untrusted text ([`crate::folders`]).
+//! - The memory picker and pruning are not here (C4c, C4d).
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::context::ContextSettings;
+use crate::folders::{self, Status};
 use crate::page::{heading, node, toned, with_children};
 use crate::search::{SearchSettings, MAX_FILES, MAX_TEXT_MB};
 use crate::settings::{Damage, FILE};
@@ -60,6 +64,57 @@ pub const SAVE_FAILED: &str =
 pub const STALE: &str = "The settings changed outside the app. Pick again.";
 pub const ASIDE: &str = "wb-lc-aside";
 
+pub const FOLDERS_TITLE: &str = "Search these folders:";
+pub const FOLDERS_TITLE_ID: &str = "wb-lc-folders-title";
+pub const FOLDERS_MORE_ID: &str = "wb-lc-f-more";
+/// The ids of a folder's toggle and its line: `wb-lc-f-<key>` and `wb-lc-f-<key>-line`. The key
+/// is the folder's own (`folders::folder_key`), so the ids stay put when the order changes and
+/// the keyboard focus stays on the folder that was pressed.
+pub const FOLDER_PREFIX: &str = "wb-lc-f-";
+pub const FOLDER_READING: &str =
+    "Still reading this folder's files. They are searchable as they are done.";
+pub const FOLDER_ERROR: &str =
+    "Search couldn't read this folder's files just now. It tries again when something changes.";
+
+/// A folder that is never searched: its words, with the path cut for the page.
+pub fn broad_words(path: &str) -> String {
+    format!(
+        "{}: not searched, because it's a whole drive, a network share or your home folder.",
+        folders::label(path)
+    )
+}
+
+/// The line under a folder that is over a limit.
+pub fn over_files_words(limit: u64) -> String {
+    format!(
+        "More than {} files, so it isn't searched. Raise Most files in a folder above to search it.",
+        commas(limit)
+    )
+}
+
+pub fn over_text_words(limit_mb: u64) -> String {
+    format!(
+        "More than {} of text, so it isn't searched. Raise Most text in a folder above to search it.",
+        text_words(limit_mb)
+    )
+}
+
+/// Folders past the ten shown: which ones they are, and how to list one.
+pub fn more_words(n: usize) -> String {
+    if n == 1 {
+        "1 more folder, used less recently, keeps its own setting. Start a conversation in it to list it here.".to_string()
+    } else {
+        format!("{n} more folders, used less recently, keep their own setting. Start a conversation in one to list it here.")
+    }
+}
+
+/// A folder that is off with no reason given (a program from before C4b, or a status file not
+/// yet written again): the app's own words. The program's text is never shown on the page.
+pub const OFF_NO_REASON: &str = "This folder was too big to search the last time Claude started in it. Raise Most files in a folder or Most text in a folder above to search it.";
+
+/// A press on a folder that is no longer in the list.
+pub const LIST_CHANGED: &str = "This list changed. Pick again.";
+
 /// The refusal for a settings file that is read-only or open in another program: the next step
 /// is to clear that, and the user needs the file's path to do it.
 pub fn save_locked_words(file: &Path) -> String {
@@ -93,6 +148,8 @@ pub struct Long {
     pub search: bool,
     pub max_files: u64,
     pub max_text_mb: u64,
+    /// `project_search_off`: the folders search is off for, as written.
+    pub off: Vec<String>,
     pub damage: Damage,
     /// Where a save put an unreadable settings file (this run); said until the app restarts.
     pub aside: Option<std::path::PathBuf>,
@@ -105,6 +162,7 @@ impl Default for Long {
             search: true,
             max_files: MAX_FILES,
             max_text_mb: MAX_TEXT_MB,
+            off: Vec::new(),
             damage: Damage::None,
             aside: None,
         }
@@ -122,6 +180,7 @@ impl Long {
             search: search.enabled,
             max_files: search.max_files,
             max_text_mb: search.max_text_mb,
+            off: search.off_folders,
             damage: d1.worst(d2),
             aside: None,
         }
@@ -189,6 +248,123 @@ fn text_options(current: u64) -> Vec<(String, u64)> {
     options(&TEXT_OPTIONS, current, text_words)
 }
 
+/// One folder of the user's conversations on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRow {
+    /// `folders::folder_key` of the path: the ids' tail.
+    pub key: String,
+    /// The folder as the conversation holds it (what `project_search_off` gets).
+    pub path: String,
+    /// Search is on for it (not in `project_search_off`).
+    pub on: bool,
+    /// A drive, a share or the home folder: never searched, so no toggle.
+    pub broad: bool,
+    /// The folder's state in words, and its tone.
+    pub line: Option<(String, &'static str)>,
+}
+
+/// The folders on the page: at most [`folders::MAX_FOLDERS`], and how many more there are.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Folders {
+    pub rows: Vec<FolderRow>,
+    pub more: usize,
+}
+
+/// What the search program's status says under a folder (`None`: nothing to say). A status for
+/// a limit the user has since raised says nothing: the next start reads the new limit, and
+/// "raise it" would be asking for what is already done.
+pub fn status_line(s: &Status, l: &Long) -> Option<(String, &'static str)> {
+    let attention = |t: String| (!t.is_empty()).then_some((t, "attention"));
+    match s.state.as_str() {
+        "off" => match (s.why.as_str(), s.limit) {
+            ("files", n) if n > 0 => {
+                if l.max_files > n {
+                    None
+                } else {
+                    attention(over_files_words(n))
+                }
+            }
+            ("text", n) if n > 0 => {
+                if l.max_text_mb > n {
+                    None
+                } else {
+                    attention(over_text_words(n))
+                }
+            }
+            // The program says it is a whole drive, share or home folder: the app decides that
+            // for itself (such a folder has no toggle), so there is nothing to raise.
+            ("broad", _) => None,
+            // An older program (no reason given) or one this page doesn't know: the app's words.
+            _ => attention(OFF_NO_REASON.to_string()),
+        },
+        "error" => attention(FOLDER_ERROR.to_string()),
+        "building" | "partial" => Some((FOLDER_READING.to_string(), "off")),
+        // starting, ready, paused (the state line says so once), or news this page can't read.
+        _ => None,
+    }
+}
+
+/// The folders to list, from the conversations' folders (most recent first, as
+/// [`folders::distinct`] gives them), what the settings say (`l`), the search program's files in
+/// `search` (`<data>\search`) and whether a folder is never searched (`broad`).
+pub fn folder_rows(
+    paths: &[String],
+    l: &Long,
+    search: &Path,
+    broad: &dyn Fn(&Path) -> bool,
+) -> Folders {
+    let rows = paths
+        .iter()
+        .take(folders::MAX_FOLDERS)
+        .map(|path| {
+            let is_broad = broad(Path::new(path));
+            let norm = crate::search::norm(path);
+            let on = !l.off.iter().any(|f| crate::search::norm(f) == norm);
+            let line = if is_broad || !on {
+                None
+            } else {
+                folders::read_status(search, path).and_then(|s| status_line(&s, l))
+            };
+            FolderRow {
+                key: folders::folder_key(path),
+                path: path.clone(),
+                on,
+                broad: is_broad,
+                line,
+            }
+        })
+        .collect();
+    Folders {
+        rows,
+        more: paths.len().saturating_sub(folders::MAX_FOLDERS),
+    }
+}
+
+fn folder_nodes(f: &Folders, out: &mut Vec<Value>) {
+    if f.rows.is_empty() {
+        return;
+    }
+    out.push(node(
+        "label",
+        FOLDERS_TITLE_ID,
+        json!({"text": FOLDERS_TITLE}),
+    ));
+    for r in &f.rows {
+        let id = format!("{FOLDER_PREFIX}{}", r.key);
+        if r.broad {
+            out.push(note(&format!("{id}-line"), &broad_words(&r.path)));
+            continue;
+        }
+        out.push(toggle(&id, &folders::label(&r.path), r.on));
+        if let Some((text, tone)) = &r.line {
+            out.push(toned(format!("{id}-line"), text.as_str(), tone));
+        }
+    }
+    if f.more > 0 {
+        out.push(note(FOLDERS_MORE_ID, &more_words(f.more)));
+    }
+}
+
 fn toggle(id: &str, label: &str, on: bool) -> Value {
     node("toggle", id, json!({"label": label, "value": on}))
 }
@@ -211,7 +387,7 @@ fn note(id: &str, text: &str) -> Value {
 }
 
 /// The section, from what the file says (`l`) and what holds search (`hold`).
-pub fn section(l: &Long, hold: Hold) -> Value {
+pub fn section(l: &Long, hold: Hold, folders: &Folders) -> Value {
     let mut kids = vec![heading(format!("{SECTION}-title"), 2, TITLE)];
     match l.damage {
         Damage::None => {}
@@ -258,18 +434,24 @@ pub fn section(l: &Long, hold: Hold) -> Value {
             l.max_text_mb,
         ));
         kids.push(note("wb-lc-limits-note", LIMITS_NOTE));
+        folder_nodes(folders, &mut kids);
     }
     kids.push(note("wb-lc-applies", APPLIES));
     with_children(node("column", SECTION, json!({})), kids)
 }
 
 /// A press on one of the section's controls, understood.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Summarize(bool),
     Search(bool),
     MaxFiles(u64),
     MaxText(u64),
+    /// Search for one folder: its path as the conversation holds it, and whether it is on.
+    Folder {
+        path: String,
+        on: bool,
+    },
 }
 
 impl Change {
@@ -279,9 +461,10 @@ impl Change {
     /// Whether `node` is one of the section's controls.
     pub fn is_control(node: &str) -> bool {
         [SUMMARIZE, SEARCH, MAX_FILES_ID, MAX_TEXT_ID].contains(&node)
+            || node.starts_with(FOLDER_PREFIX)
     }
 
-    pub fn from_event(node: &str, value: &Value, l: &Long) -> Option<Change> {
+    pub fn from_event(node: &str, value: &Value, l: &Long, folders: &Folders) -> Option<Change> {
         let pick = |opts: Vec<(String, u64)>| {
             let said = value.as_str()?;
             opts.into_iter().find(|(w, _)| w == said).map(|(_, n)| n)
@@ -291,7 +474,15 @@ impl Change {
             SEARCH => value.as_bool().map(Change::Search),
             MAX_FILES_ID => pick(file_options(l.max_files)).map(Change::MaxFiles),
             MAX_TEXT_ID => pick(text_options(l.max_text_mb)).map(Change::MaxText),
-            _ => None,
+            // A toggle the page shows now: a folder that is gone, or is never searched, is stale.
+            n => {
+                let key = n.strip_prefix(FOLDER_PREFIX)?;
+                let row = folders.rows.iter().find(|r| r.key == key && !r.broad)?;
+                Some(Change::Folder {
+                    path: row.path.clone(),
+                    on: value.as_bool()?,
+                })
+            }
         }
     }
 
@@ -311,6 +502,21 @@ impl Change {
             }
             Change::MaxText(n) => {
                 table.insert("search_max_text_mb".into(), int(n));
+            }
+            Change::Folder { path, on } => {
+                let here = crate::search::norm(&path);
+                let mut off: Vec<toml::Value> = match table.remove("project_search_off") {
+                    Some(toml::Value::Array(a)) => a.into_iter().filter(|v| v.is_str()).collect(),
+                    _ => Vec::new(),
+                };
+                let same =
+                    |v: &toml::Value| v.as_str().is_some_and(|f| crate::search::norm(f) == here);
+                if on {
+                    off.retain(|v| !same(v));
+                } else if !off.iter().any(same) {
+                    off.push(toml::Value::String(path));
+                }
+                table.insert("project_search_off".into(), toml::Value::Array(off));
             }
         }
     }
@@ -361,7 +567,8 @@ mod tests {
             max_files: 35_000,
             ..Long::default()
         };
-        let ev = |n: &str, v: Value| Change::from_event(n, &v, &l);
+        let none = Folders::default();
+        let ev = |n: &str, v: Value| Change::from_event(n, &v, &l, &none);
         assert_eq!(ev(SUMMARIZE, json!(false)), Some(Change::Summarize(false)));
         assert_eq!(ev(SEARCH, json!(true)), Some(Change::Search(true)));
         assert_eq!(
@@ -383,6 +590,200 @@ mod tests {
         ] {
             assert_eq!(ev(n, v.clone()), None, "{n} {v}");
         }
+    }
+
+    /// A scratch folder next to the test binary, inside the target folder (never %TEMP%).
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe
+            .parent()
+            .unwrap()
+            .join(format!("wb-long-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn status(state: &str, why: &str, limit: u64, line: &str) -> Status {
+        Status {
+            state: state.into(),
+            why: why.into(),
+            limit,
+            line: line.into(),
+        }
+    }
+
+    #[test]
+    fn a_folders_state_is_said_in_the_plans_words() {
+        let l = Long::default();
+        let said = |s: Status| status_line(&s, &l);
+        assert_eq!(
+            said(status("off", "files", 20_000, "x")),
+            Some((
+                "More than 20,000 files, so it isn't searched. Raise Most files in a folder above to search it.".into(),
+                "attention"
+            ))
+        );
+        assert_eq!(
+            said(status("off", "text", 200, "x")).unwrap().0,
+            "More than 200 MB of text, so it isn't searched. Raise Most text in a folder above to search it."
+        );
+        assert_eq!(
+            said(status("off", "text", 2048, "x")).unwrap().0,
+            "More than 2 GB of text, so it isn't searched. Raise Most text in a folder above to search it."
+        );
+        assert_eq!(
+            said(status("error", "", 0, "ignored")),
+            Some((FOLDER_ERROR.into(), "attention"))
+        );
+        for state in ["building", "partial"] {
+            assert_eq!(
+                said(status(state, "", 0, "")),
+                Some((FOLDER_READING.into(), "off")),
+                "{state}"
+            );
+        }
+        // Said once for all folders (paused), or nothing to say.
+        for state in ["paused", "ready", "starting", "something new", ""] {
+            assert_eq!(said(status(state, "", 0, "x")), None, "{state}");
+        }
+        // An older program gives no reason: the app's own words, never the program's text.
+        for line in ["Search is off for this folder: more than 20,000 files.", ""] {
+            assert_eq!(
+                said(status("off", "", 0, line)),
+                Some((OFF_NO_REASON.into(), "attention")),
+                "{line:?}"
+            );
+        }
+        assert_eq!(
+            said(status("off", "elsewhere", 0, "x")).unwrap().0,
+            OFF_NO_REASON
+        );
+        assert_eq!(said(status("off", "broad", 0, "x")), None);
+        // A limit the user has raised since is no longer news; one still at or under it is.
+        let raised = Long {
+            max_files: 50_000,
+            max_text_mb: 500,
+            ..Long::default()
+        };
+        assert_eq!(
+            status_line(&status("off", "files", 20_000, ""), &raised),
+            None
+        );
+        assert_eq!(status_line(&status("off", "text", 200, ""), &raised), None);
+        assert!(status_line(&status("off", "files", 50_000, ""), &raised).is_some());
+    }
+
+    #[test]
+    fn a_press_on_a_folder_writes_its_path_and_a_press_back_removes_every_spelling() {
+        let rows = Folders {
+            rows: vec![
+                FolderRow {
+                    key: "aaaaaaaaaaaaaaaa".into(),
+                    path: "C:\\Work\\Fox".into(),
+                    on: true,
+                    broad: false,
+                    line: None,
+                },
+                FolderRow {
+                    key: "bbbbbbbbbbbbbbbb".into(),
+                    path: "D:\\".into(),
+                    on: true,
+                    broad: true,
+                    line: None,
+                },
+            ],
+            more: 0,
+        };
+        let l = Long::default();
+        let press = |n: &str, v: Value| Change::from_event(n, &v, &l, &rows);
+        let off = press("wb-lc-f-aaaaaaaaaaaaaaaa", json!(false)).unwrap();
+        assert_eq!(
+            off,
+            Change::Folder {
+                path: "C:\\Work\\Fox".into(),
+                on: false
+            }
+        );
+        let mut t: toml::Table =
+            toml::from_str("other = 1\nproject_search_off = ['E:\\Else']").unwrap();
+        off.clone().edit("claude-agent", &mut t);
+        off.edit("claude-agent", &mut t);
+        let list = |t: &toml::Table| -> Vec<String> {
+            t["project_search_off"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            list(&t),
+            ["E:\\Else", "C:\\Work\\Fox"],
+            "once, the others kept"
+        );
+        assert_eq!(t["other"].as_integer(), Some(1));
+        // On again removes it however it was written by hand.
+        t.insert(
+            "project_search_off".into(),
+            toml::Value::Array(vec!["c:/work/fox/".into(), "E:\\Else".into()]),
+        );
+        Change::Folder {
+            path: "C:\\Work\\Fox".into(),
+            on: true,
+        }
+        .edit("claude-agent", &mut t);
+        assert_eq!(list(&t), ["E:\\Else"]);
+        // A folder that is not on the page, a never-searched one and a word for a bool are not
+        // understood (the service says the page changed).
+        assert_eq!(press("wb-lc-f-cccccccccccccccc", json!(true)), None);
+        assert_eq!(press("wb-lc-f-bbbbbbbbbbbbbbbb", json!(true)), None);
+        assert_eq!(press("wb-lc-f-aaaaaaaaaaaaaaaa", json!("off")), None);
+        assert_eq!(press("wb-lc-f-more", json!(true)), None);
+        assert!(Change::is_control("wb-lc-f-cccccccccccccccc"));
+    }
+
+    #[test]
+    fn folders_list_ten_and_say_how_many_more() {
+        assert_eq!(more_words(1), "1 more folder, used less recently, keeps its own setting. Start a conversation in it to list it here.");
+        assert_eq!(more_words(2), "2 more folders, used less recently, keep their own setting. Start a conversation in one to list it here.");
+        let paths: Vec<String> = (0..12).map(|i| format!("C:\\Code\\p{i}")).collect();
+        let nowhere = scratch("none");
+        let f = folder_rows(&paths, &Long::default(), &nowhere, &|_| false);
+        assert_eq!(f.rows.len(), 10);
+        assert_eq!(f.more, 2);
+        assert_eq!(f.rows[0].path, "C:\\Code\\p0");
+        let mut kids = Vec::new();
+        folder_nodes(&f, &mut kids);
+        let ids: Vec<&str> = kids.iter().filter_map(|k| k["id"].as_str()).collect();
+        assert_eq!(ids.first(), Some(&FOLDERS_TITLE_ID));
+        assert_eq!(ids.last(), Some(&FOLDERS_MORE_ID));
+        assert_eq!(ids.len(), 12, "a title, ten toggles, the more line");
+    }
+
+    #[test]
+    fn a_folder_the_user_turned_off_shows_no_old_status() {
+        let search = scratch("off");
+        let path = "C:\\Code\\Old";
+        let dir = search.join("index").join(folders::folder_key(path));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("status.json"),
+            r#"{"state":"off","line":"x","folder":"C:\\Code\\Old","why":"files","limit":20000}"#,
+        )
+        .unwrap();
+        let paths = [path.to_string()];
+        let on = folder_rows(&paths, &Long::default(), &search, &|_| false);
+        assert!(on.rows[0].line.is_some());
+        let off = Long {
+            off: vec!["c:/code/old".into()],
+            ..Long::default()
+        };
+        let f = folder_rows(&paths, &off, &search, &|_| false);
+        assert!(!f.rows[0].on && f.rows[0].line.is_none());
+        let broad = folder_rows(&paths, &Long::default(), &search, &|_| true);
+        assert!(broad.rows[0].broad && broad.rows[0].line.is_none());
+        let _ = std::fs::remove_dir_all(&search);
     }
 
     fn texts(n: &Value, out: &mut Vec<(String, String)>) {
@@ -415,7 +816,7 @@ mod tests {
                         damage,
                         ..Long::default()
                     };
-                    texts(&section(&l, hold), &mut all);
+                    texts(&section(&l, hold, &Folders::default()), &mut all);
                 }
             }
         }

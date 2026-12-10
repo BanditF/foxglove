@@ -350,6 +350,37 @@
             },
             {
               "type": "label",
+              "id": "wb-lc-folders-title",
+              "props": {
+                "text": "Search these folders:"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-f-857007d10d5c586d",
+              "props": {
+                "label": "C:\\dev\\fox-den",
+                "value": true
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-f-43ae09999bddc7c2",
+              "props": {
+                "label": "C:\\dev\\keeb-firmware",
+                "value": true
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-f-5a1bb2e0660e4a55",
+              "props": {
+                "label": "D:\\notes\\garden plan",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
               "id": "wb-lc-applies",
               "props": {
                 "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",

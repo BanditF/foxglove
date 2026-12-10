@@ -1805,3 +1805,519 @@ fn a_settings_file_that_cannot_be_read_means_search_off_at_engine_start() {
     .unwrap();
     assert_eq!(on(&setup), Some(1), "one wrong key: the rest is used");
 }
+
+// ---------------------------------------------------------------------------------------------
+// C4b: a toggle for each conversation folder, and each folder's state.
+
+/// Puts one conversation in each of `folders` (the last one most recently active) into the
+/// store at `w.data`, so the page lists them.
+fn conversations_in(w: &World, folders: &[String]) {
+    let (mut store, _) = Store::open(&w.data);
+    for (n, folder) in folders.iter().enumerate() {
+        store
+            .put(hideout_workbench::store::Entry {
+                id: format!("{:032x}", n + 1),
+                title: format!("Chat {n}"),
+                title_from: hideout_workbench::store::TitleFrom::Message,
+                folder: folder.clone(),
+                route: "local".into(),
+                engine: "claude-agent".into(),
+                engine_version: "1".into(),
+                model: hideout_workbench::store::ModelPin {
+                    pin: None,
+                    name: "Qwen".into(),
+                },
+                session: None,
+                user_mode: None,
+                created: 1_000 + n as u64,
+                last_active: 1_000 + n as u64,
+            })
+            .unwrap();
+    }
+}
+
+/// The search program, where Thicket installs it, for a `Setup` that lives through the test.
+fn search_in(w: &World) -> Search {
+    let lad = w.root.join("local-app-data");
+    let exe = hideout_workbench::search::default_command(&lad);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"x").unwrap();
+    Search::new(&w.data, Some(lad), None)
+}
+
+/// The folder toggles on the page: `(id, label, value)`, top to bottom.
+fn folder_toggles(a: &Service) -> Vec<(String, String, bool)> {
+    fn walk(n: &Value, out: &mut Vec<(String, String, bool)>) {
+        let id = n["id"].as_str().unwrap_or_default();
+        if id.starts_with("wb-lc-f-") && n["type"] == "toggle" {
+            out.push((
+                id.into(),
+                n["props"]["label"].as_str().unwrap().into(),
+                n["props"]["value"].as_bool().unwrap(),
+            ));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&a.page_tree(), &mut out);
+    out
+}
+
+fn folder_id(folder: &str) -> String {
+    format!("wb-lc-f-{}", hideout_workbench::folders::folder_key(folder))
+}
+
+fn write_status(w: &World, folder: &str, status: Value) {
+    let dir = w
+        .data
+        .join("search")
+        .join("index")
+        .join(hideout_workbench::folders::folder_key(folder));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("status.json"), status.to_string()).unwrap();
+}
+
+#[test]
+fn each_folder_has_a_toggle_that_saves_project_search_off_and_reaches_the_next_start() {
+    let w = world("c4b-toggle");
+    let den = w.den.display().to_string();
+    let other = w.root.join("other project").display().to_string();
+    let third = w.root.join("third").display().to_string();
+    conversations_in(&w, &[third.clone(), other.clone(), den.clone()]);
+    let sc = Scenario {
+        echo_request: true,
+        ..scenario(vec![])
+    };
+    // One setup for the whole run, as the app has: later starts read the file again.
+    let mut setup = setup_for(&w, "sc", &sc);
+    setup.search = Some(search_in(&w));
+    let setup = Arc::new(setup);
+    let mut a = app_with(&w, "sc-page", &sc, None, |s| s.search = Some(search_in(&w)));
+
+    // Most recently active first; every folder on; each toggle named by its folder.
+    let t = folder_toggles(&a);
+    let want: Vec<(String, bool)> = [&den, &other, &third]
+        .iter()
+        .map(|f| (hideout_workbench::folders::label(f), true))
+        .collect();
+    assert_eq!(
+        t.iter()
+            .map(|(_, l, v)| (l.clone(), *v))
+            .collect::<Vec<_>>(),
+        want
+    );
+    let got = mcp_servers_via(&w, setup.clone());
+    assert_eq!(
+        got.as_array().map(Vec::len),
+        Some(1),
+        "search on for the folder"
+    );
+
+    // Off for the folder the next start is in: saved by its full path, other keys kept.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "search_max_files = 35000\nengine_install = 'keep me'\n",
+    )
+    .unwrap();
+    let r = page_event(&mut a, &folder_id(&den), json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    let t = toml_of(&w);
+    assert_eq!(t["project_search_off"].as_array().unwrap().len(), 1);
+    assert_eq!(t["project_search_off"][0].as_str(), Some(den.as_str()));
+    assert_eq!(t["search_max_files"].as_integer(), Some(35_000));
+    assert_eq!(t["engine_install"].as_str(), Some("keep me"));
+    assert_eq!(
+        folder_toggles(&a).iter().map(|t| t.2).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    assert_eq!(
+        mcp_servers_via(&w, setup.clone()),
+        json!([]),
+        "no restart: this folder gets no search at its next start"
+    );
+    // Pressing it again changes nothing; another folder off leaves this one as it is.
+    let r = page_event(&mut a, &folder_id(&other), json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(
+        toml_of(&w)["project_search_off"].as_array().unwrap().len(),
+        2
+    );
+    // On again, however the file spelled it by hand.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!(
+            "project_search_off = [{:?}, {:?}]\n",
+            den.to_uppercase().replace('\\', "/") + "/",
+            "Z:\\Elsewhere"
+        ),
+    )
+    .unwrap();
+    assert!(
+        !folder_toggles(&a)[0].2,
+        "a hand spelling is the same folder"
+    );
+    let r = page_event(&mut a, &folder_id(&den), json!(true));
+    assert!(r.get("error").is_none(), "{r}");
+    let t = toml_of(&w);
+    assert_eq!(
+        t["project_search_off"].as_array().unwrap(),
+        &[toml::Value::String("Z:\\Elsewhere".into())],
+        "only this folder's entries went"
+    );
+    assert_eq!(
+        mcp_servers_via(&w, setup).as_array().map(Vec::len),
+        Some(1),
+        "on again at the next start, no restart"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_stale_press_on_a_folder_redraws_and_says_pick_again() {
+    use hideout_workbench::long::{LIST_CHANGED, STALE};
+    let w = world("c4b-stale");
+    let (a_dir, drive) = (w.root.join("a").display().to_string(), "D:\\".to_string());
+    conversations_in(&w, &[drive.clone(), a_dir.clone()]);
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search_in(&w))
+    });
+    // A drive is never searched: no toggle for it, so a press on its id is stale.
+    let ids: Vec<_> = folder_toggles(&a).into_iter().map(|t| t.0).collect();
+    assert_eq!(ids, [folder_id(&a_dir)]);
+    for node in [
+        folder_id(&drive),
+        folder_id("C:\\not\\a\\conversation"),
+        "wb-lc-f-more".into(),
+    ] {
+        let r = page_event(&mut a, &node, json!(false));
+        assert_eq!(r["error"]["data"]["reason"], LIST_CHANGED, "{node}: {r}");
+    }
+    // A press that isn't a switch is not saved either.
+    let r = page_event(&mut a, &folder_id(&a_dir), json!("off"));
+    assert_eq!(r["error"]["data"]["reason"], STALE, "{r}");
+    assert!(
+        !w.data.join("workbench.toml").exists(),
+        "nothing was written"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_locked_file_refuses_a_folder_press_with_the_locked_words_and_puts_it_back() {
+    use hideout_workbench::long::save_locked_words;
+    let w = world("c4b-locked");
+    let dir = w.root.join("proj").display().to_string();
+    conversations_in(&w, std::slice::from_ref(&dir));
+    std::fs::write(w.data.join("workbench.toml"), "search_max_files = 9000\n").unwrap();
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search_in(&w))
+    });
+    let file = w.data.join("workbench.toml");
+    let writable = std::fs::metadata(&file).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&file, locked).unwrap();
+    let r = page_event(&mut a, &folder_id(&dir), json!(false));
+    std::fs::set_permissions(&file, writable).unwrap();
+    assert_eq!(
+        r["error"]["data"]["reason"],
+        save_locked_words(&file).as_str(),
+        "{r}"
+    );
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("project_search_off"));
+    assert!(
+        folder_toggles(&a)[0].2,
+        "still on: the page draws what the file says"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_folders_state_is_read_when_the_page_is_drawn_and_untrusted_words_are_cleaned() {
+    use hideout_workbench::long::{FOLDER_ERROR, FOLDER_READING};
+    let w = world("c4b-status");
+    let names: Vec<String> = [
+        "ready", "files", "text", "broad", "reading", "error", "older", "paused", "evil",
+    ]
+    .iter()
+    .map(|n| w.root.join(n).display().to_string())
+    .collect();
+    let evil = format!("{}\\<i>x</i>\u{202E}\u{7}**", w.root.join("evil").display());
+    let mut folders = names.clone();
+    folders[8] = evil.clone();
+    conversations_in(&w, &folders);
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search_in(&w))
+    });
+    let line = |a: &Service, f: &str| long_prop(a, &format!("{}-line", folder_id(f)), "text");
+    // No status files: nothing under any folder.
+    for f in &folders {
+        assert_eq!(line(&a, f), Value::Null, "{f}");
+    }
+    let st = |state: &str, why: &str, limit: u64, line: &str, f: &str| json!({"state": state, "why": why, "limit": limit, "line": line, "folder": f});
+    write_status(&w, &folders[0], st("ready", "", 0, "", &folders[0]));
+    write_status(
+        &w,
+        &folders[1],
+        st("off", "files", 20_000, "own words", &folders[1]),
+    );
+    write_status(
+        &w,
+        &folders[2],
+        st("off", "text", 200, "own words", &folders[2]),
+    );
+    write_status(&w, &folders[4], st("building", "", 0, "", &folders[4]));
+    write_status(
+        &w,
+        &folders[5],
+        st("error", "", 0, "own words", &folders[5]),
+    );
+    write_status(
+        &w,
+        &folders[6],
+        st("off", "", 0, "Older program words.", &folders[6]),
+    );
+    write_status(
+        &w,
+        &folders[7],
+        st("paused", "", 0, "Search is paused", &folders[7]),
+    );
+    // A hostile program line and a status that belongs to another folder.
+    write_status(
+        &w,
+        &evil,
+        st(
+            "off",
+            "",
+            0,
+            &format!("<b>{}</b>\u{0}\u{202E}", "x".repeat(500)),
+            &evil,
+        ),
+    );
+    write_status(
+        &w,
+        &folders[3],
+        st("off", "files", 20_000, "x", "C:\\somewhere\\else"),
+    );
+    assert_eq!(line(&a, &folders[0]), Value::Null);
+    assert_eq!(
+        line(&a, &folders[1]),
+        json!(hideout_workbench::long::over_files_words(20_000))
+    );
+    assert_eq!(
+        line(&a, &folders[2]),
+        json!(hideout_workbench::long::over_text_words(200))
+    );
+    assert_eq!(
+        line(&a, &folders[3]),
+        Value::Null,
+        "not this folder's status"
+    );
+    assert_eq!(line(&a, &folders[4]), json!(FOLDER_READING));
+    assert_eq!(line(&a, &folders[5]), json!(FOLDER_ERROR));
+    // An older program (no reason given): the app's words, not the program's.
+    assert_eq!(
+        line(&a, &folders[6]),
+        json!(hideout_workbench::long::OFF_NO_REASON)
+    );
+    assert_eq!(line(&a, &folders[7]), Value::Null);
+    // The hostile line never reaches the page.
+    assert_eq!(
+        line(&a, &evil),
+        json!(hideout_workbench::long::OFF_NO_REASON)
+    );
+    let labels: Vec<String> = folder_toggles(&a).into_iter().map(|t| t.1).collect();
+    assert!(
+        labels
+            .iter()
+            .all(|l| !l.chars().any(|c| c.is_control() || c == '\u{202E}')),
+        "{labels:?}"
+    );
+    assert!(labels.iter().all(|l| l.chars().count() <= 70), "{labels:?}");
+    // Raising the limit makes the old "raise it" line go (the next start reads the new one).
+    let r = page_event(&mut a, "wb-lc-max-files", json!("50,000"));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(line(&a, &folders[1]), Value::Null);
+    assert_eq!(
+        line(&a, &folders[2]),
+        json!(hideout_workbench::long::over_text_words(200))
+    );
+    // A folder turned off shows no line; turning search off hides the folders altogether.
+    let r = page_event(&mut a, &folder_id(&folders[5]), json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(line(&a, &folders[5]), Value::Null);
+    let r = page_event(&mut a, "wb-lc-search", json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    assert!(folder_toggles(&a).is_empty());
+    assert!(!long_ids(&a).iter().any(|i| i == "wb-lc-folders-title"));
+    a.shutdown();
+}
+
+#[test]
+fn twelve_folders_show_ten_and_the_rest_keep_their_own_setting() {
+    let w = world("c4b-twelve");
+    let folders: Vec<String> = (0..12)
+        .map(|i| w.root.join(format!("p{i:02}")).display().to_string())
+        .collect();
+    conversations_in(&w, &folders);
+    // The two oldest conversations' folders are off by the file.
+    let off = [&folders[0], &folders[1]];
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("project_search_off = [{:?}, {:?}]\n", off[0], off[1]),
+    )
+    .unwrap();
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search_in(&w))
+    });
+    let t = folder_toggles(&a);
+    assert_eq!(t.len(), 10);
+    assert!(t[0].1.chars().count() <= 70);
+    assert!(t[0].1.ends_with("p11") && t[9].1.ends_with("p02"), "{t:?}");
+    assert_eq!(
+        long_prop(&a, "wb-lc-f-more", "text"),
+        json!("2 more folders, used less recently, keep their own setting. Start a conversation in one to list it here.")
+    );
+    let r = page_event(&mut a, &t[0].0, json!(false));
+    assert!(r.get("error").is_none(), "{r}");
+    let saved = toml_of(&w);
+    let list: Vec<&str> = saved["project_search_off"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        list,
+        [
+            folders[0].as_str(),
+            folders[1].as_str(),
+            folders[11].as_str()
+        ],
+        "the unshown two are kept"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn folders_that_differ_only_in_case_are_one_row_and_a_hand_entry_in_another_case_turns_search_off()
+{
+    let w = world("c4b-case");
+    let (upper, lower) = ("C:\\Ärger", "c:\\ärger");
+    // Two conversations in what NTFS holds as one folder: one row, one id.
+    conversations_in(&w, &[upper.to_string(), lower.to_string()]);
+    // A hand-written entry in yet another case matches it, for the toggle and for the engine.
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "project_search_off = ['C:\\ÄRGER\\']\n",
+    )
+    .unwrap();
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search_in(&w))
+    });
+    let t = folder_toggles(&a);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(!t[0].2, "off by the hand entry");
+    let r = page_event(&mut a, &t[0].0, json!(true));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(
+        toml_of(&w)["project_search_off"].as_array().map(Vec::len),
+        Some(0),
+        "the hand spelling went"
+    );
+    // The same rule in the setup the engine start uses.
+    let off = hideout_workbench::search::SearchSettings {
+        off_folders: vec!["C:\\ÄRGER".into()],
+        ..Default::default()
+    };
+    let setup = search_for(&w, off).setup().expect("search is offered");
+    assert!(setup.server_for(std::path::Path::new(lower)).is_none());
+    a.shutdown();
+}
+
+#[test]
+fn damaged_status_files_never_stop_the_page_or_an_engine_start() {
+    let w = world("c4b-damaged-status");
+    let den = w.den.display().to_string();
+    let others: Vec<String> = (0..9)
+        .map(|i| w.root.join(format!("f{i}")).display().to_string())
+        .collect();
+    let mut folders = vec![den.clone()];
+    folders.extend(others.clone());
+    conversations_in(&w, &folders);
+    let status_path = |f: &str| {
+        let dir = w
+            .data
+            .join("search")
+            .join("index")
+            .join(hideout_workbench::folders::folder_key(f));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("status.json")
+    };
+    let good = |f: &str| json!({"state": "off", "why": "files", "limit": 20_000, "folder": f});
+    let big = format!("{}{}", good(&others[0]), " ".repeat(70 * 1024));
+    let long_line = json!({"state": "off", "line": "x".repeat(1 << 20), "folder": others[3]});
+    let wrong_types =
+        json!({"state": 5, "why": ["a"], "limit": "20000", "line": 7, "folder": others[4]});
+    let negative = json!({"state": "off", "why": "files", "limit": -1, "folder": others[5]});
+    let fraction = json!({"state": "off", "why": "text", "limit": 1.5, "folder": others[6]});
+    for (f, bytes) in [
+        (&others[0], big.into_bytes()),
+        (&others[1], b"{ not json".to_vec()),
+        (&others[2], b"[1, 2]".to_vec()),
+        (&others[3], long_line.to_string().into_bytes()),
+        (&others[4], wrong_types.to_string().into_bytes()),
+        (&others[5], negative.to_string().into_bytes()),
+        (&others[6], fraction.to_string().into_bytes()),
+        (&den, good("C:\\Elsewhere").to_string().into_bytes()),
+    ] {
+        std::fs::write(status_path(f), bytes).unwrap();
+    }
+    // A link where a status file should be (skipped when this PC won't make one).
+    let target = w.root.join("elsewhere.json");
+    std::fs::write(&target, good(&others[7]).to_string()).unwrap();
+    let link = status_path(&others[7]);
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_file(&target, &link);
+    let sc = Scenario {
+        echo_request: true,
+        ..scenario(vec![])
+    };
+    let mut a = app_with(&w, "sc-page", &sc, None, |s| s.search = Some(search_in(&w)));
+    // The page draws every folder; none of them says more than the app's own words.
+    let t = folder_toggles(&a);
+    assert_eq!(t.len(), 10, "{t:?}");
+    for f in &folders {
+        let said = long_prop(&a, &format!("{}-line", folder_id(f)), "text");
+        if let Some(s) = said.as_str() {
+            assert!(
+                [
+                    hideout_workbench::long::OFF_NO_REASON,
+                    hideout_workbench::long::FOLDER_ERROR,
+                    hideout_workbench::long::FOLDER_READING
+                ]
+                .contains(&s)
+                    || s.starts_with("More than "),
+                "{f}: {s:?}"
+            );
+        }
+    }
+    // Over 64 KiB, torn, not an object and a foreign folder say nothing.
+    for f in [&others[0], &others[1], &others[2], &den] {
+        assert_eq!(
+            long_prop(&a, &format!("{}-line", folder_id(f)), "text"),
+            Value::Null,
+            "{f}"
+        );
+    }
+    // An engine still starts, with the search tool, beside all of them.
+    let mut setup = setup_for(&w, "sc", &sc);
+    setup.search = Some(search_in(&w));
+    let got = mcp_servers_via(&w, Arc::new(setup));
+    assert_eq!(got.as_array().map(Vec::len), Some(1), "{got}");
+    a.shutdown();
+}

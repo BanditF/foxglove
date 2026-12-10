@@ -853,11 +853,10 @@ fn the_s5_states_pass_the_contract_and_are_kept() {
     }
     let rows = &lists["list_with_delete"]["groups"][0]["rows"];
     assert_eq!(rows[0]["action"]["label"], "Delete");
-    let text = serde_json::to_string_pretty(
-        &json!({"reply": {"panel": "none", "text": ""}, "own": own, "lists": lists, "pages": {}}),
-    )
-    .unwrap()
-        + "\n";
+    let mut kept_json =
+        json!({"reply": {"panel": "none", "text": ""}, "own": own, "lists": lists, "pages": {}});
+    without_folder_rows(&mut kept_json);
+    let text = serde_json::to_string_pretty(&kept_json).unwrap() + "\n";
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
     if std::env::var_os("HIDEOUT_BLESS").is_some() {
         std::fs::write(&path, &text).unwrap();
@@ -869,4 +868,21 @@ fn the_s5_states_pass_the_contract_and_are_kept() {
         "{} is not what the states are now; run with HIDEOUT_BLESS=1 and review the diff",
         path.display()
     );
+}
+
+/// The page's folder rows (C4b) name this run's scratch folders, and their ids are hashes of
+/// them, so they differ in every run: they are left out of the kept pages (the folder rows have
+/// their own vectors, `workbench-folders.json`).
+fn without_folder_rows(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Array(a) => {
+            a.retain(|n| {
+                let id = n["id"].as_str().unwrap_or_default();
+                !(id.starts_with("wb-lc-f-") || id == "wb-lc-folders-title")
+            });
+            a.iter_mut().for_each(without_folder_rows);
+        }
+        serde_json::Value::Object(o) => o.values_mut().for_each(without_folder_rows),
+        _ => {}
+    }
 }

@@ -1255,8 +1255,9 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
     for list in lists.values() {
         check_list(list);
     }
-    let v = json!({"reply": {"panel": "none", "text": ""}, "own": own, "lists": lists,
+    let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": own, "lists": lists,
                    "pages": pages, "assets": assets});
+    without_folder_rows(&mut v);
     let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
     // The scratch folder (with this run's process id) as one fixed folder.
     let root = serde_json::to_string(&w.root.display().to_string()).unwrap();
@@ -1272,4 +1273,21 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
         path.display()
     );
     let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// The page's folder rows (C4b) name this run's scratch folders, and their ids are hashes of
+/// them, so they differ in every run: they are left out of the kept pages (the folder rows have
+/// their own vectors, `workbench-folders.json`).
+fn without_folder_rows(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Array(a) => {
+            a.retain(|n| {
+                let id = n["id"].as_str().unwrap_or_default();
+                !(id.starts_with("wb-lc-f-") || id == "wb-lc-folders-title")
+            });
+            a.iter_mut().for_each(without_folder_rows);
+        }
+        serde_json::Value::Object(o) => o.values_mut().for_each(without_folder_rows),
+        _ => {}
+    }
 }
