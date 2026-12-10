@@ -79,15 +79,17 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// 1.15 as well: the fact `hub.gaming` is read with no new call, and an app that finds no value
 /// reads it as not gaming. Spec v1.42 stays 1.15 as well: no message, manifest key or error id.
 /// Spec v1.43 stays 1.15 too: the `indent` prop of a `label` is ignored by an older hub, which draws
-/// the line unindented.
+/// the line unindented. Spec v1.44 is hub 1.16: the `[[local_service]]` key `stop_with_app` is a
+/// manifest key an older hub refuses as unknown, so a manifest that writes it says `hub = "1.16"`
+/// and an older hub reads it as needing a newer one.
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 15,
+    minor: 16,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.43";
+pub const SPEC_VERSION: &str = "1.44";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -409,7 +411,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.15"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.16"), Some(HUB_VERSION));
+        assert!(Version::parse("1.15").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.14").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.13").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.12").unwrap().served_by(HUB_VERSION));

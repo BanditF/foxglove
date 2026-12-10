@@ -78,7 +78,7 @@ use crate::undo::{Refusal, Source, Undo};
 /// The app's id (module.toml).
 pub const ID: &str = "hideout.workbench";
 /// The contract version the app is written for (module.toml `hub`).
-pub const HUB: &str = "1.15";
+pub const HUB: &str = "1.16";
 /// The Workbench page panel; its children are `workbench.<conversation id>`.
 pub const PANEL: &str = "workbench";
 /// The list's caps (contract §5.10).

@@ -24,6 +24,13 @@
 //! - **No program an app can write.** At start and stop each program's real path must be
 //!   outside the hub's folder (every app's `settings\` and `data\`) and
 //!   `%LOCALAPPDATA%\Packages` (app containers); the manifest already refuses shells.
+//! - **Stopping with the app (v1.44).** A service whose manifest says `stop_with_app` is stopped
+//!   when Hideout quits ([`LocalServices::stop_with_app`]): only what the record says the hub
+//!   started, by the same rules and the same commands as `local.service.stop` (one shared
+//!   [`LocalServices::claim_stop`] and [`LocalServices::run_stop_within`]), in parallel, each
+//!   within its `stop_s` and the quit's own limit. The quit never waits past that limit: a
+//!   service that doesn't stop in time, or still answers afterwards, is one log line and its
+//!   record line is put back so the next start sees it. A hub that crashes stops nothing.
 //! - **Bounded, no polling.** A start answers within the call's limit: `running` after one
 //!   health read, or `starting`; then it waits for each command to end or the service to
 //!   answer, asking `health` at growing gaps (250 ms up to 2 s) until `start_s`, and tells the
@@ -52,6 +59,8 @@ pub const HEALTH_READ: Duration = Duration::from_secs(3);
 /// The first and the longest gap between health reads while a start waits.
 pub const FIRST_GAP: Duration = Duration::from_millis(250);
 pub const LONGEST_GAP: Duration = Duration::from_secs(2);
+/// The one health read that tells a quit whether a service went down.
+const QUIT_READ: Duration = Duration::from_secs(1);
 /// Two boot readings this close (FILETIME units, 2 minutes) are one boot.
 const SAME_BOOT: u64 = 2 * 60 * 10_000_000;
 /// The record file, in the hub's folder.
@@ -131,6 +140,8 @@ struct Inner {
     runner: Arc<dyn Runner>,
     record: PathBuf,
     state: Mutex<State>,
+    /// Told whenever a start or stop under way ends, so a quit can wait for a start.
+    idle: std::sync::Condvar,
 }
 
 /// The hub's local services. Cheap to clone.
@@ -228,6 +239,7 @@ impl LocalServices {
                 ours,
                 busy: HashMap::new(),
             }),
+            idle: std::sync::Condvar::new(),
         }))
     }
 
@@ -451,6 +463,7 @@ impl LocalServices {
         }
         let mut st = self.0.state.lock().unwrap();
         let conns = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
+        self.0.idle.notify_all();
         let told = match (up, owner) {
             (true, Some(owner)) => {
                 log::info!("local services: {} is up (pid {})", s.name, owner.pid);
@@ -485,8 +498,13 @@ impl LocalServices {
     /// Runs the stop commands in order, within `stop_s` together. A program that isn't there,
     /// or is in a folder an app can write, is skipped.
     fn run_stop(&self, s: &LocalService) {
+        self.run_stop_within(s, Duration::from_secs(u64::from(s.stop_s)));
+    }
+
+    /// [`Self::run_stop`] within `limit` together (a quit's, never past `stop_s`).
+    fn run_stop_within(&self, s: &LocalService, limit: Duration) {
         let r = &self.0.runner;
-        let deadline = r.now() + Duration::from_secs(u64::from(s.stop_s));
+        let deadline = r.now() + limit;
         for c in &s.stop {
             let left = deadline.saturating_duration_since(r.now());
             if left.is_zero() {
@@ -586,7 +604,6 @@ impl LocalServices {
     ) {
         let s = &p.service;
         let key: Key = (p.module.clone(), s.id.clone());
-        let r = &self.0.runner;
         {
             let mut st = self.0.state.lock().unwrap();
             match st.busy.get(&key) {
@@ -609,40 +626,9 @@ impl LocalServices {
                 None => {}
             }
         }
-        let left_alone = |status, why: &str| {
+        if let Err((status, why)) = self.claim_stop(&key, s, conn, false) {
             log::info!("local services: {} left as it is: {why}", s.name);
-            answer(state(&s.id, status, false, Some(why.into())));
-        };
-        if !self.ours(&p.module, &s.id) {
-            return left_alone(
-                LocalServiceStatus::Running,
-                "Hideout didn't start it, so it was left as it is",
-            );
-        }
-        let Some(address) = s.health_address() else {
-            return left_alone(LocalServiceStatus::Failed, "no health address");
-        };
-        if !r.healthy(&address, HEALTH_READ) {
-            let mut st = self.0.state.lock().unwrap();
-            st.ours.remove(&key);
-            self.save(&st);
-            drop(st);
-            return left_alone(LocalServiceStatus::Stopped, "it isn't running");
-        }
-        if !self.still_ours(&key, &address, &s.name) {
-            return left_alone(
-                LocalServiceStatus::Running,
-                "another program answers there now, so it was left as it is",
-            );
-        }
-        {
-            let mut st = self.0.state.lock().unwrap();
-            if st.busy.contains_key(&key) || st.ours.remove(&key).is_none() {
-                drop(st);
-                return left_alone(LocalServiceStatus::Running, "another call changed it");
-            }
-            self.save(&st);
-            st.busy.insert(key.clone(), (Busy::Stopping, vec![conn]));
+            return answer(state(&s.id, status, false, Some(why.into())));
         }
         answer(state(
             &s.id,
@@ -653,11 +639,207 @@ impl LocalServices {
         self.run_stop(s);
         let conns = {
             let mut st = self.0.state.lock().unwrap();
-            st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default()
+            let c = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
+            self.0.idle.notify_all();
+            c
         };
         log::info!("local services: {} stopped", s.name);
         tell(conns, state(&s.id, LocalServiceStatus::Stopped, true, None));
     }
+}
+
+impl LocalServices {
+    /// The rules of a stop (§8.13), the same for the call and for a quit: only what the record
+    /// says the hub started, only while the process the record names is the one answering. On
+    /// `Ok` the service is marked stopping for `conn` and, for the call, its record line is
+    /// taken out first (`keep_line` false). A quit passes `keep_line` true: the line stays on
+    /// disk until the service is seen down, so a quit that runs out of time leaves it for the
+    /// next Hideout. On `Err` nothing runs, and the status and words are what the call answers.
+    fn claim_stop(
+        &self,
+        key: &Key,
+        s: &LocalService,
+        conn: ConnId,
+        keep_line: bool,
+    ) -> Result<(), (LocalServiceStatus, &'static str)> {
+        let r = &self.0.runner;
+        if !self.ours(&key.0, &s.id) {
+            return Err((
+                LocalServiceStatus::Running,
+                "Hideout didn't start it, so it was left as it is",
+            ));
+        }
+        let Some(address) = s.health_address() else {
+            return Err((LocalServiceStatus::Failed, "no health address"));
+        };
+        if !r.healthy(&address, HEALTH_READ) {
+            let mut st = self.0.state.lock().unwrap();
+            st.ours.remove(key);
+            self.save(&st);
+            return Err((LocalServiceStatus::Stopped, "it isn't running"));
+        }
+        if !self.still_ours(key, &address, &s.name) {
+            return Err((
+                LocalServiceStatus::Running,
+                "another program answers there now, so it was left as it is",
+            ));
+        }
+        let mut st = self.0.state.lock().unwrap();
+        if st.busy.contains_key(key) {
+            return Err((LocalServiceStatus::Running, "another call changed it"));
+        }
+        if keep_line {
+            if !st.ours.contains_key(key) {
+                return Err((LocalServiceStatus::Running, "another call changed it"));
+            }
+        } else {
+            if st.ours.remove(key).is_none() {
+                return Err((LocalServiceStatus::Running, "another call changed it"));
+            }
+            self.save(&st);
+        }
+        st.busy.insert(key.clone(), (Busy::Stopping, vec![conn]));
+        Ok(())
+    }
+
+    /// (v1.44) Hideout is quitting: stops each of `services` (module id and declaration, those
+    /// with `stop_with_app`) that the hub started, by [`Self::claim_stop`]'s rules and the stop
+    /// commands of `local.service.stop`. All at once, each within its `stop_s` and `within`;
+    /// this returns by `within` plus one health read whatever the programs do, so the quit
+    /// never hangs. The record line of a service stays on disk until it is seen down, so a stop
+    /// that fails or runs out of time leaves it for the next start.
+    pub fn stop_with_app(
+        &self,
+        services: Vec<(String, LocalService)>,
+        within: Duration,
+    ) -> Vec<(String, QuitStop)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut asked = Vec::new();
+        let mut failed = Vec::new();
+        for (module, s) in services.into_iter().filter(|(_, s)| s.stop_with_app) {
+            let me = self.clone();
+            let tx = tx.clone();
+            let name = format!("{module}/{}", s.id);
+            asked.push(name.clone());
+            let mut unspawned = false;
+            let spawned = std::thread::Builder::new()
+                .name("local-service-quit".into())
+                .spawn({
+                    let name = name.clone();
+                    move || {
+                        let _ = tx.send((name, me.quit_one(&module, &s, within)));
+                    }
+                });
+            if let Err(e) = spawned {
+                log::warn!("local services: {name}: no thread for the quit stop: {e}");
+                unspawned = true;
+            }
+            if unspawned {
+                failed.push((name, QuitStop::Failed));
+            }
+        }
+        drop(tx);
+        asked.retain(|n| !failed.iter().any(|(f, _)| f == n));
+        let mut done = failed;
+        let total = done.len() + asked.len();
+        let until = Instant::now() + within + QUIT_READ + Duration::from_millis(500);
+        while done.len() < total {
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(d) => done.push(d),
+                Err(_) => break,
+            }
+        }
+        for name in &asked {
+            if !done.iter().any(|(n, _)| n == name) {
+                log::warn!("local services: {name}: still stopping at the quit; left to finish");
+                done.push((name.clone(), QuitStop::TimedOut));
+            }
+        }
+        done
+    }
+
+    fn quit_one(&self, module: &str, s: &LocalService, within: Duration) -> QuitStop {
+        let key: Key = (module.to_string(), s.id.clone());
+        let waiting = Instant::now();
+        {
+            let mut st = self.0.state.lock().unwrap();
+            // A start still running is waited for (its own `start_s` bounds it, and so does
+            // half the quit's time): what it brings up is the hub's, and is stopped below.
+            if matches!(st.busy.get(&key), Some((Busy::Starting, _))) {
+                let (g, _) = self
+                    .0
+                    .idle
+                    .wait_timeout_while(st, within / 2, |s| s.busy.contains_key(&key))
+                    .unwrap();
+                st = g;
+            }
+            if st.busy.contains_key(&key) {
+                log::info!(
+                    "local services: {} is starting or stopping at the quit; left as it is",
+                    s.name
+                );
+                return QuitStop::LeftAlone;
+            }
+        }
+        let within = within.saturating_sub(waiting.elapsed());
+        let began = self.0.runner.now();
+        match self.claim_stop(&key, s, ConnId::MAX, true) {
+            Ok(()) => {}
+            Err((status, why)) => {
+                log::info!(
+                    "local services: {} left as it is at the quit: {why}",
+                    s.name
+                );
+                return if status == LocalServiceStatus::Stopped {
+                    QuitStop::Stopped
+                } else {
+                    QuitStop::LeftAlone
+                };
+            }
+        };
+        // What is left of the quit's time after the checks and the one read that follows.
+        let used = self.0.runner.now().saturating_duration_since(began);
+        let limit = within
+            .saturating_sub(used)
+            .saturating_sub(QUIT_READ)
+            .min(Duration::from_secs(u64::from(s.stop_s)));
+        self.run_stop_within(s, limit);
+        // Down now? A service that still answers (or can't be read) keeps its line.
+        let down = s
+            .health_address()
+            .is_some_and(|a| !self.0.runner.healthy(&a, QUIT_READ));
+        let mut st = self.0.state.lock().unwrap();
+        st.busy.remove(&key);
+        self.0.idle.notify_all();
+        if down {
+            // Seen down: the line goes now, not before.
+            st.ours.remove(&key);
+            self.save(&st);
+            log::info!("local services: {} stopped at the quit", s.name);
+            QuitStop::Stopped
+        } else {
+            log::warn!(
+                "local services: {} did not stop at the quit; its record line is kept",
+                s.name
+            );
+            QuitStop::Failed
+        }
+    }
+}
+
+/// What a quit did with one service ([`LocalServices::stop_with_app`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitStop {
+    /// The stop commands ran and it no longer answers (or it was already down).
+    Stopped,
+    /// Not the hub's to stop (it didn't start it, or another program answers), or a start or
+    /// stop of it was under way: nothing ran.
+    LeftAlone,
+    /// The commands ran and it still answers (or it could not be tried): its record line stays.
+    Failed,
+    /// The quit's time ran out before it was done; it is left to finish on its own, and its
+    /// record line is still on disk.
+    TimedOut,
 }
 
 /// One GET of `address` on this PC: true on a `2xx` status line within `limit`. `localhost` is

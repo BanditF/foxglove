@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.43** (v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.44** (v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,46 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.44** (`stop_with_app`: a local service that stops when Hideout quits), hub **1.16**: the
+  optional `[[local_service]]` key `stop_with_app` (§4.12), a boolean, default `false`. When it
+  is `true`, the hub stops the service when Hideout quits, but only a service its own record says
+  it started (§8.13), never one it found running. No new message, call, permission or error id
+  (a non-boolean value is `manifest.local-service`; a file that writes the key without
+  `hub = "1.16"` is `manifest.hub`). What must hold:
+  - nothing changes for an app that doesn't write it: the service stays up after Hideout quits,
+    as before;
+  - the stop is the same one `local.service.stop` runs (the same rules, the same commands, the
+    same record), for every ordinary end of Hideout: Quit in the tray or the window menu, a
+    console signal, Windows ending the session (best effort there: Hideout gets 2 seconds, so
+    the stop commands may not finish). Several services stop at once. A start that is still
+    running at the quit is waited for (at most half the quit's time), then what it brought up
+    is stopped;
+  - the permission and withdrawal rules of `local.service.stop` apply at the quit too, read
+    from what the hub holds for the app, so an app that is not connected at the quit is
+    judged the same way: the hub stops the service only if the app's manifest asks for it, the
+    app's version is not withdrawn, and the user's grant on file still holds
+    `local.service:<id>`. If the user has taken the permission back, or the version was
+    withdrawn, the hub does not run the stop; the record line stays, so the next start still
+    knows it started the server, and the server stays up. The record alone is never enough to
+    stop a service at a quit;
+  - the quit never waits on it past a limit (15 s for a Quit, 4 s on a console signal, and
+    Windows' own session-end wait of 2 s, each also capped by the service's `stop_s`): a stop that
+    isn't done by then is left to finish and Hideout ends anyway;
+  - the service's record line stays on disk until the service is seen down after its stop
+    commands. A service that still answers, or whose stop didn't finish in time, is one log
+    line and its record line is still there, so the next start still knows the hub started it;
+  - the key stops the server. Whether a model loaded in it is freed by that is not
+    guaranteed (nothing in the hub knows a model exists, and the tray's Quit does not first
+    ask the app to unload);
+  - a hub that crashes or is killed stops nothing (it runs no code); the service's own idle
+    time-to-live is the backstop, and the next hub still has the record;
+  - the hub keeps no GPU lock and doesn't know what a service holds: an app that must unload
+    a model first does that itself before it quits, and the hub's stop is as blind to it as
+    `local.service.stop` is.
+  An older hub does not ignore the key: it refuses a manifest with an unknown key, so a file
+  that writes `stop_with_app` says `hub = "1.16"` and a hub older than that reads it as needing
+  a newer Hideout (as 1.39 did for `[[local_service]]`). An app that must also run on a 1.15 hub
+  leaves the key out; its service then simply stays up after Hideout quits.
 - **1.43** (#1788, an indent for a text line), hub stays 1.15: the `label` prop `indent` (§5.2).
   Hub-only: no new message, permission or manifest key. An older hub ignores it and draws the
   line at the margin, which is how the line was always drawn, so no app needs a newer hub for
@@ -1489,8 +1529,14 @@ stop_s = 60
   `health` together. `stop_s`: 1 to 120, default 60.
 - At most four per file. Each needs `local.service:<id>` in `permissions`, and each such
   permission names one. Anything else is `manifest.local-service`.
-- The file needs `hub = "1.15"`. A changed `[[local_service]]` counts as a changed program line:
-  a dev folder's app with one waits for the user's press (§7.3).
+- (v1.44, hub 1.16) `stop_with_app`: `true` or `false` (default `false`), written without quotes.
+  When `true` the hub stops the service when Hideout quits, if the hub started it (§8.13).
+  Anything but a boolean is `manifest.local-service`, with words that say to write `true` or
+  `false` or remove the line. A file that writes it needs `hub = "1.16"` (`manifest.hub`
+  otherwise); an older hub reads such a file as needing a newer Hideout.
+- The file needs `hub = "1.15"` (`hub = "1.16"` with `stop_with_app`). A changed
+  `[[local_service]]` counts as a changed program line: a dev folder's app with one waits for the
+  user's press (§7.3). That includes `stop_with_app`, which changes what the hub runs.
 
 ## 5. Panels across the process boundary
 
@@ -4270,8 +4316,20 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   started, the process that answered for each (pid and creation time), and the boot it was
   written in. A record from another boot is dropped at hub start.
   It is the hub's only proof of what it started; the app's word never counts.
-- **No lifetime of its own.** The hub never stops a service on its own: not when the app stops,
-  not when the hub quits. The app asks, and only then.
+- **No lifetime of its own, unless asked (v1.44).** The hub never stops a service on its own: not
+  when the app stops, and not when the hub quits, unless the service's entry says
+  `stop_with_app = true` (§4.12). Then, when Hideout quits (Quit in the tray or the window menu,
+  a console signal, Windows ending the session), the hub stops it as `local.service.stop` does:
+  only if its record says the hub started it and the process the record names is the one
+  answering; the same commands, within the shorter of `stop_s` and the quit's own wait (15 s; 4 s
+  on a console signal; 2 s when Windows ends the session, where it is best effort). Services stop
+  at once, and only for an app whose manifest asks, whose version isn't withdrawn and whose
+  grant of `local.service:<id>` still holds (read from what the hub holds, so an app that isn't
+  connected at the quit is judged the same way). The record line stays on disk until the
+  service is seen down: a stop that fails or runs out of time is one log line, the line is still
+  there and the next start sees it; the quit goes on. The key stops the server; whether a model
+  loaded in it is freed is not guaranteed. Not when the hub crashes (it runs nothing then). The app still asks for its
+  own stop at its own time (the Workbench's spindown); this only covers a quit before it did.
 - **No polling.** Nothing runs between calls. A start's health reads stop at `start_s`.
 - **Lab hubs** serve none of this: the calls are not served (−32601), so a lab hub never starts
   or stops the user's real programs.

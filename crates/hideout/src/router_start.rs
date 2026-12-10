@@ -292,6 +292,34 @@ pub fn set_earlier_aside(hub: &Hub, id: &str, keep: &str) -> Result<(), String> 
     done
 }
 
+/// (v1.44) Registers what Hideout does at a quit for the local services that asked to stop
+/// with the app: the tray's Quit, a console signal and the session's end all run it, each
+/// within its own limit. Nothing is registered without local services (a lab hub has none). A
+/// crashed hub stops nothing.
+pub(crate) fn register_quit_stop(hub: &Hub, local: Option<hideout_services::local::LocalServices>) {
+    let Some(local) = local else {
+        return;
+    };
+    let hub = hub.clone();
+    hideout_shell::session_end::on_quit(std::sync::Arc::new(move |within| {
+        quit_stop(&hub, &local, within);
+    }));
+}
+
+/// The quit's stop: the services the router says asked for it (their grant on file still holds
+/// and the version isn't withdrawn), stopped by the local services within `within`.
+pub(crate) fn quit_stop(
+    hub: &Hub,
+    local: &hideout_services::local::LocalServices,
+    within: std::time::Duration,
+) -> Vec<(String, hideout_services::local::QuitStop)> {
+    let services = hub.read(|r| r.local_services_stopping_with_app());
+    if services.is_empty() {
+        return Vec::new();
+    }
+    local.stop_with_app(services, within)
+}
+
 /// Starts the router and the supervisor; the panel feed is for the shell (§5): every module's
 /// manifest is loaded into the router (`ui.register` checked against its panels and actions)
 /// and handed to the panel host (tiles, `when`, Keys and Settings). The pipes and the modules'
@@ -395,6 +423,8 @@ pub fn start(
     // what the hub started is in its folder. Never on a lab hub (#1765 review): it would start
     // and stop the user's real programs, such as LM Studio, from a record of its own.
     let local = (!lab).then(|| crate::local_runner::local_services(home));
+    // (v1.44) What an app asked to stop with Hideout (`stop_with_app`) stops when Hideout quits.
+    register_quit_stop(&hub, local.clone());
     let mic = hideout_services::start_with_local(&hub, mic, lab, local)
         .mic
         .is_some();
@@ -2029,3 +2059,7 @@ mod log_line_tests {
         assert!(!source.contains(&dump));
     }
 }
+
+#[cfg(test)]
+#[path = "router_start_quit_tests.rs"]
+mod quit_tests;

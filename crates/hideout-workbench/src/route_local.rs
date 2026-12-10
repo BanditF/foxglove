@@ -143,6 +143,10 @@ pub struct ServiceSpec {
     pub start: Vec<Vec<String>>,
     pub stop: Vec<Vec<String>>,
     pub health: String,
+    /// The manifest's `stop_with_app` (contract 1.44): the hub stops the server it started when
+    /// Hideout quits. Read only so a test keeps it the same as the manifest's.
+    #[serde(default)]
+    pub stop_with_app: bool,
 }
 
 /// How the server lists its models.

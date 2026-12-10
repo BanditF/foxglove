@@ -315,6 +315,33 @@ impl Router {
         }));
     }
 
+    /// (v1.44) Every `[[local_service]]` whose manifest says `stop_with_app`, with its module
+    /// id, in a fixed order: what the hub stops when Hideout quits, if it started it. The
+    /// same checks as `local.service.stop` (`local_check`), read from what the hub holds for
+    /// the app rather than from a connection, since the app may not be connected at the
+    /// quit: the app is known, its version isn't withdrawn, and the user's grant on file
+    /// still holds `local.service:<id>`. An app that fails any of them is skipped.
+    pub fn local_services_stopping_with_app(
+        &self,
+    ) -> Vec<(String, hideout_contract::local_service::LocalService)> {
+        let mut v: Vec<_> = self
+            .local_services
+            .iter()
+            .filter(|(m, _)| !self.revoked_apps.contains_key(*m))
+            .filter_map(|(m, l)| Some((m, l, self.modules.get(m)?)))
+            .flat_map(|(m, l, entry)| {
+                let caps = super::Caps::parse(&entry.granted);
+                l.iter()
+                    .filter(|s| s.stop_with_app)
+                    .filter(move |s| caps.kept().has(&Permission::LocalService(s.id.clone())))
+                    .map(|s| (m.clone(), s.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        v.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
+        v
+    }
+
     /// Checks a `local.service.start` or `.stop` (§8.13, v1.39): an app (never a program
     /// outside Hideout) names one of its own manifest's `[[local_service]]` and holds
     /// `local.service:<id>`; a withdrawn version may not. The params the hub's services get are

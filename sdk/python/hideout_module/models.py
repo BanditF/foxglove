@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.15'
-SPEC = '1.43'
+HUB = '1.16'
+SPEC = '1.44'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -289,6 +289,7 @@ class LocalService(Model):
     start_s: int = 90
     stop: list[list[str]] = field(default_factory=lambda: [])
     stop_s: int = 60
+    stop_with_app: bool = False
 
     FIELDS: ClassVar[dict] = {
         'health': ('health', 'str'),
@@ -298,6 +299,7 @@ class LocalService(Model):
         'start_s': ('start_s', 'int'),
         'stop': ('stop', ('list', ('list', 'str'))),
         'stop_s': ('stop_s', 'int'),
+        'stop_with_app': ('stop_with_app', 'bool'),
     }
     CLOSED: ClassVar[bool] = True
 

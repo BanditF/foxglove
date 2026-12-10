@@ -73,6 +73,10 @@ start = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "up"],
 stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"],
         ['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "down"]]
 health = "http://127.0.0.1:1234/api/v1/models"
+# The manifest's stop_with_app (contract 1.44): when Hideout quits the hub stops the server if it
+# started it, the backstop for a quit before the spindown above ran. The hub reads it from the
+# manifest; a test keeps this the same.
+stop_with_app = true
 
 # The server's model list (the same keys as Thicket's local_models.toml, so the two files can merge).
 [list]
