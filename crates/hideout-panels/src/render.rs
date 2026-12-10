@@ -951,6 +951,17 @@ fn chip_room(ui: &Ui, key: Option<&str>) -> f32 {
     })
 }
 
+/// How far a `label` is drawn in from the leading edge (v1.43 `indent`, §5.2): 1 or 2 steps of
+/// a toggle's box and the gap after it, so one step stands under the words of the toggle above.
+/// Anything but a whole 1 or 2 is no indent, and the label is drawn as it always was.
+pub fn indent_room(ui: &Ui, p: &Map<String, Value>) -> f32 {
+    let steps = match p.get("indent").and_then(Value::as_u64) {
+        Some(n @ (1 | 2)) => n as f32,
+        _ => return 0.0,
+    };
+    steps * (ui.spacing().icon_width + ui.spacing().icon_spacing)
+}
+
 /// How wide `words` are on one line.
 fn text_width(ui: &Ui, words: egui::WidgetText, font: egui::TextStyle) -> f32 {
     let one_line = Some(egui::TextWrapMode::Extend);
@@ -1015,7 +1026,7 @@ fn words_room(ui: &Ui, n: &Node, p: &Map<String, Value>, d: &Draw) -> Option<f32
         }
         "label" => {
             let words = text_of(p.get("value").or(p.get("text")).unwrap_or(&Value::Null));
-            text_width(ui, words.into(), body)
+            text_width(ui, words.into(), body) + indent_room(ui, p)
         }
         // A streamed text is a box of its own, not words.
         "text" if n.stream_name().is_none() => {
@@ -1118,7 +1129,23 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             if d.sub.is_none() {
                 *d.sub = Some(text.clone());
             }
-            ui.label(toned(ui, &p, RichText::new(text)));
+            let words = toned(ui, &p, RichText::new(text));
+            let room = indent_room(ui, &p);
+            if room > 0.0 {
+                // (v1.43) Spacing only, on the leading side: the text wraps inside what is left
+                // and the node, its name and its place in the keyboard order are the label's own.
+                let mut margin = egui::Margin::ZERO;
+                if ui.layout().prefer_right_to_left() {
+                    margin.right = room.round() as i8;
+                } else {
+                    margin.left = room.round() as i8;
+                }
+                egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                    ui.label(words);
+                });
+            } else {
+                ui.label(words);
+            }
         }
         "value" => {
             // `live`: a status line, polite, announced when its words change (#1142).

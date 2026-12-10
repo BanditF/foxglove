@@ -357,7 +357,11 @@ fn folder_nodes(f: &Folders, out: &mut Vec<Value>) {
         }
         out.push(toggle(&id, &folders::label(&r.path), r.on));
         if let Some((text, tone)) = &r.line {
-            out.push(toned(format!("{id}-line"), text.as_str(), tone));
+            // (contract 1.43) One step in, under the toggle's words, so the line reads as
+            // the toggle's own and not the next folder's.
+            let mut line = toned(format!("{id}-line"), text.as_str(), tone);
+            line["props"]["indent"] = json!(1);
+            out.push(line);
         }
     }
     if f.more > 0 {
