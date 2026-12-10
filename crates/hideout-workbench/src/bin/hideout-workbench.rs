@@ -67,7 +67,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let spec = hideout_acp::claude_agent();
     let machine = Arc::new(RealMachine::new(&route));
     // One route for the warm-up and the engines' starts: one lock, one record of the load.
-    let shared_route = Arc::new(Mutex::new(LocalRoute::new(route)));
+    // (SD2) The record of what it loaded, in its own data folder: a Workbench that was killed
+    // leaves its model listed there for the next one to let go.
+    let shared_route = Arc::new(Mutex::new(
+        LocalRoute::new(route).with_record(dir.join(hideout_workbench::route_local::record::FILE)),
+    ));
     // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
     let install = settings::engine_install(&dir, store::hub_home().as_deref(), &spec);
     let setup = Setup {
@@ -98,7 +102,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = tx.send(Input::Wake);
     });
     let warm = Warm::shared(shared_route, machine, wake, Arc::new(Instant::now));
+    let adopting = warm.clone();
     let mut app = app.with_local(warm, Alarm::default());
+    // (SD2) Takes over a dead Workbench's leftover loads; one list read, off the loop's thread.
+    let _ = std::thread::Builder::new()
+        .name("workbench-adopt".into())
+        .spawn(move || {
+            adopting.adopt();
+        });
     service::run(BufReader::new(read), write, &mut app, &launch.token)?;
     Ok(())
 }

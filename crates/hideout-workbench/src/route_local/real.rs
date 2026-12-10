@@ -76,6 +76,10 @@ impl Machine for RealMachine {
         self.gaming.store(on, Ordering::SeqCst);
     }
 
+    fn process(&self, pid: u32) -> super::Proc {
+        super::proc::state(pid)
+    }
+
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held> {
         lock::acquire(&self.gpu_lock, purpose, wait, waiting).map(Held::new)
     }
