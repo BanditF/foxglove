@@ -54,7 +54,7 @@ fn buttons(node: &Value, out: &mut Vec<String>) {
 #[test]
 fn the_local_pages_are_taken_and_say_what_they_carry() {
     let pages = names();
-    assert_eq!(pages.len(), 23, "{pages:?}");
+    assert_eq!(pages.len(), 26, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -91,6 +91,22 @@ fn a_refusal_without_a_reading_draws_no_number() {
         b.said()
     );
     assert!(!b.said().iter().any(|l| l.contains(" 0 GB")));
+}
+
+/// The narrowest the page is drawn for review: about 730 logical pixels (UX, PR 1792).
+const NARROW: (u32, u32) = (730, 820);
+
+#[test]
+fn renders_the_shorter_memory_line_narrow_for_review() {
+    for name in names()
+        .into_iter()
+        .filter(|n| n.starts_with("memory_short"))
+    {
+        let mut b = shown(&name, NARROW);
+        if !draw_for_review(&format!("a3-s2-narrow-{}", name.replace('_', "-")), &mut b) {
+            return;
+        }
+    }
 }
 
 #[test]

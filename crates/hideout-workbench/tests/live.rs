@@ -2321,3 +2321,54 @@ fn damaged_status_files_never_stop_the_page_or_an_engine_start() {
     assert_eq!(got.as_array().map(Vec::len), Some(1), "{got}");
     a.shutdown();
 }
+
+fn count_nodes(n: &Value, id: &str) -> usize {
+    let own = usize::from(n["id"] == id);
+    own + n["children"]
+        .as_array()
+        .map(|c| c.iter().map(|k| count_nodes(k, id)).sum())
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_shorter_memory_than_everyday_shows_one_attention_line_through_the_app() {
+    // The server loads 131072 where 262144 was asked (the fake's one fixed reading).
+    let w = world("short-line");
+    w.machine
+        .loaded_context
+        .store(131_072, std::sync::atomic::Ordering::SeqCst);
+    let sc = scenario(vec![vec![chunk("One.")], vec![chunk("Two.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    let t = tree(&a, &id);
+    let line = find(&t, "wb-memory-short").expect("the line");
+    let words = line["props"]["text"].as_str().unwrap();
+    assert!(
+        words.starts_with("Started with a shorter memory, 131K,")
+            && words.contains("To get 262K, close games")
+            && words.contains("10 minutes,"),
+        "{words}"
+    );
+    assert_eq!(line["props"]["tone"], "attention");
+    assert_eq!(count_nodes(&t, "wb-memory-short"), 1, "shown once");
+    // A second message on the same engine starts nothing: still one line, the same words.
+    send(&mut a, &id, "Again");
+    until(&mut a, "the second reply", |a| turn_ended(a, &id, 1));
+    let t = tree(&a, &id);
+    assert_eq!(count_nodes(&t, "wb-memory-short"), 1);
+    assert_eq!(
+        find(&t, "wb-memory-short").unwrap()["props"]["text"].as_str(),
+        Some(words)
+    );
+    a.shutdown();
+
+    // At the everyday size there is no line.
+    let w = world("no-short-line");
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    assert_eq!(count_nodes(&tree(&a, &id), "wb-memory-short"), 0);
+    a.shutdown();
+}

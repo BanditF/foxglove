@@ -1035,6 +1035,210 @@
         }
       ]
     },
+    "memory_short_ours": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 0 of 131,072 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 131K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, leave Claude unused for 10 minutes, then start a new conversation.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "memory_short_floor": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 0 of 32,768 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 32K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, leave Claude unused for 10 minutes, then start a new conversation.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "memory_short_other_app": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 0 of 32,768 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 32K, because another program on this PC had already loaded the model at that size, so Claude keeps less of a long conversation in mind. To get 262K, unload the model in the app that runs it, then start a new conversation.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
     "engines_not_checked": {
       "type": "column",
       "id": "workbench",

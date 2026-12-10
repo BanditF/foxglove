@@ -15,7 +15,7 @@
 //! - The loop's feed: a wake and the deadline are empty lines; the pipe's end is the end.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +38,10 @@ struct Fake {
     /// Loads of the Workbench's own, by identifier; and another job's load.
     loaded: Mutex<BTreeSet<String>>,
     other_loaded: AtomicBool,
+    /// Free graphics memory in MiB (0: the usual 30,000), and the context our last load was
+    /// asked for, which the server then reports (0: 262,144).
+    free: AtomicU64,
+    asked: AtomicU64,
     runs: Mutex<Vec<Vec<String>>>,
     lists: Mutex<usize>,
 }
@@ -45,6 +49,13 @@ struct Fake {
 impl Fake {
     fn runs(&self) -> Vec<Vec<String>> {
         self.runs.lock().unwrap().clone()
+    }
+
+    fn asked_context(&self) -> u64 {
+        match self.asked.load(Ordering::SeqCst) {
+            0 => 262_144,
+            n => n,
+        }
     }
 
     fn lists(&self) -> usize {
@@ -63,7 +74,7 @@ impl Machine for Fake {
             .lock()
             .unwrap()
             .iter()
-            .map(|i| json!({"id": i, "config": {"context_length": 262144}}))
+            .map(|i| json!({"id": i, "config": {"context_length": self.asked_context()}}))
             .collect();
         if self.other_loaded.load(Ordering::SeqCst) {
             instances.push(json!({"id": QWEN4, "config": {"context_length": 8192}}));
@@ -81,6 +92,9 @@ impl Machine for Fake {
         self.runs.lock().unwrap().push(args.to_vec());
         match args[0].as_str() {
             "load" => {
+                let at = args.iter().position(|a| a == "--context-length").unwrap();
+                self.asked
+                    .store(args[at + 1].parse().unwrap(), Ordering::SeqCst);
                 self.loaded.lock().unwrap().insert(args[3].clone());
             }
             "unload" => {
@@ -92,7 +106,10 @@ impl Machine for Fake {
     }
 
     fn free_vram_mib(&self) -> Option<u64> {
-        Some(30_000)
+        Some(match self.free.load(Ordering::SeqCst) {
+            0 => 30_000,
+            n => n,
+        })
     }
 
     fn reserved_file(&self) -> bool {
@@ -780,4 +797,27 @@ fn a_failed_start_says_retry_and_a_refused_permission_says_where_to_allow_it() {
     assert_eq!(local_line(&app.page_tree()).as_deref(), Some(words::FAILED));
     assert!(find(&app.draft_tree(None), warm::RETRY).is_some());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_warm_up_walks_the_ladder_and_send_gets_the_same_prepared_with_its_line() {
+    // 25,000 MiB free: the 65,536 step. The warm-up loads once; Send is handed what it got.
+    let r = rig(true);
+    r.fake.free.store(25_000, Ordering::SeqCst);
+    assert!(r.warm.visibility("workbench", "visible"));
+    r.until("ready", |_| r.ready());
+    let runs = r.fake.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let at = runs[0]
+        .iter()
+        .position(|a| a == "--context-length")
+        .unwrap();
+    assert_eq!(runs[0][at + 1], "65536");
+    let p = r.warm.for_turn(WAIT).unwrap();
+    assert_eq!(p.context, 65_536);
+    let short = p.short.expect("the line");
+    assert_eq!((short.asked, short.got), (262_144, 65_536));
+    assert_eq!(r.fake.runs().len(), 1, "Send loads nothing more");
+    // A second Send is handed the very same Prepared.
+    assert_eq!(r.warm.for_turn(WAIT).unwrap(), p);
 }

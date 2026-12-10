@@ -1680,6 +1680,7 @@ impl Service {
             c.preparing = None;
             c.waiting_room = false;
             c.route_note = None;
+            c.memory_short = None;
         }
         let job = StartJob {
             id: id.to_string(),
@@ -1896,6 +1897,7 @@ impl Service {
                 id,
                 gen,
                 note,
+                short,
                 model,
             } => {
                 // (A3 S2b) The start's `for_turn` counted a turn on the warm-up's model: it is
@@ -1910,6 +1912,7 @@ impl Service {
                     if let Some(c) = self.convs.get_mut(&id) {
                         c.preparing = None;
                         c.route_note = note;
+                        c.memory_short = short;
                         c.model_name = Some(model.clone());
                     }
                     if let Some(mut e) = self.store.get(&id).cloned() {

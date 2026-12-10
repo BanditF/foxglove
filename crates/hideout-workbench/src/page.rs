@@ -806,6 +806,11 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         json!({"label": c.engine, "value": words, "tone": tone, "live": true}),
     ));
     kids.push(context_meter(c));
+    if let Some(words) = &c.memory_short {
+        let mut line = toned("wb-memory-short", words.clone(), "attention");
+        line["props"]["live"] = json!(true);
+        kids.push(line);
+    }
     kids.extend(cost_line(c));
     // While Send is paused the composer has no Send: the notice's Retry is the next step.
     let mut composer = json!({"label": "Message", "multiline": true, "home": true});

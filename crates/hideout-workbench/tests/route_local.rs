@@ -21,9 +21,10 @@ use std::time::{Duration, Instant};
 use hideout_acp::model::Failure;
 use hideout_acp::{ChildEnv, Lifecycle};
 use hideout_workbench::page::failure_words;
+use hideout_workbench::route_local::ladder::{short_words, Cause, Short};
 use hideout_workbench::route_local::{
     during_reservation, step_words, Held, LocalRoute, LocalSpec, Machine, NotPrepared, Ran,
-    Readiness, Step,
+    Readiness, Step, LOCAL_TOML,
 };
 use serde_json::{json, Value};
 
@@ -46,6 +47,14 @@ struct Fake {
     loaded_with: Option<u64>,
     /// An instance of someone else's, with this context, listed before ours after a load.
     other_first: Option<u64>,
+    /// The server loads with the context it was asked for (`--context-length`), as LM Studio
+    /// does when it has the room; wins over `loaded_with`.
+    echo_context: bool,
+    /// Gaming mode (the hub's fact), and when it begins: after the first list read, or while
+    /// the lock is waited for.
+    gaming: Cell<bool>,
+    gaming_after_list: bool,
+    gaming_in_lock: bool,
     runs: RefCell<Vec<(Vec<String>, Duration)>>,
     lists: Cell<usize>,
     locks: RefCell<Vec<(String, Duration)>>,
@@ -65,6 +74,10 @@ impl Fake {
             load: Ran::Exited(0),
             loaded_with: Some(262_144),
             other_first: None,
+            echo_context: false,
+            gaming: Cell::new(false),
+            gaming_after_list: false,
+            gaming_in_lock: false,
             runs: RefCell::new(vec![]),
             lists: Cell::new(0),
             locks: RefCell::new(vec![]),
@@ -74,6 +87,10 @@ impl Fake {
 
     fn runs(&self) -> Vec<Vec<String>> {
         self.runs.borrow().iter().map(|r| r.0.clone()).collect()
+    }
+
+    fn count(&self, verb: &str) -> usize {
+        self.runs().iter().filter(|r| r[0] == verb).count()
     }
 
     fn set_loaded(&self, id: &str, ctx: Option<u64>) {
@@ -115,9 +132,18 @@ fn model(id: &str, gib: u64, loaded: bool) -> Value {
 impl Machine for Fake {
     fn list(&self, _limit: Duration) -> Option<Value> {
         self.lists.set(self.lists.get() + 1);
-        self.up
+        let body = self
+            .up
             .get()
-            .then(|| json!({"models": self.models.borrow().clone()}))
+            .then(|| json!({"models": self.models.borrow().clone()}));
+        if self.gaming_after_list {
+            self.gaming.set(true);
+        }
+        body
+    }
+
+    fn gaming(&self) -> bool {
+        self.gaming.get()
     }
 
     fn tool_present(&self) -> bool {
@@ -130,7 +156,16 @@ impl Machine for Fake {
             Some("load") => {
                 if self.load == Ran::Exited(0) {
                     let at = args.iter().position(|a| a == "--identifier").unwrap();
-                    self.set_loaded_as(&args[1], &args[at + 1], self.loaded_with);
+                    let asked = args
+                        .iter()
+                        .position(|a| a == "--context-length")
+                        .and_then(|i| args[i + 1].parse().ok());
+                    let got = if self.echo_context {
+                        asked
+                    } else {
+                        self.loaded_with
+                    };
+                    self.set_loaded_as(&args[1], &args[at + 1], got);
                     if let Some(c) = self.other_first {
                         for m in self.models.borrow_mut().iter_mut() {
                             if m["key"] == args[1].as_str() {
@@ -168,6 +203,11 @@ impl Machine for Fake {
 
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held> {
         self.locks.borrow_mut().push((purpose.to_string(), wait));
+        if self.gaming_in_lock {
+            waiting();
+            self.gaming.set(true);
+            return Some(Held::new(()));
+        }
         if self.reserves_while_waiting {
             waiting();
             self.reserved_file.set(true);
@@ -944,4 +984,417 @@ fn the_loaded_context_is_read_from_the_right_instance_and_never_guessed() {
     };
     let p = prepare(&mut route(), &m).0.unwrap();
     assert_eq!((p.context, p.context_known), (262_144, true));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The context ladder (plan W3-1): 262K, 131K, 65K, 32K, then the fallback model, and the one line
+// said when Claude starts with less memory than the everyday size.
+//
+// What must hold:
+// - The largest step that fits the free graphics memory is asked: the model's everyday size, then
+//   each step below it, then the next model at its own size; nothing fits is NoFit as before.
+// - A measured step beats the straight-line estimate; unknown free memory asks the everyday size.
+// - The window variable is the read-back, at every step.
+// - A load that fails is never retried at a smaller step: it keeps its own words.
+// - The line is set when Claude starts smaller than the everyday size, ours or another app's,
+//   and never otherwise; a model list with no value says nothing and guesses nothing.
+// - Gaming mode and the reservation win at every step: no load is issued.
+
+/// qwen4 is 21 GiB here: the shipped data needs 28,200 MiB at 262,144 and, by the straight line,
+/// 25,364 at 131,072, 23,946 at 65,536 and 23,237 at 32,768.
+const STEPS: [(u64, u64); 4] = [
+    (30_000, 262_144),
+    (26_000, 131_072),
+    (25_000, 65_536),
+    (23_500, 32_768),
+];
+
+fn window(p: &hideout_workbench::route_local::Prepared) -> Option<String> {
+    p.env(&LocalSpec::shipped())
+        .into_iter()
+        .find(|(k, _)| k == "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+        .map(|(_, v)| v)
+}
+
+#[test]
+fn the_largest_step_that_fits_is_asked_and_the_window_is_what_the_server_reports() {
+    for (free, step) in STEPS {
+        let m = Fake {
+            free: Some(free),
+            echo_context: true,
+            ..Fake::new()
+        };
+        let mut r = route();
+        let p = prepare(&mut r, &m).0.unwrap();
+        let runs = m.runs();
+        assert_eq!(runs.len(), 1, "one load at {step}: {runs:?}");
+        let at = runs[0]
+            .iter()
+            .position(|a| a == "--context-length")
+            .unwrap();
+        assert_eq!(runs[0][at + 1], step.to_string(), "free {free}");
+        assert_eq!(
+            (p.model.as_str(), p.context, p.context_known),
+            (QWEN4, step, true)
+        );
+        assert_eq!(
+            window(&p),
+            Some(step.to_string()),
+            "C1's variable is the read-back"
+        );
+        assert_eq!(p.note, None, "the same model: no model-level line");
+        assert_eq!(m.free_reads.get(), 1, "one reading per Send");
+        assert_eq!(
+            p.short,
+            (step < 262_144).then_some(Short {
+                asked: 262_144,
+                got: step,
+                cause: Cause::Memory
+            }),
+            "free {free}"
+        );
+    }
+}
+
+#[test]
+fn when_no_step_fits_the_fallback_model_is_tried_at_its_own_size_and_then_nothing() {
+    // Between the fallback's need (18,432) and qwen4's floor (23,237).
+    let m = Fake {
+        free: Some(23_000),
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.model.as_str(), p.context), (QWEN38, 32_768));
+    assert!(p
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("not enough graphics memory"));
+    assert_eq!(
+        p.short, None,
+        "the model-level line says it; its own size isn't short"
+    );
+    // Nothing: the first model's numbers, as before, and nothing runs.
+    let m = Fake {
+        free: Some(10_000),
+        ..Fake::new()
+    };
+    let f = prepare(&mut route(), &m).0.unwrap_err();
+    assert_eq!(
+        f,
+        Failure::NoFit {
+            model: QWEN4.into(),
+            need_mib: 28_200,
+            free_mib: 10_000
+        }
+    );
+    assert!(m.runs().is_empty() && m.locks.borrow().is_empty());
+}
+
+#[test]
+fn an_unknown_free_reading_asks_the_everyday_size_and_says_nothing_short() {
+    let m = Fake {
+        free: None,
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context, p.short), (262_144, None));
+}
+
+#[test]
+fn a_measured_step_beats_the_estimate() {
+    // The estimate puts 131,072 at 25,364 MiB; the measure says 24,000.
+    let mut spec = LocalSpec::shipped();
+    spec.model[0].vram_mib_at.insert("131072".into(), 24_000);
+    let m = Fake {
+        free: Some(24_500),
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = LocalRoute::new(spec)
+        .prepare(&m, false, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(p.context, 131_072);
+    let m = Fake {
+        free: Some(24_500),
+        echo_context: true,
+        ..Fake::new()
+    };
+    assert_eq!(
+        prepare(&mut route(), &m).0.unwrap().context,
+        65_536,
+        "estimate only"
+    );
+}
+
+#[test]
+fn the_old_context_name_still_reads_and_a_bad_ladder_is_refused() {
+    let old = LOCAL_TOML.replace("everyday_context", "context_length");
+    let s = LocalSpec::parse(&old).unwrap();
+    assert_eq!(s.model[0].everyday_context, 262_144);
+    let no_ladder = LOCAL_TOML.replace("ladder = [262144, 131072, 65536, 32768]", "");
+    assert_eq!(
+        LocalSpec::parse(&no_ladder).unwrap().ladder,
+        [262_144, 131_072, 65_536, 32_768],
+        "a copy without one has the shipped steps"
+    );
+    for bad in ["[]", "[32768, 65536]", "[65536, 65536]", "[65536, 0]"] {
+        let t = LOCAL_TOML.replace("[262144, 131072, 65536, 32768]", bad);
+        assert!(LocalSpec::parse(&t).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_read_back_below_the_ask_says_the_line_and_a_list_with_no_value_says_nothing() {
+    // The server gave less than was asked: the window is what it gave, and the line is said.
+    let m = Fake {
+        loaded_with: Some(65_536),
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(window(&p), Some("65536".into()));
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: 262_144,
+            got: 65_536,
+            cause: Cause::Memory
+        })
+    );
+    // The server says nothing about our load: the size asked is what stands; no line.
+    let m = Fake {
+        loaded_with: None,
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context, p.short), (262_144, None));
+    // The same at a lower step: the line is for the step.
+    let m = Fake {
+        free: Some(25_000),
+        loaded_with: None,
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(p.context, 65_536);
+    assert_eq!(p.short.map(|s| s.got), Some(65_536));
+}
+
+#[test]
+fn another_apps_smaller_load_is_used_as_it_is_and_says_the_line() {
+    // The local queue's 32K: used, no run, no lock, no second copy of the model.
+    let m = Fake::new();
+    m.set_loaded(QWEN4, Some(32_768));
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(
+        (p.model.as_str(), p.context, p.api_id.as_str()),
+        (QWEN4, 32_768, QWEN4)
+    );
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: 262_144,
+            got: 32_768,
+            cause: Cause::Loaded
+        })
+    );
+    assert!(m.runs().is_empty() && m.locks.borrow().is_empty());
+    assert_eq!(window(&p), Some("32768".into()));
+    // At the everyday size, or above it, nothing is said.
+    for c in [262_144, 524_288] {
+        let m = Fake::new();
+        m.set_loaded(QWEN4, Some(c));
+        assert_eq!(prepare(&mut route(), &m).0.unwrap().short, None, "{c}");
+    }
+    // No readable value, even on a second look: no line, no window, no guess.
+    let m = Fake::new();
+    m.models.borrow_mut()[0]["loaded_instances"] = json!([{"id": "a"}]);
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context_known, p.short), (false, None));
+    assert_eq!(window(&p), None);
+    // The fallback model loaded elsewhere at its own size: the model-level line, not this one.
+    let m = Fake {
+        free: Some(1_000),
+        ..Fake::new()
+    };
+    m.set_loaded(QWEN38, Some(32_768));
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.model.as_str(), p.short), (QWEN38, None));
+}
+
+#[test]
+fn a_load_thought_to_fit_that_fails_keeps_its_words_and_is_not_tried_smaller() {
+    for (free, step) in STEPS {
+        for (load, words_start) in [
+            (
+                Ran::Exited(1),
+                "LM Studio couldn't load qwen/qwen4-35b-a3b. Press Retry.",
+            ),
+            (
+                Ran::NotStarted,
+                "LM Studio couldn't load qwen/qwen4-35b-a3b. Press Retry.",
+            ),
+            (Ran::TimedOut, "qwen/qwen4-35b-a3b didn't load within"),
+        ] {
+            let m = Fake {
+                free: Some(free),
+                load,
+                echo_context: true,
+                ..Fake::new()
+            };
+            let mut r = route();
+            let f = prepare(&mut r, &m).0.unwrap_err();
+            assert!(words(&f).starts_with(words_start), "{step}: {}", words(&f));
+            assert_eq!(m.count("load"), 1, "{step}: no retry at a smaller step");
+            let at = m.runs()[0]
+                .iter()
+                .position(|a| a == "--context-length")
+                .unwrap();
+            assert_eq!(m.runs()[0][at + 1], step.to_string());
+        }
+    }
+}
+
+#[test]
+fn gaming_mode_and_the_reservation_win_at_every_step_so_no_load_is_issued() {
+    for (free, step) in STEPS {
+        // Gaming from the start, after the list read, and while the lock is waited for.
+        for (name, start, after_list, in_lock) in [
+            ("at the start", true, false, false),
+            ("after the list", false, true, false),
+            ("in the lock wait", false, false, true),
+        ] {
+            let m = Fake {
+                free: Some(free),
+                gaming_after_list: after_list,
+                gaming_in_lock: in_lock,
+                ..Fake::new()
+            };
+            m.gaming.set(start);
+            let (out, _) = prepare(&mut route(), &m);
+            assert_eq!(out.unwrap_err(), Failure::Gaming, "{step} {name}");
+            assert_eq!(m.count("load"), 0, "{step} {name}: {:?}", m.runs());
+        }
+        // The reservation: the fact, the file, and the file appearing in the lock wait.
+        let m = Fake {
+            free: Some(free),
+            ..Fake::new()
+        };
+        let out = route().prepare(&m, true, &AtomicBool::new(false), &mut |_| {});
+        assert!(matches!(
+            out,
+            Err(NotPrepared::Refused(Failure::GpuReserved { .. }))
+        ));
+        m.reserved_file.set(true);
+        assert!(prepare(&mut route(), &m).0.is_err());
+        let m = Fake {
+            free: Some(free),
+            reserves_while_waiting: true,
+            ..Fake::new()
+        };
+        assert!(prepare(&mut route(), &m).0.is_err(), "{step}");
+        assert_eq!(m.count("load"), 0, "{step}: {:?}", m.runs());
+        // Gaming's words win over the reservation's, and the ladder is no way round it.
+        let m = Fake {
+            free: Some(free),
+            ..Fake::new()
+        };
+        m.gaming.set(true);
+        let out = route().prepare(&m, true, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(out.unwrap_err(), NotPrepared::Refused(Failure::Gaming));
+    }
+}
+
+#[test]
+fn the_shorter_memory_line_is_plain_says_the_next_step_and_never_names_the_machinery() {
+    for cause in [Cause::Memory, Cause::Loaded] {
+        let w = short_words(
+            &Short {
+                asked: 262_144,
+                got: 32_768,
+                cause,
+            },
+            600,
+        );
+        assert!(w.contains("32K") && w.contains("262K"), "{w}");
+        assert!(w.contains("start a new conversation"), "{w}");
+        let l = w.to_lowercase();
+        for banned in [
+            "thicket",
+            "lm studio",
+            "sdk",
+            "acp",
+            "mcp",
+            "vram",
+            "token",
+            "error",
+            "failed",
+            "module",
+            "session",
+        ] {
+            assert!(!l.contains(banned), "{banned} in {w}");
+        }
+    }
+}
+
+#[test]
+fn a_load_of_ours_is_never_called_another_programs() {
+    // Our load went down to 65K. A second conversation (or a Retry after a timed-out load that
+    // finished) finds our instance listed: it is used as it is, and the line says Memory, never
+    // Loaded, whatever listed it.
+    let m = Fake {
+        free: Some(25_000),
+        echo_context: true,
+        ..Fake::new()
+    };
+    let mut r = route();
+    let first = prepare(&mut r, &m).0.unwrap();
+    assert_eq!(first.context, 65_536);
+    let second = prepare(&mut r, &m).0.unwrap();
+    assert_eq!(m.count("load"), 1, "no second copy");
+    assert_eq!(
+        second.short,
+        Some(Short {
+            asked: 262_144,
+            got: 65_536,
+            cause: Cause::Memory
+        })
+    );
+    // A timed-out load that finished on the server: Retry finds our instance.
+    let m = Fake {
+        free: Some(25_000),
+        load: Ran::TimedOut,
+        echo_context: true,
+        ..Fake::new()
+    };
+    let mut r = route();
+    assert!(prepare(&mut r, &m).0.is_err());
+    // The server finished the load meanwhile, under our identifier.
+    let identifier = r.ours().next().unwrap().to_string();
+    m.set_loaded_as(QWEN4, &identifier, Some(65_536));
+    let retry = prepare(&mut r, &m).0.unwrap();
+    assert_eq!(retry.short.map(|s| s.cause), Some(Cause::Memory));
+    // Someone else's instance alongside ours still counts ours; another program's alone is Loaded.
+    let m = Fake::new();
+    m.set_loaded_as(QWEN4, "someone-else", Some(32_768));
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(p.short.map(|s| s.cause), Some(Cause::Loaded));
+}
+
+#[test]
+fn a_measured_step_key_must_be_a_plain_number() {
+    let with = |key: &str| {
+        LocalSpec::parse(&LOCAL_TOML.replace(
+            "vram_mib = 28200",
+            &format!(
+                "vram_mib = 28200
+vram_mib_at = {{ {key} = 25000 }}"
+            ),
+        ))
+    };
+    assert!(with("131072").is_ok());
+    for bad in ["0131072", "\"+131072\"", "\"13e3\"", "0", "\"\""] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
 }

@@ -28,6 +28,7 @@
 //! app, a recorder in tests. Nothing here polls: each wait is one event with a time limit.
 
 pub mod http;
+pub mod ladder;
 pub mod lock;
 pub mod real;
 pub mod tool;
@@ -45,6 +46,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::page::shown_name;
+
+pub use ladder::{Cause, Short};
 
 /// The route's data as shipped.
 pub const LOCAL_TOML: &str = include_str!("../routes/local.toml");
@@ -73,6 +76,10 @@ pub struct LocalSpec {
     pub unload_lock_wait_s: u64,
     pub reservation: PathBuf,
     pub reserve_mib: u64,
+    /// The context sizes tried, largest first (plan W3-1): a model goes down it while the free
+    /// graphics memory is short, and stops at the last step at or under its everyday size.
+    #[serde(default = "ladder::default_ladder")]
+    pub ladder: Vec<u64>,
     pub default_gpu: String,
     /// The name each load of ours is given (`{pid}`, `{n}` filled in), so only that instance
     /// is ever unloaded.
@@ -129,12 +136,18 @@ pub struct ModelSpec {
     pub pattern: String,
     /// What the page says when the server doesn't list it.
     pub name: String,
-    pub context_length: u64,
+    /// The context it is tried at first (`context_length` in a hand-edited copy).
+    #[serde(alias = "context_length")]
+    pub everyday_context: u64,
     #[serde(default)]
     pub gpu_offload: Option<f64>,
-    /// The measured peak on this PC, context included.
+    /// The measured peak on this PC at the everyday size, context included.
     #[serde(default)]
     pub vram_mib: Option<u64>,
+    /// Measured peaks at other ladder steps (`{ 131072 = 26000 }`): beat the straight-line
+    /// estimate.
+    #[serde(default)]
+    pub vram_mib_at: BTreeMap<String, u64>,
 }
 
 impl LocalSpec {
@@ -152,6 +165,18 @@ impl LocalSpec {
         }
         if s.model.is_empty() {
             return bad("the route lists no model");
+        }
+        if s.ladder.is_empty() || s.ladder.contains(&0) || s.ladder.windows(2).any(|w| w[0] <= w[1])
+        {
+            return bad("the ladder lists context sizes, largest first");
+        }
+        for m in &s.model {
+            let steps_ok = m.vram_mib_at.iter().all(|(k, v)| {
+                k.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == *k) && *v > 0
+            });
+            if m.everyday_context == 0 || !steps_ok {
+                return bad("a model's context sizes and measured needs are plain numbers above 0");
+            }
         }
         for name in s.env.keys() {
             if hideout_acp::env::route_env_name(name).is_none() {
@@ -436,6 +461,10 @@ pub struct Prepared {
     pub context_known: bool,
     /// The quiet fallback line, when the first choice wasn't used.
     pub note: Option<String>,
+    /// Set when Claude starts with less memory than the model's everyday size: our own load
+    /// went down the ladder (or the server gave less than was asked), or the model someone
+    /// else loaded is smaller. The page says it once, until the next start.
+    pub short: Option<Short>,
     /// The server's address: the engine's only base address.
     pub address: String,
 }
@@ -522,6 +551,16 @@ enum Miss {
     NoFit { name: String, need: u64, free: u64 },
 }
 
+/// What [`LocalRoute::pick`] chose.
+struct Picked<'a> {
+    entry: &'a Listed,
+    spec: &'a ModelSpec,
+    /// The fallback line, when the first model wasn't used.
+    note: Option<String>,
+    /// The ladder step to ask for; None for a model already loaded (used as it is).
+    rung: Option<u64>,
+}
+
 /// The local route, with the models it loaded itself.
 pub struct LocalRoute {
     pub spec: LocalSpec,
@@ -580,13 +619,16 @@ impl LocalRoute {
         })
     }
 
-    /// The model to use from the server's list: the first route model on this PC that fits
-    /// (or is loaded), with the fallback line when it isn't the first.
+    /// The model and the context size to use from the server's list: the first route model on
+    /// this PC that fits (or is loaded) at some step of the ladder, largest step first, with the
+    /// fallback line when it isn't the first model. A model already loaded is used as it is and
+    /// has no step (None). Free memory is read at most once; an unknown reading, or an unknown
+    /// need, counts as fitting, so the everyday size is asked.
     fn pick<'a>(
         &'a self,
         list: &'a [Listed],
         free: &mut dyn FnMut() -> Option<u64>,
-    ) -> Result<(&'a Listed, &'a ModelSpec, Option<String>), Failure> {
+    ) -> Result<Picked<'a>, Failure> {
         let mut misses = Vec::new();
         let mut free_read: Option<Option<u64>> = None;
         for spec in &self.spec.model {
@@ -596,16 +638,27 @@ impl LocalRoute {
                 });
                 continue;
             };
+            let mut rung = None;
             if !e.loaded {
-                let need = self.spec.need_mib(spec, e.size_mib);
                 let free = *free_read.get_or_insert_with(&mut *free);
-                if let (Some(need), Some(free)) = (need, free) {
-                    if need > free {
-                        misses.push(Miss::NoFit {
-                            name: e.id.clone(),
-                            need,
-                            free,
-                        });
+                let fits = self.spec.rungs(spec).into_iter().find(|r| {
+                    match (self.spec.need_at(spec, e.size_mib, *r), free) {
+                        (Some(need), Some(free)) => need <= free,
+                        _ => true,
+                    }
+                });
+                match (fits, free) {
+                    (Some(r), _) => rung = Some(r),
+                    (None, free) => {
+                        // Not even its floor fits: the numbers said are for the everyday size.
+                        let need = self.spec.need_mib(spec, e.size_mib);
+                        if let (Some(need), Some(free)) = (need, free) {
+                            misses.push(Miss::NoFit {
+                                name: e.id.clone(),
+                                need,
+                                free,
+                            });
+                        }
                         continue;
                     }
                 }
@@ -622,7 +675,12 @@ impl LocalRoute {
                 };
                 format!("{} is used instead of {first}: {why}.", shown_name(&e.id))
             });
-            return Ok((e, spec, note));
+            return Ok(Picked {
+                entry: e,
+                spec,
+                note,
+                rung,
+            });
         }
         let no_fit = misses.iter().find_map(|m| match m {
             Miss::NoFit { name, need, free } => Some(Failure::NoFit {
@@ -666,11 +724,12 @@ impl LocalRoute {
         }
         let body = self.server(m)?;
         let list = listed(&self.spec.list, &body);
-        let (entry, spec, note) = {
-            let (e, s, n) = self.pick(&list, &mut || m.free_vram_mib())?;
-            (e.clone(), s.clone(), n)
+        let (entry, spec, note, rung) = {
+            let p = self.pick(&list, &mut || m.free_vram_mib())?;
+            (p.entry.clone(), p.spec.clone(), p.note, p.rung)
         };
-        let (id, asked) = (entry.id.clone(), spec.context_length);
+        // What the load is asked for: the step the free memory allows (a loaded model has none).
+        let (id, asked) = (entry.id.clone(), rung.unwrap_or(spec.everyday_context));
         if entry.loaded {
             // Someone else's load: what the server says it has, read again once if it said
             // nothing; never what we would have asked for.
@@ -685,12 +744,25 @@ impl LocalRoute {
             if context.is_none() {
                 log::warn!("workbench: the server didn't say the loaded context; no window is set");
             }
+            // Used as it is, and said when it is smaller than the everyday size. A model that
+            // has an instance of ours (a second conversation while our load is held, a Retry
+            // after a timed-out load that finished) is our own memory shortage, never another
+            // program's.
+            let own = entry.instances.iter().any(|i| self.ours.contains(i));
+            let short = context
+                .filter(|c| *c < spec.everyday_context)
+                .map(|got| Short {
+                    asked: spec.everyday_context,
+                    got,
+                    cause: if own { Cause::Memory } else { Cause::Loaded },
+                });
             return Ok(Prepared {
                 context: context.unwrap_or(asked),
                 context_known: context.is_some(),
                 api_id: id.clone(),
                 model: id,
                 note,
+                short,
                 address: self.spec.address.clone(),
             });
         }
@@ -781,12 +853,18 @@ impl LocalRoute {
             log::warn!("workbench: the server didn't say the loaded context; using the one asked");
             asked
         });
+        let short = (context < spec.everyday_context).then_some(Short {
+            asked: spec.everyday_context,
+            got: context,
+            cause: Cause::Memory,
+        });
         Ok(Prepared {
             model: id,
             api_id: identifier,
             context,
             context_known: true,
             note,
+            short,
             address: self.spec.address.clone(),
         })
     }
@@ -936,9 +1014,10 @@ mod tests {
         assert_eq!(s.name, "LM Studio");
         assert_eq!(s.address, "http://127.0.0.1:1234");
         assert_eq!(s.ttl_s, 600);
-        assert_eq!(s.model[0].context_length, 262_144);
+        assert_eq!(s.model[0].everyday_context, 262_144);
+        assert_eq!(s.ladder, [262_144, 131_072, 65_536, 32_768]);
         assert_eq!(s.model[0].vram_mib, Some(28_200));
-        assert_eq!(s.model[1].context_length, 32_768);
+        assert_eq!(s.model[1].everyday_context, 32_768);
         assert_eq!(s.env.len(), hideout_acp::env::ROUTE_ENV_NAMES.len());
     }
 

@@ -14,6 +14,7 @@ use hideout_acp::model::Failure;
 use hideout_workbench::conversation::{Conversation, Phase};
 use hideout_workbench::engines;
 use hideout_workbench::page::page;
+use hideout_workbench::route_local::ladder::{short_words, Cause, Short};
 use hideout_workbench::route_local::{step_words, Readiness, Step};
 use serde_json::{json, Value};
 
@@ -49,6 +50,26 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
         "qwen/qwen3.8-27b is used instead of qwen/qwen4-35b-a3b: not enough graphics memory."
             .into(),
     );
+    // The shorter-memory line (plan W3-1), with a reading on the context line as a real page has.
+    let short = |cause, got| {
+        let mut c = sent();
+        c.phase = Phase::Ready;
+        c.memory_short = Some(short_words(
+            &Short {
+                asked: 262_144,
+                got,
+                cause,
+            },
+            600,
+        ));
+        // The real case always has a reading: the size the server says is loaded.
+        c.thread.usage = Some(hideout_acp::model::Usage {
+            used: Some(0),
+            size: Some(got),
+            cost: None,
+        });
+        c
+    };
     vec![
         (
             "loading_model",
@@ -101,6 +122,9 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
             refused(Failure::ToolMissing { server: lm() }),
         ),
         ("fallback_line", fallback),
+        ("memory_short_ours", short(Cause::Memory, 131_072)),
+        ("memory_short_floor", short(Cause::Memory, 32_768)),
+        ("memory_short_other_app", short(Cause::Loaded, 32_768)),
     ]
 }
 
@@ -218,6 +242,26 @@ fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
         .find_map(|c| find(c, id))
 }
 
+fn find_all<'a>(n: &'a Value, id: &str) -> Vec<&'a Value> {
+    let mut out = vec![];
+    if n["id"] == id {
+        out.push(n);
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.extend(find_all(c, id));
+    }
+    out
+}
+
+/// Every node's id, in drawing order.
+fn child_ids(n: &Value) -> Vec<String> {
+    let mut out = vec![n["id"].as_str().unwrap_or_default().to_string()];
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.extend(child_ids(c));
+    }
+    out
+}
+
 #[test]
 fn the_local_pages_pass_the_contract_and_say_only_what_they_may() {
     let mut kept = serde_json::Map::new();
@@ -269,10 +313,41 @@ fn starting_steps_show_in_the_status_line_while_working_toned() {
             "{name}"
         );
     }
-    let c = conversations().pop().unwrap().1;
+    let c = conversations()
+        .into_iter()
+        .find(|(n, _)| *n == "fallback_line")
+        .unwrap()
+        .1;
     let tree = page(&c);
     let note = find(&tree, "wb-route-note").unwrap();
     assert_eq!(note["props"]["tone"], "off", "the fallback is a quiet line");
+}
+
+#[test]
+fn the_shorter_memory_line_is_one_attention_line_under_the_context_with_a_next_step() {
+    for (name, c) in conversations() {
+        let tree = page(&c);
+        let lines = find_all(&tree, "wb-memory-short");
+        if !name.starts_with("memory_short") {
+            assert!(lines.is_empty(), "{name}");
+            continue;
+        }
+        assert_eq!(lines.len(), 1, "{name}: shown once");
+        let words = lines[0]["props"]["text"].as_str().unwrap();
+        assert_eq!(lines[0]["type"], "label");
+        assert_eq!(lines[0]["props"]["tone"], "attention", "{name}");
+        assert!(!words.to_lowercase().contains("error"), "{name}");
+        assert!(
+            words.contains("then start a new conversation")
+                || words.contains("start a new conversation."),
+            "{name}: {words}"
+        );
+        // Under the context line, and never an error row with Retry.
+        let ids = child_ids(&tree);
+        let at = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        assert_eq!(at("wb-memory-short"), at("wb-context") + 1, "{name}");
+        assert!(find(&tree, "t0-retry").is_none(), "{name}");
+    }
 }
 
 #[test]
