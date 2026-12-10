@@ -75,7 +75,7 @@ artifact in the issue. Only the failing lines come back, never the log.
 `pc-health-check`, `foxglove-digest` (optional `-Summarize` through the local LLM, at most 10
 lines, from the facts file only), `monthly-driver-check`, `weekly-repo-janitor` (proposals only),
 `logi-leak-probe` (before/after each flash) and `lab-health` (after a batch flash). All of them
-share `game-check.ps1` (exit 3 while a game runs; the list is `games.json`), run at below-normal
+share `game-check.ps1` (exit 3 while a game runs). It reads the hub's list, one source: the built-in `crates/hideout-appwatch/games.toml` plus the user's `games.toml` next to `hideout.toml`, with the same folder and `not_games` rules (a bad user file is ignored with one note). `scripts/ops/games.json` keeps only the ops-only part: the wide library patterns, the GPU-busy reading and the local-LLM exception. A program is a game when either says so, so game-check is never narrower than the hub or than before (#1777), run at below-normal
 priority under a hard time limit, launch no GUI, and write one summary line to
 `%LOCALAPPDATA%\Foxglove\ops\summary.log`. Tests: `scripts/ops/test-ops.ps1` (part of `check.ps1`).
 

@@ -35,6 +35,141 @@ try {
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Users\x\.lmstudio\llama-server.exe;C:\Epic Games\Fortnite\f.exe'
     $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: game next to llama-server -> 3' ($LASTEXITCODE -eq 3)
 
+    # --- game-check reads the hub's list (#1777): built-in games.toml + the user's, one source ---
+    # Scratch lives inside the worktree (never %TEMP%), and no test reads the user's own games.toml:
+    # the hooks make game-check skip it unless FOXGLOVE_OPS_GAMES_HOME points at a scratch folder.
+    $gscratch = Join-Path $here ('.game-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $gscratch | Out-Null
+    try {
+        $steam = 'C:\Program Files (x86)\Steam\steamapps\common'
+        $builtIn = Join-Path $here '..\..\crates\hideout-appwatch\games.toml'
+        $hubOnly = & {
+            . $gc
+            $b = Get-HubGameList -Built $builtIn -Homes $null
+            $r = @{ notes = $b.Notes.Count; tarkov = (Test-HubGame $b "$steam\Escape from Tarkov\EscapeFromTarkov.exe"); arena = (Test-HubGame $b "$steam\Escape from Tarkov Arena\EscapeFromTarkovArena.exe"); nine = $b.Folders.Count }
+            $r.bad = @('BsgLauncher', 'TarkovTools', 'wallpaper_engine', 'Steamworks Shared', 'Steam Controller Configs', 'Project Zomboid Modding Tools' | Where-Object { Test-HubGame $b "$steam\$_\$_.exe" })
+            $r.badFolder = @($b.Folders | Where-Object { $f = $_; @('bsglauncher', 'tarkovtools', 'wallpaper_engine', 'steamworks shared', 'steam controller configs', 'project zomboid modding tools') | Where-Object { $f.EndsWith($_) } })
+            $r.helpers = @(@('steamwebhelper.exe', 'steam.exe', 'GameOverlayUI.exe', 'UnityCrashHandler64.exe', 'vc_redist.x64.exe', 'BsgLauncher.exe') | Where-Object { Test-HubGame $b "$steam\Escape from Tarkov\$_" })
+            $r.sibling = Test-HubGame $b "$steam\Escape from TarkovExtra\x.exe"
+            $r.upper = Test-HubGame $b ("$steam\ESCAPE FROM TARKOV\SHADERS\x.exe".Replace('\', '/'))
+            $r
+        }
+        Check 'game-check: built-in list parses with no note, 9 folders (as games.rs pins)' ($hubOnly.notes -eq 0 -and $hubOnly.nine -eq 9)
+        Check 'game-check: both Tarkov folders are games by the hub rule alone' ($hubOnly.tarkov -and $hubOnly.arena)
+        Check 'game-check: BsgLauncher, TarkovTools, wallpaper_engine, Steamworks Shared, Steam Controller Configs, PZ Modding Tools are not hub games' (-not @($hubOnly.bad).Count -and -not @($hubOnly.badFolder).Count)
+        Check 'game-check: helpers in a game folder are not games; a sibling folder is not the game; case and slashes fold' (-not @($hubOnly.helpers).Count -and -not $hubOnly.sibling -and $hubOnly.upper)
+
+        # The whole script, end to end, on fake process lists and scratch games files.
+        function Invoke-GC([string]$paths, [string]$home1, [string]$builtin = $builtIn) {
+            $env:FOXGLOVE_OPS_GAME_PATHS = $paths; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
+            $keepOps = $env:FOXGLOVE_OPS_DIR; $env:FOXGLOVE_OPS_DIR = Join-Path $gscratch 'ops-gc'
+            if ($home1) { $env:FOXGLOVE_OPS_GAMES_HOME = $home1 } else { Remove-Item Env:FOXGLOVE_OPS_GAMES_HOME -ErrorAction SilentlyContinue }
+            $o = Invoke-Ps -NoProfile -File $gc -BuiltInFile $builtin
+            Remove-Item Env:FOXGLOVE_OPS_GAMES_HOME -ErrorAction SilentlyContinue
+            $env:FOXGLOVE_OPS_DIR = $keepOps
+            @{ Code = $LASTEXITCODE; Out = "$o" }
+        }
+        $tk = "$steam\Escape from Tarkov\EscapeFromTarkov.exe"
+        Check 'game-check: the real Tarkov folder -> 3' ((Invoke-GC $tk $null).Code -eq 3)
+        Check 'game-check: Tarkov Arena -> 3' ((Invoke-GC "$steam\Escape from Tarkov Arena\EscapeFromTarkovArena.exe" $null).Code -eq 3)
+        foreach ($n in 'BsgLauncher', 'TarkovTools', 'wallpaper_engine', 'Steamworks Shared', 'Steam Controller Configs', 'Project Zomboid Modding Tools') {
+            Check "game-check: $n is not a game" ((Invoke-GC "$steam\$n\$n.exe" $null).Code -eq 0)
+        }
+        # Never narrower than before: any other program under the library folders is still a game.
+        Check 'game-check: an unlisted steamapps game is still caught by the library pattern' ((Invoke-GC "$steam\Some Other Game\some.exe" $null).Code -eq 3)
+        # A game outside every library pattern and only in the built-in list: caught by the hub rule.
+        $gh = Join-Path $gscratch 'home-good'; New-Item -ItemType Directory $gh | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $gh 'games.toml') "# mine`ngames = [`n  'D:\Spiele\Example Game', # comment`n  `"E:\\Games\\Other Game`",`n]`nnot_games = ['patcher']`n"
+        Check 'game-check: a user games.toml folder -> 3' ((Invoke-GC 'D:\Spiele\Example Game\sub\ex.exe' $gh).Code -eq 3)
+        Check 'game-check: a basic-string user folder (escapes) -> 3' ((Invoke-GC 'E:\Games\Other Game\o.exe' $gh).Code -eq 3)
+        Check 'game-check: a user not_games word keeps that program out' ((Invoke-GC 'D:\Spiele\Example Game\Patcher.exe' $gh).Code -eq 0)
+        Check 'game-check: a folder that only starts alike is not the game' ((Invoke-GC 'D:\Spiele\Example Game Two\ex.exe' $gh).Code -eq 0)
+        Check 'game-check: without the user file the same program is not a game' ((Invoke-GC 'D:\Spiele\Example Game\ex.exe' $null).Code -eq 0)
+        Check 'game-check: a user word never weakens the library rule (still 3)' ((Invoke-GC "$steam\Some Other Game\patcher-fan.exe" $gh).Code -eq 3)
+        # The hooks must not read the user's own file: LOCALAPPDATA\Hideout\games.toml in scratch is ignored.
+        $fakeLocal = Join-Path $gscratch 'local'; New-Item -ItemType Directory (Join-Path $fakeLocal 'Hideout') | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $fakeLocal 'Hideout\games.toml') "games = ['D:\Spiele\Real Users Game']"
+        $keepLocal = $env:LOCALAPPDATA; $env:LOCALAPPDATA = $fakeLocal
+        Check 'game-check: with the test hooks the default user file is not read' ((Invoke-GC 'D:\Spiele\Real Users Game\x.exe' $null).Code -eq 0)
+        $env:LOCALAPPDATA = $keepLocal
+        # Bad user files: ignored whole, one note, built-in games still caught.
+        $badFiles = @{
+            'unknown key' = "extra = 1"; 'text not list' = "games = 'D:\Games\X'"; 'too broad' = "games = ['D:\Games']"
+            'windows' = "games = ['C:\Windows\System32']"; 'users root' = "games = ['C:\Users\me']"; 'dotdot' = "games = ['D:\Games\..\Windows']"
+            'wildcard' = "games = ['D:\Games\*\x']"; 'tiny word' = "not_games = ['exe']"; 'unclosed' = "games = ["; 'twice' = "games = []`ngames = []"
+            'too big' = ("# " + ('x' * 70000) + "`ngames = []"); 'table' = "[games]`nx = 1"
+        }
+        $sb = Join-Path $gscratch 'built-in.toml'; Set-Content -Encoding UTF8 $sb "games = ['D:\Spiele\Built In Game']"
+        Check 'game-check: a built-in game outside every library pattern -> 3 (hub rule alone)' ((Invoke-GC 'D:\Spiele\Built In Game\b.exe' $null $sb).Code -eq 3)
+        foreach ($k in $badFiles.Keys) {
+            $bd = Join-Path $gscratch ('bad-' + ($k -replace ' ', '_')); New-Item -ItemType Directory $bd | Out-Null
+            Set-Content -Encoding UTF8 (Join-Path $bd 'games.toml') $badFiles[$k]
+            $r = Invoke-GC 'D:\Spiele\Built In Game\b.exe' $bd $sb
+            Check "game-check: bad user file ($k): built-in game still caught" ($r.Code -eq 3)
+            $r2 = Invoke-GC 'D:\Spiele\Example Game\ex.exe' $bd
+            Check "game-check: bad user file ($k): ignored, not a crash" ($r2.Code -eq 0)
+        }
+        $bd = Join-Path $gscratch 'bad-note'; New-Item -ItemType Directory $bd | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $bd 'games.toml') "games = ['Games']"
+        $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\x\y.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'; $env:FOXGLOVE_OPS_GAMES_HOME = $bd
+        $o = "$(Invoke-Ps -NoProfile -File $gc -BuiltInFile $builtIn)"; $oq = "$(Invoke-Ps -NoProfile -File $gc -Quiet -BuiltInFile $builtIn)"
+        Remove-Item Env:FOXGLOVE_OPS_GAMES_HOME
+        Check 'game-check: a bad file gives one note on screen, none with -Quiet' ($o -match 'note: The games list .*isn''t used' -and -not $oq.Trim())
+        # A missing or damaged built-in file: the library patterns and the user's file carry on.
+        $nob = Join-Path $gscratch 'no-such-games.toml'
+        Check 'game-check: missing built-in file: library pattern still catches Tarkov' ((Invoke-GC $tk $null $nob).Code -eq 3)
+        Check 'game-check: missing built-in file: the user file still works' ((Invoke-GC 'D:\Spiele\Example Game\ex.exe' $gh $nob).Code -eq 3)
+        $dmg = Join-Path $gscratch 'damaged.toml'; Set-Content -Encoding UTF8 $dmg 'games = [ nope'
+        Check 'game-check: damaged built-in file: library pattern still catches Tarkov' ((Invoke-GC $tk $null $dmg).Code -eq 3)
+        Check 'game-check: damaged built-in file: the user file still works' ((Invoke-GC 'D:\Spiele\Example Game\ex.exe' $gh $dmg).Code -eq 3)
+        # Default discovery: the app's own folder is ALWAYS read, a lab folder is added, never instead (S1).
+        $fl2 = Join-Path $gscratch 'local2'; New-Item -ItemType Directory (Join-Path $fl2 'Hideout') | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $fl2 'Hideout\games.toml') "games = ['D:\Games\Your Game']"
+        $labEmpty = Join-Path $gscratch 'lab-empty'; New-Item -ItemType Directory $labEmpty | Out-Null
+        $labHome = Join-Path $gscratch 'lab-home'; New-Item -ItemType Directory $labHome | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $labHome 'games.toml') "games = ['D:\Games\Home Game']"
+        $keepLocal = $env:LOCALAPPDATA
+        try {
+            $env:LOCALAPPDATA = $fl2; $env:FOXGLOVE_OPS_GAMES_DISCOVER = '1'
+            Check 'game-check: default discovery reads LOCALAPPDATA\Hideout\games.toml' ((Invoke-GC 'D:\Games\Your Game\g.exe' $null).Code -eq 3)
+            $env:HIDEOUT_CONFIG_DIR = $labEmpty
+            Check 'game-check: a lab HIDEOUT_CONFIG_DIR does not steer away from the app folder' ((Invoke-GC 'D:\Games\Your Game\g.exe' $null).Code -eq 3)
+            $env:HIDEOUT_HOME = $labHome
+            Check 'game-check: HIDEOUT_HOME is added on top' ((Invoke-GC 'D:\Games\Home Game\g.exe' $null).Code -eq 3)
+            Check 'game-check: an unrelated program is still not a game' ((Invoke-GC 'D:\Games\Nope\g.exe' $null).Code -eq 0)
+            Remove-Item Env:FOXGLOVE_OPS_GAMES_DISCOVER
+            Check 'game-check: the same default folder is not read under the hooks alone' ((Invoke-GC 'D:\Games\Your Game\g.exe' $null).Code -eq 0)
+        } finally { $env:LOCALAPPDATA = $keepLocal; Remove-Item Env:HIDEOUT_CONFIG_DIR, Env:HIDEOUT_HOME, Env:FOXGLOVE_OPS_GAMES_DISCOVER -ErrorAction SilentlyContinue }
+        # The reader takes a quoted key and \u escapes, as the hub's parser does.
+        $qh = Join-Path $gscratch 'quoted'; New-Item -ItemType Directory $qh | Out-Null
+        Set-Content -Encoding UTF8 (Join-Path $qh 'games.toml') ('"games" = [ "D:\\Spiele\\Gr\u00fcn Spiel" ]' + "`n'not_games' = ['patcher']")
+        Check 'game-check: quoted key and \u escape are read' ((Invoke-GC ('D:\Spiele\Gr' + [char]0xFC + 'n Spiel\x.exe') $qh).Code -eq 3)
+        # A directory named games.toml, a missing built-in file: a note each (read the function result).
+        $dh = Join-Path $gscratch 'dirhome'; New-Item -ItemType Directory (Join-Path $dh 'games.toml') | Out-Null
+        $big = Join-Path $gscratch 'big.toml'; [IO.File]::WriteAllBytes($big, [byte[]](,[byte]35 * 70000))
+        $nt = & { . $gc; @{ dir = (Get-HubGameList -Built $builtIn -Homes @($dh)).Notes; miss = (Get-HubGameList -Built (Join-Path $gscratch 'nope.toml') -Homes @()).Notes; dmg = (Get-HubGameList -Built $dmg -Homes @()).Notes; big = (Read-GamesFile $big).Note; usr = (Get-HubGameList -Built $builtIn -Homes @($bd)).Notes } }
+        Check 'game-check: a directory named games.toml gets a note' (@($nt.dir).Count -eq 1 -and "$($nt.dir)" -match 'not a file')
+        Check 'game-check: a missing built-in file gets a note' (@($nt.miss).Count -eq 1 -and "$($nt.miss)" -match 'built-in games list is missing')
+        Check 'game-check: a 70000-byte file is refused by the byte cap' ("$($nt.big)" -match '64 KiB')
+        Check 'game-check: a bad built-in file says restore from git; a bad user file says fix or delete and restart the app' ("$($nt.dmg)" -match 'Restore crates/hideout-appwatch/games.toml' -and "$($nt.usr)" -match 'Fix the file or delete it, then restart the app\.$' -and "$($nt.usr)" -notmatch '"')
+        # The note file: written for -Quiet callers on a bad file, removed on a good one, and said in the summary line.
+        $od = Join-Path $gscratch 'ops-note'; New-Item -ItemType Directory $od | Out-Null
+        $env:FOXGLOVE_OPS_DIR = $od; $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\x\y.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'; $env:FOXGLOVE_OPS_GAMES_HOME = $bd
+        $null = Invoke-Ps -NoProfile -File $gc -Quiet -BuiltInFile $builtIn
+        $nf = Join-Path $od 'game-check-note.txt'
+        Check 'game-check: -Quiet leaves the note in game-check-note.txt, saying the app' ((Test-Path $nf) -and "$(Get-Content -Raw $nf)" -match 'restart the app')
+        $sum = "$(Invoke-Ps -NoProfile -Command ". '$here\ops-common.ps1'; Stop-OpsJob -Status ok -Text 'done'")"
+        Check 'ops summary line carries the games-list note' ($sum -match 'ok: done \[game list: The games list .*restart the app' -and @($sum -split "`n" | Where-Object { $_.Trim() }).Count -eq 1)
+        $env:FOXGLOVE_OPS_GAMES_HOME = $gh
+        $null = Invoke-Ps -NoProfile -File $gc -Quiet -BuiltInFile $builtIn
+        Check 'game-check: a good run removes the note file' (-not (Test-Path $nf))
+        Remove-Item Env:FOXGLOVE_OPS_GAMES_HOME; $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
+        # games.json no longer holds a hub list to drift: no folder of the built-in file is copied there.
+        $gj = Get-Content -Raw (Join-Path $here 'games.json')
+        Check 'games.json: holds no copy of the hub folder list (one source)' ($gj -notmatch 'Escape from Tarkov' -and $gj -notmatch '"games"')
+    }
+    finally { Remove-Item -Recurse -Force $gscratch -ErrorAction SilentlyContinue; $env:FOXGLOVE_OPS_GAME_PATHS = ''; Remove-Item Env:FOXGLOVE_OPS_GAMES_HOME -ErrorAction SilentlyContinue }
+
     # --- every script skips with 3 and one summary line while a game runs ---
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Epic Games\Fortnite\f.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
     foreach ($s in 'pc-health-check', 'foxglove-digest', 'monthly-driver-check', 'weekly-repo-janitor', 'lab-health') {

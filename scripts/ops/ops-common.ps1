@@ -41,6 +41,8 @@ function Start-OpsJob {
 function Stop-OpsJob {
     param([string]$Status = 'ok', [string]$Text = '', [int]$Code = 0)
     $line = '{0} {1} {2}: {3}' -f (Get-Date -Format s), $script:OpsName, $Status, $Text
+    # A games list the game check could not use (game-check.ps1 leaves one line): said here, where every caller prints.
+    try { $nf = Join-Path (Get-OpsDir) 'game-check-note.txt'; if (Test-Path -LiteralPath $nf) { $nt = ((Get-Content -Raw -LiteralPath $nf) -replace '\s+', ' ').Trim(); if ($nt) { $line += " [game list: $nt]" } } } catch {}
     Write-Host $line
     try { Add-Content -Encoding UTF8 -Path (Join-Path (Get-OpsDir) 'summary.log') -Value $line } catch {}
     if ($script:OpsWatchdog) { try { Stop-Process -Id $script:OpsWatchdog.Id -Force -ErrorAction SilentlyContinue } catch {} }
