@@ -439,6 +439,90 @@
           ]
         }
       ]
+    },
+    "page_gaming": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-new-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-new",
+              "props": {
+                "label": "New conversation",
+                "new": true
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   },
   "lists": {
@@ -782,6 +866,74 @@
             "props": {
               "label": "Retry",
               "focus_after": "wb-local"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-asks",
+            "props": {
+              "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "hint": "Message Claude",
+              "multiline": true,
+              "send": "Send",
+              "home": true
+            }
+          }
+        ]
+      }
+    },
+    "new_gaming": {
+      "child": "d0000000000000000000000000000001",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "wb-new",
+        "props": {},
+        "children": [
+          {
+            "type": "row",
+            "id": "wb-folder-row",
+            "props": {},
+            "children": [
+              {
+                "type": "value",
+                "id": "wb-folder",
+                "props": {
+                  "label": "Folder",
+                  "value": "C:\\dev\\fox-den"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-pick",
+                "props": {
+                  "label": "Choose folder…",
+                  "pick": "folder"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "wb-route",
+            "props": {
+              "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-local",
+            "props": {
+              "value": "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.",
+              "tone": "attention",
+              "live": true
             }
           },
           {

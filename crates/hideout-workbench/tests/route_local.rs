@@ -713,7 +713,7 @@ fn a_reply_cut_by_the_reservation_says_so() {
         Failure::Offline,
         Failure::Other("socket hang up".into()),
     ] {
-        let f = during_reservation(f, true);
+        let f = during_reservation(f, true, false);
         assert_eq!(f, Failure::GpuReserved { during_reply: true });
         assert_eq!(
             words(&f),
@@ -722,10 +722,13 @@ fn a_reply_cut_by_the_reservation_says_so() {
         );
     }
     assert_eq!(
-        during_reservation(Failure::EngineStopped, false),
+        during_reservation(Failure::EngineStopped, false, false),
         Failure::EngineStopped
     );
-    assert_eq!(during_reservation(Failure::GpuBusy, true), Failure::GpuBusy);
+    assert_eq!(
+        during_reservation(Failure::GpuBusy, true, false),
+        Failure::GpuBusy
+    );
 }
 
 #[test]

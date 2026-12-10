@@ -4,7 +4,8 @@
 //! `local-test-route.ps1`, in Rust:
 //!
 //! 1. **Reservation.** While the GPU is set aside for a game (the `gpu.reserved` fact, or
-//!    Thicket's reservation file) nothing starts.
+//!    Thicket's reservation file), or Gaming mode is on (the hub's `hub.gaming` fact, read live
+//!    through [`Machine::gaming`] up to just before the load tool runs), nothing starts.
 //! 2. **Server.** One read of the model list. The server is shared (Hub, 12/08) and the
 //!    Workbench never starts or stops it itself. When nothing answers, [`warm`] asks the hub to
 //!    start it (`local.service.start`, A3 S2b, #1762), which runs it apart from every job and
@@ -288,6 +289,15 @@ pub trait Machine {
     fn free_vram_mib(&self) -> Option<u64>;
     /// Whether Thicket's reservation file is there.
     fn reserved_file(&self) -> bool;
+    /// Whether Gaming mode is on, the hub's `hub.gaming` fact as last told: read live at every
+    /// point a model load could be issued. No fact (an older hub) is false. A machine that
+    /// keeps no flag says false.
+    fn gaming(&self) -> bool {
+        false
+    }
+    /// The `hub.gaming` fact was told ([`crate::service::Service`] and [`warm::Warm`] call it;
+    /// they are the only writers).
+    fn set_gaming(&self, _on: bool) {}
     /// Takes Thicket's GPU lock for `purpose`, waiting at most `wait`. `waiting` is called
     /// once if it is held by someone else when asked. None when it stayed held.
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held>;
@@ -616,6 +626,11 @@ impl LocalRoute {
                 during_reply: false,
             }))
         };
+        let gaming = || Err(NotPrepared::Refused(Failure::Gaming));
+        // Gaming mode's words win over the reservation's.
+        if m.gaming() {
+            return gaming();
+        }
         if self.reserved(reserved_fact, m) {
             return reserved();
         }
@@ -636,7 +651,10 @@ impl LocalRoute {
             });
         }
         let server = self.spec.name.clone();
-        // The reservation may have begun since the first check.
+        // The reservation or Gaming mode may have begun since the first check.
+        if m.gaming() {
+            return gaming();
+        }
         if m.reserved_file() {
             return reserved();
         }
@@ -654,7 +672,11 @@ impl LocalRoute {
             return Err(Failure::GpuBusy.into());
         };
         // Thicket sets the GPU aside while it holds this same lock: what was true before it
-        // was had may not be now.
+        // was had may not be now; Gaming mode may have begun during the wait, too.
+        if m.gaming() {
+            drop(held);
+            return gaming();
+        }
         if m.reserved_file() {
             drop(held);
             return reserved();
@@ -807,9 +829,11 @@ impl LocalRoute {
 }
 
 /// A local reply's failure while the GPU is set aside for a game: the reservation's words,
-/// since Thicket's Free GPU unloaded the model under it. Other failures stay as they are.
-pub fn during_reservation(f: Failure, reserved: bool) -> Failure {
+/// since Thicket's Free GPU unloaded the model under it; while Gaming mode is on, its words
+/// instead. Other failures stay as they are.
+pub fn during_reservation(f: Failure, reserved: bool, gaming: bool) -> Failure {
     match f {
+        Failure::EngineStopped | Failure::Offline | Failure::Other(_) if gaming => Failure::Gaming,
         Failure::EngineStopped | Failure::Offline | Failure::Other(_) if reserved => {
             Failure::GpuReserved { during_reply: true }
         }

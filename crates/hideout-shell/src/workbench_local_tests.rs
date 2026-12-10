@@ -54,7 +54,7 @@ fn buttons(node: &Value, out: &mut Vec<String>) {
 #[test]
 fn the_local_pages_are_taken_and_say_what_they_carry() {
     let pages = names();
-    assert_eq!(pages.len(), 20, "{pages:?}");
+    assert_eq!(pages.len(), 23, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());

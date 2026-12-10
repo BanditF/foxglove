@@ -90,7 +90,9 @@ fn status_line(tree: &Value) -> Option<String> {
         .find_map(status_line)
 }
 
-const STATES: [&str; 5] = ["starting", "ready", "reserved", "failed", "denied"];
+const STATES: [&str; 6] = [
+    "starting", "ready", "reserved", "gaming", "failed", "denied",
+];
 
 #[test]
 fn each_status_line_is_taken_and_said() {

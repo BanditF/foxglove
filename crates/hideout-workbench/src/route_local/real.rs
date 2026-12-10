@@ -2,6 +2,7 @@
 //! route's data, DXGI for free graphics memory, and Thicket's lock and reservation files.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -15,6 +16,8 @@ pub struct RealMachine {
     tool: PathBuf,
     gpu_lock: PathBuf,
     reservation: PathBuf,
+    /// The hub's `hub.gaming` as last told.
+    gaming: AtomicBool,
 }
 
 impl RealMachine {
@@ -31,6 +34,7 @@ impl RealMachine {
             tool: PathBuf::from(expand(&spec.lms, parent)),
             gpu_lock: spec.gpu_lock.clone(),
             reservation: spec.reservation.clone(),
+            gaming: AtomicBool::new(false),
         }
     }
 
@@ -62,6 +66,14 @@ impl Machine for RealMachine {
 
     fn reserved_file(&self) -> bool {
         self.reservation.exists()
+    }
+
+    fn gaming(&self) -> bool {
+        self.gaming.load(Ordering::SeqCst)
+    }
+
+    fn set_gaming(&self, on: bool) {
+        self.gaming.store(on, Ordering::SeqCst);
     }
 
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held> {

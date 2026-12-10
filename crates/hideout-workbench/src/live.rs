@@ -236,6 +236,12 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         NotPrepared::Refused(f) => refused(f),
         NotPrepared::Stopped => NotStarted::Stopped,
     })?;
+    // Gaming mode may have begun while the model loaded (a load takes minutes): the model is not
+    // used. The start fails with Gaming's words, and what it loaded is unloaded as any failed
+    // start's is.
+    if setup.machine.gaming() {
+        return Err(refused(Failure::Gaming));
+    }
     let _ = tx.send(Input::Prepared {
         id: job.id.clone(),
         gen: job.gen,

@@ -633,6 +633,9 @@ fn the_warm_states_pass_the_contract_and_are_kept() {
     let reserved = rig(true);
     reserved.warm.on_reserved(true);
     reserved.warm.visibility("workbench", "visible");
+    let gaming = rig(true);
+    gaming.warm.on_gaming(true);
+    gaming.warm.visibility("workbench", "visible");
     let failed = rig(false);
     failed.warm.visibility("workbench", "visible");
     failed.asks_until(&[Ask::Start]);
@@ -643,22 +646,24 @@ fn the_warm_states_pass_the_contract_and_are_kept() {
     denied.asks_until(&[Ask::Start]);
     denied.warm.on_server(Server::Denied, false);
     denied.until("denied", |w| matches!(w.warmth(), Warmth::Failed(_)));
-    let (s, y, v, f, d) = (
+    let (s, y, v, f, d, g) = (
         app(&starting, "s"),
         app(&ready, "y"),
         app(&reserved, "v"),
         app(&failed, "f"),
         app(&denied, "d"),
+        app(&gaming, "g"),
     );
     let own = json!({"page_starting": s.page_tree(), "page_ready": y.page_tree(),
         "page_reserved": v.page_tree(), "page_failed": f.page_tree(),
-        "page_denied": d.page_tree()});
+        "page_denied": d.page_tree(), "page_gaming": g.page_tree()});
     let draft = |a: &Service| {
         json!({"child": DRAFT, "title": "New conversation",
         "tree": a.draft_tree(Some(DEN))})
     };
     let pages = json!({"new_starting": draft(&s), "new_ready": draft(&y),
-        "new_reserved": draft(&v), "new_failed": draft(&f), "new_denied": draft(&d)});
+        "new_reserved": draft(&v), "new_failed": draft(&f), "new_denied": draft(&d),
+        "new_gaming": draft(&g)});
     let lists = json!({"list_empty": serde_json::to_value(s.children()).unwrap()});
     let panel = |tree: &Value| -> hideout_contract::panel::Panel {
         serde_json::from_value(json!({"id": PANEL, "slot": "page", "title": "Workbench",
@@ -680,6 +685,10 @@ fn the_warm_states_pass_the_contract_and_are_kept() {
     assert_eq!(
         local_line(&own["page_reserved"]).as_deref(),
         Some(words::RESERVED)
+    );
+    assert_eq!(
+        local_line(&own["page_gaming"]).as_deref(),
+        Some(words::GAMING)
     );
     assert_eq!(
         local_line(&own["page_failed"]).as_deref(),
