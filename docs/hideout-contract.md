@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.42** (v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.43** (v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,15 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.43** (#1788, an indent for a text line), hub stays 1.15: the `label` prop `indent` (§5.2).
+  Hub-only: no new message, permission or manifest key. An older hub ignores it and draws the
+  line at the margin, which is how the line was always drawn, so no app needs a newer hub for
+  it. There is no call that tells an app which contract its hub has, and `hub = "1.15"` alone
+  does not promise `indent` (a 1.15 hub from before 1.43 lacks it), so the rule for an app is:
+  write the line so it reads true with no indent (a full sentence that makes sense as a note under the
+  control just above it, as an unindented line always has: it may say "this folder" for that control
+  and name other controls by their visible words, but it never points at the indent or its own
+  place, as in "the indented line" or "the line below"), and treat the indent as spacing only.
 - **1.42** (the gaming fact, slice 1b), hub stays 1.15: `hub.gaming` is also true while a game
   runs, and `hub.gaming.why` then reads `game` (§8.8). A game is a process whose program file is in
   a folder of the games list, a data file (§8.8, "The games list"). No message, no permission, no
@@ -1571,6 +1580,19 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   from the user) and `off` (idle, outside app closed). The hub maps each word to a theme token at
   4.5:1 or better on its surface. An unknown word draws as `neutral`; a `tone` that isn't a string
   is `ui.prop`. Colour never stands alone: the text says the state.
+- **`indent` (v1.43)** on `label`: the whole number `1` or `2`, how many steps the line is drawn in
+  from the leading edge (the left in a left-to-right page, the right in a right-to-left one). One
+  step is the width of a toggle's box and the gap after it, taken from the theme's spacing, so one
+  step puts the line under the words of a `toggle` above it, and two steps under a second
+  level. It is spacing only: no colour, no rule line and no change to `tone`, and the node's
+  accessible name is its text, as without it, with the same place in the keyboard order (a
+  `label` takes no focus). A line longer than the room left wraps inside the indent, at every
+  width. **What must hold:** `indent` is the integer `1` or `2` on a `label`, else `ui.prop` (`0`, `3`,
+  `1.5`, `1.0`, `1e0`, a string or a boolean is refused: an integer only). A `ui.patch` that sets it is
+  checked the same, as the whole tree is, and a bad one is refused whole; a node of another type ignores it. A hub of contract 1.42 or
+  older ignores it and draws the line unindented. An app cannot tell that apart, so its line has to
+  make sense unindented (see the 1.43 changelog entry); it MUST NOT rely on the indent to say what
+  the line is about.
 - **`opens` (v1.4)** on `button`: the hub navigates without a round trip to the module.
   `"page"` opens the module's first `page` panel (as a tab, §5.9), `"page#<node id>"` opens it
   scrolled to that node (a `section` is expanded, and (v1.32) the `tabs` and sections that hold

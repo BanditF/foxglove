@@ -161,3 +161,152 @@ fn renders_the_folder_pages_for_review() {
         }
     }
 }
+
+// ---- The indent of a folder's state line (contract 1.43, #1788) ----
+
+/// The bounds of the label node whose text is `text`, in logical points.
+fn line_box(b: &Bench, text: &str) -> egui::accesskit::Rect {
+    let nodes = &b
+        .out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes;
+    nodes
+        .iter()
+        .filter(|(_, n)| n.value() == Some(text) || n.label() == Some(text))
+        .find_map(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("no node {text:?}: {:?}", b.said()))
+}
+
+/// A page of a toggle and a state line under it, with `props` on the line.
+fn indent_page(props: Value) -> Value {
+    json!({"type": "column", "id": "root", "props": {}, "children": [
+        {"type": "label", "id": "head", "props": {"text": "Search these folders:"}},
+        {"type": "toggle", "id": "t", "props": {"label": "work-folder", "value": true}},
+        {"type": "label", "id": "line", "props": props}]})
+}
+
+const LINE: &str = "Search is on for this folder.";
+
+#[test]
+fn a_folders_state_line_stands_one_step_in_and_says_the_same_to_a_reader() {
+    let page = &folders()["pages"]["three"];
+    let mut lines = Vec::new();
+    fn find(n: &Value, out: &mut Vec<(String, String)>) {
+        if n["type"] == "label" && n["props"]["indent"] == 1 {
+            out.push((
+                n["id"].as_str().unwrap().into(),
+                n["props"]["text"].as_str().unwrap().into(),
+            ));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            find(c, out);
+        }
+    }
+    find(page, &mut lines);
+    assert!(!lines.is_empty(), "the folder pages set the prop");
+    let b = shown("indent-three", page, TALL);
+    let step = 18.0 + 8.0;
+    let title = line_box(&b, "Search these folders:").x0;
+    for (id, text) in lines {
+        assert!(id.ends_with("-line"), "{id}");
+        // The node's name is the visible text, unchanged by the indent.
+        assert!(b.says(&text), "{text:?} not in {:?}", b.said());
+        let at = line_box(&b, &text).x0;
+        assert!(
+            (at - title - step).abs() < 1.5,
+            "{text}: {at} vs {title} + {step}"
+        );
+    }
+}
+
+#[test]
+fn an_older_hub_draws_the_line_at_the_margin_with_the_same_words_and_order() {
+    let with = |props: Value| shown("indent-old", &indent_page(props), TALL);
+    let one = with(json!({"text": LINE, "indent": 1}));
+    let two = with(json!({"text": LINE, "indent": 2}));
+    // An older hub ignores the prop: the line as it is drawn without it.
+    let old = with(json!({"text": LINE}));
+    let (x1, x2, x0) = (
+        line_box(&one, LINE).x0,
+        line_box(&two, LINE).x0,
+        line_box(&old, LINE).x0,
+    );
+    assert!(
+        (x1 - x0 - 26.0).abs() < 1.5 && (x2 - x0 - 52.0).abs() < 1.5,
+        "{x0} {x1} {x2}"
+    );
+    // Same words, same order (the label takes no focus, so the keyboard order is the toggle's).
+    let sorted = |b: &Bench| {
+        let mut v = b.said();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(&one), sorted(&old));
+    assert_eq!(sorted(&two), sorted(&old));
+    let (t1, t0) = (line_box(&one, LINE), line_box(&old, LINE));
+    assert!((t1.y0 - t0.y0).abs() < 0.5, "no change in height above it");
+}
+
+#[test]
+fn a_long_line_wraps_inside_the_indent_and_stays_in_the_window() {
+    let long = "More than 20,000 files, so it isn't searched. Raise Most files in a folder above \
+        to search it, or open a smaller folder, and then look at this line again.";
+    for (size, name) in [(NARROW, "narrow"), (REVIEW, "wide")] {
+        let plain = shown(
+            &format!("wrap0-{name}"),
+            &indent_page(json!({"text": long})),
+            size,
+        );
+        let b = shown(
+            &format!("wrap2-{name}"),
+            &indent_page(json!({"text": long, "indent": 2})),
+            size,
+        );
+        let (p, i) = (line_box(&plain, long), line_box(&b, long));
+        assert!((i.x0 - p.x0 - 52.0).abs() < 1.5, "{name}: {i:?} {p:?}");
+        assert!(
+            i.x1 <= f64::from(size.0) + 0.5,
+            "{name}: inside the window {i:?}"
+        );
+
+        assert!(
+            i.y1 - i.y0 >= p.y1 - p.y0,
+            "{name}: wraps to at least as many lines"
+        );
+    }
+    // At 730 logical px it is more than one line: a short line is the height of one.
+    let one = shown(
+        "wrap-one",
+        &indent_page(json!({"text": LINE, "indent": 2})),
+        NARROW,
+    );
+    let long2 = shown(
+        "wrap-many",
+        &indent_page(json!({"text": long, "indent": 2})),
+        NARROW,
+    );
+    let (a, c) = (line_box(&one, LINE), line_box(&long2, long));
+    assert!(c.y1 - c.y0 > 1.5 * (a.y1 - a.y0), "{a:?} {c:?}");
+}
+
+#[test]
+fn renders_the_indent_for_review() {
+    let v = folders();
+    for (name, page) in [
+        ("twelve", &v["pages"]["twelve"]),
+        ("three", &v["pages"]["three"]),
+        ("older-tool", &v["pages"]["older_tool"]),
+    ] {
+        let mut b = shown(&format!("ind-{name}"), page, REVIEW);
+        if !draw_for_review(&format!("indent-{name}"), &mut b) {
+            return;
+        }
+        let mut b = shown(&format!("ind-narrow-{name}"), page, NARROW);
+        if !draw_for_review(&format!("indent-narrow-{name}"), &mut b) {
+            return;
+        }
+    }
+}

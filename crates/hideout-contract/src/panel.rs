@@ -314,6 +314,18 @@ fn check_control_props(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the v1.43 `indent` prop of a `label` (§5.2): the whole number 1 or 2.
+fn check_indent(node: &Node) -> Result<(), String> {
+    if node.kind != "label" {
+        return Ok(());
+    }
+    match node.props.get("indent") {
+        None => Ok(()),
+        Some(v) if matches!(v.as_u64(), Some(1 | 2)) => Ok(()),
+        Some(_) => Err("indent is 1 or 2".into()),
+    }
+}
+
 /// Checks the v1.31 `secret` prop of a `text_input` (§5.2): it is a boolean, and a field with
 /// `secret: true` has no `value` and is not `multiline`.
 fn check_secret_props(node: &Node) -> Result<(), String> {
@@ -561,6 +573,7 @@ fn check_props(
         .and_then(|()| check_diff(node))
         .and_then(|()| check_marks(node))
         .and_then(|()| check_control_props(node))
+        .and_then(|()| check_indent(node))
         .and_then(|()| check_secret_props(node))
         .and_then(|()| check_send_props(node))
         .or_else(bad)?;

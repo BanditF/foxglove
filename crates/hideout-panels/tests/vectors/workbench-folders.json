@@ -182,7 +182,8 @@
               "id": "wb-lc-f-d9d41b9038717ae0-line",
               "props": {
                 "text": "More than 20,000 files, so it isn't searched. Raise Most files in a folder above to search it.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -387,7 +388,8 @@
               "id": "wb-lc-f-e06ef0805cf6b1ba-line",
               "props": {
                 "text": "More than 200 MB of text, so it isn't searched. Raise Most text in a folder above to search it.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -403,7 +405,8 @@
               "id": "wb-lc-f-f1514219e0e12e97-line",
               "props": {
                 "text": "Still reading this folder's files. They are searchable as they are done.",
-                "tone": "off"
+                "tone": "off",
+                "indent": 1
               }
             },
             {
@@ -419,7 +422,8 @@
               "id": "wb-lc-f-7d6560cfa44d662c-line",
               "props": {
                 "text": "Search couldn't read this folder's files just now. It tries again when something changes.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -616,7 +620,8 @@
               "id": "wb-lc-f-50b3d3143e937ec7-line",
               "props": {
                 "text": "More than 20,000 files, so it isn't searched. Raise Most files in a folder above to search it.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -632,7 +637,8 @@
               "id": "wb-lc-f-8acd3ed03795f09b-line",
               "props": {
                 "text": "Still reading this folder's files. They are searchable as they are done.",
-                "tone": "off"
+                "tone": "off",
+                "indent": 1
               }
             },
             {
@@ -664,7 +670,8 @@
               "id": "wb-lc-f-9c9435ee223e081f-line",
               "props": {
                 "text": "Search couldn't read this folder's files just now. It tries again when something changes.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -893,7 +900,8 @@
               "id": "wb-lc-f-94e79a00a283a0db-line",
               "props": {
                 "text": "This folder was too big to search the last time Claude started in it. Raise Most files in a folder or Most text in a folder above to search it.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
@@ -1090,7 +1098,8 @@
               "id": "wb-lc-f-1e6bdd9cd9705978-line",
               "props": {
                 "text": "This folder was too big to search the last time Claude started in it. Raise Most files in a folder or Most text in a folder above to search it.",
-                "tone": "attention"
+                "tone": "attention",
+                "indent": 1
               }
             },
             {
