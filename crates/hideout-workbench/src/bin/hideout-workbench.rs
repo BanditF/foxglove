@@ -14,7 +14,7 @@ use hideout_workbench::live::Setup;
 use hideout_workbench::route_local::real::RealMachine;
 use hideout_workbench::route_local::warm::{Alarm, Warm};
 use hideout_workbench::route_local::{LocalRoute, LocalSpec};
-use hideout_workbench::search::{SearchSettings, SearchSetup};
+use hideout_workbench::search::Search;
 use hideout_workbench::service::{self, Engine, Service, ID};
 use hideout_workbench::settings;
 use hideout_workbench::store::{self, Opened, Store};
@@ -78,13 +78,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         limits: Limits::default(),
         machine: machine.clone(),
         route: shared_route.clone(),
-        // (C5) Project search, unless the settings or a missing program say otherwise.
-        search: SearchSetup::new(
+        // (C5) Project search: its settings are read at every engine start (C4a).
+        search: Some(Search::new(
             &dir,
-            SearchSettings::read(&dir),
-            hideout_workbench::search::local_app_data().as_deref(),
-        )
-        .map(|s| s.with_home(hideout_workbench::search::user_home())),
+            hideout_workbench::search::local_app_data(),
+            hideout_workbench::search::user_home(),
+        )),
         settings: Some(dir.join(settings::FILE)),
         spec,
     };

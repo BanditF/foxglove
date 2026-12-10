@@ -39,6 +39,7 @@ use std::path::Path;
 use hideout_acp::{ChildEnv, EngineProblem};
 
 use crate::route_local::Prepared;
+use crate::settings::Damage;
 
 /// The most helpers at once a setting may ask for.
 pub const MAX_SUBAGENTS: u32 = 64;
@@ -112,9 +113,26 @@ impl ContextSettings {
                 s
             }
             Err(why) => {
-                tell(Some(why));
+                tell(Some(why.to_string()));
                 ContextSettings::default()
             }
+        }
+    }
+
+    /// [`load`](Self::load) for the settings page (C4a): the same reading, and whether the file
+    /// or a field of the record was damaged. It logs nothing: the page draws often, the engine's
+    /// start tells the log.
+    pub fn read(file: Option<&Path>, engine: &str) -> (ContextSettings, Damage) {
+        let Some(file) = file else {
+            return (ContextSettings::default(), Damage::None);
+        };
+        match read_capped(file) {
+            Ok(None) => (ContextSettings::default(), Damage::None),
+            Ok(Some(bytes)) => {
+                let (s, problems) = parse(&bytes, engine);
+                (s, damage_of(&problems))
+            }
+            Err(_) => (ContextSettings::default(), Damage::File),
         }
     }
 
@@ -159,43 +177,108 @@ impl ContextSettings {
     }
 }
 
+/// The two problems that mean the whole file can't be read, as [`parse`] words them.
+const FILE_PROBLEMS: [&str; 2] = ["the file isn't text", "the file doesn't read"];
+
+/// What `problems` (from [`parse`]) say about the file.
+fn damage_of(problems: &[String]) -> Damage {
+    if problems.iter().any(|p| FILE_PROBLEMS.contains(&p.as_str())) {
+        Damage::File
+    } else if problems.is_empty() {
+        Damage::None
+    } else {
+        Damage::Fields
+    }
+}
+
 /// The file's bytes: None when there is no file. A link, anything but a regular file, or one
 /// over [`FILE_CAP`] is refused, and the read never takes more than the cap.
-fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
     use std::io::Read;
     let meta = match std::fs::symlink_metadata(file) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("couldn't read the file ({})", e.kind())),
+        Err(e) => return Err(Unreadable::io(&e)),
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("the file isn't a plain file".into());
+        return Err(Unreadable::damaged("the file isn't a plain file"));
     }
     if meta.len() > FILE_CAP {
-        return Err("the file is too big".into());
+        return Err(Unreadable::damaged("the file is too big"));
     }
-    let f =
-        std::fs::File::open(file).map_err(|e| format!("couldn't read the file ({})", e.kind()))?;
+    let f = std::fs::File::open(file).map_err(|e| Unreadable::io(&e))?;
     // The opened file is checked too, so a swap after the look above changes nothing.
     match f.metadata() {
         Ok(m) if m.is_file() && m.len() <= FILE_CAP => {}
-        _ => return Err("the file isn't a plain file".into()),
+        _ => return Err(Unreadable::damaged("the file isn't a plain file")),
     }
     let mut bytes = Vec::new();
     f.take(FILE_CAP + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("couldn't read the file ({})", e.kind()))?;
+        .map_err(|e| Unreadable::io(&e))?;
     if bytes.len() as u64 > FILE_CAP {
-        return Err("the file is too big".into());
+        return Err(Unreadable::damaged("the file is too big"));
     }
     Ok(Some(bytes))
+}
+
+/// Why the settings file wasn't read. Definite damage (not a plain file, over the cap) and a read
+/// that failed (a lock, a permission) are told apart: only the first may be set aside by a save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unreadable {
+    msg: String,
+    /// Set when the OS refused the read: the file may be fine.
+    pub io: Option<IoFault>,
+}
+
+/// An I/O error's kind and OS code (no text of the file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IoFault {
+    pub kind: std::io::ErrorKind,
+    pub os: Option<i32>,
+}
+
+impl IoFault {
+    pub fn of(e: &std::io::Error) -> IoFault {
+        IoFault {
+            kind: e.kind(),
+            os: e.raw_os_error(),
+        }
+    }
+
+    /// Read-only, no permission, or open in another program (Windows 32 and 33).
+    pub fn locked(self) -> bool {
+        self.kind == std::io::ErrorKind::PermissionDenied || matches!(self.os, Some(32 | 33))
+    }
+}
+
+impl Unreadable {
+    fn damaged(msg: &str) -> Unreadable {
+        Unreadable {
+            msg: msg.into(),
+            io: None,
+        }
+    }
+
+    fn io(e: &std::io::Error) -> Unreadable {
+        Unreadable {
+            msg: format!("couldn't read the file ({})", e.kind()),
+            io: Some(IoFault::of(e)),
+        }
+    }
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
 }
 
 /// Engine `engine`'s record in the file's bytes, and the problems met (key names, no values).
 /// No `[context.<engine>]` table is the defaults, silently. A wrong field takes its own default
 /// and the rest of the record stays: a valid `auto_compact = false` survives a bad `compact_pct`.
 fn parse(bytes: &[u8], engine: &str) -> (ContextSettings, Vec<String>) {
-    let mut s = ContextSettings::default();
+    let s = ContextSettings::default();
     let Ok(text) = std::str::from_utf8(bytes) else {
         return (s, vec!["the file isn't text".into()]);
     };
@@ -214,8 +297,20 @@ fn parse(bytes: &[u8], engine: &str) -> (ContextSettings, Vec<String>) {
     let Some(record) = record.as_table() else {
         return (s, vec!["the engine's record isn't a table".into()]);
     };
+    let (s, bad) = read_record(record);
+    (s, bad.iter().map(|k| format!("{k} is wrong")).collect())
+}
+
+/// The names of the record's fields that are wrong (they take their defaults).
+pub(crate) fn bad_fields(record: &toml::Table) -> Vec<&'static str> {
+    read_record(record).1
+}
+
+/// A record's fields, and the names of the wrong ones.
+fn read_record(record: &toml::Table) -> (ContextSettings, Vec<&'static str>) {
+    let mut s = ContextSettings::default();
     let mut problems = Vec::new();
-    let mut bad = |k: &str| problems.push(format!("{k} is wrong"));
+    let mut bad = |k: &'static str| problems.push(k);
     if let Some(v) = record.get("auto_compact") {
         match v.as_bool() {
             Some(b) => s.auto_compact = b,

@@ -123,9 +123,10 @@ pub struct Setup {
     pub limits: Limits,
     pub route: Arc<Mutex<LocalRoute>>,
     pub machine: Arc<dyn Machine + Send + Sync>,
-    /// (C5) Project search: the tool server each engine is given, and the pause file. None:
-    /// search is not offered.
-    pub search: Option<crate::search::SearchSetup>,
+    /// (C5) Project search: the tool server each engine is given, and the pause file. Its
+    /// settings are read at every engine start (C4a), so a change needs no restart. None: search
+    /// is never offered.
+    pub search: Option<crate::search::Search>,
     /// The Workbench's own settings file (`<data>\workbench.toml`), where the engine's context
     /// settings are ([`crate::context`], plan C1); read at every start. None: the defaults.
     pub settings: Option<PathBuf>,

@@ -361,6 +361,8 @@ pub struct Service {
     last_folder: Option<String>,
     /// A plain press of the page's New button reached the app (an older hub).
     new_pressed: bool,
+    /// (C4a) Where the last save put an unreadable settings file, said on the page.
+    settings_aside: Option<PathBuf>,
     out: Vec<Out>,
     pub exit: bool,
     // S3: the live side. None: nothing starts (S1's tests and renders).
@@ -671,6 +673,7 @@ impl Service {
             marks: HashMap::new(),
             last_folder,
             new_pressed: false,
+            settings_aside: None,
             out: Vec::new(),
             exit: false,
             setup: None,
@@ -960,7 +963,71 @@ impl Service {
             self.gaming,
             &self.engine.short,
         ));
+        // (C4a) What Claude does as a conversation grows long: read from the settings file now,
+        // so the page shows what the next engine start will use.
+        let mut long = crate::long::Long::read(self.store.dir(), &self.engine.id);
+        long.aside.clone_from(&self.settings_aside);
+        kids.push(crate::long::section(&long, self.search_hold()));
         with_children(node("column", "workbench", json!({})), kids)
+    }
+
+    /// (C4a) What holds project search, said under its toggle: Gaming mode, then the GPU
+    /// reservation (both facts the app already has), then a missing search program (a start
+    /// with no setup, as in the page's tests, says nothing).
+    fn search_hold(&self) -> crate::long::Hold {
+        use crate::long::Hold;
+        if self.gaming {
+            Hold::Gaming
+        } else if self.reserved {
+            Hold::Reserved
+        } else if self
+            .setup
+            .as_ref()
+            .is_some_and(|s| !s.search.as_ref().is_some_and(|f| f.program_found()))
+        {
+            Hold::NoProgram
+        } else {
+            Hold::None
+        }
+    }
+
+    /// (C4a) A control of the Long conversations section changed: saved at once to
+    /// `workbench.toml`, which the next engine start reads. A save that fails is refused with
+    /// the page's line (the hub puts the control back); the file is as it was.
+    fn long_changed(&mut self, node: &str, value: &Value) -> Result<Value, RpcError> {
+        let dir = self.store.dir().to_path_buf();
+        let id = self.engine.id.clone();
+        let now = crate::long::Long::read(&dir, &id);
+        let Some(change) = crate::long::Change::from_event(node, value, &now) else {
+            if !crate::long::Change::is_control(node) {
+                return Err(RpcError::new(code::INVALID_PARAMS, "no such control"));
+            }
+            // A value the page no longer offers (the file changed after it was drawn): draw it
+            // again as it is now and say so.
+            self.page_changed();
+            return Err(refused(crate::long::STALE));
+        };
+        match crate::settings::save(&dir, &id, |t| change.edit(&id, t)) {
+            Ok(saved) => {
+                if let crate::settings::Saved::SetAside(to) = saved {
+                    log::warn!(
+                        "workbench: the settings file couldn't be read; it was kept as {}",
+                        to.display()
+                    );
+                    self.settings_aside = Some(to);
+                }
+                self.page_changed();
+                Ok(json!({}))
+            }
+            Err(e) => {
+                log::warn!("workbench: the setting wasn't saved: {e}");
+                Err(refused(&if e.locked {
+                    crate::long::save_locked_words(&dir.join(crate::settings::FILE))
+                } else {
+                    crate::long::SAVE_FAILED.to_string()
+                }))
+            }
+        }
     }
 
     /// (A3 S5) The last delete's line, then one line per copy a delete kept, each with Try
@@ -2684,6 +2751,7 @@ impl Handler for Service {
                     self.page_changed();
                     Ok(json!({}))
                 }
+                (n, "change") if n.starts_with("wb-lc-") => self.long_changed(n, &event.value),
                 (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
                 (n, "click") if self.earlier.try_again(n, Instant::now()) => {
                     self.earlier_effects();

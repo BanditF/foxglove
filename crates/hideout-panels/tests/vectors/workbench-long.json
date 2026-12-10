@@ -1,0 +1,1537 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "first_run": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "everything_off": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Claude stops when the conversation is too long for it. Start a new conversation in the same folder to go on.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude still finds files by name and by the words in them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "gaming": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Paused",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-gaming",
+              "props": {
+                "text": "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-state",
+              "props": {
+                "text": "Search is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "reserved": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready after the game.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-reserved",
+              "props": {
+                "text": "The GPU is set aside for a game, so Claude can't run on this PC now. Press Release GPU reservation in the tray menu when you're done.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-state",
+              "props": {
+                "text": "Search is paused while the graphics card is set aside for a game. It carries on by itself after you press Release GPU reservation in the tray menu.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "no_program": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-state",
+              "props": {
+                "text": "Search isn't available yet: it needs Thicket, the AI app, on this PC. Install the AI app's newest version, then start a new conversation.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "damaged_field": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-damaged",
+              "props": {
+                "text": "Some settings couldn't be read, so their defaults are used. Change one here to save them again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "damaged_file": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-damaged",
+              "props": {
+                "text": "The settings file couldn't be read, so the defaults are used. Change a setting here to start a new one; the old file is kept beside it.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "set_aside": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-aside",
+              "props": {
+                "text": "The old settings file couldn't be read. It is kept as C:\\Users\\you\\AppData\\Local\\Hideout\\workbench\\workbench.toml.unreadable-1765370000000.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "set_by_hand": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "35,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "35,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB",
+                  "2 GB"
+                ],
+                "value": "2 GB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "refusals": {
+    "save": "Couldn't save the setting. Check that the drive has space, then try again.",
+    "save_locked": "Couldn't save the setting, because the settings file is read-only or open in another program. Close that program, or clear Read-only in the file's Properties, then try again. The file is C:\\Users\\you\\AppData\\Local\\Hideout\\workbench\\workbench.toml."
+  }
+}

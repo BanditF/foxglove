@@ -5,7 +5,7 @@
 //! conversation, in the engine's own job, so it ends with the engine). It keeps the folder's
 //! index itself, in `<data>\search\index\<key>\`, on this PC and on the CPU only. What this app
 //! does:
-//! - [`SearchSetup::server_for`]: the `mcpServers` entry for a conversation's folder, or `None`
+//! - [`Search::server_for`] / [`SearchSetup::server_for`]: the `mcpServers` entry for a conversation's folder, or `None`
 //!   when search is off (everywhere, or for that folder) or the program isn't installed. Nothing
 //!   is said then: search is simply not offered.
 //! - [`SearchSetup::write_pause`]: `<data>\search\pause.json`, `{"paused":true,"why":"gaming"}`
@@ -14,7 +14,8 @@
 //!   `{"paused":false,"why":""}`. Nothing polls: the app writes on the hub's fact changes, the
 //!   tool wakes on the file event.
 //!
-//! Settings, in `<data>\workbench.toml` (read once at start; the settings page is C4):
+//! Settings, in `<data>\workbench.toml`, read at each engine start ([`Search`]); the Workbench
+//! page's "Long conversations" section (C4a) writes them:
 //!
 //! ```toml
 //! project_search = true               # let the app search project files at all
@@ -33,7 +34,7 @@ use hideout_acp::mcp::FOLDER;
 use hideout_acp::McpServer;
 use serde_json::json;
 
-use crate::settings::FILE;
+use crate::settings::{Damage, FILE};
 
 /// The cap on files. Hub decision 1 (2026-12-07).
 pub const MAX_FILES: u64 = 20_000;
@@ -76,42 +77,99 @@ impl SearchSettings {
     /// Reads `<data>\workbench.toml`. A missing or broken file, a key of the wrong type or a
     /// number under 1 reads as the default for that key.
     pub fn read(data: &Path) -> SearchSettings {
-        let table = std::fs::read_to_string(data.join(FILE))
-            .ok()
-            .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
-            .unwrap_or_default();
+        SearchSettings::read_checked(data).0
+    }
+
+    /// [`read`](Self::read), and whether the file or a key was damaged (C4a: the page says so).
+    /// The file is read through the capped reader, so a file over 64 KiB or a link is not read.
+    pub fn read_checked(data: &Path) -> (SearchSettings, Damage) {
+        match crate::context::read_capped(&data.join(FILE)) {
+            Ok(None) => (SearchSettings::default(), Damage::None),
+            Err(_) => (SearchSettings::default(), Damage::File),
+            Ok(Some(bytes)) => {
+                let table = std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|t| toml::from_str::<toml::Table>(t).ok());
+                match table {
+                    None => (SearchSettings::default(), Damage::File),
+                    Some(t) => {
+                        let (s, bad) = SearchSettings::from_table(&t);
+                        (
+                            s,
+                            if bad.is_empty() {
+                                Damage::None
+                            } else {
+                                Damage::Fields
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// The settings in `table`, and the keys that were wrong (each reads as its default).
+    pub(crate) fn from_table(table: &toml::Table) -> (SearchSettings, Vec<&'static str>) {
         let d = SearchSettings::default();
-        let num = |k: &str, dflt: u64| {
-            table
-                .get(k)
-                .and_then(toml::Value::as_integer)
-                .filter(|n| *n >= 1)
-                .map_or(dflt, |n| n as u64)
+        let mut bad = Vec::new();
+        let mut num = |k: &'static str, dflt: u64| match table.get(k) {
+            None => dflt,
+            Some(v) => match v.as_integer().filter(|n| *n >= 1) {
+                Some(n) => n as u64,
+                None => {
+                    bad.push(k);
+                    dflt
+                }
+            },
         };
-        SearchSettings {
-            enabled: table
-                .get("project_search")
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(d.enabled),
-            off_folders: table
-                .get("project_search_off")
-                .and_then(toml::Value::as_array)
-                .map(|a| {
+        let max_files = num("search_max_files", d.max_files);
+        let max_text_mb = num("search_max_text_mb", d.max_text_mb).min(MAX_TEXT_MB_LIMIT);
+        let run_limit_s = num("search_run_limit_s", d.run_limit_s);
+        let enabled = match table.get("project_search") {
+            None => d.enabled,
+            Some(v) => v.as_bool().unwrap_or_else(|| {
+                bad.push("project_search");
+                d.enabled
+            }),
+        };
+        let off_folders = match table.get("project_search_off") {
+            None => Vec::new(),
+            Some(v) => match v.as_array() {
+                Some(a) => {
+                    if a.iter().any(|v| !v.is_str()) {
+                        bad.push("project_search_off");
+                    }
                     a.iter()
                         .filter_map(|v| v.as_str().map(str::to_string))
                         .collect()
-                })
-                .unwrap_or_default(),
-            max_files: num("search_max_files", d.max_files),
-            max_text_mb: num("search_max_text_mb", d.max_text_mb).min(MAX_TEXT_MB_LIMIT),
-            run_limit_s: num("search_run_limit_s", d.run_limit_s),
-            command: table
-                .get("search_command")
-                .and_then(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-        }
+                }
+                None => {
+                    bad.push("project_search_off");
+                    Vec::new()
+                }
+            },
+        };
+        let command = match table.get("search_command") {
+            None => None,
+            Some(v) => match v.as_str() {
+                Some(c) => Some(c.trim()).filter(|c| !c.is_empty()).map(PathBuf::from),
+                None => {
+                    bad.push("search_command");
+                    None
+                }
+            },
+        };
+        (
+            SearchSettings {
+                enabled,
+                off_folders,
+                max_files,
+                max_text_mb,
+                run_limit_s,
+                command,
+            },
+            bad,
+        )
     }
 }
 
@@ -131,7 +189,7 @@ pub fn default_command(local_app_data: &Path) -> PathBuf {
 }
 
 /// A folder as compared in `project_search_off`: lower-case, `\` for `/`, no trailing slash.
-fn norm(p: &str) -> String {
+pub fn norm(p: &str) -> String {
     p.replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase()
@@ -145,8 +203,7 @@ pub struct SearchSetup {
     exe: PathBuf,
     settings: SearchSettings,
     home: Option<PathBuf>,
-    /// The last text written to the pause file, so an unchanged state writes nothing.
-    last: Mutex<Option<String>>,
+    pause: PauseFile,
 }
 
 impl SearchSetup {
@@ -176,7 +233,7 @@ impl SearchSetup {
             exe,
             settings,
             home: None,
-            last: Mutex::new(None),
+            pause: PauseFile::new(workbench_data.join("search")),
         })
     }
 
@@ -215,6 +272,34 @@ impl SearchSetup {
                 log::warn!("workbench: project search is not offered: {e}");
                 None
             }
+        }
+    }
+
+    /// The pause file's writer ([`PauseFile::write_pause`]).
+    pub fn write_pause(&self, gaming: bool, reserved: bool) {
+        self.pause.write_pause(gaming, reserved);
+    }
+
+    /// [`PauseFile::rewrite_pause`].
+    pub fn rewrite_pause(&self, gaming: bool, reserved: bool) {
+        self.pause.rewrite_pause(gaming, reserved);
+    }
+}
+
+/// The pause file, `<data>\search\pause.json`, and what was last written to it. It exists
+/// whether search is on or off: the tool that reads it may still be running.
+#[derive(Debug)]
+pub struct PauseFile {
+    data: PathBuf,
+    /// The last text written to the pause file, so an unchanged state writes nothing.
+    last: Mutex<Option<String>>,
+}
+
+impl PauseFile {
+    pub fn new(data: PathBuf) -> PauseFile {
+        PauseFile {
+            data,
+            last: Mutex::new(None),
         }
     }
 
@@ -257,21 +342,110 @@ impl SearchSetup {
         std::fs::write(&tmp, text)?;
         // The tool reads the file on the event of the last write, without delete sharing: a
         // rename that lands then is refused. Ten tries, 20 ms apart, only after a failure.
-        let mut last = Ok(());
-        for n in 0..REPLACE_TRIES {
-            if n > 0 {
-                std::thread::sleep(REPLACE_BACKOFF);
-            }
-            last = crate::store::replace_file(&tmp, &to);
-            if last.is_ok() {
-                return Ok(());
-            }
+        let last = replace_retrying(&crate::store::replace_file, &tmp, &to);
+        if last.is_ok() {
+            return Ok(());
         }
         // Still held: say it in place (a reader that shares writing lets this through).
         let in_place = std::fs::write(&to, text);
         let _ = std::fs::remove_file(&tmp);
         in_place.or(last)
     }
+}
+
+/// What the app holds for project search (C4a): where things are, never the settings. The
+/// settings are read from `<data>\workbench.toml` at each engine start ([`Search::server_for`]),
+/// so turning search off or back on, or changing a cap, needs no restart of the app.
+#[derive(Debug)]
+pub struct Search {
+    workbench_data: PathBuf,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+    pause: PauseFile,
+}
+
+impl Search {
+    pub fn new(
+        workbench_data: &Path,
+        local_app_data: Option<PathBuf>,
+        home: Option<PathBuf>,
+    ) -> Search {
+        Search {
+            workbench_data: workbench_data.to_path_buf(),
+            local_app_data,
+            home,
+            pause: PauseFile::new(workbench_data.join("search")),
+        }
+    }
+
+    /// The search folder: the tool's index folder and the pause file.
+    pub fn data(&self) -> PathBuf {
+        self.workbench_data.join("search")
+    }
+
+    /// The setup for this start: the settings are read now. `None` when search is off or the
+    /// program isn't there ([`SearchSetup::new`]).
+    pub fn setup(&self) -> Option<SearchSetup> {
+        let (settings, damage) = SearchSettings::read_checked(&self.workbench_data);
+        // A settings file that can't be read may say search is off: not knowing is off, never on.
+        if damage == Damage::File {
+            log::info!("workbench: project search is off: the settings file can't be read");
+            return None;
+        }
+        SearchSetup::new(
+            &self.workbench_data,
+            settings,
+            self.local_app_data.as_deref(),
+        )
+        .map(|s| s.with_home(self.home.clone()))
+    }
+
+    /// The tool server for a conversation's engine start in `folder`, from the settings as they
+    /// are now.
+    pub fn server_for(&self, folder: &Path) -> Option<McpServer> {
+        self.setup()?.server_for(folder)
+    }
+
+    /// Whether the search program is on this PC, whether search is on or not (the settings
+    /// page says when it isn't).
+    pub fn program_found(&self) -> bool {
+        let settings = SearchSettings::read(&self.workbench_data);
+        settings
+            .command
+            .or_else(|| self.local_app_data.as_deref().map(default_command))
+            .is_some_and(|exe| check_program(&exe).is_ok())
+    }
+
+    /// [`PauseFile::write_pause`]: written whether search is on or off.
+    pub fn write_pause(&self, gaming: bool, reserved: bool) {
+        self.pause.write_pause(gaming, reserved);
+    }
+
+    /// [`PauseFile::rewrite_pause`].
+    pub fn rewrite_pause(&self, gaming: bool, reserved: bool) {
+        self.pause.rewrite_pause(gaming, reserved);
+    }
+}
+
+/// `replace(from, to)`, tried again (ten tries, 20 ms apart) while it fails: another program may
+/// hold the file for a moment. Nothing waits when the first try works. The last error is
+/// returned.
+pub(crate) fn replace_retrying(
+    replace: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    from: &Path,
+    to: &Path,
+) -> io::Result<()> {
+    let mut last = Ok(());
+    for n in 0..REPLACE_TRIES {
+        if n > 0 {
+            std::thread::sleep(REPLACE_BACKOFF);
+        }
+        last = replace(from, to);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 const REPLACE_TRIES: u32 = 10;

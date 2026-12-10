@@ -477,6 +477,8 @@ mod engines;
 mod live;
 #[path = "workbench_local_tests.rs"]
 mod local;
+#[path = "workbench_long_tests.rs"]
+mod long;
 #[path = "workbench_plugins_tests.rs"]
 mod plugins;
 #[path = "workbench_projects_tests.rs"]
