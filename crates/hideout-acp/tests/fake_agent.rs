@@ -852,3 +852,50 @@ fn no_notes_or_no_system_prompt_capability_still_sends_user_settings_only() {
     assert!(req.get("systemPrompt").is_none_or(Value::is_null), "{req}");
     r.engine.shutdown();
 }
+
+#[test]
+fn tool_servers_ride_every_open_with_the_sessions_folder_and_none_by_default() {
+    let search = hideout_acp::McpServer::new(
+        "project-search",
+        std::env::current_exe().unwrap(),
+        vec!["search-mcp".into(), "--folder".into(), "{folder}".into()],
+        vec![],
+    )
+    .unwrap();
+    let sc = Scenario {
+        resume: true,
+        load: true,
+        echo_request: true,
+        ..Scenario::default()
+    };
+    let r = start_opts(
+        "mcp-servers",
+        &sc,
+        Opts {
+            mcp: vec![search.clone()],
+            ..Opts::default()
+        },
+    );
+    let folder = r.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let want = |req: &Value| {
+        let s = &req["mcpServers"];
+        assert_eq!(s.as_array().map(Vec::len), Some(1), "{req}");
+        assert_eq!(s[0]["name"], "project-search");
+        assert_eq!(s[0]["command"], json!(search.wire(&folder)["command"]));
+        assert_eq!(
+            s[0]["args"],
+            json!(["search-mcp", "--folder", folder.to_string_lossy()])
+        );
+        assert_eq!(s[0]["env"], json!([]));
+    };
+    want(&received(&r.engine.new_session(&folder).unwrap()));
+    want(&received(&r.engine.resume("old-1", &folder).unwrap()));
+    r.engine.shutdown();
+
+    // With none given, the list is empty, as it always was.
+    let r = start_opts("mcp-none", &sc, Opts::default());
+    let req = received(&r.engine.new_session(&r.dir).unwrap());
+    assert_eq!(req["mcpServers"], json!([]), "{req}");
+    r.engine.shutdown();
+}

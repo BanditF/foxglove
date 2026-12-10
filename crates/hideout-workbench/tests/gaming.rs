@@ -335,6 +335,7 @@ fn app(
         },
         route: route.clone(),
         machine: w.machine.clone(),
+        search: None,
         settings: None,
     };
     let mut a = Service::live(

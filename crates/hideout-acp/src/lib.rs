@@ -16,6 +16,7 @@
 //! - [`forget`]: what the engine keeps of a conversation in its own config folder, removed
 //!   on delete (the SDK's project key, never a path outside that folder).
 //! - [`lifecycle`]: start on send, event-reset idle close, live limit, gaming close.
+//! - [`mcp`]: stdio tool servers (project search) named in a session's `mcpServers`.
 //! - [`model`]: the neutral thread / turn / item / approval model, read from wire JSON.
 //! - [`notes`]: the project's `CLAUDE.md` (else `AGENTS.md`), read by the client as plain
 //!   text; the engine loads user settings only, never a project's `.claude`.
@@ -33,6 +34,7 @@ pub mod forget;
 pub mod install;
 pub mod job;
 pub mod lifecycle;
+pub mod mcp;
 pub mod model;
 pub mod notes;
 pub mod pipes;
@@ -46,6 +48,7 @@ pub use engine::{EngineProblem, EngineSpec, RouteSpec, ROUTE_KEY, ROUTE_LOCAL};
 pub use env::{Auth, ChildEnv, Secret};
 pub use install::VerifiedInstall;
 pub use lifecycle::{Activity, Admit, Lifecycle};
+pub use mcp::{McpProblem, McpServer};
 
 /// The pinned Claude Agent engine's spec, as committed (`engines/claude-agent-acp/engine.toml`).
 pub const CLAUDE_AGENT_SPEC: &str = include_str!("../engines/claude-agent-acp/engine.toml");

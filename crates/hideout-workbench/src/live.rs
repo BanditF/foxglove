@@ -123,6 +123,9 @@ pub struct Setup {
     pub limits: Limits,
     pub route: Arc<Mutex<LocalRoute>>,
     pub machine: Arc<dyn Machine + Send + Sync>,
+    /// (C5) Project search: the tool server each engine is given, and the pause file. None:
+    /// search is not offered.
+    pub search: Option<crate::search::SearchSetup>,
     /// The Workbench's own settings file (`<data>\workbench.toml`), where the engine's context
     /// settings are ([`crate::context`], plan C1); read at every start. None: the defaults.
     pub settings: Option<PathBuf>,
@@ -259,6 +262,10 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         model: prepared.model.clone(),
     });
     stopped(&job.stop)?;
+    // (C5) The pause file says what is true now, just before a tool that reads it starts.
+    if let Some(search) = &setup.search {
+        search.rewrite_pause(setup.machine.gaming(), job.reserved);
+    }
     let env = setup.env(&prepared, &route_spec).map_err(refused)?;
     let (ev_tx, ev_rx) = mpsc::channel();
     let engine = Engine::start(
@@ -271,6 +278,12 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
             limits: setup.limits,
             client_name: "Hideout Workbench".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
+            mcp_servers: setup
+                .search
+                .as_ref()
+                .and_then(|s| s.server_for(&job.folder))
+                .into_iter()
+                .collect(),
         },
         ev_tx,
     )

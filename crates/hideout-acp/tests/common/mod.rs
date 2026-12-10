@@ -85,6 +85,7 @@ pub struct Opts<'a> {
     pub auth: Auth,
     pub parent: &'a [(&'a str, &'a str)],
     pub limits: Limits,
+    pub mcp: Vec<hideout_acp::McpServer>,
 }
 
 impl Default for Opts<'_> {
@@ -96,6 +97,7 @@ impl Default for Opts<'_> {
                 call: WAIT,
                 ..Limits::default()
             },
+            mcp: Vec::new(),
         }
     }
 }
@@ -143,6 +145,7 @@ pub fn try_start(
             limits: opts.limits,
             client_name: "hideout-acp-tests".into(),
             client_version: "0".into(),
+            mcp_servers: opts.mcp.clone(),
         },
         tx,
     );

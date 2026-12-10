@@ -238,6 +238,7 @@ fn app_in(w: &World, name: &str, sc: &Scenario, config: &Path) -> (Service, Show
             models: Mutex::new(vec![json!({"key": MODEL, "size_bytes": 21u64 << 30,
                                            "loaded_instances": []})]),
         }),
+        search: None,
         settings: None,
     };
     let shown: Shown = Arc::default();
