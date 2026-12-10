@@ -967,8 +967,28 @@ impl Service {
         // so the page shows what the next engine start will use.
         let mut long = crate::long::Long::read(self.store.dir(), &self.engine.id);
         long.aside.clone_from(&self.settings_aside);
-        kids.push(crate::long::section(&long, self.search_hold()));
+        let folders = self.long_folders(&long);
+        kids.push(crate::long::section(&long, self.search_hold(), &folders));
         with_children(node("column", "workbench", json!({})), kids)
+    }
+
+    /// (C4b) The folders of the conversations as the section lists them: most recent first, at
+    /// most ten, each with what the search program last said about it (read from its status
+    /// file now: no watch, no timer).
+    fn long_folders(&self, long: &crate::long::Long) -> crate::long::Folders {
+        // With search off the section draws no folders: nothing is listed or read.
+        if !long.search {
+            return crate::long::Folders::default();
+        }
+        let paths = crate::folders::distinct(self.store.entries());
+        let search = self.store.dir().join("search");
+        let handle = self.setup.as_ref().and_then(|s| s.search.as_ref());
+        // (With no search handle the home folder isn't known, so it gets a toggle; no tool is
+        // offered then, so nothing depends on it.)
+        crate::long::folder_rows(&paths, long, &search, &|p| match handle {
+            Some(s) => s.too_broad(p),
+            None => crate::search::too_broad(p, None),
+        })
     }
 
     /// (C4a) What holds project search, said under its toggle: Gaming mode, then the GPU
@@ -998,14 +1018,29 @@ impl Service {
         let dir = self.store.dir().to_path_buf();
         let id = self.engine.id.clone();
         let now = crate::long::Long::read(&dir, &id);
-        let Some(change) = crate::long::Change::from_event(node, value, &now) else {
+        let is_folder = node.starts_with(crate::long::FOLDER_PREFIX);
+        let folders = if is_folder {
+            self.long_folders(&now)
+        } else {
+            crate::long::Folders::default()
+        };
+        let Some(change) = crate::long::Change::from_event(node, value, &now, &folders) else {
             if !crate::long::Change::is_control(node) {
                 return Err(RpcError::new(code::INVALID_PARAMS, "no such control"));
             }
             // A value the page no longer offers (the file changed after it was drawn): draw it
             // again as it is now and say so.
             self.page_changed();
-            return Err(refused(crate::long::STALE));
+            // A folder that left the list says so; a value the page no longer offers says the
+            // settings changed.
+            let listed = node
+                .strip_prefix(crate::long::FOLDER_PREFIX)
+                .is_some_and(|k| folders.rows.iter().any(|r| r.key == k && !r.broad));
+            return Err(refused(if is_folder && !listed {
+                crate::long::LIST_CHANGED
+            } else {
+                crate::long::STALE
+            }));
         };
         match crate::settings::save(&dir, &id, |t| change.edit(&id, t)) {
             Ok(saved) => {

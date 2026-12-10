@@ -473,6 +473,8 @@ mod delete;
 mod earlier;
 #[path = "workbench_engines_tests.rs"]
 mod engines;
+#[path = "workbench_folders_tests.rs"]
+mod folders;
 #[path = "workbench_live_tests.rs"]
 mod live;
 #[path = "workbench_local_tests.rs"]

@@ -188,11 +188,10 @@ pub fn default_command(local_app_data: &Path) -> PathBuf {
         .join("thicket.exe")
 }
 
-/// A folder as compared in `project_search_off`: lower-case, `\` for `/`, no trailing slash.
+/// A folder as compared in `project_search_off`: lower-case (all of Unicode, as NTFS and the
+/// search program's folder key do), `\` for `/`, no trailing slash.
 pub fn norm(p: &str) -> String {
-    p.replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
+    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
 /// What the app needs to offer search and to pause it.
@@ -404,6 +403,12 @@ impl Search {
     /// are now.
     pub fn server_for(&self, folder: &Path) -> Option<McpServer> {
         self.setup()?.server_for(folder)
+    }
+
+    /// Whether `folder` is never searched (a drive, a share, the user's profile folder), as
+    /// [`SearchSetup::server_for`] decides it.
+    pub fn too_broad(&self, folder: &Path) -> bool {
+        too_broad(folder, self.home.as_deref())
     }
 
     /// Whether the search program is on this PC, whether search is on or not (the settings
