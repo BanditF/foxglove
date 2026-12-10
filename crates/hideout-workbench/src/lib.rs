@@ -31,6 +31,7 @@
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
 //!   hub's runtime folder for the pinned engine.
 
+pub mod context;
 pub mod conversation;
 pub mod delete;
 pub mod earlier;

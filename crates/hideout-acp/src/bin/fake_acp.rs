@@ -100,6 +100,36 @@ fn echo_env() {
     }
 }
 
+/// The names `env_line` will say the value of: the context settings' own variables. Everything
+/// else is answered `(hidden)`, so a test can never read a key or token through the fake agent.
+const ECHOABLE: &[&str] = &[
+    "DISABLE_AUTO_COMPACT",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "ANTHROPIC_MODEL",
+];
+
+/// `env: NAME=value ...` for the named variables of this process (`NAME=-` when not set, and
+/// `NAME=(hidden)` for a name not in [`ECHOABLE`]): the Workbench's context-settings tests
+/// (plan C1) read the engine's variables through it.
+fn env_line(names: &[String]) -> String {
+    let each: Vec<String> = names
+        .iter()
+        .map(|n| {
+            if !ECHOABLE.contains(&n.as_str()) {
+                return format!("{n}=(hidden)");
+            }
+            match std::env::var(n) {
+                Ok(v) => format!("{n}={v}"),
+                Err(_) => format!("{n}=-"),
+            }
+        })
+        .collect();
+    format!("env: {}", each.join(" "))
+}
+
 /// This process's priority class (0 off Windows).
 fn own_priority() -> u32 {
     #[cfg(windows)]
@@ -544,6 +574,7 @@ async fn turn(
                 let mode = lock(state).modes.get(id).cloned().unwrap_or_default();
                 send(text(&format!("mode: {mode}")))?
             }
+            Step::EchoEnv(names) => send(text(&env_line(&names)))?,
             Step::EchoPrompt => send(text(&format!("prompt: {said}")))?,
             Step::OwnMode(m) => {
                 lock(state).modes.insert(id.to_string(), m.clone());

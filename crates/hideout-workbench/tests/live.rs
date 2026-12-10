@@ -55,6 +55,8 @@ struct Fake {
     models: Mutex<Vec<Value>>,
     runs: Mutex<Vec<Vec<String>>>,
     ran: Condvar,
+    /// The context the server reports for a model loaded here (what the load asked for is 262144).
+    loaded_context: std::sync::atomic::AtomicU64,
 }
 
 impl Fake {
@@ -64,6 +66,7 @@ impl Fake {
                                           "loaded_instances": []})]),
             runs: Mutex::new(vec![]),
             ran: Condvar::new(),
+            loaded_context: std::sync::atomic::AtomicU64::new(262_144),
         }
     }
 
@@ -101,7 +104,8 @@ impl Machine for Fake {
                 for m in models.iter_mut() {
                     if m["key"] == args[1].as_str() {
                         m["loaded_instances"] = json!([{"id": args[at + 1],
-                            "config": {"context_length": 262_144}}]);
+                            "config": {"context_length":
+                            self.loaded_context.load(std::sync::atomic::Ordering::SeqCst)}}]);
                     }
                 }
             }
@@ -293,6 +297,7 @@ fn app_with(
         },
         route: Arc::new(Mutex::new(LocalRoute::new(route))),
         machine: w.machine.clone(),
+        settings: Some(w.data.join("workbench.toml")),
     };
     tweak(&mut setup);
     let mut a = Service::live(
@@ -1072,4 +1077,145 @@ fn send_uses_the_warm_up_and_idle_counts_only_between_turns() {
     assert!(warm.deadline().is_some());
     assert_eq!(loads(&w), 1);
     a.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Context settings (plan C1): what the engine's environment gets from `workbench.toml`.
+
+const CONTEXT_VARS: [&str; 6] = [
+    "DISABLE_AUTO_COMPACT",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "ANTHROPIC_API_KEY",
+];
+
+/// The shipped route without its own two window lines (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`,
+/// `CLAUDE_CODE_SUBAGENT_MODEL`): with them the route sets the same variables from the same
+/// preparation, and a test could not tell whether the context settings did. Without them only
+/// the context step can set them.
+fn route_without_window_lines() -> LocalSpec {
+    let text: String = hideout_workbench::route_local::LOCAL_TOML
+        .lines()
+        .filter(|l| {
+            !l.starts_with("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                && !l.starts_with("CLAUDE_CODE_SUBAGENT_MODEL")
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!text.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
+    LocalSpec::parse(&text).unwrap()
+}
+
+/// One conversation on the local route with `workbench.toml` = `file` (none: no file), the
+/// server reporting `loaded` as the loaded context; what the fake agent says its environment is,
+/// as a map (`-` is a variable that isn't set). The route sets neither window variable itself.
+fn engine_env(name: &str, file: Option<&[u8]>, loaded: u64) -> BTreeMap<String, String> {
+    let w = world(name);
+    w.machine
+        .loaded_context
+        .store(loaded, std::sync::atomic::Ordering::SeqCst);
+    if let Some(f) = file {
+        std::fs::write(w.data.join("workbench.toml"), f).unwrap();
+    }
+    let sc = scenario(vec![vec![Step::EchoEnv(
+        CONTEXT_VARS.iter().map(|s| s.to_string()).collect(),
+    )]]);
+    let mut a = app_with(&w, "sc", &sc, None, |setup| {
+        setup.route = Arc::new(Mutex::new(LocalRoute::new(route_without_window_lines())));
+    });
+    let id = send_new(&mut a, &w, "env");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    let text = reply(&a, &id, 0);
+    a.shutdown();
+    text.strip_prefix("env: ")
+        .unwrap_or_else(|| panic!("no env line: {text:?}"))
+        .split(' ')
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap();
+            (k.to_string(), v.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn with_no_settings_a_local_engine_gets_the_loaded_window_and_one_helper() {
+    // 98304 is not what the load asks for (262144): only the context step sets the window.
+    let e = engine_env("ctx-default", None, 98_304);
+    assert_eq!(e["DISABLE_AUTO_COMPACT"], "-", "auto-compaction stays on");
+    assert_eq!(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "-");
+    assert_eq!(e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "98304");
+    assert_eq!(e["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"], "1");
+    let helper = &e["CLAUDE_CODE_SUBAGENT_MODEL"];
+    assert!(helper.starts_with("hideout-"), "our own load: {helper}");
+    assert_eq!(e["ANTHROPIC_API_KEY"], "(hidden)");
+}
+
+#[test]
+fn the_window_is_what_the_server_reports_loaded_not_what_the_load_asked_for() {
+    // The load asks for 262144; the server says it loaded 131072 (a shorter memory).
+    let e = engine_env("ctx-loaded", None, 131_072);
+    assert_eq!(e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "131072");
+}
+
+#[test]
+fn every_setting_reaches_the_local_engine() {
+    let toml = b"[context.claude-agent]\nauto_compact = false\ncompact_pct = 65\n\
+                 subagent_model = \"claude-haiku-4-5\"\nmax_subagents = 2\n";
+    let e = engine_env("ctx-all", Some(toml), 262_144);
+    assert_eq!(e["DISABLE_AUTO_COMPACT"], "1");
+    assert_eq!(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "65");
+    assert_eq!(e["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"], "2");
+    assert_eq!(e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "262144");
+    assert!(
+        e["CLAUDE_CODE_SUBAGENT_MODEL"].starts_with("hideout-"),
+        "the loaded model, not the API helper's"
+    );
+}
+
+#[test]
+fn auto_compact_on_in_the_file_sets_nothing() {
+    // Read at all (the percentage arrives), and `true` adds no variable.
+    let toml = b"[context.claude-agent]\nauto_compact = true\ncompact_pct = 80\n";
+    let e = engine_env("ctx-on", Some(toml), 262_144);
+    assert_eq!(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "80");
+    assert_eq!(e["DISABLE_AUTO_COMPACT"], "-");
+}
+
+#[test]
+fn a_damaged_settings_file_is_the_defaults_and_the_engine_still_starts() {
+    // The file is read at all: the same helper with a good record gives its setting.
+    let good = b"[context.claude-agent]\nauto_compact = false\n";
+    let e = engine_env("ctx-good", Some(good), 262_144);
+    assert_eq!(e["DISABLE_AUTO_COMPACT"], "1");
+    let mut big = good.to_vec();
+    big.resize(200 * 1024, b'#');
+    let bad: [&[u8]; 4] = [
+        b"[context.claude-agent",
+        b"\xff\xfe\x00binary",
+        b"context = 5\n",
+        &big,
+    ];
+    for (i, bad) in bad.into_iter().enumerate() {
+        let e = engine_env(&format!("ctx-bad{i}"), Some(bad), 98_304);
+        assert_eq!(e["DISABLE_AUTO_COMPACT"], "-", "case {i}");
+        assert_eq!(e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "-", "case {i}");
+        assert_eq!(
+            e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "98304",
+            "the engine started: {i}"
+        );
+        assert_eq!(e["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"], "1", "case {i}");
+    }
+}
+
+#[test]
+fn one_wrong_field_keeps_the_rest_of_the_record() {
+    let toml = b"[context.claude-agent]\nauto_compact = false\ncompact_pct = 900\n";
+    let e = engine_env("ctx-field", Some(toml), 262_144);
+    assert_eq!(e["DISABLE_AUTO_COMPACT"], "1", "the valid choice stays");
+    assert_eq!(
+        e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "-",
+        "the wrong one is the default"
+    );
 }

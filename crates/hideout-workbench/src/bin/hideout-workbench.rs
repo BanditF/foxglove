@@ -77,6 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         limits: Limits::default(),
         machine: machine.clone(),
         route: shared_route.clone(),
+        settings: Some(dir.join(settings::FILE)),
         spec,
     };
     let launch = Launch::from_env().ok_or(

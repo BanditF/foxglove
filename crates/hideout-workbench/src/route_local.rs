@@ -309,7 +309,12 @@ pub struct Listed {
     pub id: String,
     pub size_mib: Option<u64>,
     pub loaded: bool,
+    /// The context the model is loaded with, for the engine's window: the smallest of its
+    /// instances (the server may route to any), and None when there is no instance or any
+    /// instance has no readable value (a string, a float, 0 or nothing is no value).
     pub loaded_context: Option<u64>,
+    /// Each loaded instance's id and its own context, as the server reports it.
+    pub contexts: Vec<(String, Option<u64>)>,
     /// The loaded instances' ids (an identifier given at load, else the model's id).
     pub instances: Vec<String>,
 }
@@ -344,16 +349,33 @@ pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
                 Some(Value::Bool(b)) => *b,
                 _ => false,
             };
-            let loaded_context = loaded_v
+            let contexts: Vec<(String, Option<u64>)> = loaded_v
                 .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|inst| {
-                    spec.loaded_context
-                        .split('.')
-                        .try_fold(inst, |v, k| v.get(k))
+                .map(|a| {
+                    a.iter()
+                        .take(MAX_LISTED)
+                        .map(|inst| {
+                            let id = inst
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            let c = spec
+                                .loaded_context
+                                .split('.')
+                                .try_fold(inst, |v, k| v.get(k))
+                                .and_then(Value::as_u64)
+                                .filter(|c| *c > 0);
+                            (id, c)
+                        })
+                        .collect()
                 })
-                .and_then(Value::as_u64)
-                .filter(|c| *c > 0);
+                .unwrap_or_default();
+            let loaded_context = contexts
+                .iter()
+                .map(|(_, c)| *c)
+                .collect::<Option<Vec<u64>>>()
+                .and_then(|v| v.into_iter().min());
             let instances = loaded_v
                 .and_then(Value::as_array)
                 .map(|a| {
@@ -369,6 +391,7 @@ pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
                 size_mib,
                 loaded,
                 loaded_context,
+                contexts,
                 instances,
             })
         })
@@ -404,8 +427,13 @@ pub struct Prepared {
     /// What the engine asks the server for: the identifier of our own load, else the model's
     /// id (a model already loaded by someone else).
     pub api_id: String,
-    /// The context it is loaded with: the server's reading, else the one asked for.
+    /// The context it is loaded with: the server's reading of the instance the engine will use;
+    /// after our own load whose list says nothing, the one asked for (`context_known` is true:
+    /// the load was sent exactly that). Meaningless when `context_known` is false.
     pub context: u64,
+    /// False for a model someone else loaded whose context the server didn't say, even on a
+    /// second look: nothing is guessed, and the window variable is left unset.
+    pub context_known: bool,
     /// The quiet fallback line, when the first choice wasn't used.
     pub note: Option<String>,
     /// The server's address: the engine's only base address.
@@ -420,10 +448,12 @@ impl Prepared {
         }
     }
 
-    /// The route's `[env]`, `{model}` and `{context}` filled in.
+    /// The route's `[env]`, `{model}` and `{context}` filled in. A variable that needs the
+    /// context is left out when it isn't known.
     pub fn env(&self, spec: &LocalSpec) -> Vec<(String, String)> {
         spec.env
             .iter()
+            .filter(|(_, v)| self.context_known || !v.contains("{context}"))
             .map(|(k, v)| {
                 let v = v
                     .replace("{model}", &self.api_id)
@@ -642,8 +672,22 @@ impl LocalRoute {
         };
         let (id, asked) = (entry.id.clone(), spec.context_length);
         if entry.loaded {
+            // Someone else's load: what the server says it has, read again once if it said
+            // nothing; never what we would have asked for.
+            let mut context = entry.loaded_context;
+            if context.is_none() {
+                context = m
+                    .list(LocalSpec::secs(self.spec.check_s))
+                    .map(|b| listed(&self.spec.list, &b))
+                    .and_then(|l| l.into_iter().find(|e| e.id == id))
+                    .and_then(|e| e.loaded_context);
+            }
+            if context.is_none() {
+                log::warn!("workbench: the server didn't say the loaded context; no window is set");
+            }
             return Ok(Prepared {
-                context: entry.loaded_context.unwrap_or(asked),
+                context: context.unwrap_or(asked),
+                context_known: context.is_some(),
                 api_id: id.clone(),
                 model: id,
                 note,
@@ -721,16 +765,27 @@ impl LocalRoute {
                 return Err(Failure::LoadFailed { model: id, server }.into())
             }
         }
-        let context = m
-            .list(LocalSpec::secs(self.spec.check_s))
-            .map(|b| listed(&self.spec.list, &b))
-            .and_then(|l| l.into_iter().find(|e| e.instances.contains(&identifier)))
-            .and_then(|e| e.loaded_context)
-            .unwrap_or(asked);
+        // Our own load: the instance with our identifier, read again once if the server said
+        // nothing. Failing that, what the load was sent is the best there is.
+        let read = || {
+            m.list(LocalSpec::secs(self.spec.check_s))
+                .map(|b| listed(&self.spec.list, &b))
+                .and_then(|l| {
+                    l.into_iter()
+                        .flat_map(|e| e.contexts)
+                        .find(|(i, _)| *i == identifier)
+                })
+                .and_then(|(_, c)| c)
+        };
+        let context = read().or_else(read).unwrap_or_else(|| {
+            log::warn!("workbench: the server didn't say the loaded context; using the one asked");
+            asked
+        });
         Ok(Prepared {
             model: id,
             api_id: identifier,
             context,
+            context_known: true,
             note,
             address: self.spec.address.clone(),
         })

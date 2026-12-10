@@ -44,6 +44,8 @@ struct Fake {
     load: Ran,
     /// The context the server really loads with, when it says one.
     loaded_with: Option<u64>,
+    /// An instance of someone else's, with this context, listed before ours after a load.
+    other_first: Option<u64>,
     runs: RefCell<Vec<(Vec<String>, Duration)>>,
     lists: Cell<usize>,
     locks: RefCell<Vec<(String, Duration)>>,
@@ -62,6 +64,7 @@ impl Fake {
             reserves_while_waiting: false,
             load: Ran::Exited(0),
             loaded_with: Some(262_144),
+            other_first: None,
             runs: RefCell::new(vec![]),
             lists: Cell::new(0),
             locks: RefCell::new(vec![]),
@@ -128,6 +131,17 @@ impl Machine for Fake {
                 if self.load == Ran::Exited(0) {
                     let at = args.iter().position(|a| a == "--identifier").unwrap();
                     self.set_loaded_as(&args[1], &args[at + 1], self.loaded_with);
+                    if let Some(c) = self.other_first {
+                        for m in self.models.borrow_mut().iter_mut() {
+                            if m["key"] == args[1].as_str() {
+                                let a = m["loaded_instances"].as_array_mut().unwrap();
+                                a.insert(
+                                    0,
+                                    json!({"id": "someone-else", "config": {"context_length": c}}),
+                                );
+                            }
+                        }
+                    }
                 }
                 self.load
             }
@@ -866,4 +880,68 @@ fn every_local_refusal_says_what_to_do_next() {
             assert!(!w.contains(banned), "{banned} in {w}");
         }
     }
+}
+
+/// The window is the context of the instance the engine will use (plan C1 review, should 1/2).
+#[test]
+fn the_loaded_context_is_read_from_the_right_instance_and_never_guessed() {
+    // Our own load, someone else's instance of the model listed first: ours is read.
+    let m = Fake {
+        loaded_with: Some(131_072),
+        other_first: Some(32_768),
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context, p.context_known), (131_072, true));
+    assert!(p.api_id.starts_with("hideout-"), "{}", p.api_id);
+
+    // A model someone else loaded, twice: the smallest, because the server may use either.
+    let m = Fake::new();
+    m.models.borrow_mut()[0]["loaded_instances"] = json!([
+        {"id": "a", "config": {"context_length": 262_144}},
+        {"id": "b", "config": {"context_length": 65_536}}
+    ]);
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context, p.context_known), (65_536, true));
+
+    // Someone else's load with no readable value (nothing, a string, a float, 0, or one of two
+    // instances without one): never the asked size, never 0. The list is read once more, the
+    // window variable is left out and the route's other variables stay.
+    let unreadable = [
+        json!([{"id": "a"}]),
+        json!([{"id": "a", "config": {"context_length": "262144"}}]),
+        json!([{"id": "a", "config": {"context_length": 1.5}}]),
+        json!([{"id": "a", "config": {"context_length": 0}}]),
+        json!([{"id": "a", "config": {"context_length": 8192}}, {"id": "b"}]),
+    ];
+    for inst in unreadable {
+        let m = Fake::new();
+        m.models.borrow_mut()[0]["loaded_instances"] = inst.clone();
+        let r = route();
+        let lists_before = m.lists.get();
+        let p = {
+            let mut r = r;
+            prepare(&mut r, &m).0.unwrap()
+        };
+        assert!(!p.context_known, "{inst}");
+        assert!(m.lists.get() > lists_before + 1, "read once more: {inst}");
+        let names: Vec<String> = p
+            .env(&LocalSpec::shipped())
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert!(
+            !names.contains(&"CLAUDE_CODE_MAX_CONTEXT_TOKENS".to_string()),
+            "{inst}"
+        );
+        assert!(names.contains(&"ANTHROPIC_MODEL".to_string()), "{inst}");
+    }
+
+    // The server says nothing after our own load either: the size the load was sent, as before.
+    let m = Fake {
+        loaded_with: None,
+        ..Fake::new()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.context, p.context_known), (262_144, true));
 }

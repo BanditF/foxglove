@@ -274,6 +274,7 @@ fn app_with(
         },
         route: Arc::new(Mutex::new(LocalRoute::new(route))),
         machine: w.machine.clone(),
+        settings: None,
     };
     tweak(&mut setup);
     let mut a = Service::live(
