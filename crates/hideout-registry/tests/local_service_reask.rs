@@ -106,6 +106,55 @@ fn the_same_programs_carry_the_grant_and_a_changed_program_asks_again() {
     assert_eq!(m.pending_permissions, [LOCAL]);
 }
 
+/// The same sideload folder with `stop_with_app` written as `key` (empty: not written), for
+/// hub 1.16 (the key needs it).
+fn sideload_key(test: &str, version: &str, key: &str) -> PathBuf {
+    let dir = sideload(test, version, TOOL, "stop");
+    let text = std::fs::read_to_string(dir.join("module.toml")).unwrap();
+    let text = text.replace("hub = \"1.15\"", "hub = \"1.16\"");
+    let text = if key.is_empty() {
+        text
+    } else {
+        format!(
+            "{text}stop_with_app = {key}
+"
+        )
+    };
+    std::fs::write(dir.join("module.toml"), text).unwrap();
+    dir
+}
+
+/// (v1.44) `stop_with_app` changes what the hub runs and when, so a changed value, in either
+/// direction, asks again; the same value carries the grant.
+#[test]
+fn a_changed_stop_with_app_asks_again_and_the_same_one_does_not() {
+    let home = temp("swa");
+    let mut reg = Registry::open(&home, true).unwrap();
+    let put = |reg: &mut Registry, version: &str, key: &str| {
+        reg.install(&sideload_key("swa", version, key), NOW, &|_, _| Ok(()))
+            .unwrap();
+    };
+    put(&mut reg, "0.1.0", "");
+    grant_all(&mut reg, &home);
+    // Same (absent) value: carried.
+    put(&mut reg, "0.2.0", "");
+    assert_eq!(reg.inventory.modules[ID].granted, ASKED);
+    // Off to on: asked again.
+    put(&mut reg, "0.3.0", "true");
+    let m = &reg.inventory.modules[ID];
+    assert_eq!(m.granted, ["hub.notify"]);
+    assert_eq!(m.pending_permissions, [LOCAL]);
+    // On, granted, then the same on: carried.
+    grant_all(&mut reg, &home);
+    put(&mut reg, "0.4.0", "true");
+    assert_eq!(reg.inventory.modules[ID].granted, ASKED);
+    // On to off: asked again.
+    put(&mut reg, "0.5.0", "false");
+    let m = &reg.inventory.modules[ID];
+    assert_eq!(m.granted, ["hub.notify"]);
+    assert_eq!(m.pending_permissions, [LOCAL]);
+}
+
 /// Security re-check of #1765: the same programs with other arguments are other commands.
 #[test]
 fn changed_arguments_alone_ask_again() {

@@ -78,32 +78,10 @@ pub fn finish(saving: Saving, stops: Vec<Stop>, save_wait: Duration, stop_wait: 
         saving.done.recv_timeout(left),
         Err(RecvTimeoutError::Timeout)
     );
-    let (tx, done) = mpsc::channel();
-    let n = stops.len();
-    for (i, stop) in stops.into_iter().enumerate() {
-        let tx = tx.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("hideout-session-stop-{i}"))
-            .spawn(move || {
-                stop(stop_wait);
-                let _ = tx.send(());
-            });
-        if let Err(e) = spawned {
-            log::warn!("session end: a stop could not start: {e}");
-        }
-    }
-    drop(tx);
-    let deadline = Instant::now() + stop_wait;
-    let mut back = 0;
-    while back < n {
-        match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(()) => back += 1,
-            Err(_) => break,
-        }
-    }
+    let stopped = run_stops(stops, stop_wait);
     Ended {
         saved,
-        stopped: back == n,
+        stopped,
         took: saving.since.elapsed(),
     }
 }
@@ -119,6 +97,115 @@ pub fn on_save(s: Save) {
 /// Adds a stop for the session's end (the hub's hosted programs).
 pub fn on_stop(s: Stop) {
     STOPS.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+}
+
+/// How long a quit from the tray (or the window menu) waits for [`on_quit`] stops, together.
+pub const QUIT_WAIT: Duration = Duration::from_secs(15);
+/// The same on a console signal (Windows gives a closing console about 5 seconds).
+pub const CONSOLE_WAIT: Duration = Duration::from_secs(4);
+
+/// The stops of every way Hideout ends on purpose (v1.44: the hub's local services that stop
+/// with the app), run once. The process has one ([`on_quit`], [`quit`]); a test makes its own.
+pub struct Quit {
+    stops: Mutex<Vec<Stop>>,
+    once: std::sync::Once,
+    /// What the one run returned, for every later call.
+    result: OnceLock<bool>,
+}
+
+impl Quit {
+    pub const fn new() -> Quit {
+        Quit {
+            stops: Mutex::new(Vec::new()),
+            once: std::sync::Once::new(),
+            result: OnceLock::new(),
+        }
+    }
+
+    pub fn add(&self, s: Stop) {
+        self.stops.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+    }
+
+    pub fn len(&self) -> usize {
+        self.stops.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Runs every stop at once, once (a second caller, or a quit and a session end together,
+    /// waits for the first), and waits at most `within` for them together. Whether all came
+    /// back in time: the first run's answer, whoever asks. Never longer than `within` for the
+    /// first caller, whatever a stop does.
+    pub fn run(&self, within: Duration) -> bool {
+        self.once.call_once(|| {
+            let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let all = stops.is_empty() || run_stops(stops, within);
+            let _ = self.result.set(all);
+        });
+        self.result.get().copied().unwrap_or(false)
+    }
+}
+
+impl Default for Quit {
+    fn default() -> Self {
+        Quit::new()
+    }
+}
+
+static QUIT: Quit = Quit::new();
+
+/// Adds a stop for every way Hideout ends on purpose: the tray's Quit, a console signal and the
+/// session's end. It is told how long it may take.
+pub fn on_quit(s: Stop) {
+    QUIT.add(s);
+}
+
+/// How many stops [`on_quit`] holds.
+pub fn quit_stops() -> usize {
+    QUIT.len()
+}
+
+/// Runs every [`on_quit`] stop (see [`Quit::run`]).
+pub fn quit(within: Duration) -> bool {
+    QUIT.run(within)
+}
+
+/// `stops` and the quit's run, for the session's end (it rides in the same wait).
+fn with_quit(mut stops: Vec<Stop>, q: &'static Quit) -> Vec<Stop> {
+    stops.push(Arc::new(move |within| {
+        q.run(within);
+    }));
+    stops
+}
+
+/// Runs `stops` at once and waits for them at most `wait` together; whether all came back.
+fn run_stops(stops: Vec<Stop>, wait: Duration) -> bool {
+    let (tx, done) = mpsc::channel();
+    let n = stops.len();
+    for (i, stop) in stops.into_iter().enumerate() {
+        let tx = tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("hideout-session-stop-{i}"))
+            .spawn(move || {
+                stop(wait);
+                let _ = tx.send(());
+            });
+        if let Err(e) = spawned {
+            log::warn!("session end: a stop could not start: {e}");
+        }
+    }
+    drop(tx);
+    let deadline = Instant::now() + wait;
+    let mut back = 0;
+    while back < n {
+        match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => back += 1,
+            Err(_) => break,
+        }
+    }
+    back == n
 }
 
 fn saves() -> Vec<Save> {
@@ -208,7 +295,8 @@ pub fn ends_now() -> Ended {
             .unwrap_or_else(|e| e.into_inner())
             .take()
             .unwrap_or_else(|| start_saves(saves()));
-        finish(saving, stops(), SAVE_WAIT, STOP_WAIT)
+        // The quit stops (v1.44) ride along, within the same wait.
+        finish(saving, with_quit(stops(), &QUIT), SAVE_WAIT, STOP_WAIT)
     })
 }
 
@@ -303,5 +391,111 @@ mod tests {
         assert!(t0.elapsed() < wait * 3, "{:?}", t0.elapsed());
         assert_eq!(*ran.lock().unwrap(), ["stopped"]);
         drop(tx);
+    }
+
+    fn leaked() -> &'static Quit {
+        Box::leak(Box::new(Quit::new()))
+    }
+
+    /// (v1.44) A stop that never comes back doesn't hold the quit past its limit; the quick one
+    /// beside it still ran.
+    #[test]
+    fn a_quit_stop_that_never_returns_is_left_within_the_limit() {
+        let q = leaked();
+        let s: Said = Arc::default();
+        let mut keep = Vec::new();
+        q.add(never_answers(s.clone(), &mut keep));
+        let c = s.clone();
+        q.add(Arc::new(move |_| said(&c, "quick stopped")));
+        let within = Duration::from_millis(300);
+        let t0 = Instant::now();
+        assert!(!q.run(within), "one didn't come back");
+        let took = t0.elapsed();
+        assert!(took >= within && took < within * 4, "{took:?}");
+        assert!(s.lock().unwrap().contains(&"quick stopped"));
+    }
+
+    /// A second call (a quit and the session's end, or a signal after the tray) runs nothing
+    /// again, returns at once, and says what the first run said.
+    #[test]
+    fn a_second_quit_runs_nothing_again_and_repeats_the_first_answer() {
+        let q = leaked();
+        let s: Said = Arc::default();
+        let c = s.clone();
+        q.add(Arc::new(move |_| said(&c, "stopped")));
+        assert!(q.run(Duration::from_secs(2)));
+        let t0 = Instant::now();
+        assert!(q.run(Duration::from_secs(2)));
+        assert!(t0.elapsed() < Duration::from_millis(200));
+        assert_eq!(*s.lock().unwrap(), ["stopped"], "ran once");
+
+        // A first run that timed out is what a later call hears too.
+        let q = leaked();
+        let mut keep = Vec::new();
+        q.add(never_answers(Arc::default(), &mut keep));
+        assert!(!q.run(Duration::from_millis(100)));
+        assert!(!q.run(Duration::from_secs(5)), "not a made-up true");
+        // With nothing registered there is nothing to wait for.
+        assert!(leaked().run(Duration::from_secs(5)));
+    }
+
+    /// The session's end carries the quit stops: the stops it runs include the quit's.
+    #[test]
+    fn the_session_end_runs_the_quit_stops_too() {
+        let q = leaked();
+        let s: Said = Arc::default();
+        let (a, b) = (s.clone(), s.clone());
+        q.add(Arc::new(move |_| said(&a, "quit stop")));
+        let hosted: Stop = Arc::new(move |_| said(&b, "hosted stop"));
+        let ended = finish(
+            start_saves(Vec::new()),
+            with_quit(vec![hosted], q),
+            SAVE_WAIT,
+            STOP_WAIT,
+        );
+        assert!(ended.stopped, "{ended:?}");
+        let mut ran = s.lock().unwrap().clone();
+        ran.sort();
+        assert_eq!(ran, ["hosted stop", "quit stop"]);
+    }
+
+    /// Each way Hideout ends on purpose calls the quit: removing a call site fails here. The
+    /// tray's Quit and the console signal live in this crate, the end of `main` and the
+    /// session's end are checked at their source too.
+    #[test]
+    fn every_way_to_end_calls_the_quit() {
+        let has = |src: &str, what: &str| src.matches(what).count();
+        assert_eq!(
+            has(
+                include_str!("shell.rs"),
+                "session_end::quit(crate::session_end::QUIT_WAIT)"
+            ),
+            1,
+            "the tray's Quit"
+        );
+        assert_eq!(
+            has(
+                include_str!("exit_watch.rs"),
+                "session_end::quit(crate::session_end::CONSOLE_WAIT)"
+            ),
+            1,
+            "a console signal"
+        );
+        assert_eq!(
+            has(
+                include_str!("../../hideout/src/main.rs"),
+                "hideout_shell::session_end::quit(hideout_shell::session_end::QUIT_WAIT)"
+            ),
+            1,
+            "the end of main"
+        );
+        assert_eq!(
+            has(
+                include_str!("session_end.rs"),
+                concat!("with_quit(stops(), ", "&QUIT)")
+            ),
+            1,
+            "the session's end"
+        );
     }
 }

@@ -1,5 +1,5 @@
 {
-  "hub": "1.15",
+  "hub": "1.16",
   "icons": [
     "module",
     "battery",
@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.43",
+  "spec": "1.44",
   "streams": {
     "nodes": [
       "canvas",
@@ -600,6 +600,11 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "stop_with_app": {
+          "default": false,
+          "description": "(spec v1.44, hub 1.16) Opt in: when Hideout quits, the hub stops this service if the hub\nitself started it (its own record), never one it found already running. Off by default.",
+          "type": "boolean"
         }
       },
       "required": [

@@ -15,7 +15,7 @@ name = "Workbench"
 version = "0.1.0"
 kind = "service"
 family = "hideout"
-hub = "1.15"
+hub = "1.16"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
 permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "local.service:lm-studio"]
@@ -46,3 +46,8 @@ stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"],
 health = "http://127.0.0.1:1234/api/v1/models"
 start_s = 90
 stop_s = 60
+# (contract 1.44, hub 1.16) The backstop for a quit: when Hideout quits, the hub stops this server
+# if the hub started it (never one it found running). The Workbench's own spindown still asks the
+# hub to stop it after unloading; this only covers a quit before that ran. A hub older than 1.16
+# reads this file as needing a newer Hideout.
+stop_with_app = true

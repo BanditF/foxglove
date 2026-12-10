@@ -27,6 +27,10 @@ const HUB_1_15: Version = Version {
     major: 1,
     minor: 15,
 };
+const HUB_1_16: Version = Version {
+    major: 1,
+    minor: 16,
+};
 
 /// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
 pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
@@ -590,7 +594,16 @@ const SCHEMA: &[(&str, &[&str])] = &[
     ("launch", &["id", "run", "label", "hosted", "address"]),
     (
         "local_service",
-        &["id", "name", "start", "stop", "health", "start_s", "stop_s"],
+        &[
+            "id",
+            "name",
+            "start",
+            "stop",
+            "health",
+            "start_s",
+            "stop_s",
+            "stop_with_app",
+        ],
     ),
     ("secrets", &["name", "label"]),
     ("mcp", &["tools"]),
@@ -1461,10 +1474,24 @@ impl Module {
         let local_services: Vec<crate::local_service::LocalService> = raw
             .local_service
             .into_iter()
-            .map(|v| part(v, ManifestLocalService))
+            .map(|v| {
+                crate::local_service::check_stop_with_app(&v)?;
+                part(v, ManifestLocalService)
+            })
             .collect::<Result<_, _>>()?;
         if !local_services.is_empty() && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_15) {
             return fail(ManifestHub, "[[local_service]] needs hub = \"1.15\"");
+        }
+        // `stop_with_app` is new in hub 1.16 (spec v1.44): an older hub would refuse the key as
+        // unknown, so a file that writes it says `hub = "1.16"` and an older hub reads it as
+        // needing a newer one.
+        if local_services.iter().any(|s| s.stop_with_app)
+            && !Version::parse(&raw.hub).is_some_and(|v| v >= HUB_1_16)
+        {
+            return fail(
+                ManifestHub,
+                "local_service stop_with_app needs hub = \"1.16\"; set hub = \"1.16\" or remove stop_with_app",
+            );
         }
         crate::local_service::check(&local_services)?;
         let asked: Vec<&str> = permissions
@@ -2293,7 +2320,7 @@ name = "Kiln"
 version = "2.0.0"
 kind = "service"
 family = "third-party"
-hub = "1.16"
+hub = "1.17"
 run = ["kiln.exe"]
 glaze = { colour = "blue" }
 
@@ -2315,17 +2342,17 @@ anything = true
             h.hub,
             Version {
                 major: 1,
-                minor: 16
+                minor: 17
             }
         );
         assert!(h.needs_newer_hub());
         // A newer major needs a newer hub too; an older major or a served hub doesn't.
-        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.16\"", hub)).unwrap();
+        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.17\"", hub)).unwrap();
         assert!(with("\"2.0\"").needs_newer_hub());
         assert!(!with("\"0.9\"").needs_newer_hub());
         assert!(!with(&format!("\"{HUB_VERSION}\"")).needs_newer_hub());
         // An unknown key in a manifest this reader serves is still refused as one.
-        let served = NEWER.replace("\"1.16\"", &format!("\"{HUB_VERSION}\""));
+        let served = NEWER.replace("\"1.17\"", &format!("\"{HUB_VERSION}\""));
         assert_eq!(
             Module::parse(&served, &Context::default()).unwrap_err().id,
             ErrorId::ManifestUnknownKey
@@ -2342,7 +2369,7 @@ anything = true
             ErrorId::ManifestId
         );
         assert_eq!(bad("\"2.0.0\"", "\"2.0\""), ErrorId::ManifestVersion);
-        assert_eq!(bad("\"1.16\"", "\"1.15.1\""), ErrorId::ManifestHub);
+        assert_eq!(bad("\"1.17\"", "\"1.15.1\""), ErrorId::ManifestHub);
         assert_eq!(bad("name = \"Kiln\"", "name = 3"), ErrorId::ManifestSyntax);
         assert_eq!(bad("name = \"Kiln\"\n", ""), ErrorId::ManifestMissingKey);
         assert_eq!(
@@ -2411,7 +2438,7 @@ anything = true
         let newer = NEWER.replace("name = \"Kiln\"", &format!("name = \"{escaped}\""));
         assert_eq!(Head::parse(&newer).unwrap().name, "Kiln Glaze");
         let served = newer
-            .replace("\"1.16\"", &format!("\"{HUB_VERSION}\""))
+            .replace("\"1.17\"", &format!("\"{HUB_VERSION}\""))
             .replace("glaze = { colour = \"blue\" }\n", "")
             .replace("\n[future_table]\nanything = true\n", "");
         assert_eq!(

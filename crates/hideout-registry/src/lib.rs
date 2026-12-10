@@ -1107,7 +1107,7 @@ impl Registry {
     }
 
     /// The `local.service:<id>` permissions of `m` whose start or stop commands, programs and
-    /// arguments, differ from those of the installed version's manifest (an entry it didn't
+    /// arguments, or `stop_with_app` (v1.44: it changes what the hub runs, and when), differ from those of the installed version's manifest (an entry it didn't
     /// have counts as changed only if it was granted, which it can't be). Nothing when no version is installed or its
     /// manifest can't be read.
     fn changed_local_services(&self, m: &Module) -> Vec<String> {
@@ -1123,7 +1123,9 @@ impl Registry {
                 held.local_services
                     .iter()
                     .find(|h| h.id == s.id)
-                    .is_none_or(|h| (&h.start, &h.stop) != (&s.start, &s.stop))
+                    .is_none_or(|h| {
+                        (&h.start, &h.stop, h.stop_with_app) != (&s.start, &s.stop, s.stop_with_app)
+                    })
             })
             .map(|s| format!("local.service:{}", s.id))
             .collect()

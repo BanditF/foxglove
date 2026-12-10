@@ -621,7 +621,9 @@ fn main() {
         eprintln!("hideout: {e}");
         std::process::exit(1);
     }
-    // The shell returned: an end on purpose (a no-op in a second hub, which installed nothing).
+    // The shell returned: the local services that stop with the app (v1.44) stop first.
+    hideout_shell::session_end::quit(hideout_shell::session_end::QUIT_WAIT);
+    // An end on purpose (a no-op in a second hub, which installed nothing).
     hideout_shell::exit_watch::clean_exit();
     drop(started);
 }

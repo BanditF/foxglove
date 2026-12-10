@@ -399,6 +399,8 @@ impl Shared {
         self.save_before_quit();
         finish_saves();
         log::info!("quit from the tray");
+        // The hub's local services that stop with the app (v1.44), each bounded.
+        crate::session_end::quit(crate::session_end::QUIT_WAIT);
         // A clean end (#1033): it doesn't count toward safe mode.
         crate::exit_watch::clean_exit();
         tray::remove();

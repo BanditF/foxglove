@@ -89,6 +89,10 @@ pub struct LocalService {
     /// The longest the stop commands may take together.
     #[serde(default = "default_stop_s")]
     pub stop_s: u32,
+    /// (spec v1.44, hub 1.16) Opt in: when Hideout quits, the hub stops this service if the hub
+    /// itself started it (its own record), never one it found already running. Off by default.
+    #[serde(default)]
+    pub stop_with_app: bool,
 }
 
 impl LocalService {
@@ -234,6 +238,26 @@ fn check_commands(id: &str, what: &str, commands: &[Vec<String>]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// `stop_with_app` as the file wrote it (spec v1.44): a boolean or absent. Anything else is
+/// refused here, before the entry is read, with words that say what to write.
+pub fn check_stop_with_app(entry: &toml::Value) -> Result<(), Error> {
+    let Some(v) = entry.get("stop_with_app") else {
+        return Ok(());
+    };
+    if v.is_bool() {
+        return Ok(());
+    }
+    let id = entry.get("id").and_then(|i| i.as_str()).unwrap_or("?");
+    fail(
+        ErrorId::ManifestLocalService,
+        format!(
+            "local_service {id}: stop_with_app must be true or false, with no quotes. Write \
+             stop_with_app = true, or remove the line to keep the service running after Hideout \
+             quits."
+        ),
+    )
 }
 
 /// The `[[local_service]]` rules: unique ids, a name, one to four start commands and at most
@@ -397,6 +421,59 @@ health = "http://127.0.0.1:1234/api/v1/models"
             id(read(&APP.replace("health =", "port = 1\nhealth ="))),
             ErrorId::ManifestUnknownKey
         );
+    }
+
+    /// Spec v1.44: `stop_with_app` is a boolean, off when absent, and needs hub 1.16.
+    #[test]
+    fn stop_with_app_is_a_boolean_that_needs_hub_1_16() {
+        let with = |value: &str| {
+            read(&APP.replace("\"1.15\"", "\"1.16\"").replace(
+                "health =",
+                &format!(
+                    "stop_with_app = {value}
+health ="
+                ),
+            ))
+        };
+        // Absent: off, and nothing changes for anyone who doesn't write it.
+        assert!(!read(APP).unwrap().local_services[0].stop_with_app);
+        assert!(read(&APP.replace("\"1.15\"", "\"1.16\""))
+            .map(|m| !m.local_services[0].stop_with_app)
+            .unwrap());
+        assert!(with("true").unwrap().local_services[0].stop_with_app);
+        assert!(!with("false").unwrap().local_services[0].stop_with_app);
+        // Only a boolean: a string, a number, a table or a list refuses the manifest, and the
+        // words say what to write.
+        for bad in ["\"true\"", "1", "0", "[true]", "{ on = true }", "1.5"] {
+            let e = with(bad).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLocalService, "{bad}: {e}");
+            assert_eq!(
+                e.to_string().split_once(": ").map(|(_, w)| w),
+                Some(
+                    "local_service model-server: stop_with_app must be true or false, with no quotes. \
+                     Write stop_with_app = true, or remove the line to keep the service running \
+                     after Hideout quits."
+                ),
+                "{bad}"
+            );
+        }
+        // Written for hub 1.15 it is refused as needing 1.16 (an older hub would call the key
+        // unknown), and the words say what to change.
+        let e = read(&APP.replace(
+            "health =",
+            "stop_with_app = true
+health =",
+        ))
+        .unwrap_err();
+        assert_eq!(e.id, ErrorId::ManifestHub, "{e}");
+        assert!(e.to_string().contains("hub = \"1.16\""), "{e}");
+        // Off at hub 1.15 is the same as absent: fine.
+        assert!(read(&APP.replace(
+            "health =",
+            "stop_with_app = false
+health ="
+        ))
+        .is_ok());
     }
 
     #[test]

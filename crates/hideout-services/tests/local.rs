@@ -25,7 +25,8 @@ use hideout_contract::module::{Context, LaunchAddress, Module};
 use hideout_router::server::Hub;
 use hideout_router::{ModuleEntry, Origin, Router, Settings};
 use hideout_services::local::{
-    LocalServices, Owner, Runner, Started, APP_WRITABLE, RECORD_FILE, SYSTEM_FOLDER, UNRESOLVED,
+    LocalServices, Owner, QuitStop, Runner, Started, APP_WRITABLE, RECORD_FILE, SYSTEM_FOLDER,
+    UNRESOLVED,
 };
 use hideout_services::HostServices;
 use serde_json::{json, Value};
@@ -70,6 +71,17 @@ struct Pc {
     profile: Option<String>,
     /// The program's real path can't be read.
     unresolved: bool,
+    /// A stop command runs but the service keeps answering.
+    stop_fails: bool,
+    /// A stop command never ends (its wait only runs out).
+    stop_hangs: bool,
+    /// A stop command blocks the caller for real until the sender is dropped.
+    stop_blocks: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    /// A start command (`server start`) blocks the caller for real until the sender is dropped.
+    start_blocks: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    /// The second service (port 41235): up, and its process.
+    up_b: bool,
+    owner_b: Option<Owner>,
 }
 
 /// The process a start of the hub's brings up, and the user's own.
@@ -89,6 +101,19 @@ impl Started for Ended {
     fn wait(&mut self, _limit: Duration) -> Option<i64> {
         Some(0)
     }
+}
+
+/// A command that never ends: its wait runs out the limit on the fake clock.
+struct Hangs(Arc<Mutex<Pc>>);
+impl Started for Hangs {
+    fn wait(&mut self, limit: Duration) -> Option<i64> {
+        self.0.lock().unwrap().elapsed += limit;
+        None
+    }
+}
+
+fn port_b(address: &LaunchAddress) -> bool {
+    address.to_string() == "http://127.0.0.1:41235/api/models"
 }
 
 impl Runner for Fake {
@@ -111,30 +136,64 @@ impl Runner for Fake {
     fn exists(&self, program: &Path) -> bool {
         program.ends_with(r"tool\tool.exe")
     }
-    fn port_owner(&self, _address: &LaunchAddress) -> Option<Owner> {
+    fn port_owner(&self, address: &LaunchAddress) -> Option<Owner> {
         let pc = self.0.lock().unwrap();
+        if port_b(address) {
+            return pc.up_b.then_some(pc.owner_b).flatten();
+        }
         pc.up.then_some(pc.owner).flatten()
     }
     fn spawn(&self, program: &Path, args: &[String]) -> std::io::Result<Box<dyn Started>> {
         let mut pc = self.0.lock().unwrap();
         pc.ran
             .push(format!("{} {}", program.display(), args.join(" ")));
+        if let Some(rx) = pc.stop_blocks.clone() {
+            if args.last().map(String::as_str) == Some("stop") {
+                drop(pc);
+                // Blocks the caller itself, as a program that won't start would.
+                let _ = rx.lock().unwrap().recv();
+                return Ok(Box::new(Ended));
+            }
+        }
+        if let Some(rx) = pc.start_blocks.clone() {
+            if args.last().map(String::as_str) == Some("start") {
+                drop(pc);
+                let _ = rx.lock().unwrap().recv();
+                pc = self.0.lock().unwrap();
+            }
+        }
         match args.last().map(String::as_str) {
             Some("start") if pc.comes_up => {
                 pc.up = true;
                 pc.owner = Some(HUBS);
             }
-            Some("stop") => {
+            Some("start-b") if pc.comes_up => {
+                pc.up_b = true;
+                pc.owner_b = Some(HUBS);
+            }
+            Some("stop") if pc.stop_hangs => {
+                drop(pc);
+                return Ok(Box::new(Hangs(self.0.clone())));
+            }
+            Some("stop") if !pc.stop_fails => {
                 pc.up = false;
                 pc.owner = None;
+            }
+            Some("stop-b") => {
+                pc.up_b = false;
+                pc.owner_b = None;
             }
             _ => {}
         }
         Ok(Box::new(Ended))
     }
     fn healthy(&self, address: &LaunchAddress, _limit: Duration) -> bool {
+        let pc = self.0.lock().unwrap();
+        if port_b(address) {
+            return pc.up_b;
+        }
         assert_eq!(address.to_string(), "http://127.0.0.1:41234/api/models");
-        self.0.lock().unwrap().up
+        pc.up
     }
     fn pause(&self, d: Duration) {
         self.0.lock().unwrap().elapsed += d;
@@ -165,15 +224,20 @@ fn entry(id: &str, granted: &[&str]) -> ModuleEntry {
 
 struct Bench {
     hub: Hub,
+    local: LocalServices,
     pc: Arc<Mutex<Pc>>,
     record: PathBuf,
     _rx: Receiver<hideout_router::Out>,
 }
 
 fn bench(granted: &[&str], pc: Arc<Mutex<Pc>>, record: &Path) -> Bench {
+    bench_with(MANIFEST, granted, pc, record)
+}
+
+fn bench_with(manifest: &str, granted: &[&str], pc: Arc<Mutex<Pc>>, record: &Path) -> Bench {
     let mut router = Router::new(Settings::default(), Box::new(|_, asked| asked.to_vec()));
     router.add_module(entry(APP, granted));
-    router.apply_manifest(&Module::parse(MANIFEST, &Context::default()).unwrap());
+    router.apply_manifest(&Module::parse(manifest, &Context::default()).unwrap());
     let (events, rx) = mpsc::channel();
     let hub = Hub::new(router, events);
     let local = LocalServices::new(
@@ -183,10 +247,11 @@ fn bench(granted: &[&str], pc: Arc<Mutex<Pc>>, record: &Path) -> Bench {
     hub.set_services(Arc::new(HostServices {
         net: None,
         mic: None,
-        local: Some(local),
+        local: Some(local.clone()),
     }));
     Bench {
         hub,
+        local,
         pc,
         record: record.to_path_buf(),
         _rx: rx,
@@ -598,4 +663,320 @@ fn a_program_whose_real_path_cant_be_read_is_refused() {
     );
     assert!(b.pc.lock().unwrap().ran.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- (v1.44) stop_with_app: the hub stops what it started when Hideout quits ----
+
+const QUIT_ALLOWED: &[&str] = &["local.service:model-server", "local.service:second-server"];
+
+/// The manifest with `stop_with_app` on the first service (hub 1.16), and a second service of
+/// the same app on port 41235 with the key set or not.
+fn quit_manifest(first: Option<&str>, second: Option<&str>) -> String {
+    let key = |v: Option<&str>| {
+        v.map(|v| format!("stop_with_app = {v}\n"))
+            .unwrap_or_default()
+    };
+    let base = MANIFEST
+        .replace("hub = \"1.15\"", "hub = \"1.16\"")
+        .replace(
+            "permissions = [\"local.service:model-server\"]",
+            "permissions = [\"local.service:model-server\", \"local.service:second-server\"]",
+        );
+    format!(
+        "{}{}\n[[local_service]]\nid = \"second-server\"\nname = \"Second Server\"\n\
+         start = [['%USERPROFILE%\\tool\\tool.exe', \"server\", \"start-b\"]]\n\
+         stop = [['%USERPROFILE%\\tool\\tool.exe', \"server\", \"stop-b\"]]\n\
+         health = \"http://127.0.0.1:41235/api/models\"\nstart_s = 20\n{}",
+        base,
+        key(first),
+        key(second)
+    )
+}
+
+/// What the quit would stop, as the hub's router names it.
+fn asked(b: &Bench) -> Vec<(String, hideout_contract::local_service::LocalService)> {
+    b.hub.read(|r| r.local_services_stopping_with_app())
+}
+
+fn written(b: &Bench) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(&b.record).unwrap()).unwrap()
+}
+
+#[test]
+fn a_quit_stops_the_server_the_hub_started_and_the_record_goes() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(app.event("local.service.state")["params"]["ours"], true);
+    assert!(b.pc.lock().unwrap().up);
+    let services = asked(&b);
+    assert_eq!(services.len(), 1, "only the one that asked");
+    let done = b.local.stop_with_app(services, Duration::from_secs(10));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    assert!(!b.pc.lock().unwrap().up, "it was stopped");
+    assert_eq!(
+        b.pc.lock().unwrap().ran.last().unwrap(),
+        r"C:\Users\someone\tool\tool.exe server stop"
+    );
+    assert_eq!(written(&b)["started"], json!([]), "its line went");
+    assert!(!b.local.ours(APP, SERVICE));
+}
+
+#[test]
+fn a_quit_never_stops_a_server_the_hub_did_not_start() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    // Found running: the user's, the hub never started it.
+    let b = bench_with(&m, QUIT_ALLOWED, pc(true, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["ours"], false);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::LeftAlone)]);
+    assert!(b.pc.lock().unwrap().ran.is_empty(), "nothing ran");
+    assert!(b.pc.lock().unwrap().up, "the user's server still runs");
+
+    // The hub started one, it went away, and the user's own answers there now.
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join("second.json"));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    let n = b.pc.lock().unwrap().ran.len();
+    b.pc.lock().unwrap().owner = Some(USERS);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done[0].1, QuitStop::LeftAlone);
+    assert_eq!(b.pc.lock().unwrap().ran.len(), n, "nothing ran");
+    assert!(b.pc.lock().unwrap().up);
+
+    // A record from an earlier boot is nobody's.
+    let record = dir.join("third.json");
+    std::fs::write(
+        &record,
+        json!({"boot": BOOT - 10 * 60 * 10_000_000,
+               "started": [{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 9}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let b = bench_with(&m, QUIT_ALLOWED, pc(true, true), &record);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done[0].1, QuitStop::LeftAlone);
+    assert!(b.pc.lock().unwrap().ran.is_empty());
+}
+
+#[test]
+fn without_the_key_a_quit_leaves_the_server_up() {
+    let dir = scratch::temp_dir();
+    // Key absent, and key false: both are today's behaviour.
+    for (n, key) in [None, Some("false")].into_iter().enumerate() {
+        let m = quit_manifest(key, None);
+        let b = bench_with(
+            &m,
+            QUIT_ALLOWED,
+            pc(false, true),
+            &dir.join(format!("r{n}.json")),
+        );
+        let mut app = Raw::app(&b.hub);
+        app.start(1, SERVICE);
+        app.event("local.service.state");
+        assert!(asked(&b).is_empty(), "the hub has nothing to stop");
+        // Even handed the declaration, the service without the key is skipped.
+        let all = Module::parse(&m, &Context::default())
+            .unwrap()
+            .local_services;
+        let all: Vec<_> = all.into_iter().map(|s| (APP.to_string(), s)).collect();
+        assert!(b
+            .local
+            .stop_with_app(all, Duration::from_secs(10))
+            .is_empty());
+        assert!(b.pc.lock().unwrap().up, "it stays up");
+        assert!(b.local.ours(APP, SERVICE), "and is still the hub's");
+        assert!(!b.pc.lock().unwrap().ran.iter().any(|c| c.ends_with("stop")));
+    }
+}
+
+#[test]
+fn a_stop_that_never_ends_is_bounded_by_the_quits_limit_and_keeps_the_record() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    {
+        let mut pc = b.pc.lock().unwrap();
+        pc.stop_hangs = true;
+        pc.elapsed = Duration::ZERO;
+    }
+    // stop_s is 60: the quit's time (less the one read after) is what counts, on the fake clock.
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(5));
+    assert_eq!(done[0].1, QuitStop::Failed);
+    let elapsed = b.pc.lock().unwrap().elapsed;
+    assert!(
+        elapsed <= Duration::from_secs(5) + Duration::from_millis(1),
+        "waited {elapsed:?}"
+    );
+    assert!(b.pc.lock().unwrap().up, "it still answers");
+    assert!(b.local.ours(APP, SERVICE), "the line is back");
+    assert_eq!(
+        written(&b)["started"],
+        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}])
+    );
+}
+
+#[test]
+fn a_stop_that_blocks_for_real_does_not_hold_the_quit() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    // The stop program never returns to the hub: the fake blocks the thread that spawns it.
+    let (release, rx) = mpsc::channel::<()>();
+    b.pc.lock().unwrap().stop_blocks = Some(Arc::new(Mutex::new(rx)));
+    let t0 = Instant::now();
+    let done = b
+        .local
+        .stop_with_app(asked(&b), Duration::from_millis(1500));
+    let took = t0.elapsed();
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::TimedOut)]);
+    assert!(took < Duration::from_secs(5), "the quit waited {took:?}");
+    // Out of time, the record line is still on disk with its owner: the next Hideout can stop it.
+    assert_eq!(
+        written(&b)["started"],
+        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}])
+    );
+    drop(release);
+}
+
+#[test]
+fn a_stop_that_fails_keeps_the_record_so_the_next_start_sees_it() {
+    let dir = scratch::temp_dir();
+    let record = dir.join(RECORD_FILE);
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &record);
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    b.pc.lock().unwrap().stop_fails = true;
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done[0].1, QuitStop::Failed);
+    assert!(b.pc.lock().unwrap().up, "it still runs");
+    assert!(b.local.ours(APP, SERVICE));
+    assert_eq!(written(&b)["started"][0]["service"], SERVICE);
+
+    // The next hub reads the line and, with the server still the hub's, can stop it.
+    let same_pc = b.pc.clone();
+    same_pc.lock().unwrap().stop_fails = false;
+    drop(app);
+    drop(b);
+    let b = bench_with(&m, QUIT_ALLOWED, same_pc, &record);
+    assert!(b.local.ours(APP, SERVICE), "the next start sees it");
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["ours"], true);
+    let stopped = app.stop(2, SERVICE);
+    assert_eq!(stopped["result"]["ours"], true, "{stopped}");
+    app.event("local.service.state");
+    assert!(!b.pc.lock().unwrap().up);
+}
+
+#[test]
+fn two_services_stop_together_and_only_the_hubs_own() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), Some("true"));
+    // Both started by the hub: both stop.
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    app.start(2, "second-server");
+    app.event("local.service.state");
+    assert!(b.pc.lock().unwrap().up && b.pc.lock().unwrap().up_b);
+    let services = asked(&b);
+    assert_eq!(services.len(), 2);
+    let mut done = b.local.stop_with_app(services, Duration::from_secs(10));
+    done.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        done,
+        [
+            (format!("{APP}/model-server"), QuitStop::Stopped),
+            (format!("{APP}/second-server"), QuitStop::Stopped)
+        ]
+    );
+    assert!(!b.pc.lock().unwrap().up && !b.pc.lock().unwrap().up_b);
+    assert_eq!(written(&b)["started"], json!([]));
+
+    // One the hub started, one it found running: the second is left up.
+    let pc2 = pc(false, true);
+    {
+        let mut p = pc2.lock().unwrap();
+        p.up_b = true;
+        p.owner_b = Some(USERS);
+    }
+    let b = bench_with(&m, QUIT_ALLOWED, pc2, &dir.join("second.json"));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    assert_eq!(app.start(2, "second-server")["result"]["ours"], false);
+    let mut done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    done.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(done[0].1, QuitStop::Stopped);
+    assert_eq!(done[1].1, QuitStop::LeftAlone);
+    assert!(!b.pc.lock().unwrap().up);
+    assert!(b.pc.lock().unwrap().up_b, "the user's second server stays");
+}
+
+#[test]
+fn a_quit_skips_an_app_whose_grant_is_gone_or_whose_version_was_withdrawn() {
+    let dir = scratch::temp_dir();
+    let record = dir.join(RECORD_FILE);
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &record);
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    assert_eq!(asked(&b).len(), 1, "granted: it is asked");
+    // The version is withdrawn: the router holds it, connected or not.
+    b.hub.act(|r| r.revoke(APP, "1.0.0", "withdrawn"));
+    assert!(asked(&b).is_empty(), "withdrawn");
+    // The hub restarts and the user has taken the permission back; the app isn't connected.
+    let same_pc = b.pc.clone();
+    drop(app);
+    drop(b);
+    let b = bench_with(&m, &["local.service:second-server"], same_pc, &record);
+    assert!(
+        b.local.ours(APP, SERVICE),
+        "the record still says it is the hub's"
+    );
+    assert!(asked(&b).is_empty(), "no grant: not asked");
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(5));
+    assert!(done.is_empty());
+    assert!(b.pc.lock().unwrap().up, "it was left running");
+    assert!(!b.pc.lock().unwrap().ran.iter().any(|c| c.ends_with("stop")));
+}
+
+#[test]
+fn a_quit_waits_for_a_start_under_way_and_then_stops_what_it_brought_up() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, QUIT_ALLOWED, pc(false, true), &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    let (release, rx) = mpsc::channel::<()>();
+    b.pc.lock().unwrap().start_blocks = Some(Arc::new(Mutex::new(rx)));
+    let starting = app.start(1, SERVICE);
+    assert_eq!(starting["result"]["state"], "starting", "{starting}");
+    let (local, services) = (b.local.clone(), asked(&b));
+    let quit = std::thread::spawn(move || local.stop_with_app(services, Duration::from_secs(8)));
+    // The quit is waiting on the start; letting the start finish lets it go on.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!quit.is_finished(), "it waits for the start");
+    drop(release);
+    let done = quit.join().unwrap();
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    assert!(
+        !b.pc.lock().unwrap().up,
+        "what the start brought up was stopped"
+    );
+    assert_eq!(written(&b)["started"], json!([]));
 }

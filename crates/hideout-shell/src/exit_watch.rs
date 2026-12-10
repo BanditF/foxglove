@@ -71,6 +71,7 @@ pub fn ctrl_ends(kind: u32) -> bool {
 unsafe extern "system" fn on_ctrl(kind: u32) -> windows::core::BOOL {
     if ctrl_ends(kind) {
         log::info!("console signal {kind}: clean exit");
+        crate::session_end::quit(crate::session_end::CONSOLE_WAIT);
         clean_exit();
         log::logger().flush();
     }
