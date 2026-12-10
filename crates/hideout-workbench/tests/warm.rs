@@ -12,6 +12,11 @@
 //! - The hub refusing or failing the start falls back to S2's refusal (Retry).
 //! - Idle: after ttl_s (600 s) with no turn, the model loaded here is unloaded, and the server is
 //!   stopped through the hub only when the hub said it started it and no model is loaded.
+//! - (SD1) The idle time is the route's `idle_s`, counted from the last input; a turn (a reply, a
+//!   tool, an open card), a start or Retry in progress, a conversation waiting for room and a
+//!   reload each hold it; a spindown is cancelled by a Send, a Retry, a page or a hold until its
+//!   unload runs, finished once it has, and the Send after it loads again straight away; only
+//!   what this app loaded is unloaded; gaming at any step loads nothing.
 //! - The loop's feed: a wake and the deadline are empty lines; the pipe's end is the end.
 
 use std::collections::BTreeSet;
@@ -24,7 +29,9 @@ use hideout_acp::model::Failure;
 use hideout_workbench::route_local::warm::{
     self, prewarms, words, Ask, Fed, Feed, Server, Warm, Warmth,
 };
-use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, NotPrepared, Ran};
+use hideout_workbench::route_local::{
+    Held, LocalRoute, LocalSpec, Machine, NotPrepared, Ran, Reload, LOCAL_TOML,
+};
 use serde_json::{json, Value};
 
 const QWEN4: &str = "qwen/qwen4-35b-a3b";
@@ -44,6 +51,28 @@ struct Fake {
     asked: AtomicU64,
     runs: Mutex<Vec<Vec<String>>>,
     lists: Mutex<usize>,
+    /// Gaming mode, as the app tells the machine.
+    gaming: AtomicBool,
+    /// Run while an unload runs (the route's lock is held, the spindown has begun).
+    in_unload: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Run when a lock for `purpose` (a substring) is asked for.
+    on_lock: Mutex<Option<LockHook>>,
+    /// Told when a lock for the server's stop is let go (the decision is made by then).
+    stop_lock_released: Mutex<Option<mpsc::Sender<()>>>,
+    /// Run while a load runs.
+    in_load: Mutex<Option<Box<dyn FnMut() + Send>>>,
+}
+
+/// The purpose a lock is asked for (a substring), and what runs then.
+type LockHook = (String, Box<dyn FnMut() + Send>);
+
+/// A GPU lock that says when it is let go.
+struct Signal(mpsc::Sender<()>);
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
 }
 
 impl Fake {
@@ -96,8 +125,14 @@ impl Machine for Fake {
                 self.asked
                     .store(args[at + 1].parse().unwrap(), Ordering::SeqCst);
                 self.loaded.lock().unwrap().insert(args[3].clone());
+                if let Some(f) = self.in_load.lock().unwrap().as_mut() {
+                    f();
+                }
             }
             "unload" => {
+                if let Some(f) = self.in_unload.lock().unwrap().as_mut() {
+                    f();
+                }
                 self.loaded.lock().unwrap().remove(&args[1]);
             }
             _ => {}
@@ -116,27 +151,51 @@ impl Machine for Fake {
         self.reserved_file.load(Ordering::SeqCst)
     }
 
-    fn lock(&self, _purpose: &str, _wait: Duration, _waiting: &mut dyn FnMut()) -> Option<Held> {
+    fn gaming(&self) -> bool {
+        self.gaming.load(Ordering::SeqCst)
+    }
+
+    fn set_gaming(&self, on: bool) {
+        self.gaming.store(on, Ordering::SeqCst);
+    }
+
+    fn lock(&self, purpose: &str, _wait: Duration, _waiting: &mut dyn FnMut()) -> Option<Held> {
+        if let Some((want, f)) = self.on_lock.lock().unwrap().as_mut() {
+            if purpose.contains(want.as_str()) {
+                f();
+            }
+        }
+        if purpose.contains("stop its server") {
+            if let Some(tx) = self.stop_lock_released.lock().unwrap().clone() {
+                return Some(Held::new(Signal(tx)));
+            }
+        }
         Some(Held::new(()))
     }
 }
 
 struct Rig {
     warm: Warm,
+    route: Arc<Mutex<LocalRoute>>,
     fake: Arc<Fake>,
     woken: Receiver<()>,
     now: Arc<Mutex<Instant>>,
 }
 
 fn rig(up: bool) -> Rig {
+    rig_with(up, LocalSpec::shipped())
+}
+
+fn rig_with(up: bool, spec: LocalSpec) -> Rig {
     let fake = Arc::new(Fake::default());
     fake.up.store(up, Ordering::SeqCst);
     let (tx, woken) = mpsc::channel();
     let tx = Mutex::new(tx);
     let now = Arc::new(Mutex::new(Instant::now()));
     let clock = now.clone();
-    let warm = Warm::new(
-        LocalRoute::new(LocalSpec::shipped()),
+    let route = Arc::new(Mutex::new(LocalRoute::new(spec)));
+    let warm = Warm::shared(
+        route.clone(),
         fake.clone(),
         Arc::new(move || {
             let _ = tx.lock().unwrap().send(());
@@ -145,6 +204,7 @@ fn rig(up: bool) -> Rig {
     );
     Rig {
         warm,
+        route,
         fake,
         woken,
         now,
@@ -204,7 +264,10 @@ fn a_page_in_sight_starts_the_server_through_the_hub_then_loads() {
     let runs = r.fake.runs();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0][0], "load");
-    assert!(runs[0].contains(&"600".to_string()), "S2's TTL: {runs:?}");
+    assert!(
+        runs[0].contains(&"660".to_string()),
+        "idle 600 + a minute: {runs:?}"
+    );
     assert_eq!(r.warm.words().unwrap().0, words::ready(QWEN4), "then ready");
     // In sight again: it is ready, nothing more starts.
     assert!(!r.warm.visibility("workbench.c1", "visible"));
@@ -820,4 +883,582 @@ fn the_warm_up_walks_the_ladder_and_send_gets_the_same_prepared_with_its_line() 
     assert_eq!(r.fake.runs().len(), 1, "Send loads nothing more");
     // A second Send is handed the very same Prepared.
     assert_eq!(r.warm.for_turn(WAIT).unwrap(), p);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SD1: the spindown. Hand clock, recorded machine; the route's lock is held by the test to stand
+// a spindown still before its unload (the moment a Send can still cancel it).
+
+use std::sync::MutexGuard;
+
+fn idle_spec(idle: u64) -> LocalSpec {
+    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 600", &format!("idle_s = {idle}"))).unwrap()
+}
+
+/// A rig on a running server whose model is loaded and ready, the idle time `idle`.
+fn ready_rig(idle: u64) -> Rig {
+    let r = rig_with(true, idle_spec(idle));
+    r.warm.visibility("workbench", "visible");
+    r.until("ready", |_| r.ready());
+    r
+}
+
+/// A rig whose server the hub started (so phase 2 may stop it), ready.
+fn hub_rig(idle: u64) -> Rig {
+    let r = rig_with(false, idle_spec(idle));
+    r.warm.visibility("workbench", "visible");
+    r.asks_until(&[Ask::Start]);
+    r.fake.up.store(true, Ordering::SeqCst);
+    r.warm.on_server(Server::Running, true);
+    r.until("ready", |_| r.ready());
+    assert!(r.warm.ours());
+    r
+}
+
+fn unloads(r: &Rig) -> usize {
+    r.fake.runs().iter().filter(|a| a[0] == "unload").count()
+}
+
+fn loads(r: &Rig) -> usize {
+    r.fake.runs().iter().filter(|a| a[0] == "load").count()
+}
+
+fn drain(r: &Rig) {
+    while r.woken.try_recv().is_ok() {}
+}
+
+/// The timer fires with the route's lock held by the test: the spindown has begun and waits.
+fn spin_pending(r: &Rig, idle: u64) -> MutexGuard<'_, LocalRoute> {
+    let guard = r.route.lock().unwrap();
+    r.advance(idle);
+    assert!(r.warm.tick(), "the timer fired");
+    guard
+}
+
+/// Lets the stalled spindown go and waits until it has decided.
+fn let_spin_go(r: &Rig, guard: MutexGuard<'_, LocalRoute>) {
+    drain(r);
+    drop(guard);
+    assert!(r.woken.recv_timeout(WAIT).is_ok(), "the spindown ended");
+}
+
+#[test]
+fn the_timer_is_the_datas_idle_time_and_every_input_counts_it_again() {
+    for idle in [10u64, 30, 600, 3600] {
+        let r = ready_rig(idle);
+        let at = r.warm.deadline().expect("counting once ready");
+        r.advance(idle - 1);
+        assert!(!r.warm.tick(), "idle {idle}: not before it");
+        // A page coming into sight, a Send or Retry on a ready model, a turn: each is input.
+        assert!(!r.warm.visibility("workbench.c1", "visible"));
+        let after_page = r.warm.deadline().unwrap();
+        assert_eq!(after_page, at + Duration::from_secs(idle - 1));
+        r.advance(idle - 1);
+        assert!(!r.warm.begin(), "ready: nothing starts");
+        assert_eq!(
+            r.warm.deadline().unwrap(),
+            after_page + Duration::from_secs(idle - 1)
+        );
+        r.advance(idle - 1);
+        r.warm.input();
+        r.advance(idle - 1);
+        assert!(!r.warm.tick(), "idle {idle}: every input counted it again");
+        r.advance(1);
+        assert!(r.warm.tick(), "idle {idle}: and then it fires");
+        r.until("unloaded", |_| unloads(&r) == 1);
+    }
+    // A page that stays in sight is not input: `visible` is an edge.
+    let r = ready_rig(30);
+    let at = r.warm.deadline().unwrap();
+    r.advance(20);
+    assert!(!r.warm.visibility("workbench", "visible"));
+    assert_eq!(r.warm.deadline(), Some(at));
+}
+
+#[test]
+fn nothing_unloads_while_a_hold_lasts_and_idle_counts_from_its_end() {
+    type Hold = (&'static str, fn(&Rig), fn(&Rig));
+    let holds: [Hold; 4] = [
+        // A reply, a tool, an open permission card: all inside one counted turn.
+        (
+            "a turn runs",
+            |r| {
+                r.warm.for_turn(WAIT).unwrap();
+            },
+            |r| r.warm.turn_ended(),
+        ),
+        // A turn on a running engine (a Send on it that was checked and sent).
+        (
+            "a turn on a running engine",
+            |r| r.warm.turn_began(),
+            |r| r.warm.turn_ended(),
+        ),
+        // A start or Retry in progress (the service counts it until its engine is up).
+        (
+            "a start or Retry is in progress",
+            |r| r.warm.set_holds(1, 0),
+            |r| r.warm.set_holds(0, 0),
+        ),
+        // A conversation waiting for room.
+        (
+            "a conversation waits for room",
+            |r| r.warm.set_holds(0, 2),
+            |r| r.warm.set_holds(0, 0),
+        ),
+    ];
+    for (what, begin, end) in holds {
+        let r = ready_rig(30);
+        begin(&r);
+        assert_eq!(r.warm.deadline(), None, "{what}: the timer is off");
+        r.advance(100_000);
+        assert!(!r.warm.tick(), "{what}");
+        assert_eq!(
+            (unloads(&r), r.warm.warmth()),
+            (
+                0,
+                Warmth::Ready {
+                    model: QWEN4.into()
+                }
+            ),
+            "{what}"
+        );
+        end(&r);
+        assert!(r.warm.deadline().is_some(), "{what}: counting again");
+        r.advance(29);
+        assert!(
+            !r.warm.tick(),
+            "{what}: idle counts from the hold's end, not before"
+        );
+        assert_eq!(unloads(&r), 0, "{what}");
+        r.advance(1);
+        assert!(r.warm.tick(), "{what}");
+        r.until("unloaded", |_| unloads(&r) == 1);
+    }
+    // A start waiting for the server (the warm-up) holds it too: the timer isn't counting.
+    let r = rig(false);
+    r.warm.visibility("workbench", "visible");
+    r.asks_until(&[Ask::Start]);
+    r.advance(100_000);
+    assert_eq!((r.warm.deadline(), r.warm.tick()), (None, false));
+    // Two holds at once: only the last to end re-arms.
+    let r = ready_rig(30);
+    r.warm.set_holds(1, 1);
+    r.advance(1000);
+    r.warm.set_holds(0, 1);
+    assert_eq!(r.warm.deadline(), None);
+    r.warm.set_holds(0, 0);
+    assert!(r.warm.deadline().is_some());
+}
+
+#[test]
+fn a_spindown_is_cancelled_by_any_input_until_its_unload_runs() {
+    type Case = (&'static str, fn(&Rig), bool);
+    // (input, what it does, whether it holds the timer off afterwards)
+    let inputs: [Case; 6] = [
+        (
+            "Send",
+            |r| {
+                r.warm.for_turn(WAIT).unwrap();
+            },
+            true,
+        ),
+        (
+            "Retry on a ready model",
+            |r| {
+                r.warm.begin();
+            },
+            false,
+        ),
+        (
+            "a page coming into sight",
+            |r| {
+                r.warm.visibility("workbench.c1", "visible");
+            },
+            false,
+        ),
+        ("a turn on a running engine", |r| r.warm.turn_began(), true),
+        ("a Send on a running engine", |r| r.warm.input(), false),
+        ("a start beginning", |r| r.warm.set_holds(1, 0), true),
+    ];
+    for (what, input, holds) in inputs {
+        let r = ready_rig(30);
+        let guard = spin_pending(&r, 30);
+        r.advance(5);
+        input(&r);
+        let_spin_go(&r, guard);
+        assert_eq!(unloads(&r), 0, "{what}: nothing was unloaded");
+        assert_eq!(
+            r.warm.warmth(),
+            Warmth::Ready {
+                model: QWEN4.into()
+            },
+            "{what}"
+        );
+        assert!(
+            r.fake.loaded.lock().unwrap().len() == 1,
+            "{what}: the model stays loaded"
+        );
+        if holds {
+            assert_eq!(r.warm.deadline(), None, "{what}");
+        } else {
+            let at = r.warm.deadline().expect(what);
+            assert_eq!(
+                at,
+                *r.now.lock().unwrap() + Duration::from_secs(30),
+                "{what}: re-armed"
+            );
+            // And the timer then fires again as ever.
+            r.advance(30);
+            assert!(r.warm.tick(), "{what}");
+            r.until("unloaded", |_| unloads(&r) == 1);
+        }
+    }
+}
+
+#[test]
+fn a_spindown_that_has_begun_is_finished_and_the_send_loads_again_straight_after() {
+    let r = hub_rig(30);
+    let first = r
+        .fake
+        .loaded
+        .lock()
+        .unwrap()
+        .iter()
+        .next()
+        .cloned()
+        .unwrap();
+    let (unloading, in_unload) = mpsc::channel();
+    let (go, wait_go) = mpsc::channel::<()>();
+    *r.fake.in_unload.lock().unwrap() = Some(Box::new(move || {
+        let _ = unloading.send(());
+        let _ = wait_go.recv_timeout(WAIT);
+    }));
+    r.advance(30);
+    assert!(r.warm.tick());
+    in_unload.recv_timeout(WAIT).expect("the unload is running");
+    assert_eq!(r.warm.warmth(), Warmth::Cold, "decided: no longer ready");
+    // A Send now waits for the unload to end and then loads: never a half-unloaded model.
+    let (tx, got) = mpsc::channel();
+    let w = r.warm.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(w.for_turn(WAIT));
+    });
+    assert!(
+        got.recv_timeout(Duration::from_millis(300)).is_err(),
+        "it waits"
+    );
+    assert_eq!(loads(&r), 1, "nothing loads under the unload");
+    go.send(()).unwrap();
+    let p = got.recv_timeout(WAIT).unwrap().unwrap();
+    let verbs: Vec<_> = r.fake.runs().iter().map(|a| a[0].clone()).collect();
+    assert_eq!(verbs, ["load", "unload", "load"], "{verbs:?}");
+    assert_ne!(p.api_id, first, "a new load of ours, under its own name");
+    assert_eq!(
+        r.fake.loaded.lock().unwrap().len(),
+        1,
+        "one model loaded, no more"
+    );
+    // The server is the hub's, but a Send began: it is never stopped under it.
+    r.warm.turn_ended();
+    r.until("the spindown is over", |w| w.deadline().is_some());
+    assert!(r.warm.take_asks().is_empty());
+    assert!(r.warm.ours());
+}
+
+#[test]
+fn a_send_before_the_servers_stop_goes_out_cancels_it() {
+    // (a) The Send comes while the server's stop is being decided, under the GPU lock.
+    let r = hub_rig(30);
+    let w = r.warm.clone();
+    *r.fake.on_lock.lock().unwrap() = Some((
+        "stop its server".into(),
+        Box::new(move || {
+            w.begin();
+        }),
+    ));
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("warmed again", |_| r.ready() && loads(&r) == 2);
+    // The spindown has decided once the timer counts again (it stays off until it has).
+    r.until("the spindown ended", |w| w.deadline().is_some());
+    assert!(
+        r.warm.take_asks().is_empty(),
+        "no stop for a server a Send is using"
+    );
+    assert!(r.warm.ours());
+    // (b) The Send comes after the stop was decided and before the loop sends it.
+    let r = hub_rig(30);
+    let (tx, decided) = mpsc::channel();
+    *r.fake.stop_lock_released.lock().unwrap() = Some(tx);
+    r.advance(30);
+    assert!(r.warm.tick());
+    decided
+        .recv_timeout(WAIT)
+        .expect("decided under the GPU lock");
+    assert!(r.warm.begin(), "a Send begins a warm-up");
+    assert!(r.warm.take_asks().is_empty(), "the stop is not sent");
+    assert!(
+        r.warm.ours(),
+        "the server is still the hub's and still wanted"
+    );
+    r.until("ready", |_| r.ready());
+    // (c) With no Send the stop goes out exactly once, after the unload.
+    let r = hub_rig(30);
+    let (tx, decided) = mpsc::channel();
+    *r.fake.stop_lock_released.lock().unwrap() = Some(tx);
+    r.advance(30);
+    assert!(r.warm.tick());
+    decided.recv_timeout(WAIT).unwrap();
+    assert_eq!(r.warm.take_asks(), [Ask::Stop]);
+    assert_eq!(unloads(&r), 1);
+    assert!(!r.warm.ours());
+}
+
+#[test]
+fn another_apps_model_is_never_unloaded_and_a_server_that_isnt_the_hubs_never_stopped() {
+    // Another job loaded the model: the warm-up uses it as it is, idle has nothing of ours.
+    let r = rig(true);
+    r.fake.other_loaded.store(true, Ordering::SeqCst);
+    r.warm.visibility("workbench", "visible");
+    r.until("ready", |_| r.ready());
+    assert_eq!(loads(&r), 0, "used as it is");
+    drain(&r);
+    r.advance(600);
+    assert!(r.warm.tick());
+    assert!(r.woken.recv_timeout(WAIT).is_ok(), "the spindown ended");
+    assert_eq!(unloads(&r), 0, "{:?}", r.fake.runs());
+    assert!(r.fake.other_loaded.load(Ordering::SeqCst));
+    assert!(r.warm.take_asks().is_empty());
+    // Ours beside another app's instance: only ours is unloaded, by its own name.
+    let r = ready_rig(30);
+    let ours = r
+        .fake
+        .loaded
+        .lock()
+        .unwrap()
+        .iter()
+        .next()
+        .cloned()
+        .unwrap();
+    r.fake.other_loaded.store(true, Ordering::SeqCst);
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    let un: Vec<_> = r
+        .fake
+        .runs()
+        .into_iter()
+        .filter(|a| a[0] == "unload")
+        .collect();
+    assert_eq!(un, [vec!["unload".to_string(), ours]]);
+    assert!(
+        r.fake.other_loaded.load(Ordering::SeqCst),
+        "the other app's load stays"
+    );
+    // The hub's server with another job's model on it: ours goes, the server stays.
+    let r = hub_rig(30);
+    r.fake.other_loaded.store(true, Ordering::SeqCst);
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    r.until("over", |w| w.deadline().is_some());
+    assert!(r.warm.take_asks().is_empty());
+}
+
+#[test]
+fn gaming_turning_on_at_any_step_of_a_spindown_loads_nothing() {
+    // (a) While the spindown waits to unload.
+    let r = ready_rig(30);
+    let guard = spin_pending(&r, 30);
+    r.warm.on_gaming(true);
+    let_spin_go(&r, guard);
+    r.until("unloaded", |_| {
+        unloads(&r) >= 1 && r.fake.loaded.lock().unwrap().is_empty()
+    });
+    assert_eq!(unloads(&r), 1, "one unload, however many asked");
+    assert!(matches!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    ));
+    assert_eq!(loads(&r), 1);
+    // (b) While its unload runs: the unload finishes, the Send after it is refused.
+    let r = ready_rig(30);
+    let w = r.warm.clone();
+    *r.fake.in_unload.lock().unwrap() = Some(Box::new(move || w.on_gaming(true)));
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| {
+        unloads(&r) >= 1 && r.fake.loaded.lock().unwrap().is_empty()
+    });
+    assert!(matches!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    ));
+    assert_eq!(loads(&r), 1);
+    // (c) While the server's stop is decided: the stop still goes (it frees nothing to load).
+    let r = hub_rig(30);
+    let w = r.warm.clone();
+    *r.fake.on_lock.lock().unwrap() = Some((
+        "stop its server".into(),
+        Box::new(move || w.on_gaming(true)),
+    ));
+    let (tx, decided) = mpsc::channel();
+    *r.fake.stop_lock_released.lock().unwrap() = Some(tx);
+    r.advance(30);
+    assert!(r.warm.tick());
+    decided.recv_timeout(WAIT).unwrap();
+    assert_eq!(r.warm.take_asks(), [Ask::Stop]);
+    assert!(matches!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    ));
+    assert_eq!(loads(&r), 1);
+    // (d) The Send after a finished spindown, with the machine's flag alone (the app not told):
+    // refused at the route's own read.
+    let r = ready_rig(30);
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    r.fake.set_gaming(true);
+    assert!(matches!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    ));
+    assert_eq!(loads(&r), 1);
+    // (e) A Send after the spindown whose load is running when gaming begins: the load that
+    // ends after it is refused and unloaded.
+    let r = ready_rig(30);
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    let w = r.warm.clone();
+    *r.fake.in_load.lock().unwrap() = Some(Box::new(move || w.on_gaming(true)));
+    assert!(matches!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    ));
+    // The unload runs on a thread of its own that wakes nobody: look until it has (bounded).
+    let end = Instant::now() + WAIT;
+    while !(r.fake.loaded.lock().unwrap().is_empty() && unloads(&r) == 2) {
+        assert!(Instant::now() < end, "unloaded again: {:?}", r.fake.runs());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(r.warm.warmth(), Warmth::Gaming);
+}
+
+#[test]
+fn a_reload_of_a_running_engines_model_is_the_same_name_and_context_and_refuses_in_a_game() {
+    // The model was let go by a spindown (the engine lives on): the next Send loads it again.
+    let r = ready_rig(30);
+    r.warm.turn_began();
+    let p = r.warm.for_turn(WAIT).unwrap();
+    r.warm.turn_ended();
+    r.warm.turn_ended();
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    r.warm.turn_began();
+    let got = r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(got, Reload::Reloaded);
+    let loads_run: Vec<_> = r
+        .fake
+        .runs()
+        .into_iter()
+        .filter(|a| a[0] == "load")
+        .collect();
+    assert_eq!(loads_run.len(), 2);
+    assert_eq!(
+        loads_run[0], loads_run[1],
+        "the same name, context, TTL and share"
+    );
+    assert_eq!(
+        r.warm.warmth(),
+        Warmth::Ready {
+            model: QWEN4.into()
+        },
+        "ready again, so idle counts"
+    );
+    r.warm.turn_ended();
+    assert!(r.warm.deadline().is_some());
+    // Still loaded: nothing runs.
+    r.warm.turn_began();
+    assert_eq!(
+        r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {}),
+        Reload::Present
+    );
+    assert_eq!(loads(&r), 2);
+    r.warm.turn_ended();
+    // Gone again, in a game: refused with the words, nothing loads.
+    r.fake.loaded.lock().unwrap().clear();
+    r.fake.set_gaming(true);
+    assert_eq!(
+        r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {}),
+        Reload::Refused(NotPrepared::Refused(Failure::Gaming))
+    );
+    assert_eq!(loads(&r), 2);
+    // Gaming begins while the reload's load runs: the finished load is unloaded and refused.
+    r.fake.set_gaming(false);
+    let fake = r.fake.clone();
+    *r.fake.in_load.lock().unwrap() =
+        Some(Box::new(move || fake.gaming.store(true, Ordering::SeqCst)));
+    assert_eq!(
+        r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {}),
+        Reload::Refused(NotPrepared::Refused(Failure::Gaming))
+    );
+    assert_eq!(loads(&r), 3);
+    assert!(
+        r.fake.loaded.lock().unwrap().is_empty(),
+        "unloaded, not left on the card"
+    );
+    // The reservation's fact the same.
+    r.fake.gaming.store(false, Ordering::SeqCst);
+    *r.fake.in_load.lock().unwrap() = None;
+    r.warm.on_reserved(true);
+    assert_eq!(
+        r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {}),
+        Reload::Refused(NotPrepared::Refused(Failure::GpuReserved {
+            during_reply: false
+        }))
+    );
+    assert_eq!(loads(&r), 3);
+}
+
+#[test]
+fn a_begin_from_cold_with_no_runner_cancels_a_spindown_waiting_for_the_lock() {
+    // The Engines section's Retry, or a begin after gaming ends, has no start counted by the
+    // service: the warm-up itself must cancel the spindown, or it unloads what it just loaded.
+    let r = hub_rig(30);
+    r.warm.visibility("workbench", "hidden");
+    r.warm.on_gaming(true);
+    let end = Instant::now() + WAIT;
+    while !r.fake.loaded.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end, "unloaded for gaming");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.warm.on_gaming(false);
+    assert_eq!(
+        r.warm.warmth(),
+        Warmth::Cold,
+        "no page in sight: nothing began"
+    );
+    assert!(r.warm.ours(), "the hub's server is still up and counted");
+    let guard = spin_pending(&r, 30);
+    assert!(r.warm.begin(), "a begin with no runner");
+    drain(&r);
+    drop(guard);
+    r.until("ready again", |_| r.ready());
+    // The spindown that waited has gone by: nothing unloaded the fresh model.
+    r.until("the spindown ended", |w| w.deadline().is_some());
+    assert_eq!(unloads(&r), 1, "only gaming's unload: {:?}", r.fake.runs());
+    assert_eq!(loads(&r), 2);
+    assert_eq!(
+        r.fake.loaded.lock().unwrap().len(),
+        1,
+        "the model stays loaded"
+    );
+    assert!(
+        r.warm.take_asks().is_empty(),
+        "and the server is not stopped"
+    );
 }

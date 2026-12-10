@@ -70,6 +70,7 @@ use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::page::{folder_name, heading, page_from};
 use crate::route_local::warm::{self, Alarm, Server, Warm};
 use crate::route_local::{during_reservation, Readiness};
+use crate::route_local::{NotPrepared, Prepared, Reload};
 use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
 use crate::transcript;
 use crate::undo::{Refusal, Source, Undo};
@@ -344,6 +345,9 @@ struct Runner {
     engine: Option<Arc<hideout_acp::Engine>>,
     /// The message the start is for, sent once the session is open.
     text: String,
+    /// What the local route got ready for this engine: a Send on it checks its model is still
+    /// loaded (SD1).
+    prepared: Option<Prepared>,
 }
 
 /// The Workbench app.
@@ -392,6 +396,9 @@ pub struct Service {
     local: Option<(Warm, Alarm)>,
     /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
     warm_turns: HashSet<String>,
+    /// (SD1) Conversations whose Send on a running engine waits for the model check or reload:
+    /// the start's number and the message.
+    reloading: HashMap<String, (u64, String)>,
     /// (A3 S5) Opens Explorer on a folder: Show folder. Tests record it instead.
     show_folder: ShowFolder,
     /// (A3 S5) Deleted conversations whose cleanup runs now.
@@ -692,6 +699,7 @@ impl Service {
             sent_at: HashMap::new(),
             local: None,
             warm_turns: HashSet::new(),
+            reloading: HashMap::new(),
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
             reveal: Arc::new(show_in_explorer),
@@ -835,6 +843,9 @@ impl Service {
         let Some((w, alarm)) = self.local.clone() else {
             return Ok(());
         };
+        // (SD1) What holds the idle timer: starts in progress and messages waiting for room.
+        let starts = self.runners.values().filter(|r| r.engine.is_none()).count();
+        w.set_holds(starts, self.room.len());
         w.tick();
         for ask in w.take_asks() {
             session.request(ask.method(), json!({"service": w.service()}))?;
@@ -1495,8 +1506,15 @@ impl Service {
             return Ok(json!({}));
         }
         // (A3 S2b) Send during warm-up waits for it; Send with nothing warm starts it.
+        // A Send on a running engine only counts as input: its model is checked, and loaded
+        // again under its own name, by the reload (SD1), never by a new warm-up beside it.
+        let running = self.runners.get(id).is_some_and(|r| r.engine.is_some());
         if let Some(w) = self.warm() {
-            w.begin();
+            if running {
+                w.input();
+            } else {
+                w.begin();
+            }
         }
         // A store that can't be written refuses before anything is written, transcripts too.
         if !self.store.writable() {
@@ -1617,26 +1635,142 @@ impl Service {
             if let Some(r) = self.runners.get(id) {
                 r.stop.store(false, Ordering::SeqCst);
             }
-            let (out, noted) = self.outgoing(id, text);
-            match engine.prompt(&session, &out) {
-                Ok(()) => {
-                    self.noted(id, noted);
-                    // (A3 S2b) A turn on a live engine: idle waits until it ends.
-                    if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
-                        if let Some(w) = self.warm() {
-                            w.turn_began();
-                        }
-                    }
-                    if let Some(c) = self.convs.get_mut(id) {
-                        c.phase = Phase::Working;
-                    }
-                    self.lifecycle.set(id, Activity::Working, now);
-                }
-                Err(e) => self.end_turn(id, TurnEnd::Failed(e.failure())),
+            // (SD1) The local route's model may have been let go since this engine started:
+            // it is checked, and loaded again if need be, before the message goes.
+            if let (Some(w), Some(p), Some(gen)) = (
+                self.warm().cloned(),
+                self.runners.get(id).and_then(|r| r.prepared.clone()),
+                self.runners.get(id).map(|r| r.gen),
+            ) {
+                self.begin_reload(id, text, w, p, gen);
+                self.changed(id);
+                return;
             }
+            self.send_live(id, text, &engine, &session);
             self.changed(id);
             return;
         }
+        self.admit_and_start(id, text);
+        self.changed(id);
+    }
+
+    /// Message `text` goes to `id`'s running engine now.
+    fn send_live(
+        &mut self,
+        id: &str,
+        text: &str,
+        engine: &Arc<hideout_acp::Engine>,
+        session: &str,
+    ) {
+        let now = Instant::now();
+        let (out, noted) = self.outgoing(id, text);
+        match engine.prompt(session, &out) {
+            Ok(()) => {
+                self.noted(id, noted);
+                // (A3 S2b) A turn on a live engine: idle waits until it ends.
+                if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
+                    if let Some(w) = self.warm() {
+                        w.turn_began();
+                    }
+                }
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.phase = Phase::Working;
+                }
+                self.lifecycle.set(id, Activity::Working, now);
+            }
+            Err(e) => self.end_turn(id, TurnEnd::Failed(e.failure())),
+        }
+    }
+
+    /// (SD1) A Send on a running engine of the local route: a turn is counted on the model at
+    /// once (no spindown runs meanwhile), and off this thread its model is looked for and loaded
+    /// again if it is gone ([`Warm::reload`]). The answer comes back as [`Input::Reloaded`].
+    fn begin_reload(&mut self, id: &str, text: &str, warm: Warm, p: Prepared, gen: u64) {
+        let stop = self
+            .runners
+            .get(id)
+            .map(|r| r.stop.clone())
+            .unwrap_or_default();
+        if self.warm_turns.insert(id.to_string()) {
+            warm.turn_began();
+        }
+        if let Some(c) = self.convs.get_mut(id) {
+            c.phase = Phase::Starting;
+            c.preparing = None;
+        }
+        self.lifecycle.set(id, Activity::Working, Instant::now());
+        self.reloading
+            .insert(id.to_string(), (gen, text.to_string()));
+        live::reload(warm, p, id.to_string(), gen, stop, self.tx.clone());
+    }
+
+    /// (SD1) The reload's answer: the message goes on a model that is there, or the idle engine
+    /// is closed and the start is the ordinary one, or the turn fails with the refusal's words.
+    fn reloaded(&mut self, id: &str, gen: u64, result: Reload) {
+        let mine = self.reloading.get(id).is_some_and(|(g, _)| *g == gen);
+        if !mine || !self.current(id, gen) {
+            // Stopped, closed or deleted meanwhile: nothing more is done for it.
+            if mine {
+                self.reloading.remove(id);
+            }
+            return;
+        }
+        let Some((_, text)) = self.reloading.remove(id) else {
+            return;
+        };
+        let now = Instant::now();
+        match result {
+            Reload::Present | Reload::Reloaded => {
+                let live = self
+                    .runners
+                    .get(id)
+                    .and_then(|r| r.engine.clone())
+                    .zip(self.convs.get(id).and_then(|c| c.session.clone()));
+                match live {
+                    Some((engine, session)) => {
+                        if let Some(c) = self.convs.get_mut(id) {
+                            c.preparing = None;
+                        }
+                        self.send_live(id, &text, &engine, &session)
+                    }
+                    None => self.end_turn(id, TurnEnd::Failed(Failure::EngineStopped)),
+                }
+            }
+            Reload::Restart => self.restart_engine(id, &text),
+            Reload::Refused(NotPrepared::Refused(f)) => {
+                let f = during_reservation(f, self.reserved, self.gaming);
+                self.end_turn(id, TurnEnd::Failed(f));
+                self.lifecycle.set(id, Activity::Idle, now);
+            }
+            Reload::Refused(NotPrepared::Stopped) => {
+                self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+                self.lifecycle.set(id, Activity::Idle, now);
+            }
+        }
+        self.changed(id);
+    }
+
+    /// (SD1) `id`'s idle engine can't be given its model again: it is let go (its session kept,
+    /// the model not unloaded for it) and message `text` starts the ordinary way, which resumes
+    /// the session.
+    fn restart_engine(&mut self, id: &str, text: &str) {
+        let Some(old) = self.runners.remove(id) else {
+            return;
+        };
+        old.stop.store(true, Ordering::SeqCst);
+        self.lifecycle.closed(id);
+        self.warm_turn_ended(id);
+        let session = self.convs.get(id).and_then(|c| c.session.clone());
+        if let Some(c) = self.convs.get_mut(id) {
+            c.engine_live = false;
+        }
+        // The new start first: the model is not unloaded for the engine that goes.
+        self.admit_and_start(id, text);
+        self.after_close(Some(id), old.engine, session, false);
+    }
+
+    /// `id`'s message starts an engine, waits for room, or closes another engine first.
+    fn admit_and_start(&mut self, id: &str, text: &str) {
         match self.lifecycle.admit(id) {
             hideout_acp::Admit::Wait => {
                 if let Some(c) = self.convs.get_mut(id) {
@@ -1653,7 +1787,6 @@ impl Service {
             }
             hideout_acp::Admit::Start | hideout_acp::Admit::Live => self.start_engine(id, text),
         }
-        self.changed(id);
     }
 
     /// Starts `id`'s engine for message `text` (off this thread).
@@ -1670,6 +1803,7 @@ impl Service {
                 stop: stop.clone(),
                 engine: None,
                 text: text.to_string(),
+                prepared: None,
             },
         );
         self.share_in_use();
@@ -1744,6 +1878,7 @@ impl Service {
             return;
         };
         r.stop.store(true, Ordering::SeqCst);
+        self.reloading.remove(id);
         self.lifecycle.closed(id);
         self.warm_turn_ended(id);
         let session = self.convs.get(id).and_then(|c| c.session.clone());
@@ -1925,6 +2060,7 @@ impl Service {
                 }
             }
             Input::Started { id, gen, result } => self.started(&id, gen, result),
+            Input::Reloaded { id, gen, result } => self.reloaded(&id, gen, result),
             Input::Engine { id, gen, ev } => self.engine_event(&id, gen, ev),
             Input::Tested(r) => {
                 self.readiness = r;
@@ -2028,6 +2164,7 @@ impl Service {
             .is_some_and(|r| r.stop.load(Ordering::SeqCst));
         if let Some(r) = self.runners.get_mut(id) {
             r.engine = Some(s.engine.clone());
+            r.prepared = s.prepared.clone();
         }
         if let Some(c) = self.convs.get_mut(id) {
             c.opened(&s.opened, s.show_cost);
@@ -2453,6 +2590,14 @@ impl Service {
         };
         r.stop.store(true, Ordering::SeqCst);
         self.record(id, &transcript::stop_line());
+        // (SD1) Stop while the model is checked or loaded again for this Send: the page is free
+        // at once, the engine stays, and what the check still does is let go when it ends.
+        if self.reloading.remove(id).is_some() {
+            self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+            self.lifecycle.set(id, Activity::Idle, Instant::now());
+            self.changed(id);
+            return Ok(json!({}));
+        }
         // Every waiting card is answered no on the page and in the file now, before the cancel
         // answers it in the engine: its buttons go at once (review 1764 M1).
         let waiting = self

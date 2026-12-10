@@ -47,7 +47,7 @@ pub fn size_words(n: u64) -> String {
 }
 
 /// The shorter-memory line. What happened and what it means, then the next step. `idle_s` is
-/// the route's idle time (`ttl_s`): our own load is let go after that long unused, so a new
+/// the route's idle time (`idle_s`): our own load is let go after that long unused, so a new
 /// conversation then loads at a larger size. Minutes, rounded up, at least 1.
 pub fn short_words(s: &Short, idle_s: u64) -> String {
     let (got, asked) = (size_words(s.got), size_words(s.asked));

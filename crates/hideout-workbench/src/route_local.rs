@@ -57,6 +57,37 @@ pub const MAX_LISTED: usize = 500;
 /// The longest model id taken from the server (it is passed to the tool as one argument).
 pub const MAX_ID: usize = 200;
 
+/// The idle time when the data says nothing or says something damaged (the Hub's answer: 10
+/// minutes until On-call's measurement; a later data line makes it shorter).
+pub const IDLE_DEFAULT_S: u64 = 600;
+/// The shortest and longest idle time the data may ask for, in seconds.
+pub const IDLE_MIN_S: u64 = 10;
+pub const IDLE_MAX_S: u64 = 3600;
+/// What a load's own `--ttl` adds to the idle time, so the server never undercuts it and a
+/// Workbench that was killed still frees the card a minute after the idle time.
+pub const TTL_SLACK_S: u64 = 60;
+
+fn default_idle_s() -> u64 {
+    IDLE_DEFAULT_S
+}
+
+/// `idle_s`, read leniently: a wrong type, a fraction or a number outside
+/// [`IDLE_MIN_S`]..=[`IDLE_MAX_S`] is the default (one log line, never an error: a damaged value
+/// never stops the app).
+fn lenient_idle_s<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = toml::Value::deserialize(d)?;
+    match v.as_integer().and_then(|n| u64::try_from(n).ok()) {
+        Some(n) if (IDLE_MIN_S..=IDLE_MAX_S).contains(&n) => Ok(n),
+        _ => {
+            log::warn!(
+                "workbench: the route's idle_s isn't a whole number from {IDLE_MIN_S} to {IDLE_MAX_S}: \
+                 {IDLE_DEFAULT_S} is used"
+            );
+            Ok(IDLE_DEFAULT_S)
+        }
+    }
+}
+
 /// `routes/local.toml`, read and checked.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +99,10 @@ pub struct LocalSpec {
     /// The tool's path, `%NAME%` expanded from this user's environment.
     pub lms: String,
     pub ttl_s: u64,
+    /// Seconds idle, then the Workbench lets its model go (SD1): data, 10 to 3600, default 600.
+    /// A value that isn't a whole number in that range is the default, with one log line.
+    #[serde(default = "default_idle_s", deserialize_with = "lenient_idle_s")]
+    pub idle_s: u64,
     pub check_s: u64,
     pub load_s: u64,
     pub unload_s: u64,
@@ -221,6 +256,11 @@ impl LocalSpec {
     /// The shipped route.
     pub fn shipped() -> LocalSpec {
         LocalSpec::parse(LOCAL_TOML).expect("the shipped local route is valid")
+    }
+
+    /// The `--ttl` a load is given: the longer of `ttl_s` and the idle time plus a minute.
+    pub fn load_ttl_s(&self) -> u64 {
+        self.ttl_s.max(self.idle_s.saturating_add(TTL_SLACK_S))
     }
 
     fn secs(s: u64) -> Duration {
@@ -542,6 +582,19 @@ impl From<Failure> for NotPrepared {
     }
 }
 
+/// What [`LocalRoute::reload`] did for a Send on a running engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reload {
+    /// The model is loaded: nothing ran.
+    Present,
+    /// It was gone and is loaded again, under the same identifier and context.
+    Reloaded,
+    /// A reload isn't possible (or isn't ours to do): close the idle engine and start as usual.
+    Restart,
+    /// Refused: gaming, the reservation, Stop, a busy GPU lock, a load that failed.
+    Refused(NotPrepared),
+}
+
 /// Numbers the loads of this process: `{n}` of the identifier.
 static LOADS: AtomicU64 = AtomicU64::new(0);
 
@@ -594,7 +647,7 @@ impl LocalRoute {
             .map(|w| {
                 w.replace("{identifier}", identifier)
                     .replace("{model}", model)
-                    .replace("{ttl}", &self.spec.ttl_s.to_string())
+                    .replace("{ttl}", &self.spec.load_ttl_s().to_string())
                     .replace("{context}", &ctx.to_string())
                     .replace("{gpu}", &gpu)
             })
@@ -870,16 +923,34 @@ impl LocalRoute {
     }
 
     /// Unloads the loads of ours, by their own identifiers (the last local engine closed, the
-    /// GPU was set aside, Hideout quits): only while the server answers and lists them loaded,
-    /// and only under the GPU lock. When the lock isn't had within `unload_lock_wait_s`
-    /// nothing is unloaded (the server's TTL ends them), so quitting never hangs. The server
-    /// itself is left as it is. True when it unloaded.
+    /// GPU was set aside, Hideout quits, the idle time passed): only while the server answers
+    /// and lists them loaded, and only under the GPU lock. When the lock isn't had within
+    /// `unload_lock_wait_s` nothing is unloaded (the server's TTL ends them), so quitting never
+    /// hangs. The server itself is left as it is. True when it unloaded.
+    ///
+    /// A load whose unload didn't happen (no lock, no tool, an unload that failed) stays in
+    /// the record, so a later release tries it again and it is never forgotten half unloaded.
     pub fn release(&mut self, m: &dyn Machine) -> bool {
-        if self.ours.is_empty() {
+        self.unload_ours(m, None)
+    }
+
+    /// [`LocalRoute::release`], for one identifier (`only`) or all of ours (None). Another
+    /// app's model is never in the record, so it is never touched.
+    fn unload_ours(&mut self, m: &dyn Machine, only: Option<&str>) -> bool {
+        let wanted: BTreeSet<String> = self
+            .ours
+            .iter()
+            .filter(|i| only.is_none_or(|o| o == i.as_str()))
+            .cloned()
+            .collect();
+        if wanted.is_empty() {
             return false;
         }
-        let ours = std::mem::take(&mut self.ours);
         let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) else {
+            // Nothing answers: they are gone with the server.
+            for i in &wanted {
+                self.ours.remove(i);
+            }
             return false;
         };
         let loaded: Vec<(String, String)> = listed(&self.spec.list, &body)
@@ -888,10 +959,16 @@ impl LocalRoute {
                 let id = e.id;
                 e.instances
                     .into_iter()
-                    .filter(|i| ours.contains(i))
+                    .filter(|i| wanted.contains(i))
                     .map(move |i| (id.clone(), i))
             })
             .collect();
+        // What the server doesn't list any more is gone: no need to remember it.
+        for i in &wanted {
+            if !loaded.iter().any(|(_, l)| l == i) {
+                self.ours.remove(i);
+            }
+        }
         if loaded.is_empty() || !m.tool_present() {
             return false;
         }
@@ -910,10 +987,176 @@ impl LocalRoute {
                 self.spec.entry_for(id),
                 0,
             );
-            m.run_tool(&args, LocalSpec::secs(self.spec.unload_s));
+            if m.run_tool(&args, LocalSpec::secs(self.spec.unload_s)) == Ran::Exited(0) {
+                self.ours.remove(identifier);
+            }
         }
         drop(held);
         true
+    }
+
+    /// Whether `identifier` is one this app could have given a load: the route's template with
+    /// this process's id and a number. Only such a name is ever loaded again by a reload.
+    pub fn is_own_identifier(&self, identifier: &str) -> bool {
+        let pid = std::process::id().to_string();
+        let t = self.spec.identifier.replace("{pid}", &pid);
+        let Some((head, tail)) = t.split_once("{n}") else {
+            return false;
+        };
+        identifier
+            .strip_prefix(head)
+            .and_then(|r| r.strip_suffix(tail))
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    }
+
+    /// A Send on a conversation whose engine still runs (SD1): its model may have been let go
+    /// since (the idle time, the server's own TTL, another tool). One read of the list, then
+    ///
+    /// - loaded: [`Reload::Present`], nothing runs;
+    /// - not loaded, and it was ours: loaded again under the same identifier and the same
+    ///   context, under the GPU lock, after the same gaming and reservation reads as any load;
+    /// - anything that stops that (no answer, not our name, the model loaded some other way,
+    ///   not enough free graphics memory, no tool, a smaller context than the engine was told):
+    ///   [`Reload::Restart`], and the caller closes the idle engine and starts as usual.
+    ///
+    /// Gaming mode or the reservation refuses it with their words and loads nothing.
+    pub fn reload(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        p: &Prepared,
+        on_step: &mut dyn FnMut(Step),
+    ) -> Reload {
+        let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) else {
+            return Reload::Restart;
+        };
+        let list = listed(&self.spec.list, &body);
+        let there = |l: &Listed| l.instances.contains(&p.api_id);
+        if list
+            .iter()
+            .any(|l| there(l) || (l.id == p.api_id && l.loaded))
+        {
+            return Reload::Present;
+        }
+        // Not loaded: a load is what follows, so gaming and the reservation come first.
+        if m.gaming() {
+            return Reload::Refused(NotPrepared::Refused(Failure::Gaming));
+        }
+        if self.reserved(reserved_fact, m) {
+            return Reload::Refused(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            }));
+        }
+        if !self.is_own_identifier(&p.api_id) {
+            return Reload::Restart;
+        }
+        // The model is loaded some other way (another conversation's newer load, another app's):
+        // the ordinary start uses it as it is, and a second copy is never loaded beside it.
+        let Some(entry) = list.iter().find(|l| l.id == p.model) else {
+            return Reload::Restart;
+        };
+        let Some(spec) = self.spec.entry_for(&p.model).cloned() else {
+            return Reload::Restart;
+        };
+        if entry.loaded {
+            return Reload::Restart;
+        }
+        if let (Some(need), Some(free)) = (
+            self.spec.need_at(&spec, entry.size_mib, p.context),
+            m.free_vram_mib(),
+        ) {
+            if need > free {
+                return Reload::Restart;
+            }
+        }
+        if !m.tool_present() {
+            return Reload::Restart;
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Reload::Refused(NotPrepared::Stopped);
+        }
+        let Some(held) = m.lock(
+            "Workbench: load a model",
+            LocalSpec::secs(self.spec.lock_wait_s),
+            &mut || on_step(Step::WaitingGpu),
+        ) else {
+            return Reload::Refused(Failure::GpuBusy.into());
+        };
+        // What was true before the lock was had may not be now.
+        let late = if m.gaming() {
+            Some(NotPrepared::Refused(Failure::Gaming))
+        } else if m.reserved_file() {
+            Some(NotPrepared::Refused(Failure::GpuReserved {
+                during_reply: false,
+            }))
+        } else if stop.load(Ordering::SeqCst) {
+            Some(NotPrepared::Stopped)
+        } else {
+            None
+        };
+        if let Some(why) = late {
+            drop(held);
+            return Reload::Refused(why);
+        }
+        let server = self.spec.name.clone();
+        on_step(Step::Loading {
+            model: p.model.clone(),
+        });
+        let args = self.fill(
+            &self.spec.commands.load,
+            &p.model,
+            &p.api_id,
+            Some(&spec),
+            p.context,
+        );
+        let ran = m.run_tool(&args, LocalSpec::secs(self.spec.load_s));
+        drop(held);
+        match ran {
+            Ran::Exited(0) => {
+                self.ours.insert(p.api_id.clone());
+            }
+            Ran::TimedOut => {
+                self.ours.insert(p.api_id.clone());
+                return Reload::Refused(
+                    Failure::LoadTimedOut {
+                        model: p.model.clone(),
+                        server,
+                        limit_s: self.spec.load_s,
+                    }
+                    .into(),
+                );
+            }
+            Ran::Exited(_) | Ran::NotStarted => {
+                return Reload::Refused(
+                    Failure::LoadFailed {
+                        model: p.model.clone(),
+                        server,
+                    }
+                    .into(),
+                )
+            }
+        }
+        // The engine was told its window when it started: a smaller one is not that engine's.
+        let got = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .map(|b| listed(&self.spec.list, &b))
+            .and_then(|l| {
+                l.into_iter()
+                    .flat_map(|e| e.contexts)
+                    .find(|(i, _)| *i == p.api_id)
+            })
+            .and_then(|(_, c)| c);
+        if got.is_some_and(|c| c < p.context) {
+            self.unload_ours(m, Some(&p.api_id));
+            return Reload::Restart;
+        }
+        Reload::Reloaded
+    }
+
+    /// Unloads one load of ours (a reload that finished after gaming began).
+    pub fn release_one(&mut self, m: &dyn Machine, identifier: &str) -> bool {
+        self.unload_ours(m, Some(identifier))
     }
 
     /// The GPU was set aside for a game: with no local reply running, the model loaded here is

@@ -15,10 +15,23 @@
 //!   flag is read live through [`Machine::gaming`], so it holds up to just before the load.
 //! - **Send waits.** [`Warm::for_turn`] waits for a warm-up that runs (or starts one), and gets
 //!   what it got ready, or S2's refusal (with its Retry) when the hub couldn't start the server.
-//! - **Idle.** [`Warm::deadline`] is the one timer: `ttl_s` (S2's 10 minutes) after the last use,
-//!   with no turn running. When it passes, the model loaded here is unloaded, and the server is
-//!   stopped through the hub (`local.service.stop`) only when the hub said it started it and no
-//!   model is loaded at all. The hub refuses to stop what it didn't start, as a second guard.
+//! - **Idle.** [`Warm::deadline`] is the one timer: the route's `idle_s` (data, default 10
+//!   minutes) after the last input, while nothing holds it: no turn (a reply, a tool, an open
+//!   permission card), no start or Retry in progress, no conversation waiting for room, no
+//!   reload ([`Warm::set_holds`]). When it passes, the spindown begins, in two phases. Phase 1
+//!   unloads the model loaded here, and decides to do so under the route's lock, the instant
+//!   before it runs: a Send, a Retry, a page coming into sight or a hold that began before
+//!   then cancels it ([`Warm::begin`], [`Warm::for_turn`], [`Warm::turn_began`]) and the model
+//!   stays, the timer counting again from then. Once the unload runs it is finished, never left
+//!   half done, and the next Send loads again straight after (its warm-up waits for the route's
+//!   lock). Phase 2 stops the server through the hub (`local.service.stop`) only when the hub
+//!   said it started it and no model is loaded at all, under the GPU lock, and a Send before
+//!   the ask goes out cancels it. The hub refuses to stop what it didn't start, as a second guard.
+//!   Only the loads of this app (`hideout-workbench-{pid}-{n}`) are ever unloaded.
+//! - **Reload.** [`Warm::reload`]: a Send on an engine that is still running checks its model is
+//!   still loaded, and loads it again under the same name and context when it isn't, with the
+//!   same gaming and reservation reads as any load, and a load that ends after gaming began is
+//!   unloaded and refused.
 //! - **No polling.** Each wait is one event or one deadline: the hub's answer and its
 //!   `local.service.state` event wake the waiting thread through a condition variable; the
 //!   app's loop sleeps on its [`Feed`] until a line from the hub, a [`Wake`], or the deadline.
@@ -35,7 +48,7 @@ use std::time::{Duration, Instant};
 use hideout_acp::model::Failure;
 use serde_json::Value;
 
-use super::{listed, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared};
+use super::{listed, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared, Reload};
 use crate::page::shown_name;
 
 /// The hub's calls and event (contract §8.13, v1.39).
@@ -219,6 +232,14 @@ struct Inner {
     seen: std::collections::BTreeSet<String>,
     /// The hub refused the last start for want of permission.
     denied: bool,
+    /// The spindown that may still be cancelled (its number): set when the timer fires, cleared
+    /// by any input and by the spindown itself the instant before it unloads.
+    spin: Option<u64>,
+    spin_count: u64,
+    /// Engine starts in progress (a Send, a Retry, a queued message that got room).
+    starts: usize,
+    /// Conversations waiting for room (the live limit).
+    room: usize,
 }
 
 struct Shared {
@@ -282,6 +303,10 @@ impl Warm {
                     idling: false,
                     seen: Default::default(),
                     denied: false,
+                    spin: None,
+                    spin_count: 0,
+                    starts: 0,
+                    room: 0,
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -295,6 +320,38 @@ impl Warm {
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         locked(&self.shared.inner)
+    }
+
+    /// Any input: the timer counts from now and a spindown that hasn't unloaded yet is
+    /// cancelled.
+    fn touch(&self, g: &mut Inner) {
+        g.last_used = (self.clock)();
+        g.spin = None;
+    }
+
+    /// A Send on an engine that already runs: input, nothing more (its model is checked by
+    /// [`Warm::reload`]).
+    pub fn input(&self) {
+        let mut g = self.inner();
+        self.touch(&mut g);
+    }
+
+    /// Nothing holds the timer: no turn, no start, nobody waiting for room.
+    fn free(g: &Inner) -> bool {
+        g.turns == 0 && g.starts == 0 && g.room == 0 && !matches!(g.warmth, Warmth::Starting)
+    }
+
+    /// The service's holds, set before each tick: `starts` engine starts in progress and `room`
+    /// conversations waiting for room. A hold that begins cancels a spindown that hasn't
+    /// unloaded yet; one that ends counts idle from now.
+    pub fn set_holds(&self, starts: usize, room: usize) {
+        let mut g = self.inner();
+        if g.starts == starts && g.room == room {
+            return;
+        }
+        g.starts = starts;
+        g.room = room;
+        self.touch(&mut g);
     }
 
     /// The server's id (the manifest's `[[local_service]]`).
@@ -330,7 +387,25 @@ impl Warm {
 
     /// The hub calls to send now.
     pub fn take_asks(&self) -> Vec<Ask> {
-        std::mem::take(&mut self.inner().asks)
+        let mut g = self.inner();
+        let asks = std::mem::take(&mut g.asks);
+        // A stop of the server is not sent once a Send has begun a warm-up (or any hold began)
+        // since it was decided: the server is still ours and still wanted.
+        let quiet = Warm::quiet(&g);
+        asks.into_iter()
+            .filter(|a| {
+                let keep = *a != Ask::Stop || quiet;
+                if !keep {
+                    g.ours = true;
+                }
+                keep
+            })
+            .collect()
+    }
+
+    /// Nothing is using or about to use the model: it is cold or set aside, with no hold.
+    fn quiet(g: &Inner) -> bool {
+        matches!(g.warmth, Warmth::Cold | Warmth::Reserved | Warmth::Gaming) && Warm::free(g)
     }
 
     /// The longest [`Warm::for_turn`] waits: the hub's start, the lock and the load, each at
@@ -346,7 +421,12 @@ impl Warm {
         let came = {
             let mut g = self.inner();
             if state == "visible" {
-                g.seen.insert(panel.to_string())
+                let came = g.seen.insert(panel.to_string());
+                if came {
+                    // A page coming into sight is input: the timer counts from now.
+                    self.touch(&mut g);
+                }
+                came
             } else {
                 g.seen.remove(panel);
                 false
@@ -360,6 +440,8 @@ impl Warm {
     pub fn begin(&self) -> bool {
         let mut g = self.inner();
         if matches!(g.warmth, Warmth::Starting | Warmth::Ready { .. }) {
+            // A Send or Retry on a ready model: a spindown that hasn't unloaded yet is cancelled.
+            self.touch(&mut g);
             return false;
         }
         if g.gaming_wait {
@@ -375,6 +457,8 @@ impl Warm {
             return false;
         }
         g.warmth = Warmth::Starting;
+        // A warm-up beginning is input: a spindown waiting for the route's lock is cancelled.
+        self.touch(&mut g);
         g.server = None;
         g.denied = false;
         g.changed = true;
@@ -428,6 +512,7 @@ impl Warm {
                 let model = p.model.clone();
                 g.prepared = Some(p);
                 g.last_used = now;
+                g.spin = None;
                 Warmth::Ready { model }
             }
             Err(NotPrepared::Refused(Failure::Gaming)) => Warmth::Gaming,
@@ -613,7 +698,7 @@ impl Warm {
                     return Err(NotPrepared::Stopped);
                 };
                 g.turns += 1;
-                g.last_used = (self.clock)();
+                self.touch(&mut g);
                 Ok(p)
             }
             Warmth::Failed(e) => Err(e),
@@ -635,7 +720,7 @@ impl Warm {
     pub fn turn_began(&self) {
         let mut g = self.inner();
         g.turns += 1;
-        g.last_used = (self.clock)();
+        self.touch(&mut g);
     }
 
     /// The engines' side unloaded what the route loaded (S3: the last engine closed): the next
@@ -656,77 +741,181 @@ impl Warm {
     pub fn turn_ended(&self) {
         let mut g = self.inner();
         g.turns = g.turns.saturating_sub(1);
-        g.last_used = (self.clock)();
+        self.touch(&mut g);
         drop(g);
         (self.wake)();
     }
 
-    /// When idle ends, if it is counting: `ttl_s` after the last use, with no turn running,
-    /// while the model is ready or a server the hub started is up.
-    pub fn deadline(&self) -> Option<Instant> {
-        let g = self.inner();
-        let counting = match g.warmth {
+    /// Whether the idle timer counts: the model is ready, or a server the hub started is up,
+    /// with nothing holding it and no spindown running.
+    fn counting(g: &Inner) -> bool {
+        let up = match g.warmth {
             Warmth::Ready { .. } => true,
             Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved | Warmth::Gaming => g.ours,
             Warmth::Starting => false,
         };
-        (counting && g.turns == 0 && !g.idling)
-            .then(|| g.last_used + LocalSpec::secs(self.spec.ttl_s))
+        up && Warm::free(g) && !g.idling
     }
 
-    /// The loop woke (a line, a wake or its deadline): when idle has ended, the model loaded
-    /// here is unloaded and, if the hub started the server and no model is loaded, the hub is
-    /// asked to stop it. True when the idle end began.
+    /// When idle ends, if it is counting: `idle_s` after the last input, with nothing holding
+    /// it, while the model is ready or a server the hub started is up.
+    pub fn deadline(&self) -> Option<Instant> {
+        let g = self.inner();
+        Warm::counting(&g).then(|| g.last_used + LocalSpec::secs(self.spec.idle_s))
+    }
+
+    /// The loop woke (a line, a wake or its deadline): when idle has ended, the spindown begins
+    /// on a thread of its own: the model loaded here is unloaded and, if the hub started the
+    /// server and no model is loaded, the hub is asked to stop it. True when it began.
     pub fn tick(&self) -> bool {
-        let due = self.deadline().is_some_and(|d| (self.clock)() >= d);
-        if !due {
-            return false;
-        }
-        {
+        let now = (self.clock)();
+        let gen = {
             let mut g = self.inner();
-            g.idling = true;
-            if matches!(g.warmth, Warmth::Ready { .. } | Warmth::Failed(_)) {
-                g.warmth = Warmth::Cold;
-                g.changed = true;
+            // Decided and marked under one lock: a Send cannot slip in between.
+            let due = Warm::counting(&g) && now >= g.last_used + LocalSpec::secs(self.spec.idle_s);
+            if !due {
+                return false;
             }
-            g.prepared = None;
-        }
+            g.idling = true;
+            g.spin_count += 1;
+            g.spin = Some(g.spin_count);
+            g.spin_count
+        };
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("workbench-idle".into())
-            .spawn(move || me.idle());
+            .spawn(move || me.spin_down(gen));
         if spawned.is_err() {
-            self.inner().idling = false;
+            let mut g = self.inner();
+            g.idling = false;
+            g.spin = None;
         }
         true
     }
 
-    /// Idle's end, on its own thread.
-    pub fn idle(&self) {
+    /// The spindown, on its own thread.
+    fn spin_down(&self, gen: u64) {
         let m = &*self.machine;
-        locked(&self.route).release(m);
-        let none_loaded = m
-            .list(LocalSpec::secs(self.spec.check_s))
-            .map(|b| listed(&self.spec.list, &b).iter().all(|l| !l.loaded));
+        let mut route = locked(&self.route);
+        // Phase 1's decision, under the route's lock and the instant before the unload: nothing
+        // that began since the timer fired (a Send, a hold, a page) is unloaded under.
+        let go = {
+            let mut g = self.inner();
+            let go = g.spin == Some(gen) && Warm::free(&g);
+            g.spin = None;
+            if go {
+                if matches!(g.warmth, Warmth::Ready { .. } | Warmth::Failed(_)) {
+                    g.warmth = Warmth::Cold;
+                    g.changed = true;
+                }
+                g.prepared = None;
+            } else {
+                // Cancelled: the model stays, ready, and the timer counts again from the input.
+                g.idling = false;
+            }
+            go
+        };
+        if !go {
+            drop(route);
+            (self.wake)();
+            return;
+        }
+        route.release(m);
+        drop(route);
+        // Phase 2: the server, only when it is the hub's and nothing at all is loaded. The GPU
+        // lock is held across the read and the decision, so another loader's load can't land
+        // between them.
+        let wants_server = self.inner().ours;
+        let held = wants_server
+            .then(|| {
+                m.lock(
+                    "Workbench: stop its server",
+                    LocalSpec::secs(self.spec.unload_lock_wait_s),
+                    &mut || {},
+                )
+            })
+            .flatten();
+        let none_loaded = held.is_some().then(|| {
+            m.list(LocalSpec::secs(self.spec.check_s))
+                .map(|b| listed(&self.spec.list, &b).iter().all(|l| !l.loaded))
+        });
         let mut g = self.inner();
         g.idling = false;
-        // Only a server the hub said it started, with no model loaded by anyone, and nothing
-        // begun meanwhile. A server another job loaded a model on is left to that job.
-        let quiet =
-            matches!(g.warmth, Warmth::Cold | Warmth::Reserved | Warmth::Gaming) && g.turns == 0;
-        if g.ours && quiet && none_loaded == Some(true) {
-            g.asks.push(Ask::Stop);
-            g.ours = false;
-        } else if none_loaded.is_none() {
-            // Nothing answers: the server is down, whoever stopped it.
-            g.ours = false;
-        } else if g.ours && quiet {
-            // Another job's model is loaded on the hub's server: looked at again one ttl_s
-            // later (one read per ttl_s, only while the hub's server is up and in use).
-            g.last_used = (self.clock)();
+        // Nothing begun meanwhile (a Send, a Retry, a hold: the warm-up is not cold).
+        let quiet = Warm::quiet(&g);
+        match none_loaded {
+            _ if !wants_server => {}
+            Some(Some(true)) if g.ours && quiet => {
+                g.asks.push(Ask::Stop);
+                g.ours = false;
+            }
+            Some(None) => {
+                // Nothing answers: the server is down, whoever stopped it.
+                g.ours = false;
+            }
+            // Another job's model is loaded on the hub's server, or the lock wasn't had: looked
+            // at again one idle time later (one read per idle time, only while the hub's
+            // server is up and in use).
+            _ if g.ours && quiet => self.touch(&mut g),
+            _ => {}
         }
         drop(g);
+        drop(held);
         (self.wake)();
+    }
+
+    /// A Send on an engine that still runs (SD1): checks that its model is still loaded and
+    /// loads it again, with the same name and context, when it isn't. The caller has counted a
+    /// turn ([`Warm::turn_began`]) so no spindown runs meanwhile. [`Reload::Restart`] says to
+    /// close the idle engine and start as usual; a refusal carries gaming's or the
+    /// reservation's words, and a load that finished after either began is unloaded.
+    pub fn reload(
+        &self,
+        p: &Prepared,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(super::Step),
+    ) -> Reload {
+        let fact = self.inner().reserved;
+        let mut route = locked(&self.route);
+        let got = route.reload(&*self.machine, fact, stop, p, on_step);
+        if got == Reload::Reloaded {
+            // The load finished: gaming or the reservation may have begun while it ran.
+            let late = {
+                let g = self.inner();
+                match self.held(&g) {
+                    Some(Warmth::Gaming) => Some(Failure::Gaming),
+                    Some(_) => Some(Failure::GpuReserved {
+                        during_reply: false,
+                    }),
+                    None => None,
+                }
+            };
+            if let Some(f) = late {
+                route.release_one(&*self.machine, &p.api_id);
+                return Reload::Refused(NotPrepared::Refused(f));
+            }
+        }
+        drop(route);
+        if matches!(got, Reload::Present | Reload::Reloaded) {
+            self.ready_again(p);
+        }
+        got
+    }
+
+    /// The model of a running engine is loaded (again): the status says ready and the timer
+    /// counts, as after a warm-up.
+    fn ready_again(&self, p: &Prepared) {
+        let mut g = self.inner();
+        if matches!(g.warmth, Warmth::Cold | Warmth::Failed(_)) {
+            g.warmth = Warmth::Ready {
+                model: p.model.clone(),
+            };
+            g.prepared = Some(p.clone());
+            g.changed = true;
+            self.touch(&mut g);
+            drop(g);
+            (self.wake)();
+        }
     }
 }
 
