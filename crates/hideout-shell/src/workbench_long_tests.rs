@@ -160,3 +160,50 @@ fn renders_the_long_pages_for_review() {
         draw_for_review(name, &mut b);
     }
 }
+
+/// #1784: the first unchecked toggle with the keyboard focus (the `active` style), for review:
+/// Tab from the top until the first box takes it. In the dark picture the box's edge is the text
+/// colour then (the sample below); the other box keeps the resting edge.
+#[test]
+fn renders_the_focused_unchecked_toggle_for_review() {
+    let tab = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    for (ppp, percent) in [(1.0, 100)] {
+        for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+            let mut b = shown("everything_off", REVIEW);
+            let (w, h) = (scaled(b.size.0, ppp), scaled(b.size.1, ppp));
+            let mut done = false;
+            for presses in 1..=12 {
+                let mut settled = vec![Vec::new(); 3];
+                settled.extend((0..presses).map(|_| vec![tab(true), tab(false)]));
+                settled.resize(settled.len() + 6, Vec::new());
+                let draw = |c: &egui::Context| b.hub.frame(c);
+                let Some(rgba) = rasterise_scaled(theme, ppp, (w, h), settled, draw) else {
+                    return;
+                };
+                // The first box's left edge, at x 82 (points), the middle of its height.
+                let px = |x: u32, y: u32| {
+                    let i = ((y * w + x) * 4) as usize;
+                    (rgba[i], rgba[i + 1], rgba[i + 2])
+                };
+                let (first, second) = (px(82, 273), px(82, 394));
+                if first != second {
+                    save_png(
+                        &format!("c4a-everything-off-focus-{percent}-{tag}.png"),
+                        w,
+                        h,
+                        rgba,
+                    );
+                    done = true;
+                    break;
+                }
+            }
+            assert!(done, "no Tab press focused the first toggle ({tag})");
+        }
+    }
+}

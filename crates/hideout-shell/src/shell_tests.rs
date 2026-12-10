@@ -4620,6 +4620,58 @@ fn the_waits_word_keeps_its_contrast_in_both_themes() {
     }
 }
 
+/// #1784 (WCAG 1.4.11): the edge of an unchecked toggle, from the real tokens and the panel
+/// renderer's own pick, reaches 3:1 on the page, the card, the strip and the box's own fill, at
+/// rest and under the pointer, in both themes. The theme's plain border does not (the cause).
+#[test]
+fn an_unchecked_toggles_edge_reaches_three_to_one_in_both_themes() {
+    use crate::kit::raised;
+    let rgb = |c: egui::Color32| crate::theme::Rgb(c.r(), c.g(), c.b());
+    for dark in [true, false] {
+        let t = crate::theme::tokens(dark);
+        let v = visuals(&t);
+        // The three strokes the box really draws with: rest, hover, and focus or a press (the
+        // `active` style, which the kit gives the plain border).
+        let ctx = egui::Context::default();
+        ctx.set_visuals(v.clone());
+        let mut got = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hideout_panels::render::toggle_box(ui, |ui| {
+                    let w = &ui.visuals().widgets;
+                    got = Some((
+                        w.inactive.bg_stroke.color,
+                        w.hovered.bg_stroke.color,
+                        w.active.bg_stroke.color,
+                    ));
+                });
+            });
+        });
+        let (edge, hover, active) = got.map(|(a, b, c)| (rgb(a), rgb(b), rgb(c))).unwrap();
+        let plain = crate::theme::contrast(t.border, t.surface);
+        assert!(plain < 3.0, "dark={dark}: the plain border is {plain:.2}");
+        for (what, bg) in [
+            ("page", t.bg),
+            ("card", t.surface),
+            ("strip", t.chrome),
+            ("own fill", raised(&t)),
+        ] {
+            for (state, colour) in [("rest", edge), ("hover", hover), ("active", active)] {
+                let r = crate::theme::contrast(colour, bg);
+                assert!(r >= 3.0, "dark={dark} {state} edge on {what}: {r:.2}");
+            }
+        }
+        eprintln!(
+            "toggle edge dark={dark}: {edge:?} (min {:.2}:1; border was {:.2}:1 on the page)",
+            [t.bg, t.surface, t.chrome, raised(&t)]
+                .iter()
+                .map(|b| crate::theme::contrast(edge, *b))
+                .fold(f64::MAX, f64::min),
+            crate::theme::contrast(t.border, t.bg)
+        );
+    }
+}
+
 /// Review images for #1134: the dialog for a module that asks to be the GPU manager, from the
 /// real renderer (no window). The "I understand" line names the module.
 #[test]

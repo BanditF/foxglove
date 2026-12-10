@@ -623,7 +623,9 @@ mod draw {
         }
         let mut on = r.start_with;
         let words = if r.saving { SAVING } else { START_WITH_HIDEOUT };
-        let sw = ui.add_enabled(!r.saving, egui::Checkbox::new(&mut on, words));
+        let sw = hideout_panels::render::toggle_box(ui, |ui| {
+            ui.add_enabled(!r.saving, egui::Checkbox::new(&mut on, words))
+        });
         if sw.clicked() && on != r.start_with {
             acts.push(StripAct::Click(HostClick::StartWith {
                 id: id.into(),
