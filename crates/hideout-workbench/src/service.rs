@@ -305,6 +305,9 @@ struct Draft {
     /// (W3-4b) Where it runs: the last pick, or the user's pick on this page. It counts only
     /// while a usable key is saved ([`Service::draft_route`]).
     route: Route,
+    /// (G2a) Which local model it asks for (a `[[role]]` id): the last pick, or the user's pick on
+    /// this page. None where the data has no roles.
+    role: Option<String>,
 }
 
 /// What the app knows of its engine and route, for the words and the index.
@@ -842,8 +845,9 @@ impl Service {
     /// its engine closed): idle counts from now. Once per counted turn.
     fn warm_turn_ended(&mut self, id: &str) {
         if self.warm_turns.remove(id) {
+            let role = self.store.get(id).and_then(|e| e.role.clone());
             if let Some(w) = self.warm() {
-                w.turn_ended();
+                w.turn_ended_for(role.as_deref());
             }
         }
     }
@@ -870,6 +874,101 @@ impl Service {
         } else {
             Route::Local
         }
+    }
+
+    /// (G2a) The roles the last list shows, in the data's order (none before a list was read, or
+    /// with no local route).
+    fn offered(&self) -> Vec<crate::route_local::Offered> {
+        self.warm().map(|w| w.roles().offered()).unwrap_or_default()
+    }
+
+    /// (G2a) The role a new conversation asks for: the last pick while its model is shown, else
+    /// the first role shown; with no list read yet, the saved pick if the data has it. None where
+    /// the data has no roles.
+    fn default_role(&self) -> Option<String> {
+        let w = self.warm()?;
+        let saved = keyroute::last_role(self.store.dir());
+        let offered = w.roles().offered();
+        let spec = w.roles().spec();
+        if offered.is_empty() {
+            return spec.resolve_role(saved.as_deref());
+        }
+        match saved {
+            Some(r) if offered.iter().any(|o| o.id == r) => Some(r),
+            _ => offered.first().map(|o| o.id.clone()),
+        }
+    }
+
+    /// (G2a) A draft's role as it counts now: its pick while the page still offers it.
+    fn draft_role(&self, d: &Draft) -> Option<String> {
+        let offered = self.offered();
+        match &d.role {
+            Some(r) if offered.is_empty() || offered.iter().any(|o| &o.id == r) => Some(r.clone()),
+            _ => self.default_role(),
+        }
+    }
+
+    /// (G2a) The role page `panel` asks for: a draft's, a conversation's (kept in its entry), or,
+    /// for the Workbench page, what the data says it wakes.
+    fn panel_role(&self, panel: &str) -> Option<String> {
+        let w = self.warm()?;
+        match Self::child_of(panel) {
+            Some(id) => {
+                if let Some(d) = self.drafts.get(id) {
+                    self.draft_role(d)
+                } else {
+                    w.roles()
+                        .spec()
+                        .resolve_role(self.store.get(id).and_then(|e| e.role.as_deref()))
+                }
+            }
+            None => match w.roles().spec().page_wakes {
+                crate::route_local::PageWakes::Wake => {
+                    w.roles().spec().wake_role().or_else(|| self.default_role())
+                }
+                crate::route_local::PageWakes::Next => self.default_role(),
+            },
+        }
+    }
+
+    /// (G2a) The starts in progress plus the messages waiting for room, by role.
+    fn local_holds_by(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut by = std::collections::BTreeMap::new();
+        let Some(w) = self.warm() else { return by };
+        let spec = w.roles().spec();
+        let mut add = |id: &str| {
+            let r = spec
+                .resolve_role(self.store.get(id).and_then(|e| e.role.as_deref()))
+                .unwrap_or_default();
+            *by.entry(r).or_insert(0) += 1;
+        };
+        for (id, r) in &self.runners {
+            if !r.key && r.engine.is_none() {
+                add(id);
+            }
+        }
+        for id in self.room.iter().filter(|id| !self.is_key(id)) {
+            add(id);
+        }
+        by
+    }
+
+    /// (G2a) The model name shown for a conversation of `role`: the one the last list shows for
+    /// it, else the engine's.
+    fn role_model_name(&self, role: &Option<String>) -> String {
+        self.offered()
+            .into_iter()
+            .find(|o| Some(&o.id) == role.as_ref())
+            .map(|o| o.model)
+            .unwrap_or_else(|| self.engine.model_name.clone())
+    }
+
+    /// (G2a) The role an entry keeps: none for the first role, so a first-role conversation's
+    /// entry is as it was.
+    fn new_entry_role(&self, role: &Option<String>) -> Option<String> {
+        let w = self.warm()?;
+        let first = w.roles().spec().resolve_role(None);
+        role.clone().filter(|r| Some(r) != first.as_ref())
     }
 
     /// (W3-4b) What a new draft starts as: the last pick, when a key can be used.
@@ -922,8 +1021,9 @@ impl Service {
     /// (A3 S2b) The local route's status line, when it has something to say: a live value
     /// (announced when its words change), with Retry after a start that failed.
     /// `model_shown`: the model is named a line above.
-    fn warm_line(&self, model_shown: bool) -> Vec<Value> {
-        let Some(line) = self.warm().and_then(|w| w.line(model_shown)) else {
+    /// For a page that asks for `role` (G2a).
+    fn warm_line_for(&self, role: Option<&str>, model_shown: bool) -> Vec<Value> {
+        let Some(line) = self.warm().and_then(|w| w.line_for(role, model_shown)) else {
             return Vec::new();
         };
         // On the Workbench page the Engines value announces the wake and the awake state; this
@@ -985,7 +1085,11 @@ impl Service {
             return Ok(());
         };
         // (SD1) What holds the idle timer: starts in progress and messages waiting for room.
-        w.set_holds(self.local_starts(), self.local_room());
+        w.set_holds_by(
+            self.local_starts(),
+            self.local_room(),
+            self.local_holds_by(),
+        );
         w.tick();
         // (SD3) A wake that ran past its long time: the conversations waiting on it say so.
         if w.take_long() {
@@ -1118,7 +1222,7 @@ impl Service {
                 json!({"text": line, "tone": "attention"}),
             ));
         }
-        kids.extend(self.warm_line(false));
+        kids.extend(self.warm_line_for(self.panel_role(PANEL).as_deref(), false));
         if n == 0 {
             kids.push(node("label", "wb-lead", json!({"text": words::EMPTY})));
             kids.push(with_children(
@@ -1362,7 +1466,11 @@ impl Service {
     /// now, not at the next tick: a swap reads them.
     fn sync_holds(&self) {
         if let Some(w) = self.warm() {
-            w.set_holds(self.local_starts(), self.local_room());
+            w.set_holds_by(
+                self.local_starts(),
+                self.local_room(),
+                self.local_holds_by(),
+            );
         }
     }
 
@@ -1656,10 +1764,29 @@ impl Service {
         self.draft_tree_for(folder, self.default_route())
     }
 
+    /// (G2a) The local options the choice shows: one per role the last list shows when there are
+    /// two or more (N1), else the one of today. Each is the role it means and its words.
+    fn local_options(&self) -> Vec<(Option<String>, String)> {
+        let offered = self.offered();
+        if offered.len() < 2 {
+            let model = shown(&self.engine.model_name, 120);
+            return vec![(None, keyroute::local_option(&model))];
+        }
+        offered
+            .iter()
+            .map(|o| {
+                (
+                    Some(o.id.clone()),
+                    keyroute::role_option(o.words.as_deref(), &shown(&o.model, 120)),
+                )
+            })
+            .collect()
+    }
+
     /// (W3-4b) Draft `id`'s page, as it is now.
     fn draft_page(&self, id: &str) -> Option<Value> {
         let d = self.drafts.get(id)?;
-        Some(self.draft_tree_for(d.folder.as_deref(), self.draft_route(d)))
+        Some(self.draft_tree_role(d.folder.as_deref(), self.draft_route(d), self.draft_role(d)))
     }
 
     /// (W3-4b) Every draft's page again (the key came or went, or the local route's line moved).
@@ -1676,6 +1803,12 @@ impl Service {
     /// PC and Anthropic; without one today's line, and no choice (the step, saving a key in
     /// Engines, is said there). On Anthropic the page has no line about this PC.
     pub fn draft_tree_for(&self, folder: Option<&str>, route: Route) -> Value {
+        self.draft_tree_role(folder, route, self.default_role())
+    }
+
+    /// [`Service::draft_tree_for`] with the local role asked for (G2a): two or more local
+    /// options make the choice even with no key saved, and a note (N3) under it.
+    fn draft_tree_role(&self, folder: Option<&str>, route: Route, role: Option<String>) -> Value {
         let model = shown(&self.engine.model_name, 120);
         let on_key = route == Route::Key && self.key.has_key();
         let folder_words = match folder {
@@ -1697,18 +1830,27 @@ impl Service {
                 ),
             ],
         );
-        let runs_on = if self.key.has_key() {
-            let local = keyroute::local_option(&model);
+        let locals = self.local_options();
+        let many = locals.len() > 1;
+        let runs_on = if self.key.has_key() || many {
+            let mut options: Vec<String> = locals.iter().map(|(_, t)| t.clone()).collect();
             let value = if on_key {
                 keyroute::KEY_OPTION.to_string()
             } else {
-                local.clone()
+                locals
+                    .iter()
+                    .find(|(r, _)| *r == role)
+                    .unwrap_or(&locals[0])
+                    .1
+                    .clone()
             };
+            if self.key.has_key() {
+                options.push(keyroute::KEY_OPTION.to_string());
+            }
             node(
                 "choice",
                 keyroute::CHOICE,
-                json!({"label": keyroute::LABEL, "options": [local, keyroute::KEY_OPTION],
-                       "value": value}),
+                json!({"label": keyroute::LABEL, "options": options, "value": value}),
             )
         } else {
             node(
@@ -1719,7 +1861,16 @@ impl Service {
         };
         let mut kids = vec![pick, runs_on];
         if !on_key {
-            kids.extend(self.warm_line(true));
+            if many {
+                let offered = self.offered();
+                let n = crate::route_local::roles::switch_seconds(&offered);
+                kids.push(node(
+                    "label",
+                    keyroute::SWITCH_NOTE,
+                    json!({"text": keyroute::switch_note(n), "tone": "off"}),
+                ));
+            }
+            kids.extend(self.warm_line_for(role.as_deref(), true));
         }
         kids.extend([
             node("label", "wb-asks", json!({"text": words::ASKS})),
@@ -1796,13 +1947,15 @@ impl Service {
         .or_else(|| self.last_folder.clone());
         let id = store::new_id(|x| self.store.get(x).is_some() || self.drafts.contains_key(x));
         let route = self.default_route();
-        let tree = self.draft_tree_for(folder.as_deref(), route);
+        let role = self.default_role();
+        let tree = self.draft_tree_role(folder.as_deref(), route, role.clone());
         self.drafts.insert(
             id.clone(),
             Draft {
                 folder,
                 created: store::now_ms(),
                 route,
+                role,
             },
         );
         self.visible.insert(id.clone());
@@ -2020,29 +2173,45 @@ impl Service {
         if !self.drafts.contains_key(id) {
             return Err(refused(words::GONE));
         }
-        let model = shown(&self.engine.model_name, 120);
-        let pick = value
-            .as_str()
-            .and_then(|said| keyroute::pick(said, &model))
-            .filter(|_| self.key.has_key());
+        let said = value.as_str();
+        let locals = self.local_options();
+        // (G2a) A local option is one of the words on the page now; Anthropic only with a key.
+        let local = said.and_then(|t| locals.iter().find(|(_, o)| o == t));
+        let pick = match (said, local) {
+            (_, Some(_)) => Some(Route::Local),
+            (Some(t), None) if t == keyroute::KEY_OPTION && self.key.has_key() => Some(Route::Key),
+            _ => None,
+        };
         let Some(pick) = pick else {
             if let Some(tree) = self.draft_page(id) {
                 self.set_page(id, words::NEW.into(), tree);
             }
             return Err(refused(crate::long::STALE));
         };
-        self.save_setting(|t| keyroute::edit(pick, t))?;
+        let role = local.and_then(|(r, _)| r.clone());
+        self.save_setting(|t| {
+            keyroute::edit(pick, t);
+            if let Some(r) = &role {
+                keyroute::edit_role(r, t);
+            }
+        })?;
         if let Some(d) = self.drafts.get_mut(id) {
             d.route = pick;
+            if role.is_some() {
+                d.role = role.clone();
+            }
         }
         let panel = format!("{PANEL}.{id}");
+        let asks = self.panel_role(&panel);
         if let Some(w) = self.warm() {
             match pick {
                 Route::Key => {
                     w.visibility(&panel, "hidden");
                 }
                 Route::Local => {
-                    w.visibility(&panel, "visible");
+                    w.visibility_for(&panel, "visible", asks.as_deref());
+                    // A pick on a page already in sight: the model it wants wakes now.
+                    w.begin_for(asks.as_deref());
                 }
             }
         }
@@ -2067,7 +2236,7 @@ impl Service {
             if running {
                 w.input();
             } else {
-                w.begin();
+                w.begin_for(self.panel_role(&format!("{PANEL}.{id}")).as_deref());
             }
         }
         // A store that can't be written refuses before anything is written, transcripts too.
@@ -2081,6 +2250,7 @@ impl Service {
         let prompt = transcript::prompt_line(text);
         if let Some(draft) = self.drafts.get(id).cloned() {
             let route = self.draft_route(&draft);
+            let draft_role = self.draft_role(&draft);
             let Some(folder) = draft.folder else {
                 return Err(refused(words::NO_FOLDER));
             };
@@ -2120,7 +2290,7 @@ impl Service {
                 } else {
                     ModelPin {
                         pin: self.engine.pin.clone(),
-                        name: self.engine.model_name.clone(),
+                        name: self.role_model_name(&draft_role),
                     }
                 },
                 session: None,
@@ -2133,6 +2303,12 @@ impl Service {
                     Memory::Everyday
                 } else {
                     self.default_memory()
+                },
+                // (G2a) Kept for good; the first role is not written (as `memory`).
+                role: if key {
+                    None
+                } else {
+                    self.new_entry_role(&draft_role)
                 },
             };
             // The transcript first: an index entry never points at a message that is lost.
@@ -2155,7 +2331,7 @@ impl Service {
                 c.key_route = true;
                 c.show_cost = true;
             } else {
-                c.model_name = Some(self.engine.model_name.clone());
+                c.model_name = Some(self.role_model_name(&draft_role));
             }
             c.send(text);
             self.convs.insert(id.into(), c);
@@ -2262,8 +2438,9 @@ impl Service {
                     && !self.is_key(id)
                     && self.warm_turns.insert(id.to_string())
                 {
+                    let role = self.store.get(id).and_then(|e| e.role.clone());
                     if let Some(w) = self.warm() {
-                        w.turn_began();
+                        w.turn_began_for(role.as_deref());
                     }
                 }
                 if let Some(c) = self.convs.get_mut(id) {
@@ -2294,7 +2471,7 @@ impl Service {
             .map(|r| r.stop.clone())
             .unwrap_or_default();
         if self.warm_turns.insert(id.to_string()) {
-            warm.turn_began();
+            warm.turn_began_for(self.store.get(id).and_then(|e| e.role.as_deref()));
         }
         // (SD3) A model that is gone (spun down, or being unloaded now) is a wake from the moment
         // of the Send; one that is there shows nothing more than the start's own words.
@@ -2467,6 +2644,7 @@ impl Service {
             memory: entry.memory,
             warm: if key { None } else { self.warm().cloned() },
             key,
+            role: entry.role.clone(),
         };
         if key {
             // The key is read from the hub for this start (its answer begins the start); the
@@ -2817,7 +2995,7 @@ impl Service {
                 // back at once.
                 if let Some(w) = self.warm().cloned() {
                     if !self.current(&id, gen) || !self.warm_turns.insert(id.clone()) {
-                        w.turn_ended();
+                        w.turn_ended_for(self.store.get(&id).and_then(|e| e.role.as_deref()));
                     }
                 }
                 if self.current(&id, gen) {
@@ -3747,8 +3925,9 @@ impl Handler for Service {
         if event.node == warm::RETRY
             && (event.panel == PANEL || Self::child_of(&event.panel).is_some())
         {
+            let role = self.panel_role(&event.panel);
             if let Some(w) = self.warm() {
-                w.begin();
+                w.begin_for(role.as_deref());
             }
             return Ok(json!({}));
         }
@@ -3806,6 +3985,7 @@ impl Handler for Service {
     fn notification(&mut self, method: &str, params: Value) {
         // (A3 S2b) A Workbench page in sight warms the local route; the hub's word on the
         // server and the reservation reach the warm-up.
+        let role = self.panel_role(params["panel"].as_str().unwrap_or_default());
         if let Some(w) = self.warm() {
             match method {
                 "ui.visibility" => {
@@ -3815,7 +3995,7 @@ impl Handler for Service {
                     // wakes nothing on this PC; one going away is let go either way.
                     let wakes = state != "visible" || self.wakes_local(panel);
                     if (panel == PANEL || Self::child_of(panel).is_some()) && wakes {
-                        w.visibility(panel, state);
+                        w.visibility_for(panel, state, role.as_deref());
                     }
                 }
                 // (SD4) The composer took the focus or its text changed: a head start for the
@@ -3832,7 +4012,7 @@ impl Handler for Service {
                         && matches!(kind, Some("focus" | "typing"))
                         && self.wakes_local(panel)
                     {
-                        w.activity();
+                        w.activity_for(role.as_deref());
                     }
                 }
                 warm::STATE => {

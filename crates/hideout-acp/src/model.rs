@@ -895,6 +895,13 @@ pub enum Failure {
     },
     /// The local route: another AI job held the GPU lock past the wait.
     GpuBusy,
+    /// The local route (G2a): the model this conversation wants is not the one loaded, the
+    /// loaded one is answering in another conversation, and both can't be loaded at once. Nothing
+    /// was unloaded or loaded. `busy` and `wanted` are how a sentence names the two ("deep
+    /// thinker", "quick helper"; a model's name when it has no role words). Words: "Claude on
+    /// this PC is answering in another conversation with the {busy}, and the {wanted} can't run
+    /// beside it. Press Retry when that reply is done."
+    OtherModelBusy { busy: String, wanted: String },
     /// The local route (SD3): the app's own check of the model before a Send went wrong (a
     /// bug in the check, or its thread couldn't start). The engine is live and nothing was
     /// sent. Words: "The app hit a problem while getting Claude on this PC ready, so your

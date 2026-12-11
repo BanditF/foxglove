@@ -37,6 +37,49 @@ pub fn local_option(model: &str) -> String {
     format!("This PC ({model})")
 }
 
+/// (G2a) The setting's key for the last local role picked, beside [`SETTING`].
+pub const ROLE_SETTING: &str = "new_local_role";
+/// (G2a) The note under the choice while two or more local options are offered.
+pub const SWITCH_NOTE: &str = "wb-route-switch";
+
+/// (G2a, N1) A local option when two or more are offered: "This PC, deep thinker (model)". A role
+/// with no words is the plain "This PC (model)".
+pub fn role_option(words: Option<&str>, model: &str) -> String {
+    match words {
+        Some(w) => format!("This PC, {w} ({model})"),
+        None => local_option(model),
+    }
+}
+
+/// (G2a, N3) The note: the time is the data's, left out when the app has none.
+pub fn switch_note(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(n) => format!(
+            "Claude on this PC runs one of these at a time. Switching takes about {n} seconds."
+        ),
+        None => "Claude on this PC runs one of these at a time.".to_string(),
+    }
+}
+
+/// (G2a) The last local role picked, in `<data>\workbench.toml`. Missing or odd is none.
+pub fn last_role(data: &Path) -> Option<String> {
+    let Ok(Some(bytes)) = crate::context::read_capped(&data.join(crate::settings::FILE)) else {
+        return None;
+    };
+    let table = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Table>(t).ok())?;
+    match table.get(ROLE_SETTING) {
+        Some(toml::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// (G2a) Writes the role pick into the settings table (only its own key).
+pub fn edit_role(role: &str, table: &mut toml::Table) {
+    table.insert(ROLE_SETTING.into(), toml::Value::String(role.into()));
+}
+
 /// The engine a conversation runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {

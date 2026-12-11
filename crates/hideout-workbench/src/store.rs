@@ -83,6 +83,29 @@ pub struct Entry {
         deserialize_with = "lenient_memory"
     )]
     pub memory: Memory,
+    /// (G2) The role this conversation began with (a `[[role]]` id of the models file), kept for
+    /// good like `route`. Only a role other than the first is written, so a conversation on the
+    /// first role is byte for byte as before; a missing, unknown or odd value is the first role.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_role"
+    )]
+    pub role: Option<String>,
+}
+
+/// A kept role, read leniently: anything but a short lowercase name is none (the first role), so
+/// one odd value never makes the whole index unreadable.
+fn lenient_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .filter(|r| {
+            !r.is_empty()
+                && r.len() <= crate::route_local::MAX_ROLE_LEN
+                && r.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        })
+        .map(str::to_string))
 }
 
 fn is_everyday(m: &Memory) -> bool {
@@ -704,6 +727,7 @@ pub(crate) mod tests {
             created: at,
             last_active: at,
             memory: Memory::Everyday,
+            role: None,
         }
     }
 

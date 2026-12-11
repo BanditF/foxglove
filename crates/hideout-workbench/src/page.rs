@@ -360,6 +360,13 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
         Failure::GpuBusy => {
             "Another AI job is still using the GPU. Press Retry in a minute.".into()
         }
+        // (G2a) The other model is answering; nothing was unloaded.
+        Failure::OtherModelBusy { busy, wanted } => format!(
+            "Claude on this PC is answering in another conversation with the {}, and the {} \
+             can't run beside it. Press Retry when that reply is done.",
+            shown_name(busy),
+            shown_name(wanted)
+        ),
         // (SD3) The app's own problems say so, and that nothing was lost.
         Failure::ReadyCheck => format!(
             "The app hit a problem while getting {engine} on this PC ready, so your message \

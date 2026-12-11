@@ -29,6 +29,7 @@
 //! Every outside effect goes through [`Machine`]: the real one ([`real::RealMachine`]) in the
 //! app, a recorder in tests. Nothing here polls: each wait is one event with a time limit.
 
+pub mod across;
 pub mod http;
 pub mod ladder;
 pub mod lock;
@@ -36,6 +37,7 @@ pub mod models;
 pub mod proc;
 pub mod real;
 pub mod record;
+pub mod roles;
 pub mod tool;
 pub mod vram;
 pub mod warm;
@@ -54,6 +56,7 @@ use serde_json::Value;
 use crate::page::shown_name;
 
 pub use ladder::{Cause, Short};
+pub use roles::{Offered, PageWakes, RoleSpec, Roles};
 
 /// The shipped runtime file (G1): what is true of the one model server, `runtimes/lm-studio.toml`.
 pub const RUNTIME_TOML: &str = include_str!("../runtimes/lm-studio.toml");
@@ -76,6 +79,8 @@ pub const KNOWN_KINDS: [&str; 4] = ["chat", "vision", "image", "video"];
 /// The most roles one model may carry, and the longest role name.
 pub const MAX_ROLES: usize = 8;
 pub const MAX_ROLE_LEN: usize = 32;
+/// The longest switch time (`switch_s`) the data may say, in seconds.
+pub const SWITCH_MAX_S: u64 = 600;
 /// Said (in the log, never on a page: no shipped data reaches it) for a model whose runtime this
 /// app has no file for.
 pub const NEEDS_NEWER_APP: &str =
@@ -179,6 +184,15 @@ pub struct LocalSpec {
     pub list: ListSpec,
     pub commands: Commands,
     pub env: BTreeMap<String, String>,
+    /// (G2) What the models are for, in the order the page offers them (`[[role]]` of the models
+    /// file); the first is what a conversation with no role runs on. Empty in an older copy of
+    /// the data: then no start is filtered by role.
+    #[serde(default)]
+    pub role: Vec<RoleSpec>,
+    /// (G2) What the Workbench page with no conversation wakes ([`PageWakes`]); the runtime file's
+    /// own key.
+    #[serde(default)]
+    pub page_wakes: PageWakes,
     pub model: Vec<ModelSpec>,
 }
 
@@ -231,8 +245,8 @@ pub struct ModelSpec {
     /// What it makes (G1): `chat`; `vision`, `image` and `video` are known and unused so far.
     #[serde(default = "default_kind")]
     pub kind: String,
-    /// Soft roles (G1), short names such as `catcher` or `reasoner`. Carried as data; nothing
-    /// reads them yet.
+    /// Roles (G1, read since G2): short names such as `catcher` or `reasoner`. A start walks only
+    /// the entries that name its role; a role no `[[role]]` lists is carried and never offered.
     #[serde(default)]
     pub roles: Vec<String>,
     /// A pattern on the server's id: `*` is anything, case ignored.
@@ -252,6 +266,11 @@ pub struct ModelSpec {
     /// estimate.
     #[serde(default)]
     pub vram_mib_at: BTreeMap<String, u64>,
+    /// (G2) What switching to this model from another of ours measured, in seconds (unload and
+    /// load together): 1 to 600. The page says "about {n} seconds" from it, and says no number
+    /// when it is missing.
+    #[serde(default)]
+    pub switch_s: Option<u64>,
 }
 
 impl LocalSpec {
@@ -273,15 +292,18 @@ impl LocalSpec {
         let spec = |e: toml::de::Error| EngineProblem::Spec(e.message().to_string());
         let mut route: toml::Table = toml::from_str(runtime).map_err(spec)?;
         let mut file: toml::Table = toml::from_str(models).map_err(spec)?;
-        if route.contains_key("model") {
+        if route.contains_key("model") || route.contains_key("role") {
             return Err(EngineProblem::Spec(
                 "a runtime file lists no models: they are in the models file".to_string(),
             ));
         }
-        if file.keys().any(|k| k != "model") {
+        if file.keys().any(|k| k != "model" && k != "role") {
             return Err(EngineProblem::Spec(
-                "the models file holds only models".to_string(),
+                "the models file holds only models and their roles".to_string(),
             ));
+        }
+        if let Some(v) = file.remove("role") {
+            route.insert("role".to_string(), v);
         }
         route.insert(
             "model".to_string(),
@@ -341,6 +363,44 @@ impl LocalSpec {
             if m.everyday_context == 0 || !steps_ok {
                 return bad("a model's context sizes and measured needs are plain numbers above 0");
             }
+            // (G2) A chat model's smallest size is the ladder's floor: the engine's own
+            // instructions and tools take about 22K before the first word, so a smaller
+            // window could not hold one turn.
+            if m.kind == "chat"
+                && s.ladder
+                    .last()
+                    .is_some_and(|floor| m.everyday_context < *floor)
+            {
+                return bad("a chat model's everyday context is at least the ladder's last step");
+            }
+            if m.switch_s.is_some_and(|n| !(1..=SWITCH_MAX_S).contains(&n)) {
+                return bad("a model's switch time is from 1 to 600 seconds");
+            }
+        }
+        // (G2) The roles: short unique names, plain words, at most one that is woken by name.
+        let short = |r: &String| {
+            !r.is_empty()
+                && r.len() <= MAX_ROLE_LEN
+                && r.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        };
+        if s.role.len() > roles::MAX_ROLE_TABLE
+            || !s.role.iter().all(|r| short(&r.id))
+            || s.role
+                .iter()
+                .enumerate()
+                .any(|(i, r)| s.role[..i].iter().any(|o| o.id == r.id))
+        {
+            return bad("the roles are a few short lowercase names, each once");
+        }
+        if s.role
+            .iter()
+            .any(|r| r.words.as_deref().is_some_and(|w| !roles::words_ok(w)))
+        {
+            return bad("a role's words are 1 to 40 letters and spaces");
+        }
+        if s.role.iter().filter(|r| r.wake).count() > 1 {
+            return bad("only one role may be the one the page wakes");
         }
         for name in s.env.keys() {
             if hideout_acp::env::route_env_name(name).is_none() {
@@ -810,6 +870,9 @@ struct Picked<'a> {
     top: u64,
     /// The Long size and need a recall pass offers for this model, whatever the start asked.
     offer: Option<models::Long>,
+    /// (G2) A model of ours that serves another role is loaded, and this one can't be shown to
+    /// fit beside it: it is unloaded first ([`LocalRoute::swap_across`]).
+    across: Option<&'a Listed>,
 }
 
 /// What one load is for ([`LocalRoute::load_locked`]).
@@ -941,6 +1004,12 @@ impl LocalRoute {
             self.models.clone()?,
             self.sizes.clone(),
         ))
+    }
+
+    /// (G2) What the page needs to say which roles are offered, without the route's lock: the
+    /// route's data and the cell of the last list's models.
+    pub fn roles(&self) -> Roles {
+        Roles::new(Arc::new(self.spec.clone()), self.sizes.clone())
     }
 
     /// (W3-3) The list just read: its file sizes are what a recall pass is compared with.
@@ -1138,21 +1207,31 @@ impl LocalRoute {
         })
     }
 
-    /// The model and the context size to use from the server's list: the first route model on
-    /// this PC that fits (or is loaded) at some step of the ladder, largest step first, with the
-    /// fallback line when it isn't the first model. A model already loaded is used as it is and
-    /// has no step (None). Free memory is read at most once; an unknown reading, or an unknown
-    /// need, counts as fitting, so the everyday size is asked.
+    /// The model and the context size to use from the server's list: the first route model of
+    /// the asked role (G2: only that role's entries; none asked is the first role) on this PC
+    /// that fits (or is loaded) at some step of the ladder, largest step first, with the fallback
+    /// line when it isn't the role's first model. A model already loaded is used as it is and has
+    /// no step (None). Free memory is read at most once; an unknown reading, or an unknown need,
+    /// counts as fitting, so the everyday size is asked, unless a model of ours that serves
+    /// another role is loaded: then an unknown is never "fits", and a model that can't be shown
+    /// to fit beside it is picked to swap it ([`Picked::across`]).
     fn pick<'a>(
         &'a self,
         list: &'a [Listed],
         free: &mut dyn FnMut() -> Option<u64>,
         notes: Option<&models::Models>,
         memory: Memory,
+        role: Option<&str>,
     ) -> Result<Picked<'a>, Failure> {
         let mut misses = Vec::new();
         let mut free_read: Option<Option<u64>> = None;
-        for spec in &self.spec.model {
+        let candidates = self.spec.models_of(role);
+        // (G2) The models of ours in memory.
+        let resident: Vec<&Listed> = list
+            .iter()
+            .filter(|l| l.instances.iter().any(|i| self.ours.contains(i)))
+            .collect();
+        for spec in candidates.iter().copied() {
             let Some(e) = list.iter().find(|l| glob(&spec.pattern, &l.id)) else {
                 misses.push(Miss::Missing {
                     name: spec.name.clone(),
@@ -1160,6 +1239,7 @@ impl LocalRoute {
                 continue;
             };
             let mut rung = None;
+            let mut across = None;
             // A Long size only with a pass for exactly this model and size.
             let offer = notes.and_then(|n| {
                 n.long(
@@ -1175,26 +1255,49 @@ impl LocalRoute {
             let top = long.map_or(spec.everyday_context, |l| l.context);
             if !e.loaded {
                 let free = *free_read.get_or_insert_with(&mut *free);
-                let fits = self.spec.rungs_with(spec, long).into_iter().find(|r| {
-                    let need = match long {
-                        Some(l) if l.context == *r => self.spec.need_long(spec, e.size_mib, l),
-                        _ => self.spec.need_at(spec, e.size_mib, *r),
-                    };
-                    let is_long = long.is_some_and(|l| l.context == *r);
-                    // A Long load that failed counts as not fitting until the app restarts or
-                    // a Long load of it works.
-                    if is_long && self.long_failed.contains(&(e.id.clone(), *r)) {
-                        return false;
+                let beside = resident.iter().copied().find(|l| l.id != e.id);
+                // The first step that fits `free`. `strict`: an unknown reading or need is never
+                // "fits" (a model of ours is in memory).
+                let find_fit = |free: Option<u64>, strict: bool| {
+                    self.spec.rungs_with(spec, long).into_iter().find(|r| {
+                        let need = match long {
+                            Some(l) if l.context == *r => self.spec.need_long(spec, e.size_mib, l),
+                            _ => self.spec.need_at(spec, e.size_mib, *r),
+                        };
+                        let is_long = long.is_some_and(|l| l.context == *r);
+                        // A Long load that failed counts as not fitting until the app restarts or
+                        // a Long load of it works.
+                        if is_long && self.long_failed.contains(&(e.id.clone(), *r)) {
+                            return false;
+                        }
+                        match (need, free) {
+                            (Some(need), Some(free)) => need <= free,
+                            // The everyday steps keep the W3-1 rule (unknown counts as fitting).
+                            // The Long step is the one size that can run the card out of memory,
+                            // so with no reading or no need it goes on to the next step.
+                            _ => !is_long && !strict,
+                        }
+                    })
+                };
+                let direct = find_fit(free, beside.is_some());
+                let (fits, shown_free) = match (direct, beside) {
+                    (Some(r), _) => (Some(r), free),
+                    (None, Some(res)) => {
+                        // (G2) What is free once our other model is given back.
+                        let back = self.spec.entry_for(&res.id).and_then(|rs| {
+                            self.spec.need_at(
+                                rs,
+                                res.size_mib,
+                                res.loaded_context.unwrap_or(rs.everyday_context),
+                            )
+                        });
+                        let after = free.zip(back).map(|(f, b)| f.saturating_add(b));
+                        across = Some(res);
+                        (find_fit(after, true), after)
                     }
-                    match (need, free) {
-                        (Some(need), Some(free)) => need <= free,
-                        // The everyday steps keep the W3-1 rule (unknown counts as fitting). The
-                        // Long step is the one size that can run the card out of memory, so
-                        // with no reading or no need it goes on to the next step.
-                        _ => !is_long,
-                    }
-                });
-                match (fits, free) {
+                    (None, None) => (None, free),
+                };
+                match (fits, shown_free) {
                     (Some(r), _) => rung = Some(r),
                     (None, free) => {
                         // Not even its floor fits: the numbers said are for the everyday size.
@@ -1229,6 +1332,7 @@ impl LocalRoute {
                 rung,
                 top,
                 offer,
+                across,
             });
         }
         let no_fit = misses.iter().find_map(|m| match m {
@@ -1240,7 +1344,10 @@ impl LocalRoute {
             Miss::Missing { .. } => None,
         });
         Err(no_fit.unwrap_or_else(|| Failure::ModelMissing {
-            model: self.spec.model[0].name.clone(),
+            // (G2) The asked role's first entry, not another role's.
+            model: candidates
+                .first()
+                .map_or_else(|| self.spec.model[0].name.clone(), |m| m.name.clone()),
             server: self.spec.name.clone(),
         }))
     }
@@ -1287,6 +1394,27 @@ impl LocalRoute {
         memory: Memory,
         swap: Option<&Swap>,
     ) -> Result<Prepared, NotPrepared> {
+        self.prepare_role(m, reserved_fact, stop, on_step, memory, swap, None, None)
+    }
+
+    /// [`LocalRoute::prepare_full`] for a role (G2): only the models that serve it are walked
+    /// (none asked, or one the data doesn't list, is the first role). When a model of ours that
+    /// serves another role is loaded and this one can't be shown to fit beside it, that model is
+    /// unloaded and this one loaded under one lock ([`LocalRoute::clear_for`]), unless a
+    /// conversation holds it (`across_sw.busy`, else `swap.busy`: the start fails with
+    /// [`Failure::OtherModelBusy`], and nothing is locked, unloaded or loaded).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_role(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        memory: Memory,
+        swap: Option<&Swap>,
+        role: Option<&str>,
+        across_sw: Option<&Swap>,
+    ) -> Result<Prepared, NotPrepared> {
         let reserved = || {
             Err(NotPrepared::Refused(Failure::GpuReserved {
                 during_reply: false,
@@ -1309,8 +1437,14 @@ impl LocalRoute {
             (Memory::Everyday, Some(path)) => Some(models::peek(path)),
             _ => None,
         };
-        let (entry, spec, note, rung, top, offer) = {
-            let p = self.pick(&list, &mut || m.free_vram_mib(), notes.as_ref(), memory)?;
+        let (entry, spec, note, rung, top, offer, across) = {
+            let p = self.pick(
+                &list,
+                &mut || m.free_vram_mib(),
+                notes.as_ref(),
+                memory,
+                role,
+            )?;
             (
                 p.entry.clone(),
                 p.spec.clone(),
@@ -1318,6 +1452,7 @@ impl LocalRoute {
                 p.rung,
                 p.top,
                 p.offer,
+                p.across.cloned(),
             )
         };
         // What the load is asked for: the step the free memory allows (a loaded model has none).
@@ -1393,6 +1528,34 @@ impl LocalRoute {
                 short,
                 address: self.spec.address.clone(),
             });
+        }
+        // (G2) A model of ours that serves another role is in memory: it goes first, then this
+        // one is loaded, all under the one lock.
+        if let Some(resident) = across {
+            let held = self
+                .clear_for(
+                    m,
+                    reserved_fact,
+                    stop,
+                    on_step,
+                    across_sw.or(swap),
+                    &resident,
+                    &id,
+                )
+                .map_err(across::Blocked::prepared)?;
+            return self.load_locked(
+                m,
+                held,
+                on_step,
+                LoadFor {
+                    id,
+                    spec: &spec,
+                    asked,
+                    top,
+                    long: long_size,
+                    note,
+                },
+            );
         }
         let server = self.spec.name.clone();
         // The reservation or Gaming mode may have begun since the first check.
@@ -1879,6 +2042,24 @@ impl LocalRoute {
         p: &Prepared,
         on_step: &mut dyn FnMut(Step),
     ) -> Reload {
+        self.reload_across(m, reserved_fact, stop, p, on_step, None)
+    }
+
+    /// [`LocalRoute::reload`] that knows a model of ours serving another role may be loaded (G2).
+    /// A model is never loaded beside it on a guess: without `sw` the answer is
+    /// [`Reload::Restart`] (the ordinary start swaps), and with it the swap rules are the
+    /// start's ([`LocalRoute::clear_for`]): idle, it is unloaded and this model loaded again
+    /// under the same identifier and context, all under one lock; held by a conversation, the
+    /// answer is a refusal with [`Failure::OtherModelBusy`] and nothing runs.
+    pub fn reload_across(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        p: &Prepared,
+        on_step: &mut dyn FnMut(Step),
+        sw: Option<&Swap>,
+    ) -> Reload {
         let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) else {
             return Reload::Restart;
         };
@@ -1916,43 +2097,74 @@ impl LocalRoute {
         if entry.loaded {
             return Reload::Restart;
         }
-        if let (Some(need), Some(free)) = (
-            self.spec.need_at(&spec, entry.size_mib, p.load),
-            m.free_vram_mib(),
-        ) {
-            if need > free {
-                return Reload::Restart;
+        // (G2) A model of ours that serves another role is in memory.
+        let resident = list
+            .iter()
+            .find(|l| l.id != p.model && l.instances.iter().any(|i| self.ours.contains(i)))
+            .cloned();
+        let beside = match &resident {
+            Some(_) => match (
+                self.spec.need_at(&spec, entry.size_mib, p.load),
+                m.free_vram_mib(),
+            ) {
+                // Known on both sides, and it fits: loaded beside it as the start would.
+                (Some(need), Some(free)) => need <= free,
+                _ => false,
+            },
+            None => false,
+        };
+        let held = match resident {
+            Some(res) if !beside => {
+                let Some(sw) = sw else {
+                    return Reload::Restart;
+                };
+                match self.clear_for(m, reserved_fact, stop, on_step, Some(sw), &res, &p.model) {
+                    Ok(held) => held,
+                    Err(across::Blocked::Refuse(why)) => return Reload::Refused(why),
+                    Err(across::Blocked::Keep(_)) => return Reload::Restart,
+                }
             }
-        }
-        if !m.tool_present() {
-            return Reload::Restart;
-        }
-        if stop.load(Ordering::SeqCst) {
-            return Reload::Refused(NotPrepared::Stopped);
-        }
-        let Some(held) = m.lock(
-            "Workbench: load a model",
-            LocalSpec::secs(self.spec.lock_wait_s),
-            &mut || on_step(Step::WaitingGpu),
-        ) else {
-            return Reload::Refused(Failure::GpuBusy.into());
+            _ => {
+                if let (Some(need), Some(free)) = (
+                    self.spec.need_at(&spec, entry.size_mib, p.load),
+                    m.free_vram_mib(),
+                ) {
+                    if need > free {
+                        return Reload::Restart;
+                    }
+                }
+                if !m.tool_present() {
+                    return Reload::Restart;
+                }
+                if stop.load(Ordering::SeqCst) {
+                    return Reload::Refused(NotPrepared::Stopped);
+                }
+                let Some(held) = m.lock(
+                    "Workbench: load a model",
+                    LocalSpec::secs(self.spec.lock_wait_s),
+                    &mut || on_step(Step::WaitingGpu),
+                ) else {
+                    return Reload::Refused(Failure::GpuBusy.into());
+                };
+                // What was true before the lock was had may not be now.
+                let late = if m.gaming() {
+                    Some(NotPrepared::Refused(Failure::Gaming))
+                } else if m.reserved_file() {
+                    Some(NotPrepared::Refused(Failure::GpuReserved {
+                        during_reply: false,
+                    }))
+                } else if stop.load(Ordering::SeqCst) {
+                    Some(NotPrepared::Stopped)
+                } else {
+                    None
+                };
+                if let Some(why) = late {
+                    drop(held);
+                    return Reload::Refused(why);
+                }
+                held
+            }
         };
-        // What was true before the lock was had may not be now.
-        let late = if m.gaming() {
-            Some(NotPrepared::Refused(Failure::Gaming))
-        } else if m.reserved_file() {
-            Some(NotPrepared::Refused(Failure::GpuReserved {
-                during_reply: false,
-            }))
-        } else if stop.load(Ordering::SeqCst) {
-            Some(NotPrepared::Stopped)
-        } else {
-            None
-        };
-        if let Some(why) = late {
-            drop(held);
-            return Reload::Refused(why);
-        }
         let server = self.spec.name.clone();
         on_step(Step::Loading {
             model: p.model.clone(),

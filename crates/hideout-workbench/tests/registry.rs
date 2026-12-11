@@ -44,14 +44,25 @@ fn parts(models: &str) -> Result<LocalSpec, hideout_acp::EngineProblem> {
     LocalSpec::from_parts(RUNTIME_TOML, models)
 }
 
+/// The shipped data without what G2a added: the role table, the roles on the models, `switch_s`.
+fn without_g2(mut s: LocalSpec) -> LocalSpec {
+    s.role.clear();
+    for m in &mut s.model {
+        m.roles.clear();
+        m.switch_s = None;
+    }
+    s
+}
+
 // ---- the shipped data is what routes/local.toml was ----
 
 #[test]
 fn the_shipped_files_parse_to_exactly_what_the_old_single_file_did() {
     let old = LocalSpec::parse(OLD_LOCAL_TOML).unwrap();
-    assert_eq!(LocalSpec::shipped(), old);
+    // G2a adds roles and a measured switch time to the shipped data; nothing else moved.
+    assert_eq!(without_g2(LocalSpec::shipped()), old);
     assert_eq!(
-        LocalSpec::parse(LOCAL_TOML).unwrap(),
+        without_g2(LocalSpec::parse(LOCAL_TOML).unwrap()),
         old,
         "the one-text form"
     );
@@ -109,7 +120,11 @@ fn roles_are_carried_through_as_data_and_must_be_short_names() {
     ))
     .unwrap();
     assert_eq!(s.model[0].roles, ["catcher", "reasoner", "my-role_2"]);
-    assert!(s.model[1].roles.is_empty(), "the shipped models name none");
+    assert_eq!(
+        s.model[1].roles,
+        ["reasoner"],
+        "the shipped Qwen is the deep thinker"
+    );
     for bad in [
         "roles = [\"Has Space\"]",
         "roles = [\"\"]",

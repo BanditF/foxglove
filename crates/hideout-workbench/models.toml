@@ -1,9 +1,28 @@
 # The Workbench's models (plan G1, the engine registry): every model entry names its runtime
 # (`runtime`, a file in runtimes/; lm-studio when left out), its kind (`kind`: chat; image, video and
-# vision are known and nothing uses them yet) and its soft roles (`roles`: short names such as
-# "catcher", "reasoner" or "generator", carried as data; nothing reads them yet). A model naming a
-# runtime this app has no file for, or a kind its runtime can't run, is refused when the data loads.
-# Not the per-PC <data>\local-models.toml (recall notes, written by the app).
+# vision are known and nothing uses them yet) and its roles (`roles`: short names; G2 reads them).
+# A model naming a runtime this app has no file for, or a kind its runtime can't run, is refused
+# when the data loads. Not the per-PC <data>\local-models.toml (recall notes, written by the app).
+#
+# The roles (G2), in the order a new conversation's page offers them. `words` is what the app calls
+# the role ("the deep thinker"): 1 to 40 letters and spaces. The first role is what every
+# conversation made before G2 runs on, and the first-run default for a new conversation. A
+# conversation keeps the role it began with and walks only the models that name it, so it never
+# silently runs on the other one; one model of ours is loaded at a time (a start for the other
+# role swaps, unless a reply is running on it). `wake = true` marks the role the Workbench page with
+# no conversation wakes when the runtime file says `page_wakes = "wake"`; with `page_wakes = "next"`
+# (its default) that page wakes what the next new conversation would use, until the app has a
+# quick-ask box.
+
+[[role]]
+id = "reasoner"
+words = "deep thinker"
+
+[[role]]
+id = "catcher"
+words = "quick helper"
+wake = true
+
 #
 # The models, first choice first: the first that is on this PC and fits the free graphics memory is
 # loaded; one already loaded is used as it is. Copied from Thicket's local_models.toml. `match` is a
@@ -15,15 +34,20 @@
 [[model]]
 runtime = "lm-studio"
 kind = "chat"
+roles = ["reasoner"]
 match = "*qwen4-35b-a3b*"
 name = "qwen/qwen4-35b-a3b"
 everyday_context = 262144
 gpu_offload = 1.0
 vram_mib = 28200
+# What switching to it from the other model measured: Inkling -> Qwen 4, unload + load, 19.4 s
+# (SD6), rounded up to 5 s. The page says "about {n} seconds" from the largest of these.
+switch_s = 20
 
 [[model]]
 runtime = "lm-studio"
 kind = "chat"
+roles = ["reasoner"]
 match = "*qwen3.8-27b*"
 name = "qwen/qwen3.8-27b"
 everyday_context = 32768
