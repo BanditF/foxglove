@@ -16,8 +16,9 @@ use serde_json::{json, Map, Value};
 use crate::Plugin;
 
 /// A message from Hideout for the plugin's panels: a `ui.event` call (with `id`, answer it with
-/// [`Plugin::reply`]), a `ui.child.open` call (§5.10; answer it with [`Plugin::answer`]) or a
-/// `ui.visibility` notification.
+/// [`Plugin::reply`]), a `ui.child.open` call (§5.10; answer it with [`Plugin::answer`]), a
+/// `ui.visibility` notification or a `ui.activity` notification (v1.46: a field the plugin marked
+/// `activity: true` took the focus or its text changed; `params` has `kind`, never any text).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiIn {
     pub method: String,

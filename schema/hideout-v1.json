@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.45",
+  "spec": "1.46",
   "streams": {
     "nodes": [
       "canvas",
@@ -1235,6 +1235,45 @@
         "value"
       ],
       "title": "SettingsSet",
+      "type": "object"
+    },
+    "messages.UiActivity": {
+      "$defs": {
+        "ActivityKind": {
+          "description": "What a text field did (`ui.activity`, v1.46).",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "The field gained the keyboard focus.",
+              "type": "string"
+            },
+            {
+              "const": "typing",
+              "description": "The field's text changed.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "description": "`ui.activity` (H → M, notification, v1.46): a `text_input` the app marked `activity: true`\ngained the keyboard focus or its text changed. It never carries the text or its length.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ActivityKind"
+        },
+        "node": {
+          "type": "string"
+        },
+        "panel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel",
+        "node",
+        "kind"
+      ],
+      "title": "UiActivity",
       "type": "object"
     },
     "messages.UiAssetPut": {

@@ -67,7 +67,7 @@ use crate::conversation::{Conversation, Phase};
 use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::earlier::{self, Earlier, Effect};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
-use crate::page::{folder_name, heading, page_from};
+use crate::page::{folder_name, heading, page_from, COMPOSER};
 use crate::route_local::warm::{self, Alarm, Server, Warm, Warmth};
 use crate::route_local::{during_reservation, Readiness};
 use crate::route_local::{NotPrepared, Prepared, Reload};
@@ -1368,9 +1368,9 @@ impl Service {
             node("label", "wb-asks", json!({"text": words::ASKS})),
             node(
                 "text_input",
-                "wb-composer",
+                COMPOSER,
                 json!({"label": words::MESSAGE, "hint": words::HINT, "multiline": true,
-                       "send": words::SEND, "home": true}),
+                       "send": words::SEND, "home": true, "activity": true}),
             ),
         ]);
         with_children(node("column", "wb-new", json!({})), kids)
@@ -3085,6 +3085,22 @@ impl Handler for Service {
                         w.visibility(panel, params["state"].as_str().unwrap_or_default());
                     }
                 }
+                // (SD4) The composer took the focus or its text changed: a head start for the
+                // wake. Only the composer of a Workbench page; anything else is ignored.
+                "ui.activity" => {
+                    let panel = params["panel"].as_str().unwrap_or_default();
+                    let known = panel == PANEL
+                        || Self::child_of(panel).is_some_and(|id| {
+                            self.convs.contains_key(id) || self.drafts.contains_key(id)
+                        });
+                    let kind = params["kind"].as_str();
+                    if known
+                        && params["node"] == COMPOSER
+                        && matches!(kind, Some("focus" | "typing"))
+                    {
+                        w.activity();
+                    }
+                }
                 warm::STATE => {
                     if let Some((state, ours)) = Server::read(&params, w.service()) {
                         w.on_server(state, ours);
@@ -3668,7 +3684,7 @@ impl Service {
         let id = id.to_string();
         match (event.node.as_str(), event.kind.as_str()) {
             ("wb-pick", "picked") => self.picked(&id, &event.value),
-            ("wb-composer", "submit") => {
+            (COMPOSER, "submit") => {
                 let text = event.value.as_str().unwrap_or_default().to_string();
                 self.submit(&id, &text)
             }

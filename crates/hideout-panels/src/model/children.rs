@@ -971,6 +971,10 @@ impl PanelHost {
         self.outbox
             .retain(|o| o.module != key.module || o.event.panel != key.panel);
         self.secrets_typed.drop_panel(key);
+        // `ui.activity` stamps and reports of a page that goes (v1.46).
+        self.activity_sent.retain(|(k, _), _| k != key);
+        self.activity_out
+            .retain(|(m, a)| m != &key.module || a.panel != key.panel);
         if let Some(v) = self.views.get_mut(key) {
             v.optimistic.clear();
         }

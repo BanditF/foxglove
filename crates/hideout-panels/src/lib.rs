@@ -47,13 +47,13 @@ pub mod view;
 
 pub use egui;
 pub use feed::{Inbound, KeyInvoker, Outbound, PanelFeed};
-pub use hideout_contract::messages::{Badge, Visibility};
+pub use hideout_contract::messages::{ActivityKind, Badge, Visibility};
 pub use hideout_contract::module::Slot;
 pub use model::{
     state_words, when_true, ChildActionCall, ChildCall, ChildError, ChildPage, ChildPhase,
     ChildTab, FilePicker, HostedPanel, HubCall, Outgoing, PanelHost, PanelKey, PanelState,
-    CHILD_ACT_FAILED, CHILD_GONE, CHILD_GONE_TITLE, CHILD_NO_ANSWER, CHILD_OPENING, CHILD_STARTING,
-    CHILD_UNREADABLE,
+    ACTIVITY_EVERY, CHILD_ACT_FAILED, CHILD_GONE, CHILD_GONE_TITLE, CHILD_NO_ANSWER, CHILD_OPENING,
+    CHILD_STARTING, CHILD_UNREADABLE,
 };
 pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;

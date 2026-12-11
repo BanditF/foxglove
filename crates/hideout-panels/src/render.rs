@@ -15,6 +15,7 @@ use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
 use crate::view::ViewState;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use hideout_contract::messages::ActivityKind;
 use hideout_contract::module::Slot;
 use hideout_contract::panel::Node;
 use serde_json::{Map, Value};
@@ -360,6 +361,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     let mut child_press = None;
     let mut pick = None;
     let mut new_child = None;
+    let mut activity = Vec::new();
     // A hot swap keeps its streams' last frames at full colour for up to 2 s (UX).
     let swap_grace = host
         .last_seen(&key.module, std::time::Instant::now())
@@ -406,6 +408,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             sliders: SliderColumns::default(),
             pick: &mut pick,
             new_child: &mut new_child,
+            activity: &mut activity,
         };
         match catch_unwind(AssertUnwindSafe(|| draw_panel(ui, panel, &mut d, body))) {
             Ok(press) => child_press = press,
@@ -424,6 +427,11 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     }
     for i in out {
         host.emit(i);
+    }
+    // The clock is read once per draw, not per event: the hub's 5 s limit does not need finer.
+    let at = std::time::Instant::now();
+    for (node, kind) in activity {
+        host.note_activity(key, &node, kind, at);
     }
     if let Some((node, title)) = pick {
         host.pick_press(key, &node, title.as_deref());
@@ -658,6 +666,9 @@ struct Draw<'a> {
     /// A `new` button the user pressed (v1.40), with its `group`: the hub does what the list's
     /// New does once the panel has drawn.
     new_child: &'a mut Option<Option<String>>,
+    /// The `activity` fields that took the focus or whose text changed this draw (v1.46): what
+    /// happened, never the text.
+    activity: &'a mut Vec<(String, ActivityKind)>,
 }
 
 impl Draw<'_> {
@@ -2101,6 +2112,16 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         r.scroll_to_me(None);
     }
     d.rects.insert(format!("{}#field", n.id), r.rect);
+    // `activity` (v1.46): the field took the keyboard focus, or its text changed. Only what
+    // happened is kept; the hub's host sends it on, at most once in 5 s, with no text.
+    if p.get("activity") == Some(&Value::Bool(true)) && ui.input(|i| i.focused) {
+        if r.gained_focus() {
+            d.activity.push((n.id.clone(), ActivityKind::Focus));
+        }
+        if r.changed() {
+            d.activity.push((n.id.clone(), ActivityKind::Typing));
+        }
+    }
     if let Some(b) = &button {
         d.rects.insert(format!("{}#send", n.id), b.rect);
     }

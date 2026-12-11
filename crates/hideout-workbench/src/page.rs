@@ -62,6 +62,9 @@ pub(crate) fn with_children(mut n: Value, children: Vec<Value>) -> Value {
 
 /// The status line's id: buttons hand the keyboard to it after a press.
 pub const STATUS: &str = "wb-state";
+/// The message field of a conversation's page and of the new-conversation page: the one field
+/// that sets `activity` (contract v1.46).
+pub const COMPOSER: &str = "wb-composer";
 
 /// The status line's words and tone.
 pub fn status(c: &Conversation) -> (String, &'static str) {
@@ -823,14 +826,15 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
     }
     kids.extend(cost_line(c));
     // While Send is paused the composer has no Send: the notice's Retry is the next step.
-    let mut composer = json!({"label": "Message", "multiline": true, "home": true});
+    let mut composer =
+        json!({"label": "Message", "multiline": true, "home": true, "activity": true});
     if c.held() {
         composer["hint"] = json!("Sending is paused. Press Retry above first.");
     } else {
         composer["hint"] = json!(format!("Message {}", c.engine));
         composer["send"] = json!("Send");
     }
-    kids.push(node("text_input", "wb-composer", composer));
+    kids.push(node("text_input", COMPOSER, composer));
     // Stop also while starting: the local route's preparation (the GPU lock, a load) can take
     // minutes, and a Stop then loads nothing more (review 1761 S5).
     if matches!(c.phase, Phase::Working | Phase::Starting) {

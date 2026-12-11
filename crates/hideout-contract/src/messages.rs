@@ -206,6 +206,26 @@ pub struct UiVisibility {
     pub state: Visibility,
 }
 
+/// What a text field did (`ui.activity`, v1.46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityKind {
+    /// The field gained the keyboard focus.
+    Focus,
+    /// The field's text changed.
+    Typing,
+}
+
+/// `ui.activity` (H → M, notification, v1.46): a `text_input` the app marked `activity: true`
+/// gained the keyboard focus or its text changed. It never carries the text or its length.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UiActivity {
+    pub panel: String,
+    pub node: String,
+    pub kind: ActivityKind,
+}
+
 /// The mark of a row in a page's child list (v1.33, §5.10). A mark other than `none` comes with
 /// the row's `said`, the words that say it.
 #[derive(
@@ -775,6 +795,7 @@ pub fn check_params(method: &str, params: &serde_json::Value) -> Result<(), Stri
             }
         }
         "ui.visibility" => typed::<UiVisibility>(params),
+        "ui.activity" => typed::<UiActivity>(params),
         // Child pages (§5.10, v1.33). A list's ids, marks and caps are checked too.
         "ui.children" => {
             let list = UiChildren::deserialize(params).map_err(|e| e.to_string())?;
@@ -927,5 +948,19 @@ mod tests {
             assert!(check_params("ui.visibility", &json!({"panel": "p", "state": state})).is_ok());
         }
         assert!(check_params("ui.visibility", &json!({"panel": "p", "state": "gone"})).is_err());
+        // `ui.activity` (v1.46): a kind of focus or typing, and nothing else (no text, no length).
+        for kind in ["focus", "typing"] {
+            let ok = json!({"panel": "p", "node": "n", "kind": kind});
+            assert!(check_params("ui.activity", &ok).is_ok(), "{kind}");
+        }
+        for bad in [
+            json!({"panel": "p", "node": "n", "kind": "key"}),
+            json!({"panel": "p", "node": "n"}),
+            json!({"panel": "p", "kind": "focus"}),
+            json!({"panel": "p", "node": "n", "kind": "typing", "text": "hi"}),
+            json!({"panel": "p", "node": "n", "kind": "typing", "length": 2}),
+        ] {
+            assert!(check_params("ui.activity", &bad).is_err(), "{bad}");
+        }
     }
 }

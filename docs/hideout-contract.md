@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.45** (v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.46** (v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,29 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.46** (an app that wants to know the user is about to write, `activity` and `ui.activity`), hub
+  stays 1.16: the `text_input` prop `activity` (§5.2) and the notification `ui.activity {panel, node,
+  kind}` (H → M, §5.3, §5.9), `kind` being `focus` (the field gained the keyboard focus) or `typing`
+  (its text changed). No new call, permission or manifest key; an older hub ignores the prop and
+  never sends the notification, and an app that does not know it drops it (JSON-RPC). What must hold:
+  - the notification carries no text, no length of text and no key: `panel`, `node` and `kind`
+    only;
+  - it is sent only to the app that owns the panel, only for a `text_input` that app has marked
+    `activity: true` at that moment, and never for a `secret` field;
+  - it is sent only while the panel is on screen (`visible`, §5.9) and the hub's window has the
+    focus: never for a `hidden` or `closed` panel;
+  - at most one per field in any 5 seconds: the first event after 5 seconds have passed since the
+    last one sent for that field is sent, and an event inside that time is dropped, not kept for
+    later (no trailing report is queued, and no timer is set for it); `focus` and `typing` share the
+    one limit;
+  - the app learns only that the field is in use, at 5 second resolution: never how much was typed,
+    what, or when within the 5 seconds;
+  - it is event-driven and best effort: nothing polls, and one for an app that is not connected is
+    dropped;
+  - an app MUST NOT rely on it. An older hub never sends it and an app cannot tell that apart
+    (`hub = "1.16"` alone does not promise it), so an app that starts work on it MUST also start
+    that work on `ui.visibility` `visible` and on the user's own send, and treat `ui.activity` as a
+    head start only. An app SHOULD ignore a `ui.activity` for a panel or node it does not know.
 - **1.45** (an app that needs a pick of the shown option, `repick`), hub stays 1.16: the `choice`
   prop `repick` (§5.2). Hub-only: no new message, permission or manifest key. An older hub ignores
   it and sends no change for a pick of the option shown, which is how a `choice` always behaved.
@@ -1854,6 +1877,19 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   The keys do nothing while a dialog, menu or list of the hub is open, or while the focus is
   outside the page. A `report` `tabs` sends its `tab` event as for a click. At most one per
   panel; a second one, or a value that isn't a boolean, is `ui.prop`. An older hub ignores it.
+- **`activity` (v1.46)** on a `text_input`: `true` or `false`, default `false`. With `true` the hub
+  tells the owning app, with `ui.activity {panel, node, kind}` (§5.3), when the field gains the
+  keyboard focus (`focus`) and when its text changes (`typing`), so the app can get ready for a
+  message before it is sent. Nothing else about the field changes. **What must hold:** `activity`
+  is a boolean on a `text_input`, else `ui.prop` (a string, a number, `null` or a list is refused
+  in a registration; leave the prop out for `false`, and in a `ui.patch` a `null` removes it), and
+  `true` on a `secret` field is `ui.prop`. A `ui.patch` that sets it is checked the same, as the
+  whole tree is, at the root and nested; a bad one is refused and the tree keeps its old value (a
+  patch held back for the rate is checked when applied and, if bad, dropped with a line in
+  Hideout's log); a node of another type ignores it. The notification never carries text or its
+  length, is sent at most once per field in 5 seconds and only while the panel is on screen (see the
+  1.46 changelog entry). A hub of contract 1.45 or older ignores the prop and never sends
+  `ui.activity`, so an app MUST NOT rely on it (see the 1.46 changelog entry).
 - **`home` (v1.34)** on a `text_input`, at most one per panel: **Esc** with the focus in the page,
   but not in a text field, moves the focus to this field. **Esc** that closes an open menu or list
   does only that. Not a boolean, or a second field with `true`, is `ui.prop`. An older hub
@@ -1861,6 +1897,12 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 
 ### 5.3 Updates, input and assets
 
+- (v1.46) `ui.activity {panel, node, kind}` (notification, H → M): a `text_input` marked
+  `activity: true` (§5.2) gained the keyboard focus (`kind = "focus"`) or its text changed
+  (`kind = "typing"`). It carries no text and no length, goes only to the owning app, at most one
+  per field in 5 seconds, and only while the panel is on screen. Text the app itself patched, and
+  text the hub puts back after a refused send, are not typing. The app learns only that the field
+  is in use, at 5 second resolution.
 - `ui.patch {panel, ops}` changes nodes in place. At most ~20 per second per panel; the hub
   coalesces beyond that. Patches carry state; anything that moves uses a stream.
 - (v1.5, written down) A `set` op merges its `props` into the node: each named prop is replaced,
@@ -3985,6 +4027,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `ui.child.action` (v1.38) | H → M | call | `{panel}`, the child whose row action the user confirmed | `{}` (the thing is gone), or an error with `data.reason` | — |
 | `ui.child.gone` (v1.38) | M → H | notification | `{panel}`, a child whose thing is gone however it went: every tab of it closes and is forgotten | — | the panel is the module's |
 | `ui.visibility` (v1.3) | H → M | notification | `{panel, state: "visible" \| "hidden" \| "closed"}` (v1.4: `page` and `tile` panels) | — | — |
+| `ui.activity` (v1.46) | H → M | notification | `{panel, node, kind: "focus" \| "typing"}`: a `text_input` with `activity: true` took the focus or changed; no text; at most one per field in 5 s (§5.2, §5.3) | — | — |
 | `action.invoke` | H → M | call | `{action, source: "key" \| "tray" \| "palette" \| "panel"}` (v1.4: `panel` for a button with `action`; (v1.16) `tray` is the user's click on a tray menu item, a user source: a module MUST accept it wherever it accepts `key`) | `{}` | — |
 | `settings.get` | H → M | call | `{}` | `{values: {name: value}}` | — |
 | `settings.set` | H → M | call | `{name, value}` | `{}`, or an error with `data.reason` | — |
@@ -4734,7 +4777,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows; v1.34: a `diff` with too many lines or too much text) |
-| `ui.prop` | (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.46) an `activity` that isn't a boolean, or `true` on a `secret` field; (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |

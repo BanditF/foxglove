@@ -57,6 +57,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -131,6 +132,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -235,6 +237,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -324,6 +327,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -413,6 +417,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -502,6 +507,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -591,6 +597,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -680,6 +687,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -769,6 +777,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -858,6 +867,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -947,6 +957,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1014,6 +1025,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1097,6 +1109,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1165,6 +1178,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1233,6 +1247,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }

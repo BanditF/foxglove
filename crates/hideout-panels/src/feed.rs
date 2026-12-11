@@ -12,7 +12,8 @@ use crate::model::{
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::Error;
 use hideout_contract::messages::{
-    ChildOpened, UiAssetPut, UiBadge, UiChildGone, UiChildSet, UiChildren, UiPatch, UiVisibility,
+    ChildOpened, UiActivity, UiAssetPut, UiBadge, UiChildGone, UiChildSet, UiChildren, UiPatch,
+    UiVisibility,
 };
 use hideout_contract::panel::{Register, Rejected};
 use serde_json::Value;
@@ -141,6 +142,12 @@ pub enum Outbound {
     Visibility {
         module: String,
         visibility: UiVisibility,
+    },
+    /// A `ui.activity` notification for the owning module (v1.46): a field it marked
+    /// `activity: true` took the focus or its text changed. No text.
+    Activity {
+        module: String,
+        activity: UiActivity,
     },
     /// `action.invoke`, `settings.get` or `settings.set` for the module (§8.8).
     Call(HubCall),
@@ -342,6 +349,9 @@ impl PanelHost {
         }
         for (module, visibility) in self.take_visibility() {
             feed.send(Outbound::Visibility { module, visibility });
+        }
+        for (module, activity) in self.take_activity() {
+            feed.send(Outbound::Activity { module, activity });
         }
         // After `closed`: a page closed and opened again is asked for in that order.
         for call in self.take_child_calls() {

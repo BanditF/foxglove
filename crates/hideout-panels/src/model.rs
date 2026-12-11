@@ -9,7 +9,7 @@ use crate::view::ViewState;
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
-    Badge, PatchOp, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
+    ActivityKind, Badge, PatchOp, UiActivity, UiBadge, UiEvent, UiPatch, UiVisibility, Visibility,
 };
 use hideout_contract::module::{clean_line, Module, Slot};
 use hideout_contract::panel::{
@@ -235,6 +235,12 @@ impl HostedPanel {
     }
 }
 
+/// The least time between two `ui.activity` for one field (§5.2, v1.46).
+pub const ACTIVITY_EVERY: Duration = Duration::from_secs(5);
+
+/// How many fields' last `ui.activity` time the host keeps before it drops the old ones.
+const MAX_ACTIVITY_STAMPS: usize = 256;
+
 /// Coalesces patches to one application per [`PATCH_INTERVAL`] (§5.3).
 #[derive(Debug, Default)]
 struct PatchGate {
@@ -363,6 +369,10 @@ pub struct PanelHost {
     sent_visibility: HashMap<PanelKey, Visibility>,
     closed: HashSet<PanelKey>,
     visibility_out: Vec<(String, UiVisibility)>,
+    /// When each `activity` field last had a `ui.activity` sent (v1.46): a timestamp compare on the
+    /// event, never a timer.
+    activity_sent: HashMap<(PanelKey, String), Instant>,
+    activity_out: Vec<(String, UiActivity)>,
     /// The page panels on screen, from the last [`PanelHost::set_visible`].
     shown: Vec<PanelKey>,
     /// The tray panel is open: its tiles are `visible` (5.9, v1.4).
@@ -539,6 +549,8 @@ impl PanelHost {
             sent_visibility: HashMap::new(),
             closed: HashSet::new(),
             visibility_out: Vec::new(),
+            activity_sent: HashMap::new(),
+            activity_out: Vec::new(),
             shown: Vec::new(),
             tray_open: false,
             hidden_tiles: HashSet::new(),
@@ -1218,6 +1230,7 @@ impl PanelHost {
         let mut fresh = Vec::new();
         // A new instance starts with no badge and a fresh `ui.visibility` (5.9).
         self.sent_visibility.retain(|k, _| k.module != module);
+        self.activity_sent.retain(|(k, _), _| k.module != module);
         self.closed.retain(|k| k.module != module);
         for p in accepted {
             let key = PanelKey::new(module, &p.id);
@@ -1442,6 +1455,8 @@ impl PanelHost {
         self.hidden_tiles.retain(|k| k.module != module);
         self.shown.retain(|k| k.module != module);
         self.visibility_out.retain(|(m, _)| m != module);
+        self.activity_sent.retain(|(k, _), _| k.module != module);
+        self.activity_out.retain(|(m, _)| m != module);
         self.hub_calls.retain(|c| c.module() != module);
         let bound = self.keys.len();
         self.keys.retain(|(m, _), _| m != module);
@@ -1705,6 +1720,60 @@ impl PanelHost {
     /// Opening a panel again (from the sidebar) clears `closed`.
     pub fn reopen_panel(&mut self, key: &PanelKey) {
         self.closed.remove(key);
+    }
+
+    /// A field the app marked `activity: true` gained the keyboard focus or had its text changed
+    /// (§5.2, v1.46); `now` is the time of the event. Queues one `ui.activity` for the owning
+    /// module, never any text or its length. Nothing is queued unless the panel is live and on
+    /// screen (the app was last told `visible`), the node is a plain `text_input` with `activity: true`
+    /// now, and the field has not had one in the last [`ACTIVITY_EVERY`]. A call inside that
+    /// window is dropped, not kept for later: the next event after it is the next report.
+    pub fn note_activity(&mut self, key: &PanelKey, node: &str, kind: ActivityKind, now: Instant) {
+        let Some(idx) = self.index(key) else {
+            return;
+        };
+        if !self.panels[idx].live() || self.closed.contains(key) {
+            return;
+        }
+        // Only a panel the app was told is `visible`: none sent yet is not on screen.
+        if self.sent_visibility.get(key) != Some(&Visibility::Visible) {
+            return;
+        }
+        let marked = tree::find(&self.panels[idx].tree, node).is_some_and(|n| {
+            n.kind == "text_input"
+                && n.props.get("activity") == Some(&Value::Bool(true))
+                && n.props.get("secret") != Some(&Value::Bool(true))
+        });
+        if !marked {
+            return;
+        }
+        let field = (key.clone(), node.to_string());
+        if self
+            .activity_sent
+            .get(&field)
+            .is_some_and(|last| now.saturating_duration_since(*last) < ACTIVITY_EVERY)
+        {
+            return;
+        }
+        // Bounded: a field that is gone leaves its stamp; over the bound, the old ones go.
+        if self.activity_sent.len() >= MAX_ACTIVITY_STAMPS {
+            self.activity_sent
+                .retain(|_, last| now.saturating_duration_since(*last) < ACTIVITY_EVERY);
+        }
+        self.activity_sent.insert(field, now);
+        self.activity_out.push((
+            key.module.clone(),
+            UiActivity {
+                panel: key.panel.clone(),
+                node: node.to_string(),
+                kind,
+            },
+        ));
+    }
+
+    /// The `ui.activity` notifications to send: the owning module and the message.
+    pub fn take_activity(&mut self) -> Vec<(String, UiActivity)> {
+        std::mem::take(&mut self.activity_out)
     }
 
     /// The `ui.visibility` notifications to send: the owning module and the message.
@@ -2050,6 +2119,7 @@ impl PanelHost {
         self.pending.retain(|_, p| p.key.module != module);
         self.latest.retain(|(k, _), _| k.module != module);
         self.outbox.retain(|o| o.module != module);
+        self.activity_out.retain(|(m, _)| m != module);
         for k in keys {
             if let Some(v) = self.views.get_mut(&k) {
                 v.optimistic.clear();

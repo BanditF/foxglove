@@ -339,6 +339,27 @@ fn check_repick(node: &Node) -> Result<(), String> {
     }
 }
 
+/// Checks the v1.46 `activity` prop of a `text_input` (§5.2): a boolean, never on a `secret`
+/// field (what is typed there is not the hub's to report on).
+fn check_activity(node: &Node) -> Result<(), String> {
+    if node.kind != "text_input" {
+        return Ok(());
+    }
+    match node.props.get("activity") {
+        None => Ok(()),
+        Some(v) if !v.is_boolean() => {
+            Err("activity is true or false (leave it out for false)".into())
+        }
+        Some(v)
+            if v == &serde_json::Value::Bool(true)
+                && node.props.get("secret") == Some(&serde_json::Value::Bool(true)) =>
+        {
+            Err("a secret field has no activity (leave it out)".into())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// Checks the v1.31 `secret` prop of a `text_input` (§5.2): it is a boolean, and a field with
 /// `secret: true` has no `value` and is not `multiline`.
 fn check_secret_props(node: &Node) -> Result<(), String> {
@@ -588,6 +609,7 @@ fn check_props(
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_indent(node))
         .and_then(|()| check_repick(node))
+        .and_then(|()| check_activity(node))
         .and_then(|()| check_secret_props(node))
         .and_then(|()| check_send_props(node))
         .or_else(bad)?;

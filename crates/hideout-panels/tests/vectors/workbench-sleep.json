@@ -1491,6 +1491,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1600,6 +1601,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1739,6 +1741,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1863,6 +1866,7 @@
             "label": "Message",
             "multiline": true,
             "home": true,
+            "activity": true,
             "hint": "Message Claude",
             "send": "Send"
           }
@@ -1928,7 +1932,8 @@
             "hint": "Message Claude",
             "multiline": true,
             "send": "Send",
-            "home": true
+            "home": true,
+            "activity": true
           }
         }
       ]
