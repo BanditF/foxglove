@@ -86,9 +86,9 @@ pub const MAX_LISTED: usize = 500;
 /// The longest model id taken from the server (it is passed to the tool as one argument).
 pub const MAX_ID: usize = 200;
 
-/// The idle time when the data says nothing or says something damaged (the Hub's answer: 10
-/// minutes until On-call's measurement; a later data line makes it shorter).
-pub const IDLE_DEFAULT_S: u64 = 600;
+/// The idle time when the data says nothing or says something damaged: 2 minutes (SD7, from
+/// On-call's measured cold wake of about 20 s). The shipped data says the same.
+pub const IDLE_DEFAULT_S: u64 = 120;
 /// The shortest and longest idle time the data may ask for, in seconds.
 pub const IDLE_MIN_S: u64 = 10;
 pub const IDLE_MAX_S: u64 = 3600;
@@ -146,7 +146,7 @@ pub struct LocalSpec {
     /// The tool's path, `%NAME%` expanded from this user's environment.
     pub lms: String,
     pub ttl_s: u64,
-    /// Seconds idle, then the Workbench lets its model go (SD1): data, 10 to 3600, default 600.
+    /// Seconds idle, then the Workbench lets its model go (SD1): data, 10 to 3600, default 120.
     /// A value that isn't a whole number in that range is the default, with one log line.
     #[serde(default = "default_idle_s", deserialize_with = "lenient_idle_s")]
     pub idle_s: u64,

@@ -4393,7 +4393,8 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   connected at the quit is judged the same way). The record line stays on disk until the
   service is seen down: a stop that fails or runs out of time is one log line, the line is still
   there and the next start sees it; the quit goes on. The key stops the server; whether a model
-  loaded in it is freed is not guaranteed. Not when the hub crashes (it runs nothing then). The app still asks for its
+  loaded in it is freed is not guaranteed (measured, SD6: LM Studio's `server stop` leaves a loaded model in
+  memory, and `daemon down` frees it, so the Workbench's stop list ends with `daemon down`). Not when the hub crashes (it runs nothing then). The app still asks for its
   own stop at its own time (the Workbench's spindown); this only covers a quit before it did.
 - **No polling.** Nothing runs between calls. A start's health reads stop at `start_s`.
 - **Lab hubs** serve none of this: the calls are not served (−32601), so a lab hub never starts
