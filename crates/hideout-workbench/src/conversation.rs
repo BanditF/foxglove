@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hideout_acp::model::{Answer, Approval, Failure, Modes, Thread, TurnEnd, Update};
+use hideout_acp::model::{Answer, Approval, Failure, Item, Modes, Thread, TurnEnd, Update};
 use hideout_acp::{CallError, EngineEvent};
 
 /// What the conversation asks of its engine when the engine moves by itself. The live
@@ -123,6 +123,10 @@ pub struct Conversation {
     pub engine_live: bool,
     /// The message waits for room: as many engines as may live are working (plan A3 §4.2 M).
     pub waiting_room: bool,
+    /// (W3-4e) A key conversation's reply has been silent for the quiet time
+    /// ([`crate::quiet::STILL_WAITING_AFTER`]): the status line says so, until anything moves.
+    /// Set by the service's deadline only, never saved.
+    pub still_waiting: bool,
     /// The model's name as the index keeps it (the route's shown name): the header says it when
     /// the engine lists no models of its own (plan A3 §4.2 G).
     pub model_name: Option<String>,
@@ -156,6 +160,7 @@ impl Conversation {
             memory_next: None,
             engine_live: false,
             waiting_room: false,
+            still_waiting: false,
             model_name: None,
             undo: HashMap::new(),
             tickets: HashMap::new(),
@@ -360,6 +365,17 @@ impl Conversation {
             .iter()
             .find(|(_, t)| t.as_str() == tool)
             .map(|(k, _)| *k)
+    }
+
+    /// (W3-4e) A tool call of the open turn is pending or in progress (compaction is one): the
+    /// engine is busy with something the user's key doesn't wait on.
+    pub fn tool_running(&self) -> bool {
+        self.thread.turns.last().is_some_and(|t| {
+            t.end.is_none()
+                && t.items
+                    .iter()
+                    .any(|i| matches!(i, Item::Tool(c) if c.running()))
+        })
     }
 
     /// Send is paused: the engine is out of the intended mode or the route's model and won't

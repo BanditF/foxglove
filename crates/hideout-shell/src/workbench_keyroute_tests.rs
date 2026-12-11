@@ -43,7 +43,7 @@ fn the_pages_are_taken_and_say_what_they_carry() {
         .keys()
         .cloned()
         .collect();
-    assert_eq!(pages.len(), 9, "{pages:?}");
+    assert_eq!(pages.len(), 11, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -191,4 +191,40 @@ fn renders_the_key_route_pages_for_review() {
     }
     let mut b = shown("conv_key_header", NARROW);
     draw_narrow("w34-narrow-conv-key-header", &mut b);
+}
+
+/// (W3-4e) The line a key conversation shows after 45 s of nothing.
+const STILL_WAITING: &str = "Still waiting for Anthropic. The reply may still come. To give up, press Stop; your message stays here.";
+
+#[test]
+fn the_still_waiting_line_is_on_screen_in_full_with_stop_and_no_working_line() {
+    for page in ["conv_key_still_waiting_first", "conv_key_still_waiting_mid"] {
+        for size in [TALL, NARROW] {
+            let b = shown(page, size);
+            assert!(b.says(STILL_WAITING), "{page}: {:?}", b.said());
+            assert!(!b.says("Claude is working"), "{page}: {:?}", b.said());
+            assert!(b.control("Stop").is_some(), "{page}: {:?}", b.said());
+            assert!(!b.says("sk-ant") && !b.says("canary"), "{page}");
+        }
+    }
+    // Part-way through a reply the cost line is still in its place.
+    assert!(shown("conv_key_still_waiting_mid", TALL).says("Cost so far: $0.51"));
+}
+
+#[test]
+fn renders_the_still_waiting_line_for_review() {
+    for (page, file) in [
+        (
+            "conv_key_still_waiting_first",
+            "w34e-conv-still-waiting-first",
+        ),
+        ("conv_key_still_waiting_mid", "w34e-conv-still-waiting-mid"),
+    ] {
+        let mut b = shown(page, REVIEW);
+        if !draw_for_review(file, &mut b) {
+            return;
+        }
+    }
+    let mut b = shown("conv_key_still_waiting_mid", NARROW);
+    draw_narrow("w34e-narrow-conv-still-waiting", &mut b);
 }

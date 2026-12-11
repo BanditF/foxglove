@@ -36,7 +36,7 @@ use foxglove_plugin::hideout::Session;
 use hideout_acp::engine::FilePin;
 use hideout_acp::model::{Failure, Item, TurnEnd};
 use hideout_acp::scenario::{from_transcript, Scenario, Step};
-use hideout_acp::{Auth, ChildEnv, EngineSpec, Lifecycle, Limits, Secret};
+use hideout_acp::{Auth, ChildEnv, EngineEvent, EngineSpec, Lifecycle, Limits, Secret};
 use hideout_workbench::conversation::Phase;
 use hideout_workbench::key;
 use hideout_workbench::keyroute;
@@ -1741,6 +1741,30 @@ fn the_pages_pass_the_contract_and_are_kept_for_the_hubs_render_tests() {
     kept.insert("conv_key_gaming".into(), r.tree(&key));
     r.app.shutdown();
 
+    // (W3-4e) Still waiting for Anthropic: on a first message, and part-way through a reply
+    // (words and the cost so far shown, then 45 s of nothing).
+    let (mut r, key) = quiet_rig("v-quiet-first", &silent(), true);
+    dens.push(r.w.den.display().to_string());
+    r.app.wake(r.app.quiet_deadline(&key).unwrap());
+    kept.insert("conv_key_still_waiting_first".into(), r.tree(&key));
+    r.app.shutdown();
+    let mut turn = costed().turns[0].clone();
+    turn.push(Step::Stall);
+    let sc = Scenario {
+        turns: vec![turn],
+        ..costed()
+    };
+    let mut r = Rig::new("v-quiet-mid", &sc, Some(fake_key()));
+    dens.push(r.w.den.display().to_string());
+    let key = r.conversation(true, "Summarise this folder.");
+    r.until("the reply to begin", |r| {
+        r.tree(&key).to_string().contains("Cost so far")
+    });
+    r.drain();
+    r.app.wake(r.app.quiet_deadline(&key).unwrap());
+    kept.insert("conv_key_still_waiting_mid".into(), r.tree(&key));
+    r.app.shutdown();
+
     // A conversation on this PC: its title and its own model.
     let mut r = Rig::new("v-local", &local_quick(), Some(fake_key()));
     dens.push(r.w.den.display().to_string());
@@ -2534,4 +2558,479 @@ fn a_log_kept_before_the_mask_is_drawn_masked_too() {
     let page = service::conversation_tree(&c).to_string();
     assert_not_in_any_case(&page, &key, "the page of an old log");
     assert!(page.matches("[hidden]").count() >= 4, "{page}");
+}
+
+// ---- (W3-4e) Still waiting for Anthropic: window-free, a hand clock (the deadline is read and the
+// app's `wake` is called with it), no real sleeps. What must hold: a key conversation that is
+// working with nothing heard for 45 s says so, once, in the status line, in these words and no
+// others; anything the engine says (but not its stderr) puts the line back and starts the count
+// again; it is never there for a conversation on this PC, nor while a tool, a card, compaction,
+// a start, a wait for room or a pause is the reason for the quiet; Stop, the end of the turn, a
+// failure, the engine ending and a delete clear it at once and leave no deadline.
+
+const STILL: &str = "Still waiting for Anthropic. The reply may still come. To give up, press \
+                     Stop; your message stays here.";
+const FORTY_FIVE: Duration = Duration::from_secs(45);
+
+/// A turn that says nothing until it is stopped.
+fn silent() -> Scenario {
+    Scenario {
+        turns: vec![vec![Step::Stall]],
+        ..quick()
+    }
+}
+
+fn local_silent() -> Scenario {
+    Scenario {
+        session: local_quick().session,
+        ..silent()
+    }
+}
+
+/// A conversation whose turn is open and whose engine is silent, its deadline set.
+fn quiet_rig(name: &str, sc: &Scenario, key: bool) -> (Rig, String) {
+    let mut r = Rig::new(name, sc, Some(fake_key()));
+    let id = r.conversation(key, "Hello.");
+    r.until("the turn to run", |r| {
+        r.app.engine_gen(&id).is_some()
+            && r.app
+                .conversation(&id)
+                .is_some_and(|c| c.phase == Phase::Working && c.session.is_some())
+    });
+    r.drain();
+    (r, id)
+}
+
+/// Says `ev` as the conversation's engine.
+fn tell(r: &mut Rig, id: &str, ev: EngineEvent) {
+    let gen = r.app.engine_gen(id).expect("a running engine");
+    r.app.on_input(Input::Engine {
+        id: id.to_string(),
+        gen,
+        ev,
+    });
+}
+
+fn session_of(r: &Rig, id: &str) -> String {
+    r.app.conversation(id).unwrap().session.clone().unwrap()
+}
+
+fn news(r: &mut Rig, id: &str, update: Value) {
+    let session = session_of(r, id);
+    tell(r, id, EngineEvent::Update { session, update });
+}
+
+/// The status line's words and tone, and whether it is announced.
+fn state(r: &Rig, id: &str) -> (String, String) {
+    let t = r.tree(id);
+    let n = find(&t, "wb-state").expect("the status line");
+    assert_eq!(n["props"]["live"], json!(true));
+    (
+        n["props"]["value"].as_str().unwrap().to_string(),
+        n["props"]["tone"].as_str().unwrap().to_string(),
+    )
+}
+
+fn working(r: &Rig, id: &str) {
+    assert_eq!(
+        state(r, id),
+        ("Claude is working".to_string(), "active".to_string())
+    );
+}
+
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(3600)
+}
+
+fn tool(status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read a file",
+           "kind": "read", "status": status})
+}
+
+#[test]
+fn a_key_conversation_arms_its_quiet_time_when_the_turn_starts() {
+    let before = Instant::now();
+    let (r, id) = quiet_rig("quiet-arm", &silent(), true);
+    let after = Instant::now();
+    let d = r.app.quiet_deadline(&id).expect("a deadline");
+    assert!(d >= before + FORTY_FIVE && d <= after + FORTY_FIVE, "{d:?}");
+    working(&r, &id);
+    // It is the app's one next wake (nothing else is due: no held page, no idle close).
+    assert!(r.app.next_wake().is_some_and(|w| w <= d));
+}
+
+#[test]
+fn news_moves_the_quiet_time_but_a_stderr_line_does_not() {
+    let (mut r, id) = quiet_rig("quiet-news", &silent(), true);
+    let first = r.app.quiet_deadline(&id).unwrap();
+
+    // A line the engine logs is not progress: nothing moves, however often it comes.
+    for _ in 0..3 {
+        tell(&mut r, &id, EngineEvent::Stderr("retrying in 8 s".into()));
+    }
+    assert_eq!(r.app.quiet_deadline(&id), Some(first));
+
+    let session = session_of(&r, &id);
+    let kinds: Vec<(&str, Value)> = vec![
+        (
+            "text",
+            json!({"sessionUpdate": "agent_message_chunk",
+                   "content": {"type": "text", "text": "Hm."}}),
+        ),
+        (
+            "thought",
+            json!({"sessionUpdate": "agent_thought_chunk",
+                   "content": {"type": "text", "text": "Let me think."}}),
+        ),
+        ("tool update", tool("completed")),
+        (
+            "plan",
+            json!({"sessionUpdate": "plan", "entries": [
+                {"content": "Look", "priority": "medium", "status": "pending"}]}),
+        ),
+        (
+            "usage",
+            json!({"sessionUpdate": "usage_update", "used": 12, "size": 1000}),
+        ),
+        (
+            "mode",
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+        ),
+        (
+            "title",
+            json!({"sessionUpdate": "session_info_update", "title": "A title"}),
+        ),
+    ];
+    let mut last = first;
+    for (what, update) in kinds {
+        let t = Instant::now();
+        news(&mut r, &id, update);
+        let d = r
+            .app
+            .quiet_deadline(&id)
+            .unwrap_or_else(|| panic!("{what}: no deadline"));
+        assert!(d >= t + FORTY_FIVE && d != last, "{what}: did not move");
+        last = d;
+    }
+
+    // A card clears it (a card is waiting for the user); its expiry arms it again.
+    let params = json!({"toolCall": {"toolCallId": "c1", "title": "Edit a file", "kind": "edit",
+        "status": "pending"},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "No", "kind": "reject_once"}]});
+    tell(
+        &mut r,
+        &id,
+        EngineEvent::Permission {
+            session: session.clone(),
+            ticket: 41,
+            params,
+        },
+    );
+    assert_eq!(r.app.quiet_deadline(&id), None, "a card is waiting");
+    let t = Instant::now();
+    tell(
+        &mut r,
+        &id,
+        EngineEvent::PermissionExpired {
+            session: session.clone(),
+            ticket: 41,
+        },
+    );
+    let d = r
+        .app
+        .quiet_deadline(&id)
+        .expect("armed after the card expired");
+    assert!(d >= t + FORTY_FIVE);
+
+    // The engine moving the mode or the model by itself is news too (put back, not paused).
+    for (what, ev) in [
+        (
+            "mode",
+            EngineEvent::ModeLeft {
+                session: session.clone(),
+                mode: "auto".into(),
+            },
+        ),
+        (
+            "model",
+            EngineEvent::ModelLeft {
+                session,
+                model: "opus".into(),
+            },
+        ),
+    ] {
+        let t = Instant::now();
+        tell(&mut r, &id, ev);
+        assert!(!r.app.conversation(&id).unwrap().held(), "{what}: paused");
+        let d = r
+            .app
+            .quiet_deadline(&id)
+            .unwrap_or_else(|| panic!("{what}: no deadline"));
+        assert!(d >= t + FORTY_FIVE, "{what}: did not move");
+    }
+}
+
+#[test]
+fn it_says_so_once_at_45_seconds_in_these_words_and_the_next_news_takes_it_back() {
+    let (mut r, id) = quiet_rig("quiet-fire", &silent(), true);
+    let d = r.app.quiet_deadline(&id).unwrap();
+    // One second early: nothing.
+    r.app.wake(d - Duration::from_secs(1));
+    working(&r, &id);
+    assert_eq!(r.app.quiet_deadline(&id), Some(d));
+
+    r.app.wake(d);
+    assert_eq!(state(&r, &id), (STILL.to_string(), "active".to_string()));
+    // Fires once: no deadline is left, and a later wake changes nothing.
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_eq!(state(&r, &id), (STILL.to_string(), "active".to_string()));
+    // Visible text and accessible text are one string; Stop is still there.
+    let t = r.tree(&id);
+    let n = find(&t, "wb-state").unwrap();
+    assert_eq!(n["props"]["value"], json!(STILL));
+    assert!(n["props"].get("description").is_none() && n["props"].get("hint").is_none());
+    assert!(find(&t, "wb-stop").is_some());
+    // Nothing of it is written anywhere: not the transcript, not the page of the list.
+    assert!(!r.page().to_string().contains("Still waiting"));
+    let mut files = Vec::new();
+    files_under(&r.w.root, &mut files);
+    for f in files {
+        if f.file_name().is_some_and(|n| n == FAKE) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
+        assert!(!text.contains("Still waiting"), "{}", f.display());
+    }
+
+    // The next thing the engine says puts "working" back and counts 45 s again.
+    let t = Instant::now();
+    news(
+        &mut r,
+        &id,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hi."}}),
+    );
+    working(&r, &id);
+    assert!(r.app.quiet_deadline(&id).unwrap() >= t + FORTY_FIVE);
+    // And it can be said again after another quiet 45 s.
+    let d = r.app.quiet_deadline(&id).unwrap();
+    r.app.wake(d);
+    assert_eq!(state(&r, &id).0, STILL);
+}
+
+#[test]
+fn a_conversation_on_this_pc_never_says_it() {
+    let (mut r, id) = quiet_rig("quiet-local", &local_silent(), false);
+    assert!(!r.app.conversation(&id).unwrap().key_route);
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    working(&r, &id);
+    news(
+        &mut r,
+        &id,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hi."}}),
+    );
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    working(&r, &id);
+}
+
+#[test]
+fn it_is_never_there_while_a_tool_a_card_or_compaction_runs_or_while_the_reply_cannot_begin() {
+    // A tool that is pending or in progress: no deadline; its end arms one again.
+    let (mut r, id) = quiet_rig("quiet-tool", &silent(), true);
+    for status in ["pending", "in_progress"] {
+        news(&mut r, &id, tool(status));
+        assert_eq!(r.app.quiet_deadline(&id), None, "{status}");
+        r.app.wake(far());
+        working(&r, &id);
+    }
+    news(
+        &mut r,
+        &id,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+    );
+    assert!(r.app.quiet_deadline(&id).is_some(), "the tool ended");
+
+    // A card waiting for the user.
+    let session = session_of(&r, &id);
+    let params = json!({"toolCall": {"toolCallId": "c1", "title": "Edit a file", "kind": "edit",
+        "status": "pending"},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]});
+    tell(
+        &mut r,
+        &id,
+        EngineEvent::Permission {
+            session,
+            ticket: 9,
+            params,
+        },
+    );
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_eq!(state(&r, &id).0, "Waiting for you: 1 card");
+
+    // Compaction.
+    let (mut r, id) = quiet_rig("quiet-compact", &silent(), true);
+    news(
+        &mut r,
+        &id,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "k1", "title": "Compact conversation",
+               "kind": "think", "status": "in_progress"}),
+    );
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_eq!(state(&r, &id).0, "Compacting\u{2026}");
+
+    // Starting: the hub has not yet given the key.
+    let mut r = Rig::new("quiet-start", &silent(), Some(fake_key()));
+    r.hold = true;
+    let id = r.conversation(true, "Hello.");
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_eq!(state(&r, &id).0, "Starting Claude\u{2026}");
+    r.event(&id, "wb-stop", "click", Value::Null);
+
+    // Waiting for room: the one live engine is busy with another conversation.
+    let mut r = Rig::build(
+        "quiet-room",
+        &silent(),
+        Some(fake_key()),
+        false,
+        Some(Lifecycle::new(Duration::from_secs(600), 1)),
+    );
+    let first = r.conversation(true, "One.");
+    r.until("the first to run", |r| {
+        r.app.quiet_deadline(&first).is_some()
+    });
+    let second = r.conversation(true, "Two.");
+    r.drain();
+    assert!(r.app.conversation(&second).unwrap().waiting_room);
+    assert_eq!(r.app.quiet_deadline(&second), None);
+    r.app.wake(far());
+    assert!(!state(&r, &second).0.starts_with("Still waiting"));
+    assert!(
+        r.app.quiet_deadline(&first).is_none(),
+        "the first one fired"
+    );
+    assert_eq!(state(&r, &first).0, STILL);
+
+    // Paused: the engine left its model and wouldn't go back.
+    let sc = Scenario {
+        config_error: Some(hideout_acp::scenario::RpcError {
+            code: -32602,
+            message: "no".into(),
+        }),
+        ..silent()
+    };
+    let (mut r, id) = quiet_rig("quiet-paused", &sc, true);
+    let session = session_of(&r, &id);
+    tell(
+        &mut r,
+        &id,
+        EngineEvent::ModelLeft {
+            session,
+            model: "opus".into(),
+        },
+    );
+    assert!(r.app.conversation(&id).unwrap().held());
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_eq!(state(&r, &id).0, "Messages paused");
+}
+
+#[test]
+fn it_goes_at_the_end_of_the_turn_a_failure_and_at_the_press_of_stop() {
+    let end = |r: &mut Rig, id: &str, end: TurnEnd| {
+        let session = session_of(r, id);
+        tell(r, id, EngineEvent::TurnEnded { session, end });
+    };
+    // A reply that ends.
+    let (mut r, id) = quiet_rig("quiet-end", &silent(), true);
+    r.app.wake(r.app.quiet_deadline(&id).unwrap());
+    assert_eq!(state(&r, &id).0, STILL);
+    end(&mut r, &id, TurnEnd::Stopped("end_turn".into()));
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    assert_ne!(state(&r, &id).0, STILL);
+    r.app.wake(far());
+    assert_ne!(state(&r, &id).0, STILL);
+
+    // A failure: the failure's line is shown, not this one.
+    let (mut r, id) = quiet_rig("quiet-fail", &silent(), true);
+    r.app.wake(r.app.quiet_deadline(&id).unwrap());
+    end(&mut r, &id, TurnEnd::Failed(Failure::Overloaded));
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    let (why, tone, retry) = failed_words(&r, &id);
+    assert!(
+        why.contains("Anthropic's service is busy right now"),
+        "{why}"
+    );
+    assert_eq!((tone.as_str(), retry), ("attention", true));
+    assert!(!r.tree(&id).to_string().contains("Still waiting"));
+
+    // Stop: gone at the press, not at the engine's answer.
+    let (mut r, id) = quiet_rig("quiet-stop", &silent(), true);
+    r.app.wake(r.app.quiet_deadline(&id).unwrap());
+    assert_eq!(state(&r, &id).0, STILL);
+    r.event(&id, "wb-stop", "click", Value::Null);
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    assert_ne!(state(&r, &id).0, STILL);
+    // News that was already on its way doesn't bring it back.
+    news(
+        &mut r,
+        &id,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}),
+    );
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_ne!(state(&r, &id).0, STILL);
+    let ended = r.ended(&id, 0);
+    assert!(matches!(ended, TurnEnd::Stopped(_)), "{ended:?}");
+    assert_eq!(r.app.quiet_deadline(&id), None);
+}
+
+#[test]
+fn no_quiet_time_is_left_when_the_engine_ends_or_the_conversation_is_deleted() {
+    // The engine ends under a working conversation.
+    let (mut r, id) = quiet_rig("quiet-ended", &silent(), true);
+    assert!(r.app.quiet_deadline(&id).is_some());
+    tell(&mut r, &id, EngineEvent::Ended);
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    r.app.wake(far());
+    assert_ne!(state(&r, &id).0, STILL);
+
+    // A delete: nothing of it is left in the app's next wake, and a wake finds nothing.
+    let (mut r, id) = quiet_rig("quiet-delete", &silent(), true);
+    let d = r.app.quiet_deadline(&id).unwrap();
+    assert!(r.app.next_wake().is_some_and(|w| w <= d));
+    let out = r.call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")}));
+    assert!(out.get("error").is_none(), "{out:?}");
+    assert_eq!(r.app.quiet_deadline(&id), None);
+    assert!(
+        r.app.next_wake().is_none_or(|w| w > d),
+        "a deadline is left"
+    );
+    r.app.wake(far());
+    r.until("the cleanup", |r| !r.app.cleaning());
+    assert!(r.app.conversation(&id).is_none());
+}
+
+#[test]
+fn the_words_say_no_banned_word_and_no_more_than_the_wait() {
+    let lower = STILL.to_lowercase();
+    assert_eq!(STILL, hideout_workbench::quiet::STILL_WAITING);
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+    for banned in [
+        "module", "plugin", "hash", "grant", "provider", "runner", "vendor", "thicket", "vram",
+        "sdk", "acp", "token", "api", "retry", "engine", "timeout",
+    ] {
+        assert!(!words.contains(&banned), "{banned}");
+    }
+    for banned in ["lm studio", "rate limit"] {
+        assert!(!lower.contains(banned), "{banned}");
+    }
+    assert!(!lower.contains("sk-ant") && !lower.contains("lm studio"));
+    assert_eq!(STILL.matches("API").count(), 0);
+    assert_eq!(hideout_workbench::quiet::STILL_WAITING_AFTER, FORTY_FIVE);
 }

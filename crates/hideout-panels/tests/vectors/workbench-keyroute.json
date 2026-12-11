@@ -816,6 +816,233 @@
         }
       ]
     },
+    "conv_key_still_waiting_first": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Hello."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Still waiting for Anthropic. The reply may still come. To give up, press Stop; your message stays here.",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "conv_key_still_waiting_mid": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-0",
+          "props": {
+            "text": "Here is the answer."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Still waiting for Anthropic. The reply may still come. To give up, press Stop; your message stays here.",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 1,200 of 200,000 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-cost",
+          "props": {
+            "text": "Cost so far: $0.51"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
     "conv_local_title": {
       "type": "column",
       "id": "conversation",
