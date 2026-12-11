@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::client::{CallError, EngineEvent};
 use crate::env::mask_secrets;
 use crate::model::{Answer, Modes, TurnEnd};
+use crate::sink::{mask_params, mask_text, Sink};
 
 /// Which typed request a call is.
 #[derive(Debug, Clone, Copy)]
@@ -237,7 +238,12 @@ where
 {
     let req: Req = from_value(params)?;
     match cx.send_request(req).block_task().await {
-        Ok(r) => Ok(to_value(&r)),
+        Ok(r) => {
+            // What the engine answers (titles, model names, replayed text) is its text too.
+            let mut v = to_value(&r);
+            mask_params(&mut v);
+            Ok(v)
+        }
         Err(e) => Err(call_error(&e)),
     }
 }
@@ -290,11 +296,11 @@ pub(crate) struct Conn {
     pub rx: fmpsc::UnboundedReceiver<Cmd>,
     /// For the cards' deadline threads.
     pub tx: fmpsc::UnboundedSender<Cmd>,
-    pub events: mpsc::Sender<EngineEvent>,
+    pub events: Sink,
     pub shared: Arc<Shared>,
 }
 
-fn on_update(shared: &Shared, events: &mpsc::Sender<EngineEvent>, n: &s::SessionNotification) {
+fn on_update(shared: &Shared, events: &Sink, n: &s::SessionNotification) {
     let v = to_value(n);
     let session = v
         .get("sessionId")
@@ -309,14 +315,20 @@ fn on_update(shared: &Shared, events: &mpsc::Sender<EngineEvent>, n: &s::Session
         update,
     });
     if let Some(mode) = left {
-        log::warn!("acp: the engine moved a session to mode {mode:?} by itself");
+        log::warn!(
+            "acp: the engine moved a session to mode {:?} by itself",
+            mask_text(&mode)
+        );
         let _ = events.send(EngineEvent::ModeLeft {
             session: session.clone(),
             mode,
         });
     }
     if let Some(model) = off_route {
-        log::warn!("acp: the engine moved a session to model {model:?} by itself");
+        log::warn!(
+            "acp: the engine moved a session to model {:?} by itself",
+            mask_text(&model)
+        );
         let _ = events.send(EngineEvent::ModelLeft { session, model });
     }
 }
@@ -324,11 +336,7 @@ fn on_update(shared: &Shared, events: &mpsc::Sender<EngineEvent>, n: &s::Session
 /// Holds a permission request until the user answers, its deadline passes, or nobody listens
 /// (then it is answered `cancelled` at once: default deny).
 fn on_permission(
-    conn: (
-        &Shared,
-        &mpsc::Sender<EngineEvent>,
-        &fmpsc::UnboundedSender<Cmd>,
-    ),
+    conn: (&Shared, &Sink, &fmpsc::UnboundedSender<Cmd>),
     r: &s::RequestPermissionRequest,
     responder: Responder<s::RequestPermissionResponse, V1>,
 ) -> Result<(), agent_client_protocol::Error> {
@@ -495,7 +503,7 @@ fn handle(
     cmd: Cmd,
     cx: &AgentLink,
     shared: &Shared,
-    events: &mpsc::Sender<EngineEvent>,
+    events: &Sink,
 ) -> Result<(), agent_client_protocol::Error> {
     match cmd {
         Cmd::Call {
@@ -503,9 +511,23 @@ fn handle(
             params,
             reply,
         } => {
-            let cx2 = cx.clone();
+            let (cx2, ev) = (cx.clone(), events.clone());
+            let opened = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             cx.spawn(async move {
                 let r = call(&cx2, method, params).await;
+                if matches!(
+                    method,
+                    Method::NewSession | Method::LoadSession | Method::ResumeSession
+                ) {
+                    // A load's replay ends here: its held text goes out before the answer.
+                    // Only the session that was opened (a new one has no stream yet).
+                    if let Some(s) = &opened {
+                        ev.flush(s);
+                    }
+                }
                 let _ = reply.send(r);
                 Ok(())
             })

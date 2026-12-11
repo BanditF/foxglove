@@ -799,7 +799,7 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         kids.push(node(
             "text",
             format!("{p}-you"),
-            json!({"text": visible::cut(&visible::visible(&turn.user, true), SHOWN_REPLY)}),
+            json!({"text": visible::cut(&visible::visible(&hideout_acp::mask_text(&turn.user), true), SHOWN_REPLY)}),
         ));
         let mut said = false;
         let closed = interrupted(turn.end.as_ref());
@@ -823,7 +823,11 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                         kids.push(label(format!("{p}-engine"), c.engine.clone()));
                         said = true;
                     }
-                    let text = visible::cut(&visible::visible(t, true), SHOWN_REPLY);
+                    // Masked again as it is drawn: a log kept before the mask may hold a key.
+                    let text = visible::cut(
+                        &visible::visible(&hideout_acp::mask_text(t), true),
+                        SHOWN_REPLY,
+                    );
                     kids.push(node("markdown", id.clone(), json!({"text": text})));
                 }
                 Item::Thought(_) => {}

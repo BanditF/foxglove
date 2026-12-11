@@ -94,18 +94,24 @@ const CONTEXT: usize = 3;
 /// text as received, for Undo.
 impl Diff {
     pub fn shown_path(&self) -> String {
-        crate::visible::cut(&crate::visible::one_line(&self.path), SHOWN_LINE)
+        crate::visible::cut(
+            &crate::visible::one_line(&crate::sink::mask_text(&self.path)),
+            SHOWN_LINE,
+        )
     }
 
     /// The text before, or None for a new file.
     pub fn shown_old(&self) -> Option<String> {
         self.old_text
             .as_deref()
-            .map(|t| crate::visible::block(t, crate::visible::BLOCK))
+            .map(|t| crate::visible::block(&crate::sink::mask_text(t), crate::visible::BLOCK))
     }
 
     pub fn shown_new(&self) -> String {
-        crate::visible::block(&self.new_text, crate::visible::BLOCK)
+        crate::visible::block(
+            &crate::sink::mask_text(&self.new_text),
+            crate::visible::BLOCK,
+        )
     }
 
     /// The change as lines for the hub's `diff` node: the unchanged start and end trimmed to
@@ -122,8 +128,13 @@ impl Diff {
             }
             v
         };
-        let old = self.old_text.as_deref().map(split).unwrap_or_default();
-        let new = split(&self.new_text);
+        // Drawn masked: a file kept before the mask held what it held.
+        let old = self
+            .old_text
+            .as_deref()
+            .map(|t| split(&crate::sink::mask_text(t)))
+            .unwrap_or_default();
+        let new = split(&crate::sink::mask_text(&self.new_text));
         let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         let tail = old[head..]
             .iter()
@@ -201,7 +212,10 @@ impl PlanEntry {
 
     /// The entry as one line of plain text, cut at [`SHOWN_LINE`].
     pub fn shown(&self) -> String {
-        crate::visible::plain_line(&self.content.replace(['\r', '\n'], " "), SHOWN_LINE)
+        crate::visible::plain_line(
+            &crate::sink::mask_text(&self.content).replace(['\r', '\n'], " "),
+            SHOWN_LINE,
+        )
     }
 }
 
@@ -346,27 +360,36 @@ pub const SHOWN_LINE: usize = 300;
 /// write out control, direction and invisible characters and cut long values.
 impl ToolCall {
     pub fn shown_title(&self) -> String {
-        crate::visible::cut(&crate::visible::one_line(&self.title), SHOWN_LINE)
+        crate::visible::cut(
+            &crate::visible::one_line(&crate::sink::mask_text(&self.title)),
+            SHOWN_LINE,
+        )
     }
 
     pub fn shown_paths(&self) -> Vec<String> {
         self.paths()
             .iter()
-            .map(|p| crate::visible::cut(&crate::visible::one_line(p), SHOWN_LINE))
+            .map(|p| {
+                crate::visible::cut(
+                    &crate::visible::one_line(&crate::sink::mask_text(p)),
+                    SHOWN_LINE,
+                )
+            })
             .collect()
     }
 
     /// The command as one line, cut at `max` characters.
     pub fn shown_command(&self, max: usize) -> Option<String> {
-        self.command()
-            .map(|c| crate::visible::cut(&crate::visible::one_line(&c), max))
+        self.command().map(|c| {
+            crate::visible::cut(&crate::visible::one_line(&crate::sink::mask_text(&c)), max)
+        })
     }
 
     /// The text content items, line breaks kept.
     pub fn shown_text(&self) -> Vec<String> {
         self.text
             .iter()
-            .map(|t| crate::visible::visible(t, true))
+            .map(|t| crate::visible::visible(&crate::sink::mask_text(t), true))
             .collect()
     }
 
@@ -382,7 +405,8 @@ impl ToolCall {
         } else {
             self.text.join("\n\n")
         };
-        (!text.trim().is_empty()).then(|| crate::visible::block(&text, crate::visible::BLOCK))
+        (!text.trim().is_empty())
+            .then(|| crate::visible::block(&crate::sink::mask_text(&text), crate::visible::BLOCK))
     }
 
     /// The diffs, for display through [`Diff`]'s own accessors.
