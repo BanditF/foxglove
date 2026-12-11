@@ -1,0 +1,2198 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "engines_no_long": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "engines_everyday": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-memory",
+              "props": {
+                "label": "Memory for new conversations",
+                "options": [
+                  "Everyday (262K)",
+                  "Long (1M)"
+                ],
+                "value": "Everyday (262K)"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-note",
+              "props": {
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "engines_long": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-memory",
+              "props": {
+                "label": "Memory for new conversations",
+                "options": [
+                  "Everyday (262K)",
+                  "Long (1M)"
+                ],
+                "value": "Long (1M)"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-note",
+              "props": {
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "engines_damaged": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-memory",
+              "props": {
+                "label": "Memory for new conversations",
+                "options": [
+                  "Everyday (262K)",
+                  "Long (1M)"
+                ],
+                "value": "Everyday (262K)",
+                "repick": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-damaged",
+              "props": {
+                "text": "The saved memory couldn't be used, so new conversations use Everyday (262K). Pick one above to save it again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-note",
+              "props": {
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "engines_gone": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-gone",
+              "props": {
+                "text": "Long memory isn't offered for qwen/qwen4-35b-a3b on this PC now, so new conversations use Everyday (262K). Your pick of Long is kept and used again when Long is offered.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "engines_gaming": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Paused",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-gaming",
+              "props": {
+                "text": "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-memory",
+              "props": {
+                "label": "Memory for new conversations",
+                "options": [
+                  "Everyday (262K)",
+                  "Long (1M)"
+                ],
+                "value": "Long (1M)"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-memory-note",
+              "props": {
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-state",
+              "props": {
+                "text": "Search is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "conv_no_long": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_header": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Everyday (262K)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_next_long": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-next",
+          "props": {
+            "text": "Claude starts with Long memory, 1M, at your next message.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_will_summarize": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Everyday (262K)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 300,000 of 1,048,576 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-next",
+          "props": {
+            "text": "Claude summarizes this conversation at your next message, to fit Everyday memory, 262K.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_long_loaded": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 1,048,576 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_long_short": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 262K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 1M, close games or apps that use the graphics card, then send your next message here.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_long_other_app": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 20,000 of 32,768 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 32K, because another program on this PC had already loaded the model at that size, so Claude keeps less of a long conversation in mind. To get 1M, unload the model in the app that runs it, then start a new conversation.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_busy": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 262K, because Claude was answering in another conversation. To get 1M, send your next message here when that reply is done.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_long_failed": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-memory-short",
+          "props": {
+            "text": "Started with a shorter memory, 262K, because Long memory, 1M, didn't load on this PC, so Claude keeps less of a long conversation in mind. To try 1M again, restart the app, then send your next message here.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_running": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Everyday (262K)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Claude is working",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 42,286 of 262,144 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-stop",
+              "props": {
+                "label": "Stop",
+                "focus_after": "wb-state"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "conv_too_long": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-memory",
+          "props": {
+            "label": "Memory",
+            "options": [
+              "Everyday (262K)",
+              "Long (1M)"
+            ],
+            "value": "Long (1M)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 300,000 of 1,048,576 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    }
+  },
+  "refusals": {
+    "save_locked": "Couldn't save the setting, because the settings file is read-only or open in another program. Close that program, or clear Read-only in the file's Properties, then try again. The file is C:\\Users\\you\\AppData\\Local\\Hideout\\workbench\\workbench.toml.",
+    "running": "Wait for Claude to finish, or press Stop, then change Memory.",
+    "too_long": "This conversation is too long for Everyday. Turn on Summarize automatically under Long conversations on the Workbench page, or keep Long."
+  }
+}

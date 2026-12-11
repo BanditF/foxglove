@@ -985,6 +985,7 @@ fn garden_entry() -> Entry {
         },
         session: None,
         user_mode: None,
+        memory: Default::default(),
         created: 100,
         last_active: 100,
     }
@@ -1072,6 +1073,7 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
             },
             session: None,
             user_mode: None,
+            memory: Default::default(),
             created: at,
             last_active: at,
         })

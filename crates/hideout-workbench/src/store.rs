@@ -24,6 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::route_local::Memory;
+
 /// The index's format version. A newer one is never written over.
 pub const VERSION: u32 = 1;
 /// The index file.
@@ -72,6 +74,35 @@ pub struct Entry {
     /// Milliseconds since 1970 (UTC).
     pub created: u64,
     pub last_active: u64,
+    /// (W3-3) The memory this conversation asks for, kept when it was made from the Engines
+    /// default. Only Long is written: a missing (older) or unusable value is Everyday, what such
+    /// a conversation had.
+    #[serde(
+        default,
+        skip_serializing_if = "is_everyday",
+        deserialize_with = "lenient_memory"
+    )]
+    pub memory: Memory,
+}
+
+fn is_everyday(m: &Memory) -> bool {
+    *m == Memory::Everyday
+}
+
+/// A kept memory choice, read leniently: anything but "long" is Everyday, so one odd value never
+/// makes the whole index unreadable.
+fn lenient_memory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Memory, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v.as_str().and_then(Memory::from_word) {
+        Some(m) => m,
+        None => Memory::Everyday,
+    })
+}
+
+impl Serialize for Memory {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.word())
+    }
 }
 
 /// A deleted conversation whose cleanup isn't finished (S5): written into the index in the same
@@ -672,6 +703,7 @@ pub(crate) mod tests {
             user_mode: None,
             created: at,
             last_active: at,
+            memory: Memory::Everyday,
         }
     }
 

@@ -129,7 +129,15 @@ pub fn read(path: &Path) -> (Models, Read) {
         }
         Err(e) => return (Models::default(), set_aside(path, &e.to_string())),
     };
-    let doc = std::str::from_utf8(&bytes)
+    match parse(&bytes) {
+        Ok(models) => (models, Read::Found),
+        Err(why) => (Models::default(), set_aside(path, why)),
+    }
+}
+
+/// The file's text checked: why it can't be used, or the notes.
+fn parse(bytes: &[u8]) -> Result<Models, &'static str> {
+    std::str::from_utf8(bytes)
         .map_err(|_| "it isn't text")
         .and_then(|t| toml::from_str::<Doc>(t).map_err(|_| "it isn't this format"))
         .and_then(|d| {
@@ -140,14 +148,21 @@ pub fn read(path: &Path) -> (Models, Read) {
                     .iter()
                     .all(|n| note_ok(n) && seen.insert(n.id.clone()));
             if ok {
-                Ok(d)
+                Ok(Models { notes: d.model })
             } else {
                 Err("it isn't this version's format")
             }
-        });
-    match doc {
-        Ok(d) => (Models { notes: d.model }, Read::Found),
-        Err(why) => (Models::default(), set_aside(path, why)),
+        })
+}
+
+/// (W3-3) The notes as the file says them, read only: a missing, unreadable, damaged or odd file
+/// is no notes, and nothing is renamed or written (setting a damaged file aside stays with the
+/// start's own [`read`]). What the Engines page and a conversation's header draw from, so a draw
+/// never changes a file.
+pub fn peek(path: &Path) -> Models {
+    match crate::context::read_capped(path) {
+        Ok(Some(bytes)) => parse(&bytes).unwrap_or_default(),
+        _ => Models::default(),
     }
 }
 

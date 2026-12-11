@@ -54,14 +54,11 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     let short = |cause, got| {
         let mut c = sent();
         c.phase = Phase::Ready;
-        c.memory_short = Some(short_words(
-            &Short {
-                asked: 262_144,
-                got,
-                cause,
-            },
-            600,
-        ));
+        c.memory_short = Some(short_words(&Short {
+            asked: 262_144,
+            got,
+            cause,
+        }));
         // The real case always has a reading: the size the server says is loaded.
         c.thread.usage = Some(hideout_acp::model::Usage {
             used: Some(0),
@@ -339,7 +336,8 @@ fn the_shorter_memory_line_is_one_attention_line_under_the_context_with_a_next_s
         assert!(!words.to_lowercase().contains("error"), "{name}");
         assert!(
             words.contains("then start a new conversation")
-                || words.contains("start a new conversation."),
+                || words.contains("start a new conversation.")
+                || words.contains("then send your next message here."),
             "{name}: {words}"
         );
         // Under the context line, and never an error row with Retry.

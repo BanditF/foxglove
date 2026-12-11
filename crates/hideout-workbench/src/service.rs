@@ -67,10 +67,11 @@ use crate::conversation::{Conversation, Phase};
 use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::earlier::{self, Earlier, Effect};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
+use crate::memory::{self, Offer, Offering};
 use crate::page::{folder_name, heading, page_from, COMPOSER};
 use crate::route_local::warm::{self, Alarm, Server, Warm, Warmth};
 use crate::route_local::{during_reservation, Readiness};
-use crate::route_local::{NotPrepared, Prepared, Reload};
+use crate::route_local::{Cause, Memory, NotPrepared, Prepared, Reload, Short};
 use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
 use crate::transcript;
 use crate::undo::{Refusal, Source, Undo};
@@ -430,7 +431,15 @@ pub struct Service {
     reveal: Reveal,
     /// (A3 S7) Thicket's conversations, read through its methods.
     earlier: Earlier,
+    /// (W3-3) Which Long sizes are offered, read without the route's lock. None: no local route
+    /// with a model file, so no Memory choice is drawn.
+    offering: Option<Offering>,
+    /// (W3-3) The last Engines default read, for a moment the settings file can't be.
+    last_memory_default: std::cell::Cell<Memory>,
 }
+
+/// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
+const CLOSE_IDLE_WAIT: Duration = Duration::from_secs(10);
 
 /// Opens Explorer on a folder (Show folder), off the page's thread, and says how it went.
 pub type ShowFolder = Arc<dyn Fn(&Path) -> Shown + Send + Sync>;
@@ -713,6 +722,8 @@ impl Service {
             leftovers: Vec::new(),
             delete_status: None,
             earlier: Earlier::new(),
+            offering: None,
+            last_memory_default: std::cell::Cell::new(Memory::Everyday),
         }
     }
 
@@ -730,6 +741,9 @@ impl Service {
         if let Some(search) = &setup.search {
             search.write_pause(false, false);
         }
+        // (W3-3) What the page needs to say which Long sizes are offered, taken once: the route
+        // is idle here, and the page never takes its lock again.
+        s.offering = setup.route().offering();
         s.setup = Some(Arc::new(setup));
         s
     }
@@ -756,6 +770,17 @@ impl Service {
     /// warms up ([`warm::prewarms`]); an API-key route has none.
     pub fn with_local(mut self, warm: Warm, alarm: Alarm) -> Service {
         if warm::prewarms(&self.engine.route) {
+            // (W3-3) A swap asks the loop to close the other idle engines, and waits for it.
+            let tx = self.tx.clone();
+            warm.set_closer(Arc::new(move |who: &str| {
+                let (ack, done) = mpsc::channel();
+                tx.send(Input::CloseIdle {
+                    except: who.to_string(),
+                    ack,
+                })
+                .is_ok()
+                    && done.recv_timeout(CLOSE_IDLE_WAIT).is_ok()
+            }));
             self.local = Some((warm, alarm));
             // (SD3) The user's sleep time, from the file, counts from the start (no restart is
             // ever needed for a pick; this is the app's own start and a hand-edited file).
@@ -1033,12 +1058,16 @@ impl Service {
             state: self.warm().and_then(Warm::sleep_state),
             setting,
         });
-        kids.push(crate::engines::section(
+        // (W3-3) The default memory for new conversations: read now, so a hand edit is seen; the
+        // warm-up asks for it too.
+        let memory_view = self.memory_view();
+        kids.push(crate::engines::section_with(
             &self.readiness,
             self.reserved,
             self.gaming,
             &self.engine.short,
             view.as_ref(),
+            memory_view.as_ref(),
         ));
         // (C4a) What Claude does as a conversation grows long: read from the settings file now,
         // so the page shows what the next engine start will use.
@@ -1047,6 +1076,195 @@ impl Service {
         let folders = self.long_folders(&long);
         kids.push(crate::long::section(&long, self.search_hold(), &folders));
         with_children(node("column", "workbench", json!({})), kids)
+    }
+
+    /// (W3-3) The Long sizes offered now (one per model); none before the app read the server's
+    /// list, or where the model file has no matching pass.
+    fn memory_offers(&self) -> Vec<Offer> {
+        self.offering
+            .as_ref()
+            .map(Offering::offers)
+            .unwrap_or_default()
+    }
+
+    /// (W3-3) The Memory rows' view, read from the files now; the warm-up is told the default.
+    fn memory_view(&self) -> Option<memory::View> {
+        let offering = self.offering.as_ref()?;
+        let defaults = memory::Defaults::read(self.store.dir());
+        let view = memory::View::of(offering, &defaults);
+        if let Some(w) = self.warm() {
+            w.set_memory(
+                view.offers
+                    .first()
+                    .map_or(Memory::Everyday, |(_, s)| s.choice),
+            );
+        }
+        Some(view)
+    }
+
+    /// (W3-3) What a new conversation is made with: the default for the model Long is offered
+    /// for, else Everyday.
+    fn default_memory(&self) -> Memory {
+        let Some(offer) = self.memory_offers().into_iter().next() else {
+            return Memory::Everyday;
+        };
+        // A settings file another program holds open for a moment is read again; when it still
+        // can't be, the last default seen stays (never Everyday for good because of a lock).
+        match memory::Defaults::read_retrying(self.store.dir()) {
+            Some(d) => {
+                let choice = d.stored(&offer.model).choice;
+                self.last_memory_default.set(choice);
+                choice
+            }
+            None => self.last_memory_default.get(),
+        }
+    }
+
+    /// (W3-3) The Engines choice changed: saved at once under `[memory]` as the model's own key,
+    /// used for conversations made after it and by the next wake. A press the page no longer
+    /// offers (the box went, or the sizes changed) redraws and says so; a refused save leaves the
+    /// file as it was.
+    fn memory_default_changed(&mut self, node: &str, value: &Value) -> Result<Value, RpcError> {
+        let offers = self.memory_offers();
+        let offer = (0..offers.len())
+            .find(|i| memory::id_of(memory::CHOICE, *i) == node)
+            .map(|i| &offers[i]);
+        let pick = offer.and_then(|o| value.as_str().and_then(|said| o.pick(said)));
+        let (Some(offer), Some(pick)) = (offer, pick) else {
+            self.page_changed();
+            return Err(refused(crate::long::STALE));
+        };
+        let model = offer.model.clone();
+        let saved = self.save_setting(|t| memory::edit(&model, pick, t))?;
+        if let Some(w) = self.warm() {
+            w.set_memory(pick);
+        }
+        Ok(saved)
+    }
+
+    /// (W3-3) The header's Memory for conversation `id`'s model, when Long is offered for it.
+    fn memory_header(&self, id: &str) -> Option<memory::Header> {
+        let e = self.store.get(id)?;
+        let name = self
+            .convs
+            .get(id)
+            .and_then(|c| c.model_name.clone())
+            .unwrap_or_else(|| e.model.name.clone());
+        let offer = self.memory_offers().into_iter().find(|o| o.is_for(&name))?;
+        Some(memory::Header {
+            everyday: offer.everyday,
+            long: offer.long,
+            value: e.memory,
+        })
+    }
+
+    /// (W3-3) The header's choice follows what is offered now, at every draw of the page.
+    fn refresh_memory(&mut self, id: &str) {
+        // While a reply streams the header is only drawn, never changed (it follows the file and
+        // the list, which a reply doesn't touch): not on the hot path of every update.
+        if self
+            .convs
+            .get(id)
+            .is_some_and(|c| c.memory.is_some() && c.phase == Phase::Working)
+        {
+            return;
+        }
+        let header = self.memory_header(id);
+        if let Some(c) = self.convs.get_mut(id) {
+            c.memory = header;
+        }
+    }
+
+    /// (W3-3) The conversation's Memory was changed in its header. Saved at once on its entry; an
+    /// idle engine of this conversation is closed so the next message starts Claude at the new
+    /// size, and the page says so until then. Refused, with the box put back: while a reply runs
+    /// here; to Everyday when the last reading is above Everyday and Summarize is off; a press
+    /// the page no longer offers.
+    fn memory_picked(&mut self, id: &str, value: &Value) -> Result<Value, RpcError> {
+        let Some(mut entry) = self.store.get(id).cloned() else {
+            return Err(gone());
+        };
+        let Some(header) = self.memory_header(id) else {
+            self.changed(id);
+            return Err(refused(crate::long::LIST_CHANGED));
+        };
+        let Some(to) = value.as_str().and_then(|said| header.pick(said)) else {
+            self.changed(id);
+            return Err(refused(crate::long::LIST_CHANGED));
+        };
+        let busy = self
+            .convs
+            .get(id)
+            .is_some_and(|c| matches!(c.phase, Phase::Starting | Phase::Working))
+            || self.reloading.contains_key(id)
+            || self.runners.get(id).is_some_and(|r| r.engine.is_none());
+        if busy {
+            return Err(refused(memory::REFUSE_RUNNING));
+        }
+        if to == entry.memory {
+            return Ok(json!({}));
+        }
+        // The last reading of the context: a missing one is never 0, so it never refuses.
+        let used = self
+            .convs
+            .get(id)
+            .and_then(|c| c.thread.usage.as_ref())
+            .and_then(|u| u.used)
+            .filter(|n| *n > header.everyday);
+        let summarize = crate::long::Long::read(self.store.dir(), &self.engine.id).auto_compact;
+        if to == Memory::Everyday && used.is_some() && !summarize {
+            return Err(refused(memory::REFUSE_TOO_LONG));
+        }
+        entry.memory = to;
+        if self.store.put(entry).is_err() {
+            return Err(refused(words::NOT_SAVED));
+        }
+        // An idle engine goes now; the next message starts one at the new size.
+        if self.runners.get(id).is_some_and(|r| r.engine.is_some()) {
+            self.close_engine_with(id, false);
+        }
+        if let Some(c) = self.convs.get_mut(id) {
+            c.memory_next = Some(memory::next_words(
+                to,
+                header.everyday,
+                header.long,
+                used.is_some() && summarize,
+            ));
+            // The line about the last start is about a size that is no longer asked for.
+            c.memory_short = None;
+        }
+        self.changed(id);
+        Ok(json!({}))
+    }
+
+    /// (W3-3) Closes the idle engines of every conversation but `except`'s, for a swap: those
+    /// with no turn, no reload and no start in progress. They start again at their next message,
+    /// on whatever is loaded then.
+    fn close_idle_engines(&mut self, except: &str) {
+        let ids: Vec<String> = self
+            .runners
+            .iter()
+            .filter(|(id, r)| {
+                id.as_str() != except
+                    && r.engine.is_some()
+                    && !self.warm_turns.contains(*id)
+                    && !self.reloading.contains_key(*id)
+                    && self.convs.get(*id).is_some_and(|c| c.phase == Phase::Ready)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.close_engine_with(&id, false);
+        }
+    }
+
+    /// (W3-3) The starts in progress and the messages waiting for room are told to the warm-up
+    /// now, not at the next tick: a swap reads them.
+    fn sync_holds(&self) {
+        if let Some(w) = self.warm() {
+            let starts = self.runners.values().filter(|r| r.engine.is_none()).count();
+            w.set_holds(starts, self.room.len());
+        }
     }
 
     /// (C4b) The folders of the conversations as the section lists them: most recent first, at
@@ -1510,6 +1728,7 @@ impl Service {
     /// The row's mark follows the conversation, and its page is drawn again.
     fn changed(&mut self, id: &str) {
         self.refresh_undo(id);
+        self.refresh_memory(id);
         if let Some(c) = self.convs.get(id) {
             let m = RowMark::of(c);
             if self.marks.get(id).copied().unwrap_or_default() != m {
@@ -1650,6 +1869,8 @@ impl Service {
                 user_mode: None,
                 created: now,
                 last_active: now,
+                // (W3-3) The Engines default at this moment, kept for good.
+                memory: self.default_memory(),
             };
             // The transcript first: an index entry never points at a message that is lost.
             if self.store.append(id, &prompt).is_err() {
@@ -1735,7 +1956,15 @@ impl Service {
                 self.runners.get(id).and_then(|r| r.prepared.clone()),
                 self.runners.get(id).map(|r| r.gen),
             ) {
-                self.begin_reload(id, text, w, p, gen);
+                // (W3-3) A start that was shorter than the conversation asks (our own memory
+                // shortage or a busy model, never another program's load) may be swapped for
+                // the larger size at this message, if it fits now.
+                let upgrade = p
+                    .short
+                    .is_some_and(|s| matches!(s.cause, Cause::Memory | Cause::Busy))
+                    .then(|| self.store.get(id).map(|e| e.memory))
+                    .flatten();
+                self.begin_reload(id, text, w, p, gen, upgrade);
                 self.changed(id);
                 return;
             }
@@ -1778,7 +2007,15 @@ impl Service {
     /// (SD1) A Send on a running engine of the local route: a turn is counted on the model at
     /// once (no spindown runs meanwhile), and off this thread its model is looked for and loaded
     /// again if it is gone ([`Warm::reload`]). The answer comes back as [`Input::Reloaded`].
-    fn begin_reload(&mut self, id: &str, text: &str, warm: Warm, p: Prepared, gen: u64) {
+    fn begin_reload(
+        &mut self,
+        id: &str,
+        text: &str,
+        warm: Warm,
+        p: Prepared,
+        gen: u64,
+        upgrade: Option<Memory>,
+    ) {
         let stop = self
             .runners
             .get(id)
@@ -1803,12 +2040,14 @@ impl Service {
         self.lifecycle.set(id, Activity::Working, Instant::now());
         self.reloading
             .insert(id.to_string(), (gen, text.to_string()));
-        live::reload(warm, p, id.to_string(), gen, stop, self.tx.clone());
+        // This turn is counted: the swap's holds are read against it.
+        self.sync_holds();
+        live::reload(warm, p, id.to_string(), gen, stop, self.tx.clone(), upgrade);
     }
 
     /// (SD1) The reload's answer: the message goes on a model that is there, or the idle engine
     /// is closed and the start is the ordinary one, or the turn fails with the refusal's words.
-    fn reloaded(&mut self, id: &str, gen: u64, result: Reload) {
+    fn reloaded(&mut self, id: &str, gen: u64, result: Reload, short: Option<Short>) {
         let mine = self.reloading.get(id).is_some_and(|(g, _)| *g == gen);
         if !mine || !self.current(id, gen) {
             // Stopped, closed or deleted meanwhile: nothing more is done for it.
@@ -1821,6 +2060,15 @@ impl Service {
             return;
         };
         let now = Instant::now();
+        // (W3-3) A Long size that failed to load: the line, and every later message, know it.
+        if let Some(s) = short {
+            if let Some(p) = self.runners.get_mut(id).and_then(|r| r.prepared.as_mut()) {
+                p.short = Some(s);
+            }
+            if let Some(c) = self.convs.get_mut(id) {
+                c.memory_short = Some(crate::route_local::ladder::short_words(&s));
+            }
+        }
         match result {
             Reload::Present | Reload::Reloaded => {
                 let live = self
@@ -1917,7 +2165,10 @@ impl Service {
             c.waiting_room = false;
             c.route_note = None;
             c.memory_short = None;
+            c.memory_next = None;
         }
+        // This start is a hold the warm-up reads at once (a swap in another conversation).
+        self.sync_holds();
         let job = StartJob {
             id: id.to_string(),
             gen: self.gen,
@@ -1925,6 +2176,7 @@ impl Service {
             session: entry.session.clone(),
             reserved: self.reserved,
             stop,
+            memory: entry.memory,
             warm: self.warm().cloned(),
         };
         // The first read of Gaming mode is still out: the start waits for its answer.
@@ -1976,6 +2228,14 @@ impl Service {
     /// Closes `id`'s engine (idle, the live limit, gaming): off this thread, the session closed
     /// first. With the last local engine gone, the route unloads what it loaded.
     fn close_engine(&mut self, id: &str) {
+        self.close_engine_with(id, true);
+    }
+
+    /// [`Service::close_engine`]; with `release` false the model is not unloaded when this was
+    /// the last engine (W3-3: a Memory change or a swap closes an engine whose model is about
+    /// to be used again, and a background unload landing after the next start's load would take
+    /// it from under it).
+    fn close_engine_with(&mut self, id: &str, release: bool) {
         let Some(r) = self.runners.remove(id) else {
             return;
         };
@@ -1994,11 +2254,13 @@ impl Service {
             self.convs.remove(id);
         }
         match r.engine {
-            Some(engine) => self.after_close(Some(id), Some(engine), session, false),
+            Some(engine) => {
+                self.after_close_with(Some(id), Some(engine), session, false, release);
+            }
             None => {
                 // Still starting: it may open a session yet, which `started` ends.
                 self.stale_start(id, r.gen);
-                self.after_close(None, None, None, false);
+                self.after_close_with(None, None, None, false, release);
             }
         }
         self.changed(id);
@@ -2023,10 +2285,21 @@ impl Service {
         session: Option<String>,
         cancel: bool,
     ) {
+        self.after_close_with(id, engine, session, cancel, true);
+    }
+
+    fn after_close_with(
+        &mut self,
+        id: Option<&str>,
+        engine: Option<Arc<hideout_acp::Engine>>,
+        session: Option<String>,
+        cancel: bool,
+        release: bool,
+    ) {
         if let Some(id) = id {
             *self.closing.entry(id.to_string()).or_default() += 1;
         }
-        let release = self.runners.is_empty();
+        let release = release && self.runners.is_empty();
         let setup = self.setup.clone();
         let warm = self.warm().cloned();
         let tx = self.tx.clone();
@@ -2122,6 +2395,10 @@ impl Service {
     pub fn on_input(&mut self, input: Input) {
         match input {
             Input::Hub(_) | Input::Wake => {}
+            Input::CloseIdle { except, ack } => {
+                self.close_idle_engines(&except);
+                let _ = ack.send(());
+            }
             Input::Step { id, gen, words } => {
                 // (SD3) A wake that is already long says so from the first word.
                 let words =
@@ -2169,7 +2446,12 @@ impl Service {
                 }
             }
             Input::Started { id, gen, result } => self.started(&id, gen, result),
-            Input::Reloaded { id, gen, result } => self.reloaded(&id, gen, result),
+            Input::Reloaded {
+                id,
+                gen,
+                result,
+                short,
+            } => self.reloaded(&id, gen, result, short),
             Input::Engine { id, gen, ev } => self.engine_event(&id, gen, ev),
             Input::Tested(r) => {
                 self.readiness = r;
@@ -3048,6 +3330,9 @@ impl Handler for Service {
                     Ok(json!({}))
                 }
                 (crate::sleep::CHOICE, "change") => self.sleep_changed(&event.value),
+                (n, "change") if n.starts_with(memory::CHOICE) => {
+                    self.memory_default_changed(n, &event.value)
+                }
                 (n, "change") if n.starts_with("wb-lc-") => self.long_changed(n, &event.value),
                 (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
                 (n, "click") if self.earlier.try_again(n, Instant::now()) => {
@@ -3691,6 +3976,7 @@ impl Service {
             ("wb-stop", "click") => self.stop(&id),
             ("wb-retry", "click") => self.retry_notice(&id),
             ("wb-mode", "change") => self.pick_mode(&id, &event.value),
+            (memory::HEADER, "change") => self.memory_picked(&id, &event.value),
             (n, "click") => {
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);

@@ -44,6 +44,12 @@ pub enum Cause {
     Memory,
     /// Another app had already loaded the model at that size: used as it is.
     Loaded,
+    /// (W3-3) Our own smaller load stays because Claude was answering in another conversation:
+    /// swapping it would have cut that reply.
+    Busy,
+    /// (W3-3) A Long load failed this run: Long is not asked for again until the app restarts
+    /// (or one works), so no message upgrades it.
+    LongFailed,
 }
 
 /// Claude started with `got` tokens of memory where `asked` was the everyday size.
@@ -63,21 +69,23 @@ pub fn size_words(n: u64) -> String {
     }
 }
 
-/// The shorter-memory line. What happened and what it means, then the next step. `idle_s` is
-/// the route's idle time (`idle_s`): our own load is let go after that long unused, so a new
-/// conversation then loads at a larger size. Minutes, rounded up, at least 1.
-pub fn short_words(s: &Short, idle_s: u64) -> String {
+/// The shorter-memory line. What happened and what it means, then the next step. After W3-3 the
+/// next message in the conversation gets the larger size by itself once it fits, so the step is
+/// to free the graphics memory (or, for another program's load, to unload it there).
+pub fn short_words(s: &Short) -> String {
     let (got, asked) = (size_words(s.got), size_words(s.asked));
     match s.cause {
-        Cause::Memory => {
-            let n = idle_s.div_ceil(60).max(1);
-            let minutes = if n == 1 { "1 minute".to_string() } else { format!("{n} minutes") };
-            format!(
-                "Started with a shorter memory, {got}, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get {asked}, close games or apps that use the graphics card, leave Claude unused for {minutes}, then start a new conversation."
-            )
-        }
+        Cause::Memory => format!(
+            "Started with a shorter memory, {got}, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get {asked}, close games or apps that use the graphics card, then send your next message here."
+        ),
         Cause::Loaded => format!(
             "Started with a shorter memory, {got}, because another program on this PC had already loaded the model at that size, so Claude keeps less of a long conversation in mind. To get {asked}, unload the model in the app that runs it, then start a new conversation."
+        ),
+        Cause::Busy => format!(
+            "Started with a shorter memory, {got}, because Claude was answering in another conversation. To get {asked}, send your next message here when that reply is done."
+        ),
+        Cause::LongFailed => format!(
+            "Started with a shorter memory, {got}, because Long memory, {asked}, didn't load on this PC, so Claude keeps less of a long conversation in mind. To try {asked} again, restart the app, then send your next message here."
         ),
     }
 }
@@ -234,38 +242,22 @@ mod tests {
         assert_eq!(size_words(131_072), "131K");
         assert_eq!(size_words(32_768), "32K");
         assert_eq!(size_words(1_048_576), "1M");
-        let w = short_words(
-            &Short {
-                asked: 262_144,
-                got: 131_072,
-                cause: Cause::Memory,
-            },
-            600,
+        let said = |asked, got, cause| short_words(&Short { asked, got, cause });
+        assert_eq!(
+            said(262_144, 131_072, Cause::Memory),
+            "Started with a shorter memory, 131K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, then send your next message here."
         );
         assert_eq!(
-            w,
-            "Started with a shorter memory, 131K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, leave Claude unused for 10 minutes, then start a new conversation."
-        );
-        let w = short_words(
-            &Short {
-                asked: 262_144,
-                got: 32_768,
-                cause: Cause::Loaded,
-            },
-            600,
-        );
-        assert_eq!(
-            w,
+            said(262_144, 32_768, Cause::Loaded),
             "Started with a shorter memory, 32K, because another program on this PC had already loaded the model at that size, so Claude keeps less of a long conversation in mind. To get 262K, unload the model in the app that runs it, then start a new conversation."
         );
-        assert!(short_words(
-            &Short {
-                asked: 262_144,
-                got: 32_768,
-                cause: Cause::Memory
-            },
-            60
-        )
-        .contains("unused for 1 minute,"));
+        assert_eq!(
+            said(1_048_576, 262_144, Cause::Busy),
+            "Started with a shorter memory, 262K, because Claude was answering in another conversation. To get 1M, send your next message here when that reply is done."
+        );
+        assert_eq!(
+            said(1_048_576, 262_144, Cause::LongFailed),
+            "Started with a shorter memory, 262K, because Long memory, 1M, didn't load on this PC, so Claude keeps less of a long conversation in mind. To try 1M again, restart the app, then send your next message here."
+        );
     }
 }

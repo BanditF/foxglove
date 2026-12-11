@@ -1097,7 +1097,7 @@
           "type": "label",
           "id": "wb-memory-short",
           "props": {
-            "text": "Started with a shorter memory, 131K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, leave Claude unused for 10 minutes, then start a new conversation.",
+            "text": "Started with a shorter memory, 131K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, then send your next message here.",
             "tone": "attention",
             "live": true
           }
@@ -1166,7 +1166,7 @@
           "type": "label",
           "id": "wb-memory-short",
           "props": {
-            "text": "Started with a shorter memory, 32K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, leave Claude unused for 10 minutes, then start a new conversation.",
+            "text": "Started with a shorter memory, 32K, because there wasn't enough free graphics memory, so Claude keeps less of a long conversation in mind. To get 262K, close games or apps that use the graphics card, then send your next message here.",
             "tone": "attention",
             "live": true
           }

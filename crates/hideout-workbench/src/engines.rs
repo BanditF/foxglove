@@ -115,6 +115,20 @@ pub fn section(
     engine: &str,
     sleep: Option<&SleepView>,
 ) -> Value {
+    section_with(r, reserved, gaming, engine, sleep, None)
+}
+
+/// [`section`] with the Memory rows (W3-3): the default for new conversations, after the sleep
+/// note and before Long conversations. Drawn while Gaming mode is on too: a pick saves, and
+/// nothing loads.
+pub fn section_with(
+    r: &Readiness,
+    reserved: bool,
+    gaming: bool,
+    engine: &str,
+    sleep: Option<&SleepView>,
+    memory: Option<&crate::memory::View>,
+) -> Value {
     // While the GPU is set aside, "Ready" in green would contradict the line under it.
     let (words, tone) = match r {
         Readiness::Ready if gaming => (PAUSED.to_string(), "attention"),
@@ -163,6 +177,9 @@ pub fn section(
     // on too: a pick saves, and nothing loads.
     if let Some(s) = sleep {
         kids.extend(sleep::rows(engine, s.setting));
+    }
+    if let Some(v) = memory {
+        kids.extend(crate::memory::rows(v));
     }
     with_children(node("column", SECTION, json!({})), kids)
 }

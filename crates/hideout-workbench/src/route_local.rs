@@ -43,7 +43,7 @@ pub mod warm;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hideout_acp::model::Failure;
@@ -537,10 +537,21 @@ pub struct Prepared {
     /// What the engine asks the server for: the identifier of our own load, else the model's
     /// id (a model already loaded by someone else).
     pub api_id: String,
-    /// The context it is loaded with: the server's reading of the instance the engine will use;
-    /// after our own load whose list says nothing, the one asked for (`context_known` is true:
-    /// the load was sent exactly that). Meaningless when `context_known` is false.
+    /// The window the engine is told: the smaller of the size this conversation asks for and the
+    /// context the model is loaded with (W3-3: an Everyday conversation on a Long load keeps its
+    /// Everyday window). The server's reading of the instance the engine will use; after our own
+    /// load whose list says nothing, the one asked for (`context_known` is true: the load was sent
+    /// exactly that). Meaningless when `context_known` is false.
     pub context: u64,
+    /// (W3-3) The context the model is really loaded with (what a reload loads it with again):
+    /// the server's reading, else the one asked.
+    pub load: u64,
+    /// (W3-3) The model's everyday size, and its Long size when a recall pass offered one at the
+    /// time of this start: what a conversation's Memory asks for ([`Prepared::asks`]).
+    pub everyday: u64,
+    pub long: Option<u64>,
+    /// (W3-3) The load is one of ours (its identifier is the app's own).
+    pub own: bool,
     /// False for a model someone else loaded whose context the server didn't say, even on a
     /// second look: nothing is guessed, and the window variable is left unset.
     pub context_known: bool,
@@ -555,6 +566,35 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// The size a conversation's Memory asks for: Long only when a pass offered it.
+    pub fn asks(&self, memory: Memory) -> u64 {
+        match memory {
+            Memory::Everyday => self.everyday,
+            Memory::Long => self.long.unwrap_or(self.everyday),
+        }
+    }
+
+    /// This start as one conversation sees it (W3-3): its window is the smaller of what it asks
+    /// for and what is loaded, and the shorter-memory line is about what it asks for.
+    pub fn for_memory(&self, memory: Memory) -> Prepared {
+        let asked = self.asks(memory);
+        let mut p = self.clone();
+        if self.context_known {
+            p.context = self.load.min(asked);
+        }
+        let cause = match (self.short.map(|s| s.cause), self.own) {
+            (Some(c), _) => c,
+            (None, true) => Cause::Memory,
+            (None, false) => Cause::Loaded,
+        };
+        p.short = (self.context_known && self.load < asked).then_some(Short {
+            asked,
+            got: self.load,
+            cause,
+        });
+        p
+    }
+
     /// The engine's way to the model: this route's address and its dummy key.
     pub fn auth(&self) -> Auth {
         Auth::Route {
@@ -660,15 +700,86 @@ struct Picked<'a> {
     /// The size the start was meant to get: the Long size when one is allowed, else the
     /// model's everyday size. A smaller one in use is said.
     top: u64,
+    /// The Long size and need a recall pass offers for this model, whatever the start asked.
+    offer: Option<models::Long>,
+}
+
+/// What one load is for ([`LocalRoute::load_locked`]).
+struct LoadFor<'a> {
+    id: String,
+    spec: &'a ModelSpec,
+    /// The context the tool is sent.
+    asked: u64,
+    /// The size the start was meant to get (a smaller one in use is said).
+    top: u64,
+    /// The Long size a pass offers this model, when it does.
+    long: Option<u64>,
+    note: Option<String>,
 }
 
 /// Which size a start asks for (plan W3-2): the everyday one, or the Long one when a recall
-/// pass allows it. Everything asks for Everyday until the Memory picker (W3-3).
+/// pass allows it. The Memory picker (W3-3) chooses it per conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Memory {
     #[default]
     Everyday,
     Long,
+}
+
+impl Memory {
+    /// The word it is kept as (`workbench.toml` `[memory]`, a conversation's index entry).
+    pub fn word(self) -> &'static str {
+        match self {
+            Memory::Everyday => "everyday",
+            Memory::Long => "long",
+        }
+    }
+
+    /// The choice a kept word is; anything else is None.
+    pub fn from_word(word: &str) -> Option<Memory> {
+        match word {
+            "everyday" => Some(Memory::Everyday),
+            "long" => Some(Memory::Long),
+            _ => None,
+        }
+    }
+}
+
+/// (W3-3) What the app last read of the server's list: each listed model's file size in bytes
+/// (None for one that listed none). `None` until a list was read this run: an unknown is never a
+/// pass, so no Long is offered before then. Shared with the page, which never locks the route.
+pub type Sizes = Arc<Mutex<Option<BTreeMap<String, Option<u64>>>>>;
+
+/// (W3-3) What a start may do to a smaller load of our own when it asks for more: the checks the
+/// caller owns, called at the moments the route decides. Nothing here polls.
+pub struct Swap<'a> {
+    /// A local reply, a tool, an open permission card or another start holds the model (SD1's
+    /// holds, this start and its own turn left out).
+    pub busy: &'a dyn Fn() -> bool,
+    /// Closes the idle engines of other conversations; false when that couldn't be done (the
+    /// swap then doesn't happen). It is called with the GPU lock held and waits on the app's
+    /// loop (milliseconds; at most the loop's own wait when it is stuck), so Thicket's own wait
+    /// for the lock can see that long. The loop never takes the route or the lock.
+    pub close_idle: &'a dyn Fn() -> bool,
+}
+
+/// What [`LocalRoute::upgrade`] did for a message in a conversation that started short.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// Nothing was changed: the load stays as it is.
+    No,
+    /// The load was swapped for a larger one: this (the new start's facts) is what is loaded.
+    Done(Box<Prepared>),
+    /// Refused (gaming, the reservation, Stop, a load that failed).
+    Refused(NotPrepared),
+}
+
+/// What [`LocalRoute::swap_up`] did.
+enum Swapped {
+    /// The load stays; the cause is said when the start is shorter than it asked.
+    Keep(Option<Cause>),
+    /// Unloaded and loaded again at the larger size.
+    Done(Box<Prepared>),
 }
 
 /// The local route, with the models it loaded itself.
@@ -683,6 +794,11 @@ pub struct LocalRoute {
     idle: Arc<AtomicU64>,
     /// (W3-2) The per-PC model file, read when a start asks for Long.
     models: Option<PathBuf>,
+    /// (W3-3) The file sizes of the last list read, for the page's Long offer.
+    sizes: Sizes,
+    /// (W3-3) A Long load that failed, by model and size: Long counts as not fitting for it until
+    /// the app restarts or a Long load of it succeeds (no retry loop at 1M).
+    long_failed: BTreeSet<(String, u64)>,
 }
 
 /// What [`LocalRoute::adopt`] did.
@@ -703,7 +819,33 @@ impl LocalRoute {
             ours: BTreeSet::new(),
             record: None,
             models: None,
+            sizes: Sizes::default(),
+            long_failed: BTreeSet::new(),
         }
+    }
+
+    /// (W3-3) What the page needs to say which Long sizes are offered, without the route's lock
+    /// (a load can hold it for minutes): the route's data, the per-PC model file's place and the
+    /// cell of the last list's file sizes. None where there is no model file.
+    pub fn offering(&self) -> Option<crate::memory::Offering> {
+        Some(crate::memory::Offering::new(
+            Arc::new(self.spec.clone()),
+            self.models.clone()?,
+            self.sizes.clone(),
+        ))
+    }
+
+    /// (W3-3) The list just read: its file sizes are what a recall pass is compared with.
+    fn note_list(&self, list: &[Listed]) {
+        LocalRoute::note_sizes(&self.sizes, list);
+    }
+
+    fn note_sizes(cell: &Sizes, list: &[Listed]) {
+        let sizes = list
+            .iter()
+            .map(|l| (l.id.clone(), l.size_bytes))
+            .collect::<BTreeMap<_, _>>();
+        *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(sizes);
     }
 
     /// (W3-2) Keeps the per-PC model file's place (`local-models.toml` in the app's own data
@@ -800,6 +942,7 @@ impl LocalRoute {
             return Adopted::default();
         };
         let list = listed(&self.spec.list, &body);
+        LocalRoute::note_sizes(&self.sizes, &list);
         let mut taken = Vec::new();
         let mut changed = false;
         let mut kept = Vec::new();
@@ -874,6 +1017,9 @@ impl LocalRoute {
     /// says to start it (or that it isn't installed, without its tool).
     fn server(&self, m: &dyn Machine) -> Result<Value, Failure> {
         if let Some(body) = m.list(LocalSpec::secs(self.spec.check_s)) {
+            if LocalRoute::list_ok(&self.spec.list, &body) {
+                self.note_list(&listed(&self.spec.list, &body));
+            }
             return Ok(body);
         }
         let server = self.spec.name.clone();
@@ -894,6 +1040,7 @@ impl LocalRoute {
         list: &'a [Listed],
         free: &mut dyn FnMut() -> Option<u64>,
         notes: Option<&models::Models>,
+        memory: Memory,
     ) -> Result<Picked<'a>, Failure> {
         let mut misses = Vec::new();
         let mut free_read: Option<Option<u64>> = None;
@@ -906,7 +1053,7 @@ impl LocalRoute {
             };
             let mut rung = None;
             // A Long size only with a pass for exactly this model and size.
-            let long = notes.and_then(|n| {
+            let offer = notes.and_then(|n| {
                 n.long(
                     &e.id,
                     e.size_bytes,
@@ -914,6 +1061,9 @@ impl LocalRoute {
                     self.spec.long_max,
                 )
             });
+            // What is offered is known to every start (a hand-over to a Long conversation needs
+            // it); only an ask for Long goes up to it.
+            let long = offer.filter(|_| memory == Memory::Long);
             let top = long.map_or(spec.everyday_context, |l| l.context);
             if !e.loaded {
                 let free = *free_read.get_or_insert_with(&mut *free);
@@ -923,6 +1073,11 @@ impl LocalRoute {
                         _ => self.spec.need_at(spec, e.size_mib, *r),
                     };
                     let is_long = long.is_some_and(|l| l.context == *r);
+                    // A Long load that failed counts as not fitting until the app restarts or
+                    // a Long load of it works.
+                    if is_long && self.long_failed.contains(&(e.id.clone(), *r)) {
+                        return false;
+                    }
                     match (need, free) {
                         (Some(need), Some(free)) => need <= free,
                         // The everyday steps keep the W3-1 rule (unknown counts as fitting). The
@@ -965,6 +1120,7 @@ impl LocalRoute {
                 note,
                 rung,
                 top,
+                offer,
             });
         }
         let no_fit = misses.iter().find_map(|m| match m {
@@ -1000,6 +1156,7 @@ impl LocalRoute {
     /// [`LocalRoute::prepare`] for a size: with [`Memory::Long`] the per-PC model file is read
     /// once and a model with a pass for its Long size is tried at that size first, then down
     /// the everyday ladder. Without a pass, or without a readable file, it is the everyday size.
+    /// A model that is loaded is used as it is.
     pub fn prepare_with(
         &mut self,
         m: &dyn Machine,
@@ -1007,6 +1164,20 @@ impl LocalRoute {
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
         memory: Memory,
+    ) -> Result<Prepared, NotPrepared> {
+        self.prepare_full(m, reserved_fact, stop, on_step, memory, None)
+    }
+
+    /// [`LocalRoute::prepare_with`] that may also swap a smaller load of our own for the size
+    /// asked (W3-3, `swap`): see [`LocalRoute::swap_up`].
+    pub fn prepare_full(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        memory: Memory,
+        swap: Option<&Swap>,
     ) -> Result<Prepared, NotPrepared> {
         let reserved = || {
             Err(NotPrepared::Refused(Failure::GpuReserved {
@@ -1023,16 +1194,28 @@ impl LocalRoute {
         }
         let body = self.server(m)?;
         let list = listed(&self.spec.list, &body);
+        // An ask for Long reads the file (a damaged one is set aside, as the start's own read);
+        // any other start only looks, so a hand-over to a Long conversation knows what is offered.
         let notes = match (memory, &self.models) {
             (Memory::Long, Some(path)) => Some(models::read(path).0),
+            (Memory::Everyday, Some(path)) => Some(models::peek(path)),
             _ => None,
         };
-        let (entry, spec, note, rung, top) = {
-            let p = self.pick(&list, &mut || m.free_vram_mib(), notes.as_ref())?;
-            (p.entry.clone(), p.spec.clone(), p.note, p.rung, p.top)
+        let (entry, spec, note, rung, top, offer) = {
+            let p = self.pick(&list, &mut || m.free_vram_mib(), notes.as_ref(), memory)?;
+            (
+                p.entry.clone(),
+                p.spec.clone(),
+                p.note,
+                p.rung,
+                p.top,
+                p.offer,
+            )
         };
         // What the load is asked for: the step the free memory allows (a loaded model has none).
         let (id, asked) = (entry.id.clone(), rung.unwrap_or(top));
+        let everyday = spec.everyday_context;
+        let long_size = offer.map(|l| l.context);
         if entry.loaded {
             // Someone else's load: what the server says it has, read again once if it said
             // nothing; never what we would have asked for.
@@ -1047,19 +1230,55 @@ impl LocalRoute {
             if context.is_none() {
                 log::warn!("workbench: the server didn't say the loaded context; no window is set");
             }
-            // Used as it is, and said when it is smaller than the everyday size. A model that
+            // Used as it is, and said when it is smaller than the size asked. A model that
             // has an instance of ours (a second conversation while our load is held, a Retry
             // after a timed-out load that finished) is our own memory shortage, never another
             // program's.
             let own = entry.instances.iter().any(|i| self.ours.contains(i));
+            // (W3-3) A smaller load of ours, and nothing else's, may be swapped for the size
+            // asked: one instance, ours, its context known and below what is asked.
+            let sole_own = entry.instances.len() == 1 && own;
+            let mut cause = match own {
+                true if long_size == Some(top) && self.long_failed.contains(&(id.clone(), top)) => {
+                    Cause::LongFailed
+                }
+                true => Cause::Memory,
+                false => Cause::Loaded,
+            };
+            if let (Some(sw), true, Some(have)) = (swap, sole_own, context) {
+                if have < top {
+                    match self.swap_up(
+                        m,
+                        reserved_fact,
+                        stop,
+                        on_step,
+                        sw,
+                        &entry,
+                        &spec,
+                        offer,
+                        top,
+                        have,
+                        note.clone(),
+                    )? {
+                        Swapped::Done(p) => return Ok(*p),
+                        Swapped::Keep(Some(c)) => cause = c,
+                        Swapped::Keep(None) => {}
+                    }
+                }
+            }
             let short = context.filter(|c| *c < top).map(|got| Short {
                 asked: top,
                 got,
-                cause: if own { Cause::Memory } else { Cause::Loaded },
+                cause,
             });
             return Ok(Prepared {
-                context: context.unwrap_or(asked),
+                // The window: never above what this start asked for, never above what is loaded.
+                context: context.map_or(asked, |c| c.min(top)),
                 context_known: context.is_some(),
+                load: context.unwrap_or(asked),
+                everyday,
+                long: long_size,
+                own,
                 api_id: id.clone(),
                 model: id,
                 note,
@@ -1102,6 +1321,39 @@ impl LocalRoute {
             drop(held);
             return Err(NotPrepared::Stopped);
         }
+        self.load_locked(
+            m,
+            held,
+            on_step,
+            LoadFor {
+                id,
+                spec: &spec,
+                asked,
+                top,
+                long: long_size,
+                note,
+            },
+        )
+    }
+
+    /// The load itself, under the GPU lock already held (`held`, released as the tool ends): the
+    /// tool runs once, what it loaded is remembered, and the context it got is read back.
+    fn load_locked(
+        &mut self,
+        m: &dyn Machine,
+        held: Held,
+        on_step: &mut dyn FnMut(Step),
+        load: LoadFor,
+    ) -> Result<Prepared, NotPrepared> {
+        let LoadFor {
+            id,
+            spec,
+            asked,
+            top,
+            long,
+            note,
+        } = load;
+        let server = self.spec.name.clone();
         let identifier = self
             .spec
             .identifier
@@ -1115,16 +1367,26 @@ impl LocalRoute {
             &self.spec.commands.load,
             &id,
             &identifier,
-            Some(&spec),
+            Some(spec),
             asked,
         );
         let ran = m.run_tool(&args, LocalSpec::secs(self.spec.load_s));
         drop(held);
+        // A Long load that doesn't work is not asked for again until the app restarts or one
+        // works (no loop at 1M).
+        let key = (id.clone(), asked);
+        let is_long = long == Some(asked);
         match ran {
             Ran::Exited(0) => {
+                if is_long {
+                    self.long_failed.remove(&key);
+                }
                 self.remember(m, &identifier, &id, asked);
             }
             Ran::TimedOut => {
+                if is_long {
+                    self.long_failed.insert(key);
+                }
                 // It may still finish on the server: ours to unload, and its TTL ends it.
                 self.remember(m, &identifier, &id, asked);
                 return Err(Failure::LoadTimedOut {
@@ -1135,7 +1397,10 @@ impl LocalRoute {
                 .into());
             }
             Ran::Exited(_) | Ran::NotStarted => {
-                return Err(Failure::LoadFailed { model: id, server }.into())
+                if is_long {
+                    self.long_failed.insert(key);
+                }
+                return Err(Failure::LoadFailed { model: id, server }.into());
             }
         }
         // Our own load: the instance with our identifier, read again once if the server said
@@ -1154,20 +1419,246 @@ impl LocalRoute {
             log::warn!("workbench: the server didn't say the loaded context; using the one asked");
             asked
         });
+        let cause = if long == Some(top) && self.long_failed.contains(&(id.clone(), top)) {
+            Cause::LongFailed
+        } else {
+            Cause::Memory
+        };
         let short = (context < top).then_some(Short {
             asked: top,
             got: context,
-            cause: Cause::Memory,
+            cause,
         });
         Ok(Prepared {
             model: id,
             api_id: identifier,
             context,
             context_known: true,
+            load: context,
+            everyday: spec.everyday_context,
+            long,
+            own: true,
             note,
             short,
             address: self.spec.address.clone(),
         })
+    }
+
+    /// (W3-3, closes 1793) Our own smaller load swapped for the size asked, the one new unload
+    /// path of the Memory picker. What must hold:
+    /// - Only our own load, and only when it is the model's one instance: another program's load
+    ///   is never touched, and a model with a second instance is left as it is.
+    /// - One free-memory read. The larger size must fit in what is free plus what our load frees
+    ///   (its own need at its size); an unknown reading or need is no. A Long size that failed
+    ///   before counts as not fitting.
+    /// - Never while a local reply, a tool, a permission card or another start holds the model
+    ///   (`sw.busy`, looked at before and after the lock; then the start keeps the load and the
+    ///   line says [`Cause::Busy`]).
+    /// - Gaming mode and the reservation are read live before the lock, after it, and between the
+    ///   unload and the load; any of them (or Stop) ends it with their words, and loads nothing.
+    /// - Other idle engines are closed (`sw.close_idle`) once the lock is had and nothing holds
+    ///   the model, just before the unload; if that can't be done, nothing is swapped.
+    /// - Stop ends it before the unload; after the unload the load follows, so the model is never
+    ///   left unloaded by a Stop.
+    /// - One unload, one load; a failed load is not retried smaller (the caller's Retry starts
+    ///   again, and a failed Long load then falls to the everyday size).
+    #[allow(clippy::too_many_arguments)]
+    fn swap_up(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        sw: &Swap,
+        e: &Listed,
+        spec: &ModelSpec,
+        offer: Option<models::Long>,
+        top: u64,
+        have: u64,
+        note: Option<String>,
+    ) -> Result<Swapped, NotPrepared> {
+        let Some(identifier) = e.instances.first().cloned() else {
+            return Ok(Swapped::Keep(None));
+        };
+        let long = offer.filter(|l| l.context == top);
+        if long.is_some() && self.long_failed.contains(&(e.id.clone(), top)) {
+            return Ok(Swapped::Keep(Some(Cause::LongFailed)));
+        }
+        if !m.tool_present() {
+            return Ok(Swapped::Keep(None));
+        }
+        // The one read: what is free, plus what our own load gives back.
+        let need_of = |ctx: u64| match offer {
+            Some(l) if l.context == ctx => self.spec.need_long(spec, e.size_mib, l),
+            _ => self.spec.need_at(spec, e.size_mib, ctx),
+        };
+        let fits = match (m.free_vram_mib(), need_of(top), need_of(have)) {
+            (Some(free), Some(want), Some(back)) => want <= free.saturating_add(back),
+            _ => false,
+        };
+        if !fits {
+            return Ok(Swapped::Keep(None));
+        }
+        if (sw.busy)() {
+            return Ok(Swapped::Keep(Some(Cause::Busy)));
+        }
+        // `stopped`: Stop is looked at too. After the unload it is not: the model is loaded again
+        // first, so a Stop never leaves the model unloaded with nothing in its place.
+        let held_off = |m: &dyn Machine, stopped: bool| -> Option<NotPrepared> {
+            if m.gaming() {
+                Some(NotPrepared::Refused(Failure::Gaming))
+            } else if reserved_fact || m.reserved_file() {
+                Some(NotPrepared::Refused(Failure::GpuReserved {
+                    during_reply: false,
+                }))
+            } else if stopped && stop.load(Ordering::SeqCst) {
+                Some(NotPrepared::Stopped)
+            } else {
+                None
+            }
+        };
+        if let Some(why) = held_off(m, true) {
+            return Err(why);
+        }
+        let Some(held) = m.lock(
+            "Workbench: load a model",
+            LocalSpec::secs(self.spec.lock_wait_s),
+            &mut || on_step(Step::WaitingGpu),
+        ) else {
+            return Ok(Swapped::Keep(None));
+        };
+        // What was true before the lock was had may not be now.
+        if let Some(why) = held_off(m, true) {
+            drop(held);
+            return Err(why);
+        }
+        if (sw.busy)() {
+            drop(held);
+            return Ok(Swapped::Keep(Some(Cause::Busy)));
+        }
+        // Other conversations' idle engines are closed only now that the swap is going ahead
+        // (the lock is had and nothing holds the model); the close waits on the app's loop, never
+        // on the lock, and ends in no swap when it can't be done.
+        if !(sw.close_idle)() {
+            drop(held);
+            return Ok(Swapped::Keep(None));
+        }
+        if let Some(why) = held_off(m, true) {
+            drop(held);
+            return Err(why);
+        }
+        let args = self.fill(
+            &self.spec.commands.unload,
+            &e.id,
+            &identifier,
+            Some(spec),
+            0,
+        );
+        if m.run_tool(&args, LocalSpec::secs(self.spec.unload_s)) != Ran::Exited(0) {
+            // Still loaded as it was: nothing changed.
+            drop(held);
+            return Ok(Swapped::Keep(None));
+        }
+        self.forget(&identifier);
+        // Between the unload and the load (Stop is not looked at: the load follows).
+        if let Some(why) = held_off(m, false) {
+            drop(held);
+            return Err(why);
+        }
+        let got = self.load_locked(
+            m,
+            held,
+            on_step,
+            LoadFor {
+                id: e.id.clone(),
+                spec,
+                asked: top,
+                top,
+                long: offer.map(|l| l.context),
+                note,
+            },
+        )?;
+        Ok(Swapped::Done(Box::new(got)))
+    }
+
+    /// (W3-3) A message in a conversation whose start was shorter than it asks, with its engine
+    /// running on our own load `p`: if the size it asks for now fits, the load is swapped for it
+    /// (the caller then closes the idle engine and starts again on the new load). One read of
+    /// the list and one of the free memory; the same rules as [`LocalRoute::swap_up`]. Another
+    /// program's load, or a start that wasn't short, is [`Upgrade::No`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn upgrade(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        p: &Prepared,
+        memory: Memory,
+        sw: &Swap,
+        on_step: &mut dyn FnMut(Step),
+    ) -> Upgrade {
+        if !p.own || !p.context_known || p.load >= p.asks(memory) {
+            return Upgrade::No;
+        }
+        let Some(spec) = self.spec.entry_for(&p.model).cloned() else {
+            return Upgrade::No;
+        };
+        let Some(body) = m
+            .list(LocalSpec::secs(self.spec.check_s))
+            .filter(|b| LocalRoute::list_ok(&self.spec.list, b))
+        else {
+            return Upgrade::No;
+        };
+        let list = listed(&self.spec.list, &body);
+        self.note_list(&list);
+        let Some(e) = list.iter().find(|l| l.id == p.model).cloned() else {
+            return Upgrade::No;
+        };
+        // A Long size is only asked for with its pass, read as the start does (never renamed)
+        // and against the file size of the list just read; the size asked is the pass's now.
+        let offer = match (memory, &self.models) {
+            (Memory::Long, Some(path)) => models::peek(path).long(
+                &e.id,
+                e.size_bytes,
+                self.spec.long_floor(&spec),
+                self.spec.long_max,
+            ),
+            _ => None,
+        };
+        let top = match (memory, offer) {
+            (Memory::Long, Some(l)) => l.context,
+            (Memory::Long, None) => return Upgrade::No,
+            _ => p.asks(memory),
+        };
+        // Still our one instance (a start on a load we already held names the model, not the
+        // instance), and still loaded: another program's load is never ours to swap.
+        if e.instances.len() != 1 || !self.ours.contains(&e.instances[0]) {
+            return Upgrade::No;
+        }
+        if m.gaming() {
+            return Upgrade::Refused(NotPrepared::Refused(Failure::Gaming));
+        }
+        let have = e.loaded_context.unwrap_or(p.load);
+        if have >= top {
+            return Upgrade::No;
+        }
+        match self.swap_up(
+            m,
+            reserved_fact,
+            stop,
+            on_step,
+            sw,
+            &e,
+            &spec,
+            offer,
+            top,
+            have,
+            None,
+        ) {
+            Ok(Swapped::Done(got)) => Upgrade::Done(got),
+            Ok(Swapped::Keep(_)) => Upgrade::No,
+            Err(why) => Upgrade::Refused(why),
+        }
     }
 
     /// Unloads the loads of ours, by their own identifiers (the last local engine closed, the
@@ -1284,6 +1775,9 @@ impl LocalRoute {
             return Reload::Restart;
         };
         let list = listed(&self.spec.list, &body);
+        if LocalRoute::list_ok(&self.spec.list, &body) {
+            self.note_list(&list);
+        }
         let there = |l: &Listed| l.instances.contains(&p.api_id);
         if list
             .iter()
@@ -1315,7 +1809,7 @@ impl LocalRoute {
             return Reload::Restart;
         }
         if let (Some(need), Some(free)) = (
-            self.spec.need_at(&spec, entry.size_mib, p.context),
+            self.spec.need_at(&spec, entry.size_mib, p.load),
             m.free_vram_mib(),
         ) {
             if need > free {
@@ -1360,16 +1854,16 @@ impl LocalRoute {
             &p.model,
             &p.api_id,
             Some(&spec),
-            p.context,
+            p.load,
         );
         let ran = m.run_tool(&args, LocalSpec::secs(self.spec.load_s));
         drop(held);
         match ran {
             Ran::Exited(0) => {
-                self.remember(m, &p.api_id, &p.model, p.context);
+                self.remember(m, &p.api_id, &p.model, p.load);
             }
             Ran::TimedOut => {
-                self.remember(m, &p.api_id, &p.model, p.context);
+                self.remember(m, &p.api_id, &p.model, p.load);
                 return Reload::Refused(
                     Failure::LoadTimedOut {
                         model: p.model.clone(),
@@ -1399,11 +1893,25 @@ impl LocalRoute {
                     .find(|(i, _)| *i == p.api_id)
             })
             .and_then(|(_, c)| c);
-        if got.is_some_and(|c| c < p.context) {
+        if got.is_some_and(|c| c < p.load) {
             self.unload_ours(m, Some(&p.api_id));
             return Reload::Restart;
         }
         Reload::Reloaded
+    }
+
+    /// (W3-3) The shorter-memory fact for a start `p` whose Long size has failed to load on this
+    /// PC (this run): its Long size as asked, the load it has as got. None when it hasn't failed.
+    /// A message that tried the swap and failed says this at once, not only at the next start.
+    pub fn long_failed_short(&self, p: &Prepared) -> Option<Short> {
+        let asked = p.long?;
+        self.long_failed
+            .contains(&(p.model.clone(), asked))
+            .then_some(Short {
+                asked,
+                got: p.load,
+                cause: Cause::LongFailed,
+            })
     }
 
     /// Unloads one load of ours (a reload that finished after gaming began).
@@ -1429,6 +1937,9 @@ impl LocalRoute {
         match m.list(LocalSpec::secs(self.spec.check_s)) {
             Some(body) => {
                 let list = listed(&self.spec.list, &body);
+                if LocalRoute::list_ok(&self.spec.list, &body) {
+                    self.note_list(&list);
+                }
                 let any = self
                     .spec
                     .model

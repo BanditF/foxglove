@@ -63,7 +63,10 @@ use std::time::{Duration, Instant};
 use hideout_acp::model::Failure;
 use serde_json::Value;
 
-use super::{listed, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared, Reload};
+use super::{
+    listed, LocalRoute, LocalSpec, Machine, Memory, NotPrepared, Prepared, Reload, Step, Swap,
+    Upgrade,
+};
 use crate::page::shown_name;
 
 /// The hub's calls and event (contract §8.13, v1.39).
@@ -298,6 +301,9 @@ struct Inner {
     /// (SD3) `long` became true since the app last looked: conversations waiting on the wake
     /// change their words.
     long_new: bool,
+    /// (W3-3) The memory the warm-up asks for: the Engines default for the model (Long only
+    /// where it is offered, which the start checks again).
+    memory: Memory,
 }
 
 struct Shared {
@@ -319,7 +325,14 @@ pub struct Warm {
     /// (SD3) The idle time in effect, in seconds: the user's sleep setting, else the data's
     /// `idle_s`. The route holds the same cell, so a load's `--ttl` follows it.
     idle: Arc<AtomicU64>,
+    /// (W3-3) Closes the idle engines of other conversations before a swap (the app's loop does
+    /// it). None: nothing can be closed, so nothing is swapped.
+    closer: Arc<Mutex<Option<Closer>>>,
 }
+
+/// (W3-3) Asks the app to close the idle engines of every conversation but `who`'s; true when
+/// it was done.
+pub type Closer = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -350,6 +363,7 @@ impl Warm {
         };
         Warm {
             idle,
+            closer: Arc::default(),
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
@@ -378,6 +392,7 @@ impl Warm {
                     wake_since: None,
                     long: false,
                     long_new: false,
+                    memory: Memory::Everyday,
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -450,6 +465,9 @@ impl Warm {
             (Warmth::Starting, false, true) => Warmth::Reserved,
             // A Send's reload of a model that is gone is a wake too.
             (Warmth::Cold, false, false) if g.wake_since.is_some() => Warmth::Starting,
+            // (W3-3) So is a swap of the load for a larger one: the model is unloaded and loaded
+            // again, the slowest wake there is.
+            (Warmth::Ready { .. }, false, false) if g.wake_since.is_some() => Warmth::Starting,
             (w, _, _) => w.clone(),
         };
         warmth.line(model_shown, denied, g.long)
@@ -720,7 +738,8 @@ impl Warm {
         drop(g);
         self.shared.cv.notify_all();
         (self.wake)();
-        if unload && (self.machine.gaming() || self.inner().gaming || self.inner().reserved) {
+        // Held by anything `held` counts, Thicket's reservation file too, as the refusal was.
+        if unload && self.held_now() {
             let me = self.clone();
             let _ = std::thread::Builder::new()
                 .name("workbench-unload".into())
@@ -748,9 +767,37 @@ impl Warm {
         if m.list(LocalSpec::secs(self.spec.check_s)).is_none() && m.tool_present() {
             self.start_server();
         }
-        let fact = self.inner().reserved;
+        let (fact, memory) = {
+            let g = self.inner();
+            (g.reserved, g.memory)
+        };
         let mut route = locked(&self.route);
-        route.prepare(m, fact, &self.shared.stop, &mut |_| {})
+        route.prepare_with(m, fact, &self.shared.stop, &mut |_| {}, memory)
+    }
+
+    /// (W3-3) The memory the warm-up asks for: the Engines default (the page and a pick set it).
+    pub fn set_memory(&self, memory: Memory) {
+        self.inner().memory = memory;
+    }
+
+    /// (W3-3) Where the app's loop closes idle engines for a swap.
+    pub fn set_closer(&self, closer: Closer) {
+        *locked(&self.closer) = Some(closer);
+    }
+
+    /// Closes the idle engines of every conversation but `who`'s; false when it can't be done.
+    fn close_idle(&self, who: &str) -> bool {
+        let closer = locked(&self.closer).clone();
+        closer.is_some_and(|c| c(who))
+    }
+
+    /// (W3-3) Whether anything but the caller holds the model: more turns than `own_turns` (a
+    /// reply, a tool, an open permission card) or more starts than `own_starts` (another
+    /// conversation's start, or a Retry) or any conversation waiting for room. Read live under the
+    /// one lock.
+    pub fn busy(&self, own_turns: usize, own_starts: usize) -> bool {
+        let g = self.inner();
+        g.turns > own_turns || g.starts > own_starts || g.room > 0
     }
 
     /// Asks the hub to start the server and waits for its last word, at most the manifest's
@@ -896,22 +943,127 @@ impl Warm {
     /// counts a turn on the model until [`Warm::turn_ended`]. Never called on the app's loop
     /// thread: the hub's answers arrive there.
     pub fn for_turn(&self, limit: Duration) -> Result<Prepared, NotPrepared> {
-        self.begin();
-        let g = self.inner();
-        let (mut g, _) = self
-            .shared
-            .cv
-            .wait_timeout_while(g, limit, |i| i.warmth == Warmth::Starting)
-            .unwrap_or_else(|p| p.into_inner());
-        match g.warmth.clone() {
-            Warmth::Ready { .. } => {
-                let Some(p) = g.prepared.clone() else {
-                    return Err(NotPrepared::Stopped);
-                };
-                g.turns += 1;
-                self.touch(&mut g);
-                Ok(p)
+        self.for_turn_with(
+            limit,
+            None,
+            Memory::Everyday,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+    }
+
+    /// [`Warm::for_turn`] for a conversation's Memory (W3-3). What the warm-up got ready is
+    /// handed over only when its load is at least the size the conversation asks for; when it is
+    /// smaller and ours, the conversation runs its own start instead: with `swap` (the
+    /// conversation's id), the larger size is loaded in its place if it fits and nothing else
+    /// holds the model ([`LocalRoute::prepare_full`]); a failure of that start is the answer. The
+    /// swap runs before the turn is counted, and a panic in it ends as a refusal with nothing
+    /// counted. The handed-over start is seen through the conversation's Memory
+    /// ([`Prepared::for_memory`]).
+    pub fn for_turn_with(
+        &self,
+        limit: Duration,
+        swap: Option<&str>,
+        memory: Memory,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+    ) -> Result<Prepared, NotPrepared> {
+        let mut tried = swap.is_none();
+        loop {
+            self.begin();
+            let g = self.inner();
+            let (mut g, _) = self
+                .shared
+                .cv
+                .wait_timeout_while(g, limit, |i| i.warmth == Warmth::Starting)
+                .unwrap_or_else(|p| p.into_inner());
+            match g.warmth.clone() {
+                Warmth::Ready { .. } => {
+                    let Some(p) = g.prepared.clone() else {
+                        return Err(NotPrepared::Stopped);
+                    };
+                    if let (false, Some(who)) = (tried, swap) {
+                        // An Everyday conversation asks what the warm-up just tried: its load is the
+                        // usual start (a later message may upgrade it).
+                        if memory == Memory::Long
+                            && p.own
+                            && p.context_known
+                            && p.load < p.asks(memory)
+                        {
+                            tried = true;
+                            drop(g);
+                            // A failure of this start is this Send's answer (never a second
+                            // load behind the user's back: a timed-out Long load may still
+                            // finish); so is a Stop, which starts nothing more.
+                            self.own_start(who, memory, stop, on_step)?;
+                            if stop.load(Ordering::SeqCst) {
+                                return Err(NotPrepared::Stopped);
+                            }
+                            continue;
+                        }
+                    }
+                    g.turns += 1;
+                    self.touch(&mut g);
+                    return Ok(p.for_memory(memory));
+                }
+                other => return self.not_ready(other, limit),
             }
+        }
+    }
+
+    /// (W3-3) The conversation's own start in place of a smaller warm-up load of ours: a start
+    /// that may swap it. What it got is the warm-up's state from here (the old load is gone when
+    /// it swapped), so everyone sees one model.
+    fn own_start(
+        &self,
+        who: &str,
+        memory: Memory,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+    ) -> Result<(), NotPrepared> {
+        // A swap is a wake: from its first step the page says waking, and the long-wake words
+        // come at their deadline (settle ends it).
+        let mut began = false;
+        let mut stepped = |step: Step| {
+            if !began {
+                began = true;
+                {
+                    let mut g = self.inner();
+                    self.wake_began(&mut g);
+                    g.changed = true;
+                }
+                (self.wake)();
+            }
+            on_step(step);
+        };
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let fact = self.inner().reserved;
+            let mut route = locked(&self.route);
+            let busy = || self.busy(0, 1);
+            let close = || self.close_idle(who);
+            let sw = Swap {
+                busy: &busy,
+                close_idle: &close,
+            };
+            route.prepare_full(&*self.machine, fact, stop, &mut stepped, memory, Some(&sw))
+        }))
+        .unwrap_or_else(|payload| {
+            // The Workbench has no logger: stderr reaches its log file.
+            eprintln!(
+                "hideout.workbench: the start before a Send panicked: {}",
+                crate::live::panic_message(&*payload)
+            );
+            Err(NotPrepared::Refused(Failure::StartProblem))
+        });
+        let failed = got.as_ref().err().cloned();
+        self.settle(got);
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// What `for_turn` says when the warm-up isn't ready.
+    fn not_ready(&self, warmth: Warmth, limit: Duration) -> Result<Prepared, NotPrepared> {
+        match warmth {
+            Warmth::Ready { .. } => Err(NotPrepared::Stopped),
             Warmth::Failed(e) => Err(e),
             Warmth::Gaming => Err(NotPrepared::Refused(Failure::Gaming)),
             Warmth::Reserved => Err(NotPrepared::Refused(Failure::GpuReserved {
@@ -1139,6 +1291,11 @@ impl Warm {
         got.taken
     }
 
+    /// (W3-3) What the route knows of a failed Long load for `p`'s model ([`LocalRoute::long_failed_short`]).
+    pub fn long_failed_short(&self, p: &Prepared) -> Option<super::Short> {
+        locked(&self.route).long_failed_short(p)
+    }
+
     /// A Send on an engine that still runs (SD1): checks that its model is still loaded and
     /// loads it again, with the same name and context, when it isn't. The caller has counted a
     /// turn ([`Warm::turn_began`]) so no spindown runs meanwhile. [`Reload::Restart`] says to
@@ -1150,11 +1307,34 @@ impl Warm {
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(super::Step),
     ) -> Reload {
+        self.reload_with(p, stop, on_step, None)
+    }
+
+    /// [`Warm::reload`] with the upgrade of a message (W3-3): `upgrade` is the conversation's id
+    /// and Memory, for a conversation whose start was shorter than it asks. Before the model is
+    /// looked for, one read of the free memory says whether the larger size fits now
+    /// ([`LocalRoute::upgrade`]); if so our smaller load is swapped for it and the answer is
+    /// [`Reload::Restart`]: the idle engine is closed and the ordinary start finds the larger
+    /// load there. Anything else leaves the load as it is and goes on as [`Warm::reload`] does.
+    /// The caller has counted its own turn; nothing else may hold the model. A panic ends as the
+    /// caller's refusal with the wake over (`reload_over`), and the turn is the caller's to end.
+    pub fn reload_with(
+        &self,
+        p: &Prepared,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(super::Step),
+        upgrade: Option<(&str, Memory)>,
+    ) -> Reload {
         let (fact, may_wake) = {
             let g = self.inner();
             (
                 g.reserved,
-                matches!(g.warmth, Warmth::Cold | Warmth::Failed(_)) && !g.gaming && !g.reserved,
+                // A swap is a wake too: the model is unloaded and loaded again, the slowest
+                // wake there is, so it reads as waking from its first step.
+                (matches!(g.warmth, Warmth::Cold | Warmth::Failed(_))
+                    || (upgrade.is_some() && matches!(g.warmth, Warmth::Ready { .. })))
+                    && !g.gaming
+                    && !g.reserved,
             )
         };
         // (SD3) A Send on a model that is gone wakes it. That is known only when the check finds
@@ -1174,6 +1354,53 @@ impl Warm {
             on_step(step);
         };
         let mut route = locked(&self.route);
+        if let Some((who, memory)) = upgrade {
+            // This conversation's own turn is counted; any other turn or start holds the model.
+            let busy = || self.busy(1, 0);
+            let close = || self.close_idle(who);
+            let sw = Swap {
+                busy: &busy,
+                close_idle: &close,
+            };
+            match route.upgrade(&*self.machine, fact, stop, p, memory, &sw, &mut stepped) {
+                Upgrade::No => {}
+                Upgrade::Done(np) => {
+                    // The load finished: Gaming mode or the reservation may have begun while it
+                    // ran. This turn is counted, so the warm-up's own unload would skip it:
+                    // unload it here, as the ordinary reload does.
+                    let late = {
+                        let g = self.inner();
+                        match self.held(&g) {
+                            Some(Warmth::Gaming) => Some(Failure::Gaming),
+                            Some(_) => Some(Failure::GpuReserved {
+                                during_reply: false,
+                            }),
+                            None => None,
+                        }
+                    };
+                    if let Some(f) = late {
+                        route.release_one(&*self.machine, &np.api_id);
+                        drop(route);
+                        // The warm-up is not ready on a model that is gone (the swap unloaded
+                        // the old one, this just unloaded the new): it says what holds it.
+                        self.settle(Err(NotPrepared::Refused(f.clone())));
+                        self.reload_over();
+                        return Reload::Refused(NotPrepared::Refused(f));
+                    }
+                    drop(route);
+                    // What is loaded is the warm-up's state now.
+                    self.settle(Ok(*np));
+                    self.reload_over();
+                    return Reload::Restart;
+                }
+                Upgrade::Refused(why) => {
+                    drop(route);
+                    self.reload_over();
+                    (self.wake)();
+                    return Reload::Refused(why);
+                }
+            }
+        }
         let got = route.reload(&*self.machine, fact, stop, p, &mut stepped);
         if got == Reload::Reloaded {
             // The load finished: gaming or the reservation may have begun while it ran.

@@ -1315,17 +1315,21 @@ fn gaming_mode_and_the_reservation_win_at_every_step_so_no_load_is_issued() {
 
 #[test]
 fn the_shorter_memory_line_is_plain_says_the_next_step_and_never_names_the_machinery() {
-    for cause in [Cause::Memory, Cause::Loaded] {
-        let w = short_words(
-            &Short {
-                asked: 262_144,
-                got: 32_768,
-                cause,
-            },
-            600,
-        );
+    for cause in [Cause::Memory, Cause::Loaded, Cause::Busy, Cause::LongFailed] {
+        let w = short_words(&Short {
+            asked: 262_144,
+            got: 32_768,
+            cause,
+        });
         assert!(w.contains("32K") && w.contains("262K"), "{w}");
-        assert!(w.contains("start a new conversation"), "{w}");
+        // The next step: our own load gets the larger size at the next message, another
+        // program's needs a new conversation after it is unloaded there.
+        let step = match cause {
+            Cause::Loaded => "start a new conversation",
+            Cause::LongFailed => "restart the app, then send your next message",
+            _ => "send your next message",
+        };
+        assert!(w.contains(step), "{w}");
         let l = w.to_lowercase();
         for banned in [
             "thicket",
