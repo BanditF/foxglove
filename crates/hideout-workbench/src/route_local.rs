@@ -1,6 +1,6 @@
 //! The local route (plan A3 §3, slice S2): Claude on this PC through a model server, with no key
 //! and no cloud. Everything about the server, its command-line tool and its models is data
-//! ([`LOCAL_TOML`], `routes/local.toml`); this is the sequence On-call proved in
+//! ([`LOCAL_TOML`]: `runtimes/lm-studio.toml` and `models.toml`, the engine registry, G1); this is the sequence On-call proved in
 //! `local-test-route.ps1`, in Rust:
 //!
 //! 1. **Reservation.** While the GPU is set aside for a game (the `gpu.reserved` fact, or
@@ -55,8 +55,31 @@ use crate::page::shown_name;
 
 pub use ladder::{Cause, Short};
 
-/// The route's data as shipped.
-pub const LOCAL_TOML: &str = include_str!("../routes/local.toml");
+/// The shipped runtime file (G1): what is true of the one model server, `runtimes/lm-studio.toml`.
+pub const RUNTIME_TOML: &str = include_str!("../runtimes/lm-studio.toml");
+/// The shipped models file (G1): each model with its `runtime`, `kind` and `roles`.
+pub const MODELS_TOML: &str = include_str!("../models.toml");
+/// The route's data as shipped: the two files as one text in the old single-file layout
+/// (`routes/local.toml`), which [`LocalSpec::parse`] still reads, so a copy of either layout
+/// reads the same.
+pub const LOCAL_TOML: &str = concat!(
+    include_str!("../runtimes/lm-studio.toml"),
+    "\n",
+    include_str!("../models.toml")
+);
+
+/// The id of the one runtime this route drives, and what a model without a `runtime` means.
+pub const RUNTIME_LM_STUDIO: &str = "lm-studio";
+/// The kinds of model the data knows. Only `chat` is run; the others are known so a later runtime
+/// can list them, and a model of a kind its runtime doesn't list is refused when the data loads.
+pub const KNOWN_KINDS: [&str; 4] = ["chat", "vision", "image", "video"];
+/// The most roles one model may carry, and the longest role name.
+pub const MAX_ROLES: usize = 8;
+pub const MAX_ROLE_LEN: usize = 32;
+/// Said (in the log, never on a page: no shipped data reaches it) for a model whose runtime this
+/// app has no file for.
+pub const NEEDS_NEWER_APP: &str =
+    "this model needs a runtime this app doesn't have yet: update the app, or take that model out of the models file";
 
 /// The most list entries read from the server.
 pub const MAX_LISTED: usize = 500;
@@ -72,6 +95,18 @@ pub const IDLE_MAX_S: u64 = 3600;
 /// What a load's own `--ttl` adds to the idle time, so the server never undercuts it and a
 /// Workbench that was killed still frees the card a minute after the idle time.
 pub const TTL_SLACK_S: u64 = 60;
+
+fn default_runtime() -> String {
+    RUNTIME_LM_STUDIO.to_string()
+}
+
+fn default_kind() -> String {
+    "chat".to_string()
+}
+
+fn default_kinds() -> Vec<String> {
+    vec![default_kind()]
+}
 
 fn default_idle_s() -> u64 {
     IDLE_DEFAULT_S
@@ -94,10 +129,16 @@ fn lenient_idle_s<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Erro
     }
 }
 
-/// `routes/local.toml`, read and checked.
-#[derive(Debug, Clone, Deserialize)]
+/// The route's data (`runtimes/lm-studio.toml` + `models.toml`), read and checked.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalSpec {
+    /// This runtime's id, which a model's `runtime` names (G1). Only `lm-studio` is driven here.
+    #[serde(default = "default_runtime")]
+    pub id: String,
+    /// The kinds of model this runtime can run (G1): `chat` unless the data says more.
+    #[serde(default = "default_kinds")]
+    pub kinds: Vec<String>,
     /// The server's name, said only where the user must act in it ("LM Studio").
     pub name: String,
     /// Where the server answers, on this PC only.
@@ -144,7 +185,7 @@ pub struct LocalSpec {
 /// The server as the hub starts it (`[service]`, A3 S2b): the id of the Workbench manifest's
 /// `[[local_service]]` and the same commands, which are the hub's to run (a test keeps the two
 /// the same; nothing here runs them).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceSpec {
     pub id: String,
@@ -160,7 +201,7 @@ pub struct ServiceSpec {
 }
 
 /// How the server lists its models.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListSpec {
     pub path: String,
@@ -173,7 +214,7 @@ pub struct ListSpec {
 }
 
 /// The tool's commands; `{model}`, `{ttl}`, `{context}` and `{gpu}` are filled in.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Commands {
     pub load: Vec<String>,
@@ -181,9 +222,19 @@ pub struct Commands {
 }
 
 /// One model the route may load, the same keys as Thicket's `local_models.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSpec {
+    /// The runtime that runs it (G1): the id of a file in `runtimes/`; `lm-studio` when left out.
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+    /// What it makes (G1): `chat`; `vision`, `image` and `video` are known and unused so far.
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    /// Soft roles (G1), short names such as `catcher` or `reasoner`. Carried as data; nothing
+    /// reads them yet.
+    #[serde(default)]
+    pub roles: Vec<String>,
     /// A pattern on the server's id: `*` is anything, case ignored.
     #[serde(rename = "match")]
     pub pattern: String,
@@ -212,12 +263,69 @@ impl LocalSpec {
     pub fn parse(text: &str) -> Result<LocalSpec, EngineProblem> {
         let s: LocalSpec =
             toml::from_str(text).map_err(|e| EngineProblem::Spec(e.message().to_string()))?;
+        Self::check(s)
+    }
+
+    /// Reads the route from its two files (G1): the runtime's own keys and the models file
+    /// (`[[model]]` tables only). The same checks as [`LocalSpec::parse`]; a runtime file that
+    /// lists models, or a models file that holds anything but models, is refused.
+    pub fn from_parts(runtime: &str, models: &str) -> Result<LocalSpec, EngineProblem> {
+        let spec = |e: toml::de::Error| EngineProblem::Spec(e.message().to_string());
+        let mut route: toml::Table = toml::from_str(runtime).map_err(spec)?;
+        let mut file: toml::Table = toml::from_str(models).map_err(spec)?;
+        if route.contains_key("model") {
+            return Err(EngineProblem::Spec(
+                "a runtime file lists no models: they are in the models file".to_string(),
+            ));
+        }
+        if file.keys().any(|k| k != "model") {
+            return Err(EngineProblem::Spec(
+                "the models file holds only models".to_string(),
+            ));
+        }
+        route.insert(
+            "model".to_string(),
+            file.remove("model")
+                .unwrap_or_else(|| toml::Value::Array(Vec::new())),
+        );
+        let s: LocalSpec = route.try_into().map_err(spec)?;
+        Self::check(s)
+    }
+
+    fn check(s: LocalSpec) -> Result<LocalSpec, EngineProblem> {
         let bad = |m: &str| Err(EngineProblem::Spec(m.to_string()));
         if http::loopback(&s.address).is_none() {
             return bad("the route's address must be a server on this PC");
         }
+        if s.id != RUNTIME_LM_STUDIO {
+            return bad("this route drives only the lm-studio runtime");
+        }
+        if s.kinds.iter().any(|k| !KNOWN_KINDS.contains(&k.as_str())) {
+            return bad("a runtime lists only kinds this app knows");
+        }
         if s.model.is_empty() {
             return bad("the route lists no model");
+        }
+        for m in &s.model {
+            if m.runtime != s.id {
+                return bad(NEEDS_NEWER_APP);
+            }
+            if !KNOWN_KINDS.contains(&m.kind.as_str()) {
+                return bad("a model's kind isn't one this app knows");
+            }
+            if !s.kinds.contains(&m.kind) {
+                return bad("a model's kind isn't one its runtime can run");
+            }
+            let short = |r: &String| {
+                !r.is_empty()
+                    && r.len() <= MAX_ROLE_LEN
+                    && r.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+                    })
+            };
+            if m.roles.len() > MAX_ROLES || !m.roles.iter().all(short) {
+                return bad("a model's roles are short lowercase names");
+            }
         }
         if s.ladder.is_empty() || s.ladder.contains(&0) || s.ladder.windows(2).any(|w| w[0] <= w[1])
         {
@@ -276,7 +384,7 @@ impl LocalSpec {
 
     /// The shipped route.
     pub fn shipped() -> LocalSpec {
-        LocalSpec::parse(LOCAL_TOML).expect("the shipped local route is valid")
+        LocalSpec::from_parts(RUNTIME_TOML, MODELS_TOML).expect("the shipped local route is valid")
     }
 
     /// The `--ttl` a load is given: the longer of `ttl_s` and the idle time plus a minute.

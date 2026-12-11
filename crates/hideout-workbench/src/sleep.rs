@@ -7,7 +7,7 @@
 //! `local_sleep_after_s` in `<data>\workbench.toml`, and the idle timer counts again from then
 //! with no restart ([`crate::route_local::warm::Warm::set_idle_s`]). The page reads the file when
 //! it is drawn, so a value written by hand is seen at the next draw. With no key the data's own
-//! idle time (`idle_s` in `routes/local.toml`) is shown, with no "(default)" tag.
+//! idle time (`idle_s` in `runtimes/lm-studio.toml`) is shown, with no "(default)" tag.
 //!
 //! What must hold:
 //! - The box never lies: a value written by hand (10 to 3600 seconds) is shown in its place in

@@ -1,0 +1,29 @@
+# The Workbench's models (plan G1, the engine registry): every model entry names its runtime
+# (`runtime`, a file in runtimes/; lm-studio when left out), its kind (`kind`: chat; image, video and
+# vision are known and nothing uses them yet) and its soft roles (`roles`: short names such as
+# "catcher", "reasoner" or "generator", carried as data; nothing reads them yet). A model naming a
+# runtime this app has no file for, or a kind its runtime can't run, is refused when the data loads.
+# Not the per-PC <data>\local-models.toml (recall notes, written by the app).
+#
+# The models, first choice first: the first that is on this PC and fits the free graphics memory is
+# loaded; one already loaded is used as it is. Copied from Thicket's local_models.toml. `match` is a
+# pattern on the server's id (* is anything, case ignored); `name` is what the page says when the
+# server doesn't list it. everyday_context is the size it is tried at first (the old name
+# context_length still reads). vram_mib is the measured peak on this PC at that size, context
+# included; vram_mib_at = { 131072 = N } gives the measured peak at another ladder step, which
+# beats the straight-line estimate (the weights alone, scaled up to vram_mib).
+[[model]]
+runtime = "lm-studio"
+kind = "chat"
+match = "*qwen4-35b-a3b*"
+name = "qwen/qwen4-35b-a3b"
+everyday_context = 262144
+gpu_offload = 1.0
+vram_mib = 28200
+
+[[model]]
+runtime = "lm-studio"
+kind = "chat"
+match = "*qwen3.8-27b*"
+name = "qwen/qwen3.8-27b"
+everyday_context = 32768

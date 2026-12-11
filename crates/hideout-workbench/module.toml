@@ -44,7 +44,7 @@ memory_mb = 6144
 # The local route's model server (A3 S2b, #1762; contract §4.12): the hub starts it for the
 # Workbench, apart from every job, when the local route needs it and nothing answers; it stops it
 # only if the hub started it. The same commands as On-call's local-test-route.ps1 (headless, never
-# the LM Studio window). routes/local.toml [service] names it; a test keeps the two the same.
+# the LM Studio window). runtimes/lm-studio.toml [service] names it; a test keeps the two the same.
 [[local_service]]
 id = "lm-studio"
 name = "LM Studio"
