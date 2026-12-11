@@ -52,6 +52,7 @@ pub mod long;
 pub mod memory;
 pub mod page;
 pub mod pictures;
+pub mod quiet;
 pub mod recall;
 pub mod route_local;
 pub mod search;

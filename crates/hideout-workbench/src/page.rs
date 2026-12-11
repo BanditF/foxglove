@@ -94,6 +94,11 @@ pub fn status(c: &Conversation) -> (String, &'static str) {
         }
         // A0: local compaction can take minutes; it shows as its own state.
         Phase::Working if c.thread.compacting() => ("Compacting…".into(), "active"),
+        // (W3-4e) Nothing has come for a while on the user's own key: the one thing the app
+        // knows. Only a key conversation ever carries the flag; the route is checked again here.
+        Phase::Working if c.still_waiting && c.key_route => {
+            (crate::quiet::STILL_WAITING.into(), "active")
+        }
         Phase::Working => (format!("{} is working", c.engine), "active"),
         // Muted: right under a failure, a green "Ready" would read as "all good".
         Phase::Ready => ("Ready".into(), "off"),

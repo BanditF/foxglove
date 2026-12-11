@@ -53,6 +53,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::quiet::Quiet;
 use foxglove_plugin::hideout::{
     code, ChildGroup, ChildOpened, ChildRow, Handler, Incoming, InitializeModule, Mark,
     ModuleRegister, Register, RowAction, RpcError, Session, SessionError, UiChildAction,
@@ -391,6 +392,9 @@ pub struct Service {
     rx: Receiver<Input>,
     runners: HashMap<String, Runner>,
     lifecycle: Lifecycle,
+    /// (W3-4e) The deadlines of the key conversations that heard nothing: the status line's
+    /// "Still waiting for Anthropic". In memory only.
+    quiet: Quiet,
     gen: u64,
     /// The `gpu.reserved` fact as last told.
     reserved: bool,
@@ -717,6 +721,7 @@ impl Service {
             rx,
             runners: HashMap::new(),
             lifecycle: Lifecycle::default(),
+            quiet: Quiet::default(),
             gen: 0,
             reserved: false,
             gaming: false,
@@ -1889,7 +1894,52 @@ impl Service {
         let warm = self.warm().and_then(Warm::deadline);
         // (A3 S7) A call to the earlier Workbench not answered, a Delete the hub waits on.
         let earlier = self.earlier.deadline();
-        [page, idle, warm, earlier].into_iter().flatten().min()
+        // (W3-4e) A key conversation's quiet time, one deadline each.
+        let quiet = self.quiet.next();
+        [page, idle, warm, earlier, quiet]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// (W3-4e) The rule for "Still waiting for Anthropic", read at every moment the engine says
+    /// something or the turn changes: the conversation has a deadline of
+    /// [`crate::quiet::STILL_WAITING_AFTER`] from `now` if and only if it runs with the user's
+    /// key, is working, is not paused or stopped, shows no card waiting and has no tool running
+    /// (compaction is one). Otherwise it has none. Either way the line goes back to "working".
+    fn requiet(&mut self, id: &str, now: Instant) {
+        let live = self
+            .runners
+            .get(id)
+            .is_some_and(|r| !r.stop.load(Ordering::SeqCst));
+        let arm = live
+            && self.convs.get_mut(id).is_some_and(|c| {
+                c.still_waiting = false;
+                c.key_route
+                    && c.phase == Phase::Working
+                    && !c.held()
+                    && c.thread.waiting() == 0
+                    && !c.tool_running()
+            });
+        if arm {
+            self.quiet.arm(id, now);
+        } else {
+            self.quiet.clear(id);
+            if let Some(c) = self.convs.get_mut(id) {
+                c.still_waiting = false;
+            }
+        }
+    }
+
+    /// (W3-4e) `id`'s quiet deadline, for tests.
+    pub fn quiet_deadline(&self, id: &str) -> Option<Instant> {
+        self.quiet.deadline(id)
+    }
+
+    /// (W3-4e) The running engine's start number for `id`, for tests that say what the engine
+    /// says without a process.
+    pub fn engine_gen(&self, id: &str) -> Option<u64> {
+        self.runners.get(id).map(|r| r.gen)
     }
 
     /// The time came: held trees go, idle engines close.
@@ -1902,6 +1952,16 @@ impl Service {
             .collect();
         for id in due {
             self.send_page(&id);
+        }
+        // (W3-4e) A quiet time ran out: the line says so, once; nothing re-arms it until the
+        // engine says something.
+        for id in self.quiet.due(now) {
+            if let Some(c) = self.convs.get_mut(&id) {
+                if c.key_route && c.phase == Phase::Working {
+                    c.still_waiting = true;
+                    self.changed(&id);
+                }
+            }
         }
         if self.earlier.deadline().is_some_and(|at| at <= now) {
             self.earlier.expire(now);
@@ -2210,6 +2270,7 @@ impl Service {
                     c.phase = Phase::Working;
                 }
                 self.lifecycle.set(id, Activity::Working, now);
+                self.requiet(id, now);
             }
             Err(e) => self.end_turn(id, TurnEnd::Failed(e.failure())),
         }
@@ -2249,6 +2310,10 @@ impl Service {
             });
         }
         self.lifecycle.set(id, Activity::Working, Instant::now());
+        self.quiet.clear(id);
+        if let Some(c) = self.convs.get_mut(id) {
+            c.still_waiting = false;
+        }
         self.reloading
             .insert(id.to_string(), (gen, text.to_string()));
         // This turn is counted: the swap's holds are read against it.
@@ -2524,9 +2589,11 @@ impl Service {
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
         self.warm_turn_ended(id);
+        self.quiet.clear(id);
         let Some(c) = self.convs.get_mut(id) else {
             return;
         };
+        c.still_waiting = false;
         if !transcript::open_turn(c) {
             c.phase = Phase::Ready;
             return;
@@ -2564,10 +2631,12 @@ impl Service {
         r.stop.store(true, Ordering::SeqCst);
         self.reloading.remove(id);
         self.lifecycle.closed(id);
+        self.quiet.clear(id);
         self.warm_turn_ended(id);
         let session = self.convs.get(id).and_then(|c| c.session.clone());
         if let Some(c) = self.convs.get_mut(id) {
             c.engine_live = false;
+            c.still_waiting = false;
             if matches!(c.phase, Phase::Ready) && c.session.is_some() {
                 c.phase = Phase::Closed;
             }
@@ -2905,6 +2974,7 @@ impl Service {
                         c.phase = Phase::Working;
                     }
                     self.lifecycle.set(id, Activity::Working, now);
+                    self.requiet(id, now);
                 }
                 Err(e) => {
                     self.end_turn(id, TurnEnd::Failed(e.failure()));
@@ -2974,6 +3044,7 @@ impl Service {
                 }
                 let key = self.is_key(id);
                 self.runners.remove(id);
+                self.requiet(id, now);
                 self.lifecycle.closed(id);
                 self.after_close_with(Some(id), Some(engine), None, false, !key);
                 self.changed(id);
@@ -3014,6 +3085,7 @@ impl Service {
                 // (A3 S2b) Idle on the warm-up's model counts from here.
                 self.warm_turn_ended(id);
                 self.next_in_room();
+                self.requiet(id, now);
                 // (W3-4b) The key changed during the reply: this engine goes now.
                 if self.runners.get(id).is_some_and(|r| r.retire) {
                     self.close_engine_with(id, false);
@@ -3029,6 +3101,8 @@ impl Service {
             }
             _ => {}
         }
+        // (W3-4e) Anything the engine said (not its stderr, which returned above) is news.
+        self.requiet(id, now);
         self.changed(id);
     }
 
@@ -3297,6 +3371,7 @@ impl Service {
                 self.lifecycle.set(id, Activity::Working, Instant::now());
             }
         }
+        self.requiet(id, Instant::now());
         self.changed(id);
         Ok(json!({}))
     }
@@ -3315,6 +3390,8 @@ impl Service {
             return Ok(json!({}));
         };
         r.stop.store(true, Ordering::SeqCst);
+        // (W3-4e) Gone at the press, not at the engine's answer.
+        self.requiet(id, Instant::now());
         self.record(id, &transcript::stop_line());
         // (SD1) Stop while the model is checked or loaded again for this Send: the page is free
         // at once, the engine stays, and what the check still does is let go when it ends.
@@ -4164,6 +4241,7 @@ impl Service {
 
     /// Everything held for child `id`'s page goes.
     fn forget_page(&mut self, id: &str) {
+        self.quiet.clear(id);
         self.convs.remove(id);
         self.visible.remove(id);
         self.held.remove(id);
