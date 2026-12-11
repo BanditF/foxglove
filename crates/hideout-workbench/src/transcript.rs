@@ -198,6 +198,7 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
         let session = here.clone();
         match (l["dir"].as_str(), l["kind"].as_str().unwrap_or_default()) {
             (_, "opened") => {
+                c.thread.engine_began();
                 known = l["session"].as_str().map(str::to_string).or(known);
                 if let Some(m) = l["mode"].as_str() {
                     c.thread.mode = Some(m.to_string());

@@ -2183,7 +2183,7 @@
               "type": "label",
               "id": "wb-engine-key-line",
               "props": {
-                "text": "Remove your API key from this PC? Conversations with Claude with your API key stop until you paste a key again. The Claude Console shows a key only when it's made, so you may need a new one.",
+                "text": "Remove your API key from this PC? Conversations with Claude with your API key stop after any reply they're writing, until you paste a key again. The Claude Console shows a key only when it's made, so you may need a new one.",
                 "tone": "attention",
                 "live": true
               }

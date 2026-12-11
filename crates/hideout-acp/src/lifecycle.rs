@@ -40,6 +40,9 @@ pub enum Admit {
 struct Live {
     activity: Activity,
     since: Instant,
+    /// (W3-4b) A small process that uses no graphics card (a conversation with the user's own
+    /// key): Gaming mode and the reservation never close it. Only the idle time does.
+    unaffected: bool,
 }
 
 /// The live engines of one app.
@@ -112,13 +115,23 @@ impl Lifecycle {
     /// An event changed what `id`'s engine does (a turn ended, a card came or was answered).
     /// Resets its deadline.
     pub fn set(&mut self, id: &str, activity: Activity, now: Instant) {
+        let unaffected = self.live.get(id).is_some_and(|l| l.unaffected);
         self.live.insert(
             id.to_string(),
             Live {
                 activity,
                 since: now,
+                unaffected,
             },
         );
+    }
+
+    /// (W3-4b) `id`'s engine uses no graphics card: Gaming mode and the reservation leave it
+    /// alone ([`Lifecycle::set_gaming`]). Set after [`Lifecycle::started`]; ends with the engine.
+    pub fn unaffected_by_gaming(&mut self, id: &str) {
+        if let Some(l) = self.live.get_mut(id) {
+            l.unaffected = true;
+        }
     }
 
     /// The user typed in `id`: its deadline starts again. Unknown ids are ignored.
@@ -145,7 +158,7 @@ impl Lifecycle {
             .values()
             .filter(|l| l.activity == Activity::Idle)
             .map(|l| {
-                if self.gaming {
+                if self.gaming && !l.unaffected {
                     l.since
                 } else {
                     l.since + self.idle_after
@@ -159,7 +172,8 @@ impl Lifecycle {
         self.live
             .iter()
             .filter(|(_, l)| {
-                l.activity == Activity::Idle && (self.gaming || now >= l.since + self.idle_after)
+                l.activity == Activity::Idle
+                    && ((self.gaming && !l.unaffected) || now >= l.since + self.idle_after)
             })
             .map(|(k, _)| k.clone())
             .collect()
@@ -210,6 +224,27 @@ mod tests {
         );
         assert_eq!(l.due(t0 + MIN), vec!["busy".to_string()]);
         assert!(l.set_gaming(false, t0 + MIN).is_empty());
+    }
+
+    #[test]
+    fn gaming_leaves_an_unaffected_engine_to_its_idle_time() {
+        let t0 = Instant::now();
+        let mut l = Lifecycle::new(10 * MIN, 3);
+        l.started("key", t0);
+        l.unaffected_by_gaming("key");
+        l.started("local", t0);
+        l.set("key", Activity::Idle, t0);
+        l.set("local", Activity::Idle, t0);
+        assert_eq!(l.set_gaming(true, t0), vec!["local".to_string()]);
+        assert_eq!(l.next_deadline(), Some(t0), "the local one is due now");
+        l.closed("local");
+        assert_eq!(l.next_deadline(), Some(t0 + 10 * MIN));
+        assert!(l.due(t0 + MIN).is_empty());
+        assert_eq!(l.due(t0 + 10 * MIN), vec!["key".to_string()]);
+        // The flag survives the engine's own events.
+        l.set("key", Activity::Working, t0 + 11 * MIN);
+        l.set("key", Activity::Idle, t0 + 12 * MIN);
+        assert!(l.due(t0 + 13 * MIN).is_empty());
     }
 
     #[test]

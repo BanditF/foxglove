@@ -466,6 +466,7 @@ fn key_canary_the_key_reaches_only_the_child_and_never_a_log_line() {
         "ANTHROPIC_API_KEY",
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_AGENT_ACP_PROTOCOL",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
     ]);
     for n in names
         .split(',')

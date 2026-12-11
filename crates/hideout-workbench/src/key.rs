@@ -63,14 +63,13 @@ pub const LINE_NOT_ACCEPTED: &str = "Anthropic didn't accept the saved key. It m
 pub const LINE_REPLACE_NEW: &str = "Paste a new key from your Claude Console account (platform.claude.com, under API keys), then press Save.";
 pub const NOT_API_KEY: &str = "The saved key isn't an API key";
 pub const LINE_NOT_API_KEY: &str = "Press Replace key and paste an API key from your Claude Console account (platform.claude.com, under API keys).";
-pub const LINE_CONFIRM: &str = "Remove your API key from this PC? Conversations with Claude with your API key stop until you paste a key again. The Claude Console shows a key only when it's made, so you may need a new one.";
+pub const LINE_CONFIRM: &str = "Remove your API key from this PC? Conversations with Claude with your API key stop after any reply they're writing, until you paste a key again. The Claude Console shows a key only when it's made, so you may need a new one.";
 pub const LINE_OLD_HIDEOUT: &str =
     "This version of Hideout can't keep an API key for the app. Update Hideout, then come back here.";
 pub const LINE_CANT_TELL: &str = "Hideout didn't answer when the app asked whether an API key is saved. Close this page and open it again. If it still says this, restart Hideout.";
 
 pub const SAID_SAVED: &str = "Claude with your API key uses your key from your next message.";
-pub const SAID_REPLACED: &str =
-    "Key replaced. Conversations use the new key from their next start.";
+pub const SAID_REPLACED: &str = "Key replaced. Conversations use the new key from your next message; a reply being written finishes first.";
 pub const SAID_REMOVED: &str = "Key removed.";
 pub const SAID_EMPTY: &str = "Nothing was pasted. Paste your key, then press Save.";
 pub const SAID_SIGN_IN: &str = "That is a Claude sign-in code, not an API key. The app takes only API keys, which Anthropic bills separately from a Claude plan. Make one in your Claude Console account (platform.claude.com, under API keys), then paste it.";
@@ -201,6 +200,8 @@ pub struct Row {
     set: Option<(i64, Op)>,
     /// Calls not sent yet, in order.
     queue: Vec<Call>,
+    /// (W3-4b) The hub took a Replace or a Remove: engines that hold the old key are let go.
+    retired: bool,
 }
 
 impl Default for Row {
@@ -221,6 +222,7 @@ impl Row {
             stale: false,
             set: None,
             queue: Vec::new(),
+            retired: false,
         }
     }
 
@@ -274,6 +276,11 @@ impl Row {
                 .queue
                 .iter()
                 .any(|c| matches!(c, Call::Set(..) | Call::Remove))
+    }
+
+    /// Whether a Replace or Remove was taken by the hub since the last ask (W3-4b): once.
+    pub fn take_retired(&mut self) -> bool {
+        std::mem::take(&mut self.retired)
     }
 
     /// The calls to send now.
@@ -378,6 +385,7 @@ impl Row {
                 self.refused = false;
                 self.replacing = false;
                 self.confirming = false;
+                self.retired = self.retired || op != Op::Save;
                 // What the hub says now is what counts.
                 self.want_read();
             }

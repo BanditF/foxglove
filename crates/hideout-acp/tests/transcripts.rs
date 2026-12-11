@@ -185,7 +185,7 @@ fn the_key_route_offers_every_model_and_keeps_the_engines_pick() {
     let r = start_with(
         "models-key",
         &a0_session(),
-        Auth::ApiKey(Secret::new("sk-test".into())),
+        Auth::ApiKey(Secret::new("sk-ant-api03-test-0123456789abcdef".into())),
         &[],
     );
     let o = r.engine.new_session(&r.dir).unwrap();
@@ -261,7 +261,7 @@ fn the_local_route_refuses_other_models_and_holds_prompts_when_it_cant_pin() {
     let r = start_with(
         "models-unlisted-key",
         &sc,
-        Auth::ApiKey(Secret::new("sk-test".into())),
+        Auth::ApiKey(Secret::new("sk-ant-api03-test-0123456789abcdef".into())),
         &[],
     );
     assert!(r.engine.new_session(&r.dir).is_ok());
@@ -312,7 +312,7 @@ fn a_session_met_again_gets_no_prompt_until_its_model_is_pinned() {
     let r = start_with(
         "models-closed-key",
         &a0_session(),
-        Auth::ApiKey(Secret::new("sk-test".into())),
+        Auth::ApiKey(Secret::new("sk-ant-api03-test-0123456789abcdef".into())),
         &[],
     );
     let o = r.engine.new_session(&r.dir).unwrap();

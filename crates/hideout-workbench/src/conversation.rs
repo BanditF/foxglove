@@ -97,6 +97,9 @@ pub struct Conversation {
     pub user_mode: Option<String>,
     /// Whether this route's cost figures are shown ([`hideout_acp::RouteSpec::cost`]).
     pub show_cost: bool,
+    /// (W3-4b) The conversation runs with the user's own API key (its title says so); false is
+    /// Claude on this PC. Set when it is made or folded, and never changes.
+    pub key_route: bool,
     pub phase: Phase,
     pub notice: Option<Notice>,
     /// How long a card waits before it is answered `cancelled`, for its words.
@@ -142,6 +145,7 @@ impl Conversation {
             safe_mode: safe_mode.to_string(),
             user_mode: None,
             show_cost: false,
+            key_route: false,
             phase: Phase::Ready,
             notice: None,
             card_limit: hideout_acp::Limits::default().permission,

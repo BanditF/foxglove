@@ -100,6 +100,41 @@ fn echo_env() {
     }
 }
 
+/// FNV-1a over `bytes`: a one-way figure a test recomputes from its own fake key, so the key is
+/// never said but its arrival is checked.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `names: ...`, `args: ...`, `key: ...` and `scrub: ...` lines of the child's own start (see
+/// [`Step::EchoChild`]).
+fn child_lines() -> String {
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let key = match std::env::var_os("ANTHROPIC_API_KEY") {
+        Some(v) => format!(
+            "len={} fnv={:016x}",
+            v.len(),
+            fnv(v.to_string_lossy().as_bytes())
+        ),
+        None => "-".into(),
+    };
+    let scrub = std::env::var("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB").unwrap_or_else(|_| "-".into());
+    format!(
+        "names: {}
+args: {}
+key: {key}
+scrub: {scrub}",
+        names.join(","),
+        args.join(" ")
+    )
+}
+
 /// The names `env_line` will say the value of: the context settings' own variables. Everything
 /// else is answered `(hidden)`, so a test can never read a key or token through the fake agent.
 const ECHOABLE: &[&str] = &[
@@ -575,6 +610,7 @@ async fn turn(
                 send(text(&format!("mode: {mode}")))?
             }
             Step::EchoEnv(names) => send(text(&env_line(&names)))?,
+            Step::EchoChild => send(text(&child_lines()))?,
             Step::EchoPrompt => send(text(&format!("prompt: {said}")))?,
             Step::OwnMode(m) => {
                 lock(state).modes.insert(id.to_string(), m.clone());

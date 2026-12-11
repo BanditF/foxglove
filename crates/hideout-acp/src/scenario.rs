@@ -113,6 +113,12 @@ pub enum Step {
     /// (the Workbench's context-settings tests, plan C1). A name outside a short fixed list is
     /// answered `NAME=(hidden)`.
     EchoEnv(Vec<String>),
+    /// Say what the child itself was started with, as agent text, for the key route's tests
+    /// (W3-4b): `names: A,B,...` (every environment variable's name, sorted), `args: ...` (its
+    /// command line after the program, joined by a space) and `key: len=N fnv=HEX` for
+    /// `ANTHROPIC_API_KEY` (a length and a one-way figure, never the key; `key: -` when there
+    /// is none), and `scrub: <value>` for `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (`-` when not set).
+    EchoChild,
     /// Move the session to this mode by itself and say so with a `current_mode_update`.
     OwnMode(String),
     /// Write this many bytes to stdout with no newline (the overlong-line test).
