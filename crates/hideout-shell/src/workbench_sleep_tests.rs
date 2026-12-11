@@ -144,6 +144,27 @@ fn a_pick_sends_its_change_and_a_refused_save_puts_the_box_back_with_the_reason(
     assert!(reason.contains("Read-only") && reason.contains("try again"));
 }
 
+#[test]
+fn on_a_damaged_page_picking_the_shown_time_sends_the_change_and_on_a_good_one_it_does_not() {
+    let sent = |b: &mut Bench| -> Vec<Value> {
+        b.frames();
+        b.router
+            .take()
+            .into_iter()
+            .filter_map(|o| match o {
+                Outbound::Event(e) if e.event.node == "wb-engine-sleep" => Some(e.event.value),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut b = shown("damaged", TALL);
+    pick(&mut b, "10 minutes", "10 minutes");
+    assert_eq!(sent(&mut b), [json!("10 minutes")], "{:?}", b.said());
+    let mut b = shown("asleep", TALL);
+    pick(&mut b, "10 minutes", "10 minutes");
+    assert!(sent(&mut b).is_empty());
+}
+
 /// The narrow pictures: the page at 100% in both themes.
 fn draw_narrow(name: &str, b: &mut Bench) -> bool {
     for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {

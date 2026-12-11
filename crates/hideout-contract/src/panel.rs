@@ -326,6 +326,19 @@ fn check_indent(node: &Node) -> Result<(), String> {
     }
 }
 
+/// Checks the v1.45 `repick` prop of a `choice` (§5.2): a boolean.
+fn check_repick(node: &Node) -> Result<(), String> {
+    if node.kind != "choice" {
+        return Ok(());
+    }
+    match node.props.get("repick") {
+        Some(v) if !v.is_boolean() => {
+            Err("repick is true or false (leave it out for false)".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Checks the v1.31 `secret` prop of a `text_input` (§5.2): it is a boolean, and a field with
 /// `secret: true` has no `value` and is not `multiline`.
 fn check_secret_props(node: &Node) -> Result<(), String> {
@@ -574,6 +587,7 @@ fn check_props(
         .and_then(|()| check_marks(node))
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_indent(node))
+        .and_then(|()| check_repick(node))
         .and_then(|()| check_secret_props(node))
         .and_then(|()| check_send_props(node))
         .or_else(bad)?;

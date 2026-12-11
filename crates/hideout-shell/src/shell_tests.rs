@@ -4672,6 +4672,78 @@ fn an_unchecked_toggles_edge_reaches_three_to_one_in_both_themes() {
     }
 }
 
+/// 1797 must-fix 3 (WCAG 1.4.11): the edge of a choice's combo button, from the real tokens and
+/// the panel renderer's own pick, reaches 3:1 on the page, the card, the strip and the button's
+/// own fill at rest, and is the text colour (far above 3:1) under the pointer, with focus or a
+/// press, and while the list is open, in both themes. The list's own items keep the plain
+/// styles. The theme's plain border does not reach 3:1 (the cause).
+#[test]
+fn a_choices_edge_reaches_three_to_one_at_rest_hover_focus_press_and_open() {
+    use crate::kit::raised;
+    let rgb = |c: egui::Color32| crate::theme::Rgb(c.r(), c.g(), c.b());
+    for dark in [true, false] {
+        let t = crate::theme::tokens(dark);
+        let v = visuals(&t);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(v.clone());
+        let mut got = None;
+        let mut plain_inside = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hideout_panels::render::choice_box(ui, |ui, plain| {
+                    let w = &ui.visuals().widgets;
+                    got = Some([
+                        w.inactive.bg_stroke,
+                        w.hovered.bg_stroke,
+                        w.active.bg_stroke,
+                        w.open.bg_stroke,
+                    ]);
+                    plain_inside = Some([
+                        plain.inactive.bg_stroke,
+                        plain.hovered.bg_stroke,
+                        plain.active.bg_stroke,
+                        plain.open.bg_stroke,
+                    ]);
+                });
+            });
+        });
+        let strokes = got.unwrap();
+        // The popup's items get back exactly the kit's styles.
+        let w = &v.widgets;
+        assert_eq!(
+            plain_inside.unwrap(),
+            [
+                w.inactive.bg_stroke,
+                w.hovered.bg_stroke,
+                w.active.bg_stroke,
+                w.open.bg_stroke
+            ],
+            "dark={dark}"
+        );
+        let plain = crate::theme::contrast(t.border, t.surface);
+        assert!(plain < 3.0, "dark={dark}: the plain border is {plain:.2}");
+        for (what, bg) in [
+            ("page", t.bg),
+            ("card", t.surface),
+            ("strip", t.chrome),
+            ("own fill", raised(&t)),
+        ] {
+            for (state, stroke) in ["rest", "hover", "focus or press", "open"]
+                .into_iter()
+                .zip(strokes)
+            {
+                assert!(stroke.width >= 1.5, "dark={dark} {state}: {}", stroke.width);
+                let r = crate::theme::contrast(rgb(stroke.color), bg);
+                assert!(r >= 3.0, "dark={dark} {state} edge on {what}: {r:.2}");
+            }
+        }
+        let text = v.text_color();
+        for stroke in &strokes[1..] {
+            assert_eq!(stroke.color, text, "dark={dark}");
+        }
+    }
+}
+
 /// Review images for #1134: the dialog for a module that asks to be the GPU manager, from the
 /// real renderer (no window). The "I understand" line names the module.
 #[test]

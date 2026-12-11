@@ -662,6 +662,7 @@ fn a_value_that_cannot_be_used_shows_the_default_says_so_and_times_at_the_defaul
             "{name}"
         );
         assert_eq!(prop(&a, sleep::DAMAGED, "tone"), "attention");
+        assert_eq!(prop(&a, sleep::CHOICE, "repick"), true, "{name}");
         assert_eq!(warm.idle_s(), 600, "{name}: the timer is at the default");
         // The line sits between the choice and the note.
         let ids = engines_ids(&a);
@@ -674,6 +675,28 @@ fn a_value_that_cannot_be_used_shows_the_default_says_so_and_times_at_the_defaul
         assert_eq!(prop(&a, sleep::CHOICE, "value"), "5 minutes");
         assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(300), "{name}");
         a.shutdown();
+    }
+}
+
+#[test]
+fn the_shown_time_can_be_picked_to_save_it_only_while_the_saved_one_is_damaged() {
+    let w = world("repick");
+    write_settings(&w, "local_sleep_after_s = \"ten\"\n");
+    let (mut a, _) = app(&w, &quick());
+    assert_eq!(prop(&a, sleep::CHOICE, "repick"), true);
+    // The shown time itself: it is saved, the line goes and so does the prop.
+    let r = pick(&mut a, "10 minutes");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(prop(&a, sleep::DAMAGED, "text"), Value::Null);
+    assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(600));
+    assert_eq!(prop(&a, sleep::CHOICE, "repick"), Value::Null);
+    a.shutdown();
+    // Nothing saved and a good value: never set.
+    for (name, text) in [("unset", ""), ("good", "local_sleep_after_s = 120\n")] {
+        let w = world(&format!("repick-{name}"));
+        write_settings(&w, text);
+        let (a, _) = app(&w, &quick());
+        assert_eq!(prop(&a, sleep::CHOICE, "repick"), Value::Null, "{name}");
     }
 }
 

@@ -551,6 +551,25 @@ pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Draws `add` (a combo box): the button's edge is the [`toggle_edge`] at rest and the full text
+/// colour under the pointer, with the keyboard focus, a press or the open list (1784 for toggles,
+/// 1797 must-fix 3 for choices). `add` gets the widget styles as they were before, to put back
+/// inside the popup, whose items keep the kit's plain look.
+pub fn choice_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &egui::style::Widgets) -> R) -> R {
+    let plain = ui.visuals().widgets.clone();
+    ui.scope(|ui| {
+        let edge = toggle_edge(ui.visuals());
+        let text = ui.visuals().text_color();
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
+        for state in [&mut w.hovered, &mut w.active, &mut w.open] {
+            state.bg_stroke = Stroke::new(1.5_f32, text);
+        }
+        add(ui, &plain)
+    })
+    .inner
+}
+
 /// `top` (premultiplied, maybe translucent) drawn over the opaque `fill`.
 fn over(top: Color32, fill: Color32) -> Color32 {
     let k = 1.0 - f32::from(top.a()) / 255.0;
@@ -579,6 +598,17 @@ pub fn disabled_button_colors(v: &egui::Visuals) -> (Color32, Color32) {
 /// Widest a `choice` dropdown draws, and the most characters of the chosen name it shows.
 const CHOICE_WIDTH: f32 = 240.0;
 const CHOICE_CHARS: usize = 28;
+/// A choice's list grows to this many options before it scrolls (egui's own cap shows five).
+pub const CHOICE_ROWS: usize = 10;
+
+/// The tallest a choice's list of `options` grows before it scrolls: every option up to
+/// [`CHOICE_ROWS`], each a button row and the gap after it, and a little room for the frame.
+pub fn choice_list_height(ui: &Ui, options: usize) -> f32 {
+    let row = ui.text_style_height(&egui::TextStyle::Button)
+        + 2.0 * ui.spacing().button_padding.y
+        + ui.spacing().item_spacing.y;
+    options.min(CHOICE_ROWS) as f32 * row + 8.0
+}
 
 /// `text` cut to `max` characters with a trailing ellipsis; unchanged when it fits.
 pub fn ellipsize(text: &str, max: usize) -> String {
@@ -1389,6 +1419,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 .map(|a| a.iter().map(text_of).collect())
                 .unwrap_or_default();
             let current = s(&p, "value").unwrap_or_default().to_string();
+            // (v1.45) `repick`: a pick of the option already shown is sent too.
+            let repick = p.get("repick").and_then(Value::as_bool) == Some(true);
             // Capped width; a long name is cut with an ellipsis and the full name is the tooltip.
             let shown = ellipsize(&current, CHOICE_CHARS);
             // The declared label is drawn left of the box, or above it where the two don't fit
@@ -1403,13 +1435,19 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 }
                 let combo = egui::ComboBox::from_id_salt(d.salt(n))
                     .width(CHOICE_WIDTH)
+                    .height(choice_list_height(ui, options.len()))
                     .selected_text(&shown);
-                let r = combo.show_ui(ui, |ui| {
-                    for o in &options {
-                        if ui.selectable_label(o == &current, o).clicked() && o != &current {
-                            d.emit(&n.id, "change", Value::String(o.clone()), true);
+                let r = choice_box(ui, |ui, plain| {
+                    combo.show_ui(ui, |ui| {
+                        ui.visuals_mut().widgets = plain.clone();
+                        for o in &options {
+                            if ui.selectable_label(o == &current, o).clicked()
+                                && (repick || o != &current)
+                            {
+                                d.emit(&n.id, "change", Value::String(o.clone()), true);
+                            }
                         }
-                    }
+                    })
                 });
                 let r = if shown != current {
                     egui::InnerResponse::new(r.inner, r.response.on_hover_text(&current))

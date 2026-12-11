@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.44** (v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.45** (v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,14 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.45** (an app that needs a pick of the shown option, `repick`), hub stays 1.16: the `choice`
+  prop `repick` (§5.2). Hub-only: no new message, permission or manifest key. An older hub ignores
+  it and sends no change for a pick of the option shown, which is how a `choice` always behaved.
+  There is no call that tells an app which contract its hub has, and `hub = "1.16"` alone does
+  not promise `repick` (a 1.16 hub from before 1.45 lacks it), so the rule for an app is: a page
+  that sets `repick` MUST still make sense when a pick of the shown option does nothing, by
+  also offering a way out that works on every hub (for a choice, a pick of any other option), and treat `repick` as
+  a convenience, never as the only way to leave the state.
 - **1.44** (`stop_with_app`: a local service that stops when Hideout quits), hub **1.16**: the
   optional `[[local_service]]` key `stop_with_app` (§4.12), a boolean, default `false`. When it
   is `true`, the hub stops the service when Hideout quits, but only a service its own record says
@@ -1639,6 +1647,20 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   older ignores it and draws the line unindented. An app cannot tell that apart, so its line has to
   make sense unindented (see the 1.43 changelog entry); it MUST NOT rely on the indent to say what
   the line is about.
+- **`repick` (v1.45)** on `choice`: `true` or `false`, default `false`. A `choice` sends `change`
+  only when the pick differs from the `value` it shows; with `repick: true` it sends `change` for
+  any pick, including the option already shown. For a state where the shown `value` is a stand-in
+  for a setting the app could not read, so that choosing it is still a choice. Set it only for as long as that state lasts; an
+  app that keeps it on gets a change for every pick, and answers each one. It changes nothing
+  else: the node's accessible name, the list and the keyboard order are as without it.
+  **What must hold:** `repick` is a boolean on a `choice`, else `ui.prop` (a string, a number,
+  `null` or a list is refused in a registration; leave the prop out for `false`, and in a
+  `ui.patch` a `null` removes the prop, as it does for every prop). A `ui.patch` that sets it is
+  checked the same, as the whole tree is: a bad one is refused and the tree keeps its old value
+  (a patch held back for the rate is checked when it is applied and, if bad, dropped with a line
+  in Hideout's log); a node of another type ignores it. A hub of contract 1.44 or older ignores it, so there a pick of the shown option still
+  sends nothing. An app cannot tell that apart, so it MUST NOT rely on `repick` as the only way out
+  of a state (see the 1.45 changelog entry).
 - **`opens` (v1.4)** on `button`: the hub navigates without a round trip to the module.
   `"page"` opens the module's first `page` panel (as a tab, §5.9), `"page#<node id>"` opens it
   scrolled to that node (a `section` is expanded, and (v1.32) the `tabs` and sections that hold
