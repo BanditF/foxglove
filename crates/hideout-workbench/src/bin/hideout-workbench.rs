@@ -23,6 +23,19 @@ fn main() {
     // Read once, so no linker drops the mark (a `#[used]` static alone was gone from the
     // debug exe). Costs one pointer read.
     std::hint::black_box(&PACKAGE_MARK_KEPT);
+    // (W3-2) `hideout-workbench.exe recall ...`: On-call's recall test writes its result and
+    // exits. No window, no hub, no server; the rest of this file is the app.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("recall") {
+        let code = match store::data_dir() {
+            Some(dir) => hideout_workbench::recall::main(&args[1..], &dir),
+            None => {
+                eprintln!("{ID}: no data folder to keep the model file in");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     if let Err(e) = run() {
         eprintln!("{ID}: {e}");
         std::process::exit(1);
@@ -70,7 +83,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // (SD2) The record of what it loaded, in its own data folder: a Workbench that was killed
     // leaves its model listed there for the next one to let go.
     let shared_route = Arc::new(Mutex::new(
-        LocalRoute::new(route).with_record(dir.join(hideout_workbench::route_local::record::FILE)),
+        LocalRoute::new(route)
+            .with_record(dir.join(hideout_workbench::route_local::record::FILE))
+            .with_models(dir.join(hideout_workbench::route_local::models::FILE)),
     ));
     // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
     let install = settings::engine_install(&dir, store::hub_home().as_deref(), &spec);
