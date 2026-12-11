@@ -1,0 +1,4433 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "key_checking": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_not_allowed": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Needs your OK in Hideout",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Before the app can keep your API key, Hideout asks you once. Press Allow on the Workbench's card on Hideout's Apps page, then come back here. If this still shows after you pressed Allow, restart Hideout.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_none": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_saved": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_saved_answer": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "Claude with your API key uses your key from your next message.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_replace": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "New API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-cancel",
+                  "props": {
+                    "label": "Cancel",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_refused": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Anthropic didn't accept this key",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Anthropic didn't accept the saved key. It may have been deleted or turned off in your Claude Console account. Make a new key there (platform.claude.com, under API keys), press Replace key and paste it.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_refused_replace": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Anthropic didn't accept this key",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste a new key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "New API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-cancel",
+                  "props": {
+                    "label": "Cancel",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_not_api_key": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "The saved key isn't an API key",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Press Replace key and paste an API key from your Claude Console account (platform.claude.com, under API keys).",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_confirm_remove": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Remove your API key from this PC? Conversations with Claude with your API key stop until you paste a key again. The Claude Console shows a key only when it's made, so you may need a new one.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove-yes",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-keep",
+                  "props": {
+                    "label": "Keep key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_removed": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "Key removed.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_save_shape": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "That doesn't look like an API key. Copy the whole key from your Claude Console account (it starts with sk-ant-api), then paste it again.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_save_signin": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "That is a Claude sign-in code, not an API key. The app takes only API keys, which Anthropic bills separately from a Claude plan. Make one in your Claude Console account (platform.claude.com, under API keys), then paste it.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_save_empty": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "Nothing was pasted. Paste your key, then press Save.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_save_failed": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "No key saved",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Save.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "text_input",
+              "id": "wb-engine-key-field",
+              "props": {
+                "label": "API key",
+                "hint": "Paste your key",
+                "description": "Kept by Hideout on this PC and never shown again.",
+                "secret": true,
+                "focus_after": "wb-engine-key"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-said",
+              "props": {
+                "text": "Hideout couldn't save the key on this PC. Paste it again and press Save. If it fails again, restart Hideout.",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_old_hub": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Can't keep a key yet",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "This version of Hideout can't keep an API key for the app. Update Hideout, then come back here.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_cant_tell": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Can't tell if a key is saved",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-line",
+              "props": {
+                "text": "Hideout didn't answer when the app asked whether an API key is saved. Close this page and open it again. If it still says this, restart Hideout.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "key_gaming": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Paused",
+                "tone": "attention",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-gaming",
+              "props": {
+                "text": "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-state",
+              "props": {
+                "text": "Search is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "lc_search_note": {
+      "type": "column",
+      "id": "workbench",
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Ready, awake",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Key saved",
+                "tone": "ok",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-key-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-replace",
+                  "props": {
+                    "label": "Replace key",
+                    "focus_after": "wb-engine-key"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-engine-key-remove",
+                  "props": {
+                    "label": "Remove key",
+                    "focus_after": "wb-engine-key"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

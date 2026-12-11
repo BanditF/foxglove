@@ -45,7 +45,7 @@ pub use client::{
     CallError, Engine, EngineEvent, EngineInfo, Limits, Opened, StartError, StartSpec, TakenCard,
 };
 pub use engine::{EngineProblem, EngineSpec, RouteSpec, ROUTE_KEY, ROUTE_LOCAL};
-pub use env::{Auth, ChildEnv, Secret};
+pub use env::{check_api_key, Auth, ChildEnv, KeyProblem, Secret};
 pub use install::VerifiedInstall;
 pub use lifecycle::{Activity, Admit, Lifecycle};
 pub use mcp::{McpProblem, McpServer};

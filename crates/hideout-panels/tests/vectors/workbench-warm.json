@@ -108,6 +108,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -169,7 +187,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -324,6 +342,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -385,7 +421,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -540,6 +576,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -601,7 +655,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -764,6 +818,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -825,7 +897,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -988,6 +1060,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -1049,7 +1139,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -1204,6 +1294,24 @@
                 "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
                 "tone": "off"
               }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -1265,7 +1373,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },

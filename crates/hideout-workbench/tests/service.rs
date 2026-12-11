@@ -156,6 +156,8 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
             "facts.subscribe",
             "facts.subscribe",
             "facts.get",
+            // (W3-4a) Whether an API key is saved, asked once.
+            "secrets.get",
             "ui.children",
             "vulpes.conversations.list",
             "ui.children"
@@ -166,6 +168,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(out[4]["params"]["pattern"], "gpu.reserved");
     assert_eq!(out[5]["params"]["pattern"], "hub.gaming");
     assert_eq!(out[6]["params"]["key"], "hub.gaming");
+    assert_eq!(out[7]["params"]["name"], "anthropic-api-key");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
     assert_eq!(out[0]["params"]["hub"], "1.16");
     let page = &out[2]["params"]["panels"][0];
@@ -193,7 +196,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-engines-title").unwrap()["props"]["text"],
         "## Engines"
     );
-    let list = &out[7]["params"];
+    let list = &out[8]["params"];
     check_list(list);
     assert_eq!(list["new"], words::NEW);
     assert_eq!(list["groups"], json!([]));

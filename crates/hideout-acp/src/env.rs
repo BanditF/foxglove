@@ -125,6 +125,65 @@ impl Secret {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The same text without white space around it. The old buffer is zeroed when it drops.
+    pub fn trimmed(self) -> Secret {
+        let t = self.expose().trim();
+        if t.len() == self.0.len() {
+            return self;
+        }
+        Secret(t.as_bytes().to_vec())
+    }
+}
+
+/// Why a pasted text is not an API key (W3-4a). Never carries the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// Nothing, or only spaces.
+    Empty,
+    /// A Claude sign-in code (`sk-ant-oat...`): never an API key, never stored.
+    SignInCode,
+    /// Anything else that is not `sk-ant-api...`, 20 to 2048 bytes of letters, digits, `-`, `_`.
+    Shape,
+}
+
+impl fmt::Display for KeyProblem {
+    /// Fixed words: the text that was checked is never in them.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            KeyProblem::Empty => "no key was given",
+            KeyProblem::SignInCode => "a sign-in code is not an API key",
+            KeyProblem::Shape => "not the shape of an API key",
+        })
+    }
+}
+
+/// The prefix every accepted key starts with.
+pub const KEY_PREFIX: &str = "sk-ant-api";
+/// The prefix of a Claude sign-in code, which is refused with its own words.
+pub const SIGN_IN_PREFIX: &str = "sk-ant-oat";
+
+/// Whether `text` (white space around it is ignored) has the shape of an Anthropic API key:
+/// starts `sk-ant-api`, 20 to 2048 bytes of letters, digits, `-` and `_`. A sign-in code
+/// (`sk-ant-oat...`) is told apart, because it must never be stored. The error never holds
+/// the text. A future key format is one change here.
+pub fn check_api_key(text: &str) -> Result<(), KeyProblem> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(KeyProblem::Empty);
+    }
+    if t.starts_with(SIGN_IN_PREFIX) {
+        return Err(KeyProblem::SignInCode);
+    }
+    let ok = t.starts_with(KEY_PREFIX)
+        && (20..=2048).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(KeyProblem::Shape)
+    }
 }
 
 impl Drop for Secret {
@@ -886,5 +945,50 @@ mod tests {
         for n in ["PATH", "CLAUDE_AGENT_ACP_PROTOCOL", "TEMP"] {
             assert!(!is_secret_name(n), "{n}");
         }
+    }
+
+    /// A fake key of the accepted shape, built here so no file holds one.
+    fn fake_key() -> String {
+        format!("sk-ant-api03-{}", "FAKEfake_0123456789-".repeat(3))
+    }
+
+    #[test]
+    fn api_key_shape_accepts_only_api_keys_and_never_echoes_the_text() {
+        let k = fake_key();
+        assert_eq!(check_api_key(&k), Ok(()));
+        assert_eq!(check_api_key(&format!("  {k}\r\n")), Ok(()));
+        assert_eq!(check_api_key(""), Err(KeyProblem::Empty));
+        assert_eq!(check_api_key(" \t\r\n"), Err(KeyProblem::Empty));
+        let oat = format!("sk-ant-oat01-{}", "x".repeat(40));
+        assert_eq!(check_api_key(&oat), Err(KeyProblem::SignInCode));
+        for bad in [
+            "sk-ant-api".to_string(),
+            format!("sk-ant-api03-{}", "a".repeat(2048)),
+            format!("sk-ant-api03-{} {}", "a".repeat(20), "b".repeat(5)),
+            format!("sk-ant-api03-{}!", "a".repeat(30)),
+            format!("sk-ant-api03-{}\u{e9}", "a".repeat(30)),
+            format!("sk-other-{}", "a".repeat(40)),
+            format!("Sk-ant-api03-{}", "a".repeat(40)),
+        ] {
+            assert_eq!(check_api_key(&bad), Err(KeyProblem::Shape), "{}", bad.len());
+        }
+        // Whatever the text, the error says nothing of it.
+        for text in [k.clone(), oat, "wrong-text-here".into()] {
+            let first8 = &text[..8];
+            let e = check_api_key(&text).err();
+            assert!(!format!("{e:?}").contains(first8));
+            if let Some(e) = e {
+                assert!(!e.to_string().contains(first8));
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_trims_white_space_and_debug_hides_it() {
+        let k = fake_key();
+        let s = Secret::new(format!(" \t{k}\n")).trimmed();
+        assert_eq!(s.expose(), k);
+        assert_eq!(Secret::new(k.clone()).trimmed().expose(), k);
+        assert!(!format!("{s:?}").contains("sk-ant"));
     }
 }

@@ -436,6 +436,8 @@ pub struct Service {
     offering: Option<Offering>,
     /// (W3-3) The last Engines default read, for a moment the settings file can't be.
     last_memory_default: std::cell::Cell<Memory>,
+    /// (W3-4a) What the app knows of the saved API key: a yes or no, never the key.
+    key: crate::key::Row,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -724,6 +726,7 @@ impl Service {
             earlier: Earlier::new(),
             offering: None,
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
+            key: crate::key::Row::new(),
         }
     }
 
@@ -1061,14 +1064,19 @@ impl Service {
         // (W3-3) The default memory for new conversations: read now, so a hand edit is seen; the
         // warm-up asks for it too.
         let memory_view = self.memory_view();
-        kids.push(crate::engines::section_with(
+        let mut engines = crate::engines::section_with(
             &self.readiness,
             self.reserved,
             self.gaming,
             &self.engine.short,
             view.as_ref(),
             memory_view.as_ref(),
-        ));
+        );
+        // (W3-4a) The API-key block: after the local rows, before Long conversations.
+        if let Some(rows) = engines["children"].as_array_mut() {
+            rows.extend(self.key.rows());
+        }
+        kids.push(engines);
         // (C4a) What Claude does as a conversation grows long: read from the settings file now,
         // so the page shows what the next engine start will use.
         let mut long = crate::long::Long::read(self.store.dir(), &self.engine.id);
@@ -3240,6 +3248,13 @@ impl Service {
             let id = session.request(ask.method(), ask.params())?;
             self.earlier.sent(id, ask, Instant::now());
         }
+        // (W3-4a) The key row's calls. The key is in a `Secret` until here, serialised from it
+        // without another copy of ours, and dropped (zeroed) when the call has gone.
+        for call in self.key.take_calls() {
+            let wire = call.wire();
+            let id = session.request(wire.method, &wire)?;
+            self.key.sent(id, call.kind());
+        }
         for o in self.take_out() {
             match o {
                 Out::Register(r) => {
@@ -3318,6 +3333,16 @@ impl Handler for Service {
             if let Some(w) = self.warm() {
                 w.begin();
             }
+            return Ok(json!({}));
+        }
+        // (W3-4a) The key row. The event is moved in whole: a pasted key is dropped by the row and
+        // is never logged or kept here.
+        if event.panel == PANEL && event.node.starts_with(crate::key::PREFIX) {
+            let UiEvent {
+                node, kind, value, ..
+            } = event;
+            self.key.event(&node, &kind, value);
+            self.page_changed();
             return Ok(json!({}));
         }
         if event.panel == PANEL {
@@ -3410,6 +3435,13 @@ impl Handler for Service {
                     self.earlier.close(id);
                 }
             }
+        }
+        // (W3-4a) Whether a key is saved: asked again when the Workbench page comes into sight and
+        // when an Allow reached the running app. Events, no timer.
+        if (method == "ui.visibility" && params["panel"] == PANEL && params["state"] == "visible")
+            || method == foxglove_plugin::hideout::MODULE_GRANTS
+        {
+            self.key.want_read();
         }
         // A closed page: a draft goes (it was never sent), a conversation's fold is let go
         // unless its engine runs.
@@ -3689,7 +3721,36 @@ impl Service {
             }
             return;
         }
+        // (W3-4a) The API key row's own calls. The outcome is the row's to read and drop.
+        if (method == "secrets.get" || method == "secrets.set") && self.key.owns(id) {
+            let changed = if method == "secrets.get" {
+                self.key.got(id, outcome)
+            } else {
+                self.key.set_answered(id, outcome)
+            };
+            if changed {
+                self.page_changed();
+            }
+            return;
+        }
         self.response(method, outcome);
+    }
+
+    /// (W3-4a) Asks the hub whether a key is saved: at start, after the user's Allow, after a
+    /// Save or Remove, and when the Workbench page comes into sight.
+    pub fn key_start(&mut self) {
+        self.key.want_read();
+    }
+
+    /// (W3-4a) A conversation with the key ended with Anthropic not accepting it (W3-4c).
+    pub fn key_refused(&mut self) {
+        self.key.key_refused();
+        self.page_changed();
+    }
+
+    /// (W3-4a) What the key row knows (never the key).
+    pub fn key_row(&self) -> &crate::key::Row {
+        &self.key
     }
 
     /// Child `id` is gone for good: `ui.child.gone`, then a list without it.
@@ -4033,6 +4094,8 @@ pub fn serve<R: BufRead, W: Write>(
     // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
     let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
     service.gaming_requested(id);
+    // (W3-4a) Whether an API key is saved, for the Engines section.
+    service.key_start();
     service.list();
     // (A3 S5) A delete's cleanup that didn't finish is tried again now.
     service.retry_pending();
@@ -4040,9 +4103,11 @@ pub fn serve<R: BufRead, W: Write>(
     // (A3 S7) Thicket's conversations, for the list.
     service.ask_earlier();
     service.flush(session)?;
-    while let Some(line) = session.read_line()? {
+    while let Some(mut line) = session.read_line()? {
         // An empty line is a wake from the warm-up or its deadline (route_local::warm::Feed).
-        service.hub_line(session, &line)?;
+        let handled = service.hub_line(session, &line);
+        zero_line(&mut line);
+        handled?;
         service.flush(session)?;
         if service.exit {
             break;
@@ -4079,6 +4144,17 @@ fn call_via<W: Write>(
             other => service.on_input(other),
         }
     }
+}
+
+/// Overwrites a line the hub sent once the app has handled it: an answer to `secrets.get` holds
+/// the saved key in it. (The parsed copies inside the SDK's session are the SDK's to drop.)
+fn zero_line(line: &mut String) {
+    // SAFETY: the bytes become zeros, which are valid UTF-8; volatile so the stores stay.
+    for b in unsafe { line.as_bytes_mut() } {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    line.clear();
 }
 
 /// The hub's lines, read on a thread of their own into the app's channel (one blocking read
@@ -4137,6 +4213,8 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
     let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
     service.gaming_requested(id);
+    // (W3-4a) Whether an API key is saved, for the Engines section.
+    service.key_start();
     // (A3 S7) Thicket's conversations, for the list: after the app's own list, as in `serve`.
     service.flush(&mut session)?;
     service.ask_earlier();
@@ -4166,8 +4244,10 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
             Some(Input::Hub(None)) => break Ok(()),
             // (A3 S2b) The hub's word on the server, or the reservation; (A3 S7) the earlier
             // Workbench's answers, and its conversations' Delete.
-            Some(Input::Hub(Some(line))) => {
-                if let Err(e) = service.hub_line(&mut session, &line) {
+            Some(Input::Hub(Some(mut line))) => {
+                let handled = service.hub_line(&mut session, &line);
+                zero_line(&mut line);
+                if let Err(e) = handled {
                     break Err(e);
                 }
             }
