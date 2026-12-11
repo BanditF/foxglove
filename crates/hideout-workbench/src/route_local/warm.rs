@@ -28,6 +28,11 @@
 //!   said it started it and no model is loaded at all, under the GPU lock, and a Send before
 //!   the ask goes out cancels it. The hub refuses to stop what it didn't start, as a second guard.
 //!   Only the loads of this app (`hideout-workbench-{pid}-{n}`) are ever unloaded.
+//! - **Typing wakes (SD4).** `ui.activity` for the composer (the hub's report that it took the
+//!   focus or its text changed, never any text) is input: [`Warm::activity`] counts the timer
+//!   again and starts the same warm-up a page coming into sight does, gated by Gaming mode and
+//!   the reservation like every wake. A hub that doesn't send it changes nothing: the page's
+//!   visibility and the Send wake as before.
 //! - **Sleep setting and wake words (SD3).** The idle time in effect is the user's sleep setting
 //!   ([`crate::sleep`], `local_sleep_after_s`), else the data's `idle_s`; a pick or a hand edit
 //!   ([`Warm::set_idle_s`]) counts again from then, with no restart. A wake (a warm-up, or a
@@ -593,6 +598,22 @@ impl Warm {
             }
         };
         came && self.begin()
+    }
+
+    /// (SD4) The user took the composer or typed in it (`ui.activity`): input that counts the
+    /// timer again and starts the warm-up when nothing is loaded, as a page coming into sight
+    /// does, so it is gated by Gaming mode and the reservation exactly as every wake. It starts no
+    /// load while a turn runs or a spindown is under way (the next Send wakes it), and does not
+    /// try again a warm-up that failed (Retry and Send do). True when it started a warm-up.
+    pub fn activity(&self) -> bool {
+        {
+            let mut g = self.inner();
+            self.touch(&mut g);
+            if g.turns > 0 || g.idling || matches!(g.warmth, Warmth::Failed(_)) {
+                return false;
+            }
+        }
+        self.begin()
     }
 
     /// Starts the warm-up unless one runs, the model is ready, or the GPU is set aside. True

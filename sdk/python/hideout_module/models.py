@@ -11,7 +11,7 @@ from typing import Any, ClassVar, Literal, Optional, Union
 from ._model import Model
 
 HUB = '1.16'
-SPEC = '1.45'
+SPEC = '1.46'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -690,6 +690,27 @@ class SettingsSet(Model):
         'name': ('name', 'str'),
         'value': ('value', 'any'),
     }
+
+
+ActivityKind = Literal['focus', 'typing']
+ACTIVITYKIND_SPEC = ('enum', ('focus', 'typing'))
+
+
+@dataclass(kw_only=True)
+class UiActivity(Model):
+    """`ui.activity` (H → M, notification, v1.46): a `text_input` the app marked `activity: true`
+gained the keyboard focus or its text changed. It never carries the text or its length."""
+
+    kind: ActivityKind
+    node: str
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'kind': ('kind', ('ref', 'ActivityKind')),
+        'node': ('node', 'str'),
+        'panel': ('panel', 'str'),
+    }
+    CLOSED: ClassVar[bool] = True
 
 
 @dataclass(kw_only=True)
@@ -1408,6 +1429,7 @@ TYPES = {
     'messages.RegisterResult': RegisterResult,
     'messages.RestartFact': RestartFact,
     'messages.SettingsSet': SettingsSet,
+    'messages.UiActivity': UiActivity,
     'messages.UiAssetPut': UiAssetPut,
     'messages.UiBadge': UiBadge,
     'messages.UiChildAction': UiChildAction,

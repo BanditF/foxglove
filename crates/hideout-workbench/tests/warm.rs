@@ -1565,3 +1565,197 @@ fn a_reload_that_finds_the_model_there_never_reads_as_waking() {
     assert!(seen.lock().unwrap().is_empty(), "no step, so no wake");
     assert_ne!(r.warm.sleep_state(), Some(warm::Sleep::Waking));
 }
+
+// SD4: the hub's `ui.activity` (the composer took the focus or its text changed) is input and a
+// head start for the wake. Hand-set clock, recording machine, no window.
+
+use foxglove_plugin::hideout::Handler as _;
+
+/// The app on `r`'s warm-up, as the app test builds it.
+fn app_on(r: &Rig, name: &str) -> (hideout_workbench::service::Service, std::path::PathBuf) {
+    use hideout_workbench::service::{Engine, Service};
+    use hideout_workbench::store::Store;
+    let dir = scratch(name);
+    let app = Service::new(Store::open(&dir).0, Engine::claude_local(QWEN4), "i1")
+        .with_local(r.warm.clone(), warm::Alarm::default());
+    (app, dir)
+}
+
+fn activity(panel: &str, node: &str, kind: &str) -> Value {
+    json!({"panel": panel, "node": node, "kind": kind})
+}
+
+#[test]
+fn focus_and_typing_wake_a_sleeping_model_through_the_same_warm_up_as_a_page_in_sight() {
+    for kind in ["focus", "typing"] {
+        let r = rig(true);
+        let (mut app, dir) = app_on(&r, kind);
+        assert_eq!(r.warm.warmth(), Warmth::Cold);
+        app.notification("ui.activity", activity("workbench", "wb-composer", kind));
+        r.until("ready", |_| r.ready());
+        assert_eq!(loads(&r), 1, "{kind}: one load");
+        // More of it while ready or waking loads nothing more.
+        app.notification("ui.activity", activity("workbench", "wb-composer", kind));
+        assert_eq!(loads(&r), 1, "{kind}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_burst_of_activity_starts_one_warm_up_and_asks_the_hub_once() {
+    let r = rig(false);
+    let (mut app, dir) = app_on(&r, "burst");
+    for _ in 0..50 {
+        app.notification(
+            "ui.activity",
+            activity("workbench", "wb-composer", "typing"),
+        );
+    }
+    assert_eq!(r.asks_until(&[Ask::Start]), [Ask::Start]);
+    assert!(r.warm.take_asks().is_empty(), "no second ask");
+    assert_eq!(r.warm.warmth(), Warmth::Starting);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn activity_never_loads_while_gaming_or_the_gpu_is_set_aside() {
+    // Gaming mode, as the hub's fact and as the machine reads it.
+    let r = rig(true);
+    r.warm.on_gaming(true);
+    let (mut app, dir) = app_on(&r, "gaming");
+    app.notification("ui.activity", activity("workbench", "wb-composer", "focus"));
+    app.notification(
+        "ui.activity",
+        activity("workbench", "wb-composer", "typing"),
+    );
+    assert_eq!(r.warm.warmth(), Warmth::Gaming);
+    assert_eq!(r.fake.lists(), 0, "not even a read");
+    assert!(r.fake.runs().is_empty());
+    assert!(r.warm.take_asks().is_empty());
+    // The same for the reservation, from the hub's fact.
+    let r2 = rig(true);
+    r2.warm.on_reserved(true);
+    let (mut app2, dir2) = app_on(&r2, "reserved");
+    app2.notification(
+        "ui.activity",
+        activity("workbench", "wb-composer", "typing"),
+    );
+    assert_eq!(r2.warm.warmth(), Warmth::Reserved);
+    assert!(r2.fake.runs().is_empty() && r2.fake.lists() == 0);
+    // And Thicket's file.
+    let r3 = rig(true);
+    r3.fake.reserved_file.store(true, Ordering::SeqCst);
+    assert!(!r3.warm.activity());
+    assert_eq!(r3.warm.warmth(), Warmth::Reserved);
+    assert!(r3.fake.runs().is_empty() && r3.fake.lists() == 0);
+    for d in [dir, dir2] {
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn a_notification_for_an_unknown_panel_node_or_kind_is_ignored() {
+    let r = rig(true);
+    let (mut app, dir) = app_on(&r, "stray");
+    for params in [
+        activity("workbench", "wb-asks", "typing"),
+        activity("workbench", "wb-composer", "key"),
+        activity("workbench", "wb-composer", ""),
+        activity("workbench.nope", "wb-composer", "typing"),
+        activity("workbench.c1", "wb-composer", "focus"),
+        activity("other.app", "wb-composer", "typing"),
+        activity("", "", ""),
+        json!({}),
+        json!({"panel": "workbench", "node": "wb-composer"}),
+    ] {
+        app.notification("ui.activity", params);
+    }
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    assert_eq!(r.fake.lists(), 0);
+    assert!(r.fake.runs().is_empty());
+    assert!(r.warm.take_asks().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn activity_counts_the_idle_timer_again_and_cancels_a_spindown_that_has_not_unloaded() {
+    let r = ready_rig(30);
+    let (mut app, dir) = app_on(&r, "timer");
+    let at = r.warm.deadline().unwrap();
+    r.advance(20);
+    app.notification(
+        "ui.activity",
+        activity("workbench", "wb-composer", "typing"),
+    );
+    assert_eq!(
+        r.warm.deadline().unwrap(),
+        at + Duration::from_secs(20),
+        "re-armed from now"
+    );
+    r.advance(29);
+    assert!(!r.warm.tick(), "not before the new time");
+    r.advance(1);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    // Cold again: the next typing wakes it, once.
+    app.notification("ui.activity", activity("workbench", "wb-composer", "focus"));
+    r.until("ready again", |_| r.ready());
+    assert_eq!(loads(&r), 2);
+    // A spindown that waits for the lock is cancelled, and nothing is unloaded or loaded.
+    let r = ready_rig(30);
+    let guard = spin_pending(&r, 30);
+    r.advance(5);
+    assert!(!r.warm.activity(), "ready: nothing starts");
+    let_spin_go(&r, guard);
+    assert_eq!(unloads(&r), 0);
+    assert_eq!(loads(&r), 1);
+    assert!(r.ready());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn activity_starts_no_load_while_a_turn_runs_and_does_not_retry_a_failed_warm_up() {
+    // A running turn: input only, the timer stays off.
+    let r = ready_rig(30);
+    r.warm.for_turn(WAIT).unwrap();
+    let before = r.fake.runs().len();
+    assert!(!r.warm.activity());
+    assert_eq!(r.fake.runs().len(), before, "no load, no unload");
+    assert_eq!(r.warm.deadline(), None, "the turn still holds the timer");
+    r.warm.turn_ended();
+    assert!(r.warm.deadline().is_some());
+    // A failed warm-up is tried again by Retry or Send, not by every key press.
+    let r = rig(false);
+    r.warm.visibility("workbench", "visible");
+    r.asks_until(&[Ask::Start]);
+    r.warm.on_server(Server::Failed, false);
+    r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
+    let lists = r.fake.lists();
+    assert!(!r.warm.activity());
+    assert!(matches!(r.warm.warmth(), Warmth::Failed(_)));
+    assert!(r.warm.take_asks().is_empty());
+    assert_eq!(r.fake.lists(), lists);
+}
+
+#[test]
+fn activity_before_the_first_gaming_answer_waits_for_it() {
+    // Gaming mode turns out to be on: nothing loads, whatever arrived first.
+    let r = rig(true);
+    r.warm.gaming_wait();
+    assert!(!r.warm.activity(), "nothing starts before the answer");
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    assert_eq!(r.fake.lists(), 0);
+    r.warm.gaming_answered(true);
+    assert_eq!(r.warm.warmth(), Warmth::Gaming);
+    assert_eq!(r.fake.lists(), 0, "not even a read");
+    assert!(r.fake.runs().is_empty());
+    assert!(r.warm.take_asks().is_empty());
+    // Not gaming: the wake that was asked for begins once, now.
+    let r = rig(true);
+    r.warm.gaming_wait();
+    assert!(!r.warm.activity());
+    assert!(r.fake.runs().is_empty());
+    r.warm.gaming_answered(false);
+    r.until("ready", |_| r.ready());
+    assert_eq!(loads(&r), 1);
+}

@@ -83,6 +83,8 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// manifest key an older hub refuses as unknown, so a manifest that writes it says `hub = "1.16"`
 /// and an older hub reads it as needing a newer one. Spec v1.45 stays 1.16: the `repick` prop of a
 /// `choice` is ignored by an older hub, which sends no change for a pick of the option shown.
+/// Spec v1.46 stays 1.16: the `activity` prop of a `text_input` is ignored by an older hub, which
+/// never sends `ui.activity` (a notification an app that does not know it drops).
 pub const HUB_VERSION: Version = Version {
     major: 1,
     minor: 16,
@@ -90,7 +92,7 @@ pub const HUB_VERSION: Version = Version {
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.45";
+pub const SPEC_VERSION: &str = "1.46";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -253,6 +255,7 @@ fn type_schemas() -> serde_json::Map<String, serde_json::Value> {
         messages::UiWindowOpen,
         messages::UiBadge,
         messages::UiVisibility,
+        messages::UiActivity,
         messages::UiChildren,
         messages::UiChildOpen,
         messages::ChildOpened,

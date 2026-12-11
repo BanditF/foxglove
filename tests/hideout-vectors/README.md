@@ -1,7 +1,7 @@
 # Hideout shared test vectors (#906)
 
 Vendored by the hub, the Foxglove modules and Vulpes. Spec: [`docs/hideout-contract.md`](../../docs/hideout-contract.md)
-(section 16 sets this folder). Contract version 1.45. **No implementation lives here.**
+(section 16 sets this folder). Contract version 1.46. **No implementation lives here.**
 
 Rules (spec 16, 13.2):
 - A reader MUST pass every vector. A spec change that changes a result changes the vector in the same PR.
@@ -46,7 +46,7 @@ Each manifest and legacy file is **one whole file in, one result out**. Error id
 | `channels/channel-wire.json` | (v1.4) the channel wire as hex streams (the nonce first, `u32` LE framing, the 256-byte and 64 MiB caps, truncation) with the end each reaches, and which pipe names a consumer may connect to | 8.4 |
 | `transcripts/lifecycle/` | `initialize` (module, tool, bad token, hub not served, not first), `module.register`/`module.ready`, re-registration, `ui.undeclared`, 30 s ready timeout, errors -32601, 2, 4, 8, bad hub minor (7), late reply after timeout, malformed JSON (-32700), module crash mid-call, duplicate request id and oversized line (v1.2) | 7.5, 8.1, 8.8 |
 | `transcripts/swap/` | hot swap overlap and handover, drain `done`, `busy`, Force, Not now, `module.idle`, key action queued during a swap | 7.6 |
-| `transcripts/ui/` | `ui.patch`, `ui.event` refusal, `ui.asset.put`, `ui.window.open`, `action.invoke`, `settings.get`/`set`, `hub.notify`, `ui.badge`, `ui.visibility` (v1.3; tiles too, v1.4); (v1.33) child pages: `ui.children`, `ui.child.open` (and `ui.gone`), `ui.child.set` | 5.3, 5.9, 5.10, 8.8 |
+| `transcripts/ui/` | `ui.patch`, `ui.event` refusal, `ui.asset.put`, `ui.window.open`, `action.invoke`, `settings.get`/`set`, `hub.notify`, `ui.badge`, `ui.visibility` (v1.3; tiles too, v1.4), `ui.activity` (v1.46); (v1.33) child pages: `ui.children`, `ui.child.open` (and `ui.gone`), `ui.child.set` | 5.3, 5.9, 5.10, 8.8 |
 | `transcripts/stream/` | a live panel stream grant, `channel.open`/`channel.create`, denial, offer rejected, a provider's bad pipe (v1.4); (v1.5) text restored on visible, reopens then "Stopped updating" | 5.4, 8.4 |
 | `transcripts/facts/`, `modules/`, `mcp/`, `gpu/` | facts, `modules.*`, required-by, MCP and private modules, GPU methods | 8.8, 9, 8.9, 13.5 |
 | `transcripts/net/`, `audio/` | (v1.12) the host services' refusals: `net.open` without its grant (`net.denied`), with a bad argument (`net.argument`), and `net.send` to a stream the caller doesn't hold (`net.stream`); `audio.inputs.set_mute` without `audio.inputs.mute` (`audio.denied`) | 8.10, 8.11 |

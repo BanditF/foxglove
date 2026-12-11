@@ -244,7 +244,7 @@ impl Plugin {
                         }
                     } else if matches!(
                         n.method.as_str(),
-                        "ui.event" | "ui.visibility" | "ui.child.open"
+                        "ui.event" | "ui.visibility" | "ui.activity" | "ui.child.open"
                     ) {
                         // Hideout's panels (contract §5.3, §5.9), through the stdio bridge.
                         let id = n.id.map(|i| serde_json::to_value(i).unwrap_or(Value::Null));
@@ -355,9 +355,8 @@ impl Plugin {
         write_line(&self.write, &msg)
     }
 
-    /// Hideout's `ui.event` and `ui.child.open` calls and `ui.visibility` notifications (take it
-    /// once). Foxglove
-    /// sends none.
+    /// Hideout's `ui.event` and `ui.child.open` calls and its `ui.visibility` and `ui.activity`
+    /// notifications (take it once). Foxglove sends none.
     pub fn ui_inbox(&self) -> Option<Receiver<ui::UiIn>> {
         self.ui_inbox
             .lock()
@@ -741,11 +740,40 @@ mod tests {
                         let mut out = serde_json::to_vec(&ev).unwrap();
                         out.push(b'\n');
                         to_plugin.send(out).unwrap();
+                        // Hideout's panel notifications through the bridge (contract 5.3, 5.9).
+                        for (method, params) in [
+                            ("ui.visibility", json!({"panel": "p", "state": "visible"})),
+                            (
+                                "ui.activity",
+                                json!({"panel": "p", "node": "n", "kind": "typing"}),
+                            ),
+                        ] {
+                            let mut out =
+                                serde_json::to_vec(&Request::notification(method, params)).unwrap();
+                            out.push(b'\n');
+                            to_plugin.send(out).unwrap();
+                        }
                     }
                 }
             }
         });
         (PipeRead(plugin_reads, Vec::new()), PipeWrite(plugin_writes))
+    }
+
+    #[test]
+    fn ui_notifications_reach_the_ui_inbox_with_their_method() {
+        let (r, w) = fake();
+        let plugin = Plugin::connect_over(r, w, "test", "1").unwrap();
+        let inbox = plugin.ui_inbox().unwrap();
+        plugin.subscribe("clock.*").unwrap();
+        let first = inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        let second = inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first.method, "ui.visibility");
+        assert_eq!(first.visible(), Some(true));
+        assert_eq!(second.method, "ui.activity");
+        assert_eq!((second.panel(), second.node()), ("p", "n"));
+        assert_eq!(second.params["kind"], "typing");
+        assert_eq!(second.id, None);
     }
 
     #[test]

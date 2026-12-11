@@ -1,0 +1,131 @@
+{
+  "name": "activity",
+  "module": "foxglove.example-notes",
+  "spec": [
+    "5.2",
+    "5.3",
+    "5.9"
+  ],
+  "description": "A text_input marked activity: true is reported to its app as ui.activity: kind focus when it gains the keyboard focus, kind typing when its text changes. The notification carries the panel, the node and the kind and nothing else: no text, no length. At most one per field in 5 seconds: an event inside that time is dropped, not kept for later, and the next one after it is sent. None is sent for a panel that is hidden or closed, nor for a field the app did not mark. An older hub never sends it, so an app also starts its work on ui.visibility visible and on the user's own send.",
+  "steps": [
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ui.register",
+        "params": {
+          "instance": "i-1",
+          "panels": [
+            {
+              "id": "notes.page",
+              "slot": "page",
+              "title": "Notes",
+              "icon": "mic",
+              "tree": {
+                "type": "column",
+                "id": "root",
+                "props": {},
+                "children": [
+                  {
+                    "type": "text_input",
+                    "id": "composer",
+                    "props": {
+                      "label": "Message",
+                      "send": "Send",
+                      "activity": true
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "rejected": []
+        }
+      }
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.visibility",
+        "params": {
+          "panel": "notes.page",
+          "state": "visible"
+        }
+      }
+    },
+    {
+      "event": "user clicks into the message field"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.activity",
+        "params": {
+          "panel": "notes.page",
+          "node": "composer",
+          "kind": "focus"
+        }
+      }
+    },
+    {
+      "event": "user types 2 seconds later"
+    },
+    {
+      "expect": {
+        "module": "hears nothing: inside 5 seconds of the last one for this field; the event is dropped, not kept"
+      }
+    },
+    {
+      "event": "user types 6 seconds after the focus"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.activity",
+        "params": {
+          "panel": "notes.page",
+          "node": "composer",
+          "kind": "typing"
+        }
+      }
+    },
+    {
+      "event": "user switches to another tab"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.visibility",
+        "params": {
+          "panel": "notes.page",
+          "state": "hidden"
+        }
+      }
+    },
+    {
+      "expect": {
+        "module": "hears no ui.activity while the panel is hidden"
+      }
+    }
+  ]
+}

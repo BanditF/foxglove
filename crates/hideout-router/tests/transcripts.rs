@@ -84,6 +84,10 @@ const NOT_ROUTER: &[(&str, &str)] = &[
         "transcripts/ui/visibility.json",
         "the panel host's tab visibility",
     ),
+    (
+        "transcripts/ui/activity.json",
+        "the panel host's ui.activity: run by crates/hideout-panels/tests/activity.rs",
+    ),
 ];
 
 /// Hub-side steps the router does run although the folder is someone else's.

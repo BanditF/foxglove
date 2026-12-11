@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.45",
+  "contract": "1.46",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -3205,6 +3205,22 @@
         ]
       }
     },
+    "transcripts/ui/activity.json": {
+      "spec": [
+        "5.2",
+        "5.3",
+        "5.9"
+      ],
+      "note": "ui.activity (v1.46): focus, then typing, for a text_input marked activity: true; no text; at most one per field in 5 seconds; none for a hidden panel.",
+      "result": "valid",
+      "final": {
+        "kinds_sent": [
+          "focus",
+          "typing"
+        ],
+        "text_in_notification": false
+      }
+    },
     "transcripts/ui/window-open.json": {
       "spec": [
         "4.7",
@@ -4533,6 +4549,38 @@
       "result": "valid",
       "note": "(v1.45) repick on a node that is not a choice is ignored."
     },
+    "panels/valid/text-input-activity-true.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.46) activity: true on a text_input reports focus and typing as ui.activity, never any text."
+    },
+    "panels/valid/text-input-activity-false.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.46) activity: false is the default."
+    },
+    "panels/valid/text-input-activity-send.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.46) activity goes with send; Enter and the button still send as before."
+    },
+    "panels/valid/label-activity-ignored.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.46) activity on a node that is not a text_input is ignored."
+    },
     "panels/valid/label-indent-1.json": {
       "spec": [
         "5.2",
@@ -5654,6 +5702,51 @@
       "result": "invalid",
       "id": "ui.prop",
       "note": "(v1.45) repick is true or false"
+    },
+    "panels/invalid/text-input-activity-string.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.46) activity is true or false"
+    },
+    "panels/invalid/text-input-activity-number.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.46) activity is true or false"
+    },
+    "panels/invalid/text-input-activity-null.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.46) activity is true or false"
+    },
+    "panels/invalid/text-input-activity-list.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.46) activity is true or false"
+    },
+    "panels/invalid/text-input-activity-secret.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.46) a secret field has no activity"
     },
     "panels/invalid/label-indent-zero.json": {
       "spec": [

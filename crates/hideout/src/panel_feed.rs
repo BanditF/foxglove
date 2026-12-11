@@ -790,6 +790,11 @@ impl PanelFeed for HubFeed {
                 self.hub
                     .act(|r| r.notify_module(&module, "ui.visibility", params));
             }
+            Outbound::Activity { module, activity } => {
+                let params = serde_json::to_value(&activity).unwrap_or_default();
+                self.hub
+                    .act(|r| r.notify_module(&module, "ui.activity", params));
+            }
             Outbound::Call(HubCall::Launch {
                 module,
                 launch,
