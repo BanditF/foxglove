@@ -113,6 +113,16 @@ wrapper writes the `local-llm-usage.csv` row (task `local-queue:<type>`). The su
 `%LOCALAPPDATA%\Foxglove\ops\summary.log` like the other ops scripts. Tests: `scripts/ops/test-local-queue.ps1`
 (stubs only, part of `test-ops.ps1`).
 
+**The Workbench's model sleep (SD7).** The Workbench lets its own model go after 2 minutes unused (`idle_s = 120` in
+`crates/hideout-workbench/runtimes/lm-studio.toml`; 30 seconds and longer times stay choices on the Engines page). A cold
+wake measured about 20 s (server 2.8 s, load 14-15 s, first data 3 s), so there is no server keep-alive. LM Studio's
+`lms server stop` does not free a loaded model; `lms daemon down` does. So every stop of the Workbench's own (the idle
+spindown, a quit, the take-over of a leftover after a crash) unloads its own `hideout-workbench-{pid}-{n}` loads first,
+by identifier, never `unload --all`, and asks the hub to stop the server only when nothing at all is loaded. The hub's
+quit stop (`stop_with_app`) runs the manifest's stop list (`server stop`, then `daemon down`) for a server the hub
+started; it cannot read the Workbench's identifiers, and it ends every model on that server, so a job that loaded
+beside the Workbench on a hub-started server ends with it when Hideout quits.
+
 **Sharing the model server (SD5).** The queue is a guest on the one model server the Workbench also uses
 (`docs/hideout-contract.md` §8.13; the Workbench's models are named `hideout-workbench-{pid}-{n}` and listed
 in `<data>\workbench\local-loads.json`). Per job the queue:

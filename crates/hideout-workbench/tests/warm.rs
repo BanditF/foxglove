@@ -10,7 +10,7 @@
 //! - Nothing warms while the GPU is set aside (the fact or the file); an API-key route never does.
 //! - Send during the warm-up waits for it and gets what it got ready.
 //! - The hub refusing or failing the start falls back to S2's refusal (Retry).
-//! - Idle: after ttl_s (600 s) with no turn, the model loaded here is unloaded, and the server is
+//! - Idle: after idle_s (120 s) with no turn, the model loaded here is unloaded, and the server is
 //!   stopped through the hub only when the hub said it started it and no model is loaded.
 //! - (SD1) The idle time is the route's `idle_s`, counted from the last input; a turn (a reply, a
 //!   tool, an open card), a start or Retry in progress, a conversation waiting for room and a
@@ -265,8 +265,8 @@ fn a_page_in_sight_starts_the_server_through_the_hub_then_loads() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0][0], "load");
     assert!(
-        runs[0].contains(&"660".to_string()),
-        "idle 600 + a minute: {runs:?}"
+        runs[0].contains(&"600".to_string()),
+        "ttl_s 600 beats idle 120 + a minute: {runs:?}"
     );
     assert_eq!(r.warm.words().unwrap().0, words::ready(QWEN4), "then ready");
     // In sight again: it is ready, nothing more starts.
@@ -284,7 +284,7 @@ fn a_server_that_answers_already_is_never_asked_for_and_never_stopped() {
     );
     assert!(!r.warm.ours());
     // Idle: the model loaded here is unloaded; the server is not ours, so no stop.
-    r.advance(600);
+    r.advance(120);
     assert!(r.warm.tick());
     r.until("idle", |w| {
         w.deadline().is_none() && r.fake.runs().len() == 2
@@ -308,8 +308,8 @@ fn idle_unloads_after_the_ttl_and_stops_only_a_server_the_hub_started() {
     r.warm.on_server(Server::Running, true);
     r.until("ready", |_| r.ready());
     let at = r.warm.deadline().expect("idle counts once ready");
-    // One deadline, 600 s after the last use; nothing before it.
-    r.advance(599);
+    // One deadline, 120 s after the last use; nothing before it.
+    r.advance(119);
     assert!(!r.warm.tick());
     assert_eq!(r.warm.deadline(), Some(at));
     r.advance(1);
@@ -344,7 +344,7 @@ fn a_turn_holds_idle_off_and_another_jobs_model_keeps_the_server() {
     assert_eq!(r.warm.deadline(), None, "no idle while a turn runs");
     assert!(!r.warm.tick());
     r.warm.turn_ended();
-    r.advance(599);
+    r.advance(119);
     assert!(!r.warm.tick(), "idle counts from the turn's end");
     r.advance(1);
     // Another job loaded a model on the server meanwhile: ours is unloaded, the server stays.
@@ -354,10 +354,10 @@ fn a_turn_holds_idle_off_and_another_jobs_model_keeps_the_server() {
     r.until("idle done", |w| w.deadline().is_some());
     assert!(r.warm.take_asks().is_empty());
     assert!(r.warm.ours());
-    // Looked at again one ttl_s later, not before: the job's model is gone, the server stops.
+    // Looked at again one idle time later, not before: the job's model is gone, the server stops.
     assert!(!r.warm.tick());
     r.fake.other_loaded.store(false, Ordering::SeqCst);
-    r.advance(600);
+    r.advance(120);
     assert!(r.warm.tick());
     assert_eq!(r.asks_until(&[Ask::Stop]), [Ask::Stop]);
 }
@@ -895,7 +895,7 @@ fn the_warm_up_walks_the_ladder_and_send_gets_the_same_prepared_with_its_line() 
 use std::sync::MutexGuard;
 
 fn idle_spec(idle: u64) -> LocalSpec {
-    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 600", &format!("idle_s = {idle}"))).unwrap()
+    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 120", &format!("idle_s = {idle}"))).unwrap()
 }
 
 /// A rig on a running server whose model is loaded and ready, the idle time `idle`.
@@ -1230,7 +1230,7 @@ fn another_apps_model_is_never_unloaded_and_a_server_that_isnt_the_hubs_never_st
     r.until("ready", |_| r.ready());
     assert_eq!(loads(&r), 0, "used as it is");
     drain(&r);
-    r.advance(600);
+    r.advance(120);
     assert!(r.warm.tick());
     assert!(r.woken.recv_timeout(WAIT).is_ok(), "the spindown ended");
     assert_eq!(unloads(&r), 0, "{:?}", r.fake.runs());

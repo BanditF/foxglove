@@ -12,7 +12,7 @@
 //! - Only a model loaded here is unloaded, and only while the server answers.
 //! - The engine's variables carry the model and its context, the route's address is the only
 //!   base address, and a parent's key never passes.
-//! - (SD1) The idle time is data (10 to 3600 seconds, 600 when missing or damaged), a load's
+//! - (SD1) The idle time is data (10 to 3600 seconds, 120 when missing or damaged), a load's
 //!   `--ttl` is the longer of `ttl_s` and the idle time plus a minute, a Send on a running engine
 //!   whose model is gone loads it again under the same name and context (or says to start as
 //!   usual), gaming and the reservation win at every step, and another app's model and an
@@ -386,7 +386,7 @@ fn the_load_carries_the_ttl_the_whole_context_and_the_gpu_share() {
             "--identifier",
             p.api_id.as_str(),
             "--ttl",
-            "660",
+            "600",
             "--context-length",
             "262144",
             "--gpu",
@@ -1415,14 +1415,19 @@ vram_mib_at = {{ {key} = 25000 }}"
 // never unloaded.
 
 fn with_idle(value: &str) -> Result<LocalSpec, hideout_acp::EngineProblem> {
-    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 600", &format!("idle_s = {value}")))
+    LocalSpec::parse(&LOCAL_TOML.replace("idle_s = 120", &format!("idle_s = {value}")))
 }
 
 #[test]
 fn the_idle_time_is_data_ten_to_thirty_six_hundred_and_a_damaged_one_is_the_default() {
-    // Shipped: nothing said means 10 minutes; the Hub's answer until On-call measures.
+    // Shipped: nothing said means 2 minutes (SD7, from On-call's measured cold wake of about 20 s).
     let s = LocalSpec::shipped();
-    assert_eq!((s.idle_s, s.ttl_s), (600, 600));
+    assert_eq!((s.idle_s, s.ttl_s), (120, 600));
+    assert_eq!(
+        hideout_workbench::route_local::IDLE_DEFAULT_S,
+        s.idle_s,
+        "the code's default and the data say the same"
+    );
     for (text, want) in [("10", 10), ("30", 30), ("600", 600), ("3600", 3600)] {
         assert_eq!(with_idle(text).unwrap().idle_s, want, "{text}");
     }
@@ -1440,7 +1445,7 @@ fn the_idle_time_is_data_ten_to_thirty_six_hundred_and_a_damaged_one_is_the_defa
         "99999999999",
     ] {
         let s = with_idle(text).unwrap_or_else(|e| panic!("{text} stopped the route: {e:?}"));
-        assert_eq!(s.idle_s, 600, "{text} is the default");
+        assert_eq!(s.idle_s, 120, "{text} is the default");
     }
 }
 
@@ -1449,7 +1454,9 @@ fn a_load_is_told_the_longer_of_ttl_s_and_the_idle_time_plus_a_minute() {
     for (idle, want) in [
         (10, "600"),
         (30, "600"),
+        (120, "600"),
         (540, "600"),
+        (541, "601"),
         (600, "660"),
         (3600, "3660"),
     ] {

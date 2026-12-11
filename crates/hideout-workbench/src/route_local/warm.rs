@@ -15,7 +15,7 @@
 //!   flag is read live through [`Machine::gaming`], so it holds up to just before the load.
 //! - **Send waits.** [`Warm::for_turn`] waits for a warm-up that runs (or starts one), and gets
 //!   what it got ready, or S2's refusal (with its Retry) when the hub couldn't start the server.
-//! - **Idle.** [`Warm::deadline`] is the one timer: the route's `idle_s` (data, default 10
+//! - **Idle.** [`Warm::deadline`] is the one timer: the route's `idle_s` (data, default 2
 //!   minutes) after the last input, while nothing holds it: no turn (a reply, a tool, an open
 //!   permission card), no start or Retry in progress, no conversation waiting for room, no
 //!   reload ([`Warm::set_holds`]). When it passes, the spindown begins, in two phases. Phase 1

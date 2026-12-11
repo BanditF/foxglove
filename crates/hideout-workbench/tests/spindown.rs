@@ -512,8 +512,8 @@ fn a_send_after_the_spindown_loads_the_model_again_for_the_running_engine() {
     let w = world("reload");
     let (mut a, warm, id) = first_reply(&w, &quick());
     let first = w.machine.of("load")[0].clone();
-    // Not before the idle time (600 s in the data).
-    pass(&w, &mut a, 599);
+    // Not before the idle time (120 s in the data).
+    pass(&w, &mut a, 119);
     assert!(w.machine.of("unload").is_empty());
     spin_down(&w, &mut a, 1);
     assert!(a.is_live(&id), "the engine lives on its own 10-minute rule");
@@ -540,7 +540,7 @@ fn a_send_after_the_spindown_loads_the_model_again_for_the_running_engine() {
         "ready again, so idle counts"
     );
     // And the next idle period unloads it again.
-    pass(&w, &mut a, 600);
+    pass(&w, &mut a, 120);
     assert!(w.machine.wait_for("unload", 2));
     a.shutdown();
 }
@@ -724,7 +724,7 @@ fn a_running_reply_holds_the_timer_and_its_end_starts_it_again() {
     hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
     until(&mut a, "the stop", |a| ended(a, &id, 0));
     assert!(warm.deadline().is_some());
-    pass(&w, &mut a, 599);
+    pass(&w, &mut a, 119);
     assert!(
         w.machine.of("unload").is_empty(),
         "counted from the reply's end"
@@ -767,6 +767,44 @@ fn another_apps_model_is_never_unloaded_by_a_spindown_or_a_reload() {
     );
     assert_eq!(w.machine.of("unload").len(), 1);
     a.shutdown();
+}
+
+#[test]
+fn a_quit_unloads_our_model_only_and_never_asks_the_hub_to_stop_a_server_with_others_on_it() {
+    // SD7: the app's own quit path (the hub's pipe closing) is the unload by identifier; the
+    // server stop is the hub's and runs from its own list, never from here.
+    let w = world("quit");
+    let (mut a, warm, _) = first_reply(&w, &quick());
+    w.machine.other_app_loads(OTHER_MODEL, "their-instance");
+    let mine = w.machine.ours();
+    assert_eq!(mine.len(), 1);
+    a.shutdown();
+    assert_eq!(
+        w.machine.of("unload"),
+        [vec!["unload".to_string(), mine[0].clone()]]
+    );
+    let left: Vec<_> = w.machine.instances().into_iter().map(|(_, i)| i).collect();
+    assert_eq!(left, ["their-instance"], "another app's model stays");
+    assert!(
+        w.machine
+            .runs()
+            .iter()
+            .all(|r| r[0] == "load" || r[0] == "unload"),
+        "no server or daemon command: {:?}",
+        w.machine.runs()
+    );
+    assert!(
+        !warm
+            .take_asks()
+            .contains(&hideout_workbench::route_local::warm::Ask::Stop),
+        "a quit asks the hub for no stop"
+    );
+    // Nothing loaded at the quit (the server's TTL let it go): nothing is run.
+    let w = world("quit-empty");
+    let (mut a, _, _) = first_reply(&w, &quick());
+    w.machine.ttl_unloads_ours();
+    a.shutdown();
+    assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
 }
 
 #[test]

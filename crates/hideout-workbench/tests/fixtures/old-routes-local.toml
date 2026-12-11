@@ -28,7 +28,7 @@ ttl_s = 600
 # server too when the hub started it and nothing else is loaded on it. 10 to 3600; a missing or
 # damaged value is 600 (one log line, the app goes on). Read at each start of the app. Stays 10
 # minutes until On-call has measured the cold start; a later one-line change makes it shorter.
-idle_s = 600
+idle_s = 120
 # Time limits, in seconds, for each step. Each wait ends on its own event or at its limit.
 check_s = 3
 load_s = 240

@@ -592,7 +592,7 @@ fn the_rows_sit_under_test_with_the_data_default_and_no_default_tag() {
         c["props"]["label"],
         "Claude on this PC sleeps when unused for"
     );
-    assert_eq!(c["props"]["value"], "10 minutes");
+    assert_eq!(c["props"]["value"], "2 minutes");
     assert_eq!(
         c["props"]["options"],
         json!([
@@ -612,7 +612,7 @@ fn the_rows_sit_under_test_with_the_data_default_and_no_default_tag() {
          message, and the first reply waits for it. A shorter time frees the graphics card \
          sooner; a longer one means fewer waits."
     );
-    assert_eq!(warm.idle_s(), 600, "the data's");
+    assert_eq!(warm.idle_s(), 120, "the data's");
     // The file isn't made by looking.
     assert!(!settings_file(&w).exists());
 }
@@ -636,8 +636,8 @@ fn a_hand_set_value_is_shown_in_its_place_and_counts_at_the_next_draw() {
     assert_eq!(prop(&a, sleep::CHOICE, "value"), "15 minutes");
     // The key removed: the data's again.
     write_settings(&w, "project_search = true\n");
-    assert_eq!(prop(&a, sleep::CHOICE, "value"), "10 minutes");
-    assert_eq!(warm.idle_s(), 600);
+    assert_eq!(prop(&a, sleep::CHOICE, "value"), "2 minutes");
+    assert_eq!(warm.idle_s(), 120);
     a.shutdown();
 }
 
@@ -654,16 +654,16 @@ fn a_value_that_cannot_be_used_shows_the_default_says_so_and_times_at_the_defaul
         let w = world(&format!("damaged-{name}"));
         write_settings(&w, text);
         let (mut a, warm) = app(&w, &quick());
-        assert_eq!(prop(&a, sleep::CHOICE, "value"), "10 minutes", "{name}");
+        assert_eq!(prop(&a, sleep::CHOICE, "value"), "2 minutes", "{name}");
         assert_eq!(
             prop(&a, sleep::DAMAGED, "text"),
             "The saved sleep time couldn't be used, so Claude on this PC sleeps when unused for \
-             10 minutes. Pick a time above to save it again.",
+             2 minutes. Pick a time above to save it again.",
             "{name}"
         );
         assert_eq!(prop(&a, sleep::DAMAGED, "tone"), "attention");
         assert_eq!(prop(&a, sleep::CHOICE, "repick"), true, "{name}");
-        assert_eq!(warm.idle_s(), 600, "{name}: the timer is at the default");
+        assert_eq!(warm.idle_s(), 120, "{name}: the timer is at the default");
         // The line sits between the choice and the note.
         let ids = engines_ids(&a);
         let at = |id: &str| ids.iter().position(|i| i == id).unwrap();
@@ -685,14 +685,14 @@ fn the_shown_time_can_be_picked_to_save_it_only_while_the_saved_one_is_damaged()
     let (mut a, _) = app(&w, &quick());
     assert_eq!(prop(&a, sleep::CHOICE, "repick"), true);
     // The shown time itself: it is saved, the line goes and so does the prop.
-    let r = pick(&mut a, "10 minutes");
+    let r = pick(&mut a, "2 minutes");
     assert!(r.get("error").is_none(), "{r}");
     assert_eq!(prop(&a, sleep::DAMAGED, "text"), Value::Null);
-    assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(600));
+    assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(120));
     assert_eq!(prop(&a, sleep::CHOICE, "repick"), Value::Null);
     a.shutdown();
     // Nothing saved and a good value: never set.
-    for (name, text) in [("unset", ""), ("good", "local_sleep_after_s = 120\n")] {
+    for (name, text) in [("unset", ""), ("good", "local_sleep_after_s = 600\n")] {
         let w = world(&format!("repick-{name}"));
         write_settings(&w, text);
         let (a, _) = app(&w, &quick());
@@ -732,10 +732,10 @@ fn a_pick_is_saved_with_every_other_key_kept_and_the_data_default_is_a_pick_too(
     assert!(w.data.join("workbench.toml.bak").is_file());
     // The current default is an option and picking it saves it: it keeps it when the data's
     // default moves later.
-    let r = pick(&mut a, "10 minutes");
+    let r = pick(&mut a, "2 minutes");
     assert!(r.get("error").is_none(), "{r}");
-    assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(600));
-    assert_eq!(prop(&a, sleep::CHOICE, "value"), "10 minutes");
+    assert_eq!(toml_of(&w)[sleep::KEY].as_integer(), Some(120));
+    assert_eq!(prop(&a, sleep::CHOICE, "value"), "2 minutes");
     a.shutdown();
 }
 
@@ -748,7 +748,7 @@ fn a_press_is_understood_only_as_a_value_the_page_shows() {
         assert_eq!(r["error"]["data"]["reason"], STALE, "{said}: {r}");
     }
     assert!(!settings_file(&w).exists(), "nothing was saved");
-    assert_eq!(warm.idle_s(), 600);
+    assert_eq!(warm.idle_s(), 120);
     // A hand value is one of the shown options, so it is understood.
     write_settings(&w, "local_sleep_after_s = 45\n");
     let _ = a.page_tree();
@@ -793,7 +793,7 @@ fn a_read_only_file_refuses_with_the_locked_words_and_the_box_is_put_back() {
 #[test]
 fn a_pick_counts_again_from_the_pick_with_no_restart() {
     let (w, mut a, warm, id) = ready_app("rearm");
-    // 29 seconds into the 10 minutes, the user picks 30 seconds: counted from the pick.
+    // 29 seconds into the 2 minutes, the user picks 30 seconds: counted from the pick.
     pass(&w, &mut a, 29);
     let r = pick(&mut a, "30 seconds");
     assert!(r.get("error").is_none(), "{r}");
@@ -1177,7 +1177,7 @@ fn the_new_words_say_app_and_claude_and_never_an_internal_word() {
     for refusal in [
         failure_words(&Failure::ReadyCheck, "Claude"),
         failure_words(&Failure::StartProblem, "Claude"),
-        sleep::damaged_words("Claude", 600),
+        sleep::damaged_words("Claude", 120),
     ] {
         assert!(
             refusal.contains("Press Retry") || refusal.contains("Pick a time"),
@@ -1221,4 +1221,25 @@ fn a_file_locked_for_a_moment_is_retried_and_never_read_as_damaged() {
     let got = sleep::Setting::read_keeping(&dir, 600, 300);
     assert_eq!((got.seconds, got.damaged), (600, true));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_shipped_sleep_time_is_two_minutes_and_thirty_seconds_stays_a_choice() {
+    // SD7: the data says 120 and the code's fallback says the same.
+    let spec = hideout_workbench::route_local::LocalSpec::shipped();
+    assert_eq!(spec.idle_s, 120);
+    assert_eq!(hideout_workbench::route_local::IDLE_DEFAULT_S, 120);
+    assert!(sleep::OFFERED.contains(&30), "30 seconds is a choice");
+    assert!(sleep::OFFERED.contains(&spec.idle_s), "so is the default");
+    assert_eq!(sleep::words(spec.idle_s), "2 minutes");
+    // On the page: the default is the one shown with nothing saved, and 30 seconds is offered.
+    let w = world("sd7-default");
+    let (a, warm) = app(&w, &quick());
+    assert_eq!(warm.idle_s(), 120);
+    assert_eq!(prop(&a, sleep::CHOICE, "value"), "2 minutes");
+    let options = prop(&a, sleep::CHOICE, "options");
+    assert!(
+        options.as_array().unwrap().contains(&json!("30 seconds")),
+        "{options}"
+    );
 }

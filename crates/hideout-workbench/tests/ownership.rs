@@ -16,6 +16,11 @@
 //!   that can't be read adopts nothing and keeps the record.
 //! - Gaming mode or the reservation at any step: nothing loads, and an adopted model goes by the
 //!   reservation's own path when no turn runs.
+//! - (SD7) A quit, the idle spindown and the take-over unload only our own loads, by identifier,
+//!   before any server stop is asked for; another app's model is never unloaded and the server is
+//!   then never asked to stop; the Workbench runs no server or daemon command and never
+//!   `unload --all`; a quit whose unload hangs, fails or gets no lock is bounded and keeps the
+//!   record.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +54,14 @@ struct Fake {
     reserved_file: AtomicBool,
     /// Unloads fail while this is set.
     unload_fails: AtomicBool,
+    /// (SD7) Unloads are still running at their limit while this is set.
+    unload_hangs: AtomicBool,
+    /// (SD7) The GPU lock is not had while this is set.
+    no_lock: AtomicBool,
+    /// (SD7) The limits the route asked for: ("tool <verb>" or "lock", limit).
+    limits: Mutex<Vec<(String, Duration)>>,
+    /// (SD7) What happened, in order: "unload <id>" when one ran, "list" for each list read.
+    events: Mutex<Vec<String>>,
     /// Process id -> state; an id that isn't here is gone.
     procs: Mutex<BTreeMap<u32, Proc>>,
     /// Run during a list read.
@@ -111,6 +124,7 @@ impl Fake {
 impl Machine for Fake {
     fn list(&self, _limit: Duration) -> Option<Value> {
         *self.lists.lock().unwrap() += 1;
+        self.events.lock().unwrap().push("list".into());
         if let Some(f) = self.on_list.lock().unwrap().as_mut() {
             f();
         }
@@ -138,14 +152,25 @@ impl Machine for Fake {
         true
     }
 
-    fn run_tool(&self, args: &[String], _limit: Duration) -> Ran {
+    fn run_tool(&self, args: &[String], limit: Duration) -> Ran {
         self.runs.lock().unwrap().push(args.to_vec());
+        self.limits
+            .lock()
+            .unwrap()
+            .push((format!("tool {}", args[0]), limit));
         match args[0].as_str() {
             "load" => {
                 let at = args.iter().position(|a| a == "--identifier").unwrap();
                 self.load_as(&args[1], &args[at + 1]);
             }
             "unload" => {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("unload {}", args[1]));
+                if self.unload_hangs.load(Ordering::SeqCst) {
+                    return Ran::TimedOut;
+                }
                 if self.unload_fails.load(Ordering::SeqCst) {
                     return Ran::Exited(1);
                 }
@@ -188,7 +213,11 @@ impl Machine for Fake {
             .unwrap_or(Proc::Gone)
     }
 
-    fn lock(&self, _purpose: &str, _wait: Duration, _waiting: &mut dyn FnMut()) -> Option<Held> {
+    fn lock(&self, _purpose: &str, wait: Duration, _waiting: &mut dyn FnMut()) -> Option<Held> {
+        self.limits.lock().unwrap().push(("lock".into(), wait));
+        if self.no_lock.load(Ordering::SeqCst) {
+            return None;
+        }
         Some(Held::new(()))
     }
 }
@@ -631,8 +660,8 @@ fn an_adopted_load_spins_down_on_the_idle_timer_and_the_server_is_the_hubs_to_st
     assert!(rig.warm.ours());
     assert_eq!(rig.warm.warmth(), Warmth::Cold, "no line, no page change");
     let at = rig.warm.deadline().expect("the timer counts for it");
-    assert_eq!(at, rig.start + Duration::from_secs(600));
-    rig.advance(599);
+    assert_eq!(at, rig.start + Duration::from_secs(120));
+    rig.advance(119);
     assert!(!rig.warm.tick());
     assert!(f.runs().is_empty());
     rig.advance(1);
@@ -683,7 +712,7 @@ fn a_restart_during_a_turn_of_another_conversation_waits_for_the_turn() {
     // The reply ends: one idle time from now, then it goes.
     rig.warm.turn_ended();
     assert!(rig.warm.deadline().is_some());
-    rig.advance(599);
+    rig.advance(119);
     assert!(!rig.warm.tick());
     rig.advance(1);
     assert!(rig.warm.tick());
@@ -906,7 +935,7 @@ fn gaming_turning_on_when_the_timer_fires_still_unloads_once() {
     write_record(&dir, vec![old(1)]);
     let rig = rig(&dir, f.clone());
     rig.warm.adopt();
-    rig.advance(600);
+    rig.advance(120);
     assert!(rig.warm.tick());
     rig.warm.on_gaming(true);
     f.until("unloaded", || !f.is_loaded(&ident(OLD_PID, 1)));
@@ -977,4 +1006,163 @@ impl Rig {
         });
         got.into_inner().unwrap()
     }
+}
+
+// ---- SD7: quit and stop paths unload ours first, and only ours ---------------------------
+
+/// What the route ever ran: only loads and unloads, never a server or daemon command, never
+/// `--all`.
+fn only_loads_and_unloads(f: &Fake) {
+    for r in f.runs() {
+        assert!(
+            r[0] == "load" || r[0] == "unload",
+            "the Workbench runs no server or daemon command: {r:?}"
+        );
+        assert!(
+            !r.iter().any(|a| a == "--all" || a == "-a"),
+            "never unload --all: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quit_unloads_our_model_by_its_identifier_and_never_a_foreign_one() {
+    let dir = scratch("sd7-quit");
+    let f = Fake::new();
+    let mut r = route(&dir);
+    let mine = load_one(&mut r, &f);
+    // Another app's model, and a model of ours' name under another app's identifier.
+    f.load_as(OTHER, "their-instance");
+    f.load_as(QWEN4, "their-copy");
+    assert!(r.release(&*f), "what the service's shutdown calls");
+    assert!(!f.is_loaded(&mine));
+    assert!(f.is_loaded("their-instance") && f.is_loaded("their-copy"));
+    let unloads: Vec<_> = f.runs().into_iter().filter(|r| r[0] == "unload").collect();
+    assert_eq!(unloads, [vec!["unload".to_string(), mine]]);
+    only_loads_and_unloads(&f);
+    assert!(!file(&dir).exists(), "ours is forgotten");
+}
+
+#[test]
+fn a_quit_with_nothing_of_ours_loaded_just_stops() {
+    let dir = scratch("sd7-nothing");
+    let f = Fake::new();
+    let mut r = route(&dir);
+    let mine = load_one(&mut r, &f);
+    // The server's own TTL let it go, and another app has a model loaded.
+    f.loaded.lock().unwrap().retain(|(_, i)| *i != mine);
+    f.load_as(OTHER, "their-instance");
+    assert!(!r.release(&*f), "nothing unloaded");
+    assert_eq!(f.count("unload"), 0);
+    assert!(f.is_loaded("their-instance"));
+    only_loads_and_unloads(&f);
+    assert!(
+        !file(&dir).exists(),
+        "what the server doesn't list is forgotten"
+    );
+    // Nothing was ever loaded: not even a read.
+    let f = Fake::new();
+    let before = *f.lists.lock().unwrap();
+    assert!(!route(&scratch("sd7-never")).release(&*f));
+    assert_eq!(*f.lists.lock().unwrap(), before);
+}
+
+#[test]
+fn a_quit_whose_unload_hangs_fails_or_gets_no_lock_is_bounded_and_keeps_the_record() {
+    let spec = LocalSpec::shipped();
+    let dir = scratch("sd7-bounded");
+    let f = Fake::new();
+    let mut r = route(&dir);
+    let mine = load_one(&mut r, &f);
+    // A tool still running at its limit: asked for no longer than unload_s, and the quit goes on.
+    f.unload_hangs.store(true, Ordering::SeqCst);
+    r.release(&*f);
+    let limits = f.limits.lock().unwrap().clone();
+    assert!(
+        limits.contains(&("tool unload".into(), Duration::from_secs(spec.unload_s))),
+        "{limits:?}"
+    );
+    assert!(
+        limits.contains(&("lock".into(), Duration::from_secs(spec.unload_lock_wait_s))),
+        "the lock wait is the short one: {limits:?}"
+    );
+    assert!(f.is_loaded(&mine));
+    assert_eq!(
+        read_record(&dir).len(),
+        1,
+        "still recorded for the next start"
+    );
+    // No lock: nothing is unloaded and nothing waits longer.
+    f.unload_hangs.store(false, Ordering::SeqCst);
+    f.no_lock.store(true, Ordering::SeqCst);
+    let before = f.count("unload");
+    assert!(!r.release(&*f));
+    assert_eq!(f.count("unload"), before, "no unload without the lock");
+    assert!(f.is_loaded(&mine));
+    assert_eq!(read_record(&dir).len(), 1);
+    only_loads_and_unloads(&f);
+    // And the next start takes it over, once this process is gone.
+    f.no_lock.store(false, Ordering::SeqCst);
+    assert!(r.release(&*f), "the next quit that can unloads it");
+    assert!(!f.is_loaded(&mine));
+}
+
+#[test]
+fn the_take_over_unloads_a_stale_load_first_and_the_server_is_asked_to_stop_only_after() {
+    let dir = scratch("sd7-takeover");
+    let f = Fake::new();
+    f.load_as(QWEN4, &ident(OLD_PID, 1));
+    write_record(&dir, vec![old(1)]);
+    let rig = rig(&dir, f.clone());
+    assert_eq!(rig.warm.adopt(), 1);
+    assert_eq!(rig.warm.take_asks(), [Ask::Start]);
+    rig.warm.on_server(Server::Running, true);
+    f.events.lock().unwrap().clear();
+    rig.advance(120);
+    assert!(rig.warm.tick());
+    // The stop is asked for only after the unload ran and a read showed nothing loaded.
+    assert_eq!(rig.asks_until(&[Ask::Stop]), [Ask::Stop]);
+    assert!(!f.is_loaded(&ident(OLD_PID, 1)));
+    let events = f.events.lock().unwrap().clone();
+    let unload_at = events
+        .iter()
+        .position(|e| *e == format!("unload {}", ident(OLD_PID, 1)))
+        .unwrap_or_else(|| panic!("no unload: {events:?}"));
+    assert_eq!(
+        events.iter().filter(|e| e.starts_with("unload")).count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.last().map(String::as_str),
+        Some("list"),
+        "the read that lets the stop go ahead comes after the unload: {events:?}"
+    );
+    assert!(unload_at < events.len() - 1, "{events:?}");
+    only_loads_and_unloads(&f);
+}
+
+#[test]
+fn the_idle_spindown_never_asks_for_a_stop_while_a_foreign_model_is_loaded() {
+    let dir = scratch("sd7-foreign");
+    let f = Fake::new();
+    f.load_as(QWEN4, &ident(OLD_PID, 1));
+    f.load_as(OTHER, "their-instance");
+    write_record(&dir, vec![old(1)]);
+    let rig = rig(&dir, f.clone());
+    assert_eq!(rig.warm.adopt(), 1);
+    assert_eq!(rig.warm.take_asks(), [Ask::Start]);
+    rig.warm.on_server(Server::Running, true);
+    rig.advance(120);
+    assert!(rig.warm.tick());
+    f.until("unloaded", || !f.is_loaded(&ident(OLD_PID, 1)));
+    // The spindown has run to its end when the timer counts again for the next look.
+    rig.until("looked at again later", |w| w.deadline().is_some());
+    assert!(
+        rig.warm.take_asks().is_empty(),
+        "another app's model is on the server: no stop, so no daemon down"
+    );
+    assert!(f.is_loaded("their-instance"));
+    assert_eq!(f.count("unload"), 1);
+    only_loads_and_unloads(&f);
 }
