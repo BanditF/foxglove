@@ -215,6 +215,7 @@ mod tests {
             session: None,
             user_mode: None,
             memory: Default::default(),
+            role: None,
             created: 0,
             last_active: last,
         }

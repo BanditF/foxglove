@@ -495,6 +495,8 @@ mod memory;
 mod plugins;
 #[path = "workbench_projects_tests.rs"]
 mod projects;
+#[path = "workbench_roles_tests.rs"]
+mod roles;
 #[path = "workbench_service_tests.rs"]
 mod service;
 #[path = "workbench_sleep_tests.rs"]

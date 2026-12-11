@@ -239,6 +239,9 @@ pub struct StartJob {
     pub warm: Option<Warm>,
     /// (W3-4b) The conversation runs with the user's own key: [`start_key`], not [`start`].
     pub key: bool,
+    /// (G2a) The role the conversation began with (its index entry's): the start walks only the
+    /// models that serve it. None is the first role.
+    pub role: Option<String>,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
@@ -346,7 +349,7 @@ pub fn reload(
                 // A panic must not leave the turn counted and the conversation waiting for
                 // ever: it ends as a refusal, like a thread that couldn't start.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    warm.reload_with(
+                    warm.reload_for(
                         &prepared,
                         &stop,
                         &mut |step| {
@@ -357,6 +360,7 @@ pub fn reload(
                             });
                         },
                         upgrade.map(|m| (id.as_str(), m)),
+                        Some(id.as_str()),
                     )
                 }))
                 .unwrap_or_else(|payload| {
@@ -468,7 +472,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         // (A3 S2b) On this thread, never the app's loop: the hub's answers arrive there.
         // (W3-3) A load smaller than this conversation asks for may be swapped, and says so as
         // a wake.
-        let p = warm.for_turn_with(
+        let p = warm.for_turn_for(
             warm.turn_limit(),
             Some(&job.id),
             job.memory,
@@ -480,11 +484,12 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
                     words: step_words(&step),
                 });
             },
+            job.role.as_deref(),
         );
         (p, setup.route().spec.clone(), warm.idle_s())
     } else {
         let mut route = setup.route();
-        let p = route.prepare_with(
+        let p = route.prepare_role(
             &*setup.machine,
             job.reserved,
             &job.stop,
@@ -496,6 +501,9 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
                 });
             },
             job.memory,
+            None,
+            job.role.as_deref(),
+            None,
         );
         (p, route.spec.clone(), route.idle_s())
     };

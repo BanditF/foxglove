@@ -47,6 +47,13 @@
 //!   gone, found through the ownership record and still listed under its exact identifier, joins
 //!   `ours` and spins down on the same timer. It never loads; while gaming or the reservation is
 //!   on and no turn runs, it is unloaded at once by the reservation's own path.
+//! - **Roles (G2a).** The warm-up is for a role: a conversation page wakes its own, a new
+//!   conversation's page the picked one, the Workbench page with no conversation the role the
+//!   data says ([`Warm::begin_for`]). What it got ready is handed only to a turn of a role it
+//!   serves; for another role a fresh start runs, which swaps one model of ours for the other
+//!   ([`LocalRoute::prepare_role`]). When a conversation of the other role is working, nothing is
+//!   unloaded: the start fails with [`Failure::OtherModelBusy`] and a page says so
+//!   ([`words::busy`]) until that reply is done.
 //! - **No polling.** Each wait is one event or one deadline: the hub's answer and its
 //!   `local.service.state` event wake the waiting thread through a condition variable; the
 //!   app's loop sleeps on its [`Feed`] until a line from the hub, a [`Wake`], or the deadline.
@@ -68,6 +75,7 @@ use super::{
     Upgrade,
 };
 use crate::page::shown_name;
+use std::collections::BTreeMap;
 
 /// The hub's calls and event (contract §8.13, v1.39).
 pub const START: &str = "local.service.start";
@@ -118,6 +126,17 @@ pub mod words {
     pub const READY: &str = "Claude on this PC is awake.";
     /// The status line's Retry.
     pub const RETRY: &str = "Retry";
+
+    /// (G2a, N5) The page of a conversation that would wake `wanted` while `busy` is answering in
+    /// another conversation: both are role words ("deep thinker").
+    pub fn busy(busy: &str, wanted: &str) -> String {
+        format!(
+            "Claude is answering in another conversation with the {}. Send your message here \
+             when that reply is done, and the {} wakes.",
+            shown_name(busy),
+            shown_name(wanted)
+        )
+    }
 
     /// "Claude on this PC is awake: {model}."
     pub fn ready(model: &str) -> String {
@@ -237,6 +256,10 @@ impl Warmth {
             Warmth::Starting => line(words::WAKING.into(), "active", false),
             Warmth::Ready { .. } if model_shown => line(words::READY.into(), "off", false),
             Warmth::Ready { model } => line(words::ready(model), "off", false),
+            // (G2a) The other model is answering: the page says what happens next, no Retry.
+            Warmth::Failed(NotPrepared::Refused(Failure::OtherModelBusy { busy, wanted })) => {
+                line(words::busy(busy, wanted), "off", false)
+            }
             Warmth::Failed(_) => match denied {
                 Some((server, app)) => line(words::denied(server, app), "attention", true),
                 None => line(words::FAILED.into(), "attention", true),
@@ -261,6 +284,8 @@ struct Inner {
     gaming_wait: bool,
     /// A warm-up was asked for while the read was out.
     begin_waiting: bool,
+    /// (G2a) The role it was asked for.
+    begin_role: Option<String>,
     /// The hub's last word on the start being waited on.
     server: Option<Server>,
     asks: Vec<Ask>,
@@ -304,6 +329,29 @@ struct Inner {
     /// (W3-3) The memory the warm-up asks for: the Engines default for the model (Long only
     /// where it is offered, which the start checks again).
     memory: Memory,
+    /// (G2a) The role the warm-up in progress is for ("" when the data lists no roles).
+    starting: String,
+    /// (G2a) The number of the last warm-up that began.
+    run: u64,
+    /// (G2a) What the page was (ready on the other role's model) before a warm-up for another
+    /// role began: put back when that warm-up is refused because the other model is working.
+    before: Option<Warmth>,
+    /// (G2a) The last warm-up that was refused because the other model is working.
+    busy_note: Option<BusyNote>,
+    /// (G2a) Turns running on the model, by the role of their conversation.
+    role_turns: BTreeMap<String, usize>,
+    /// (G2a) Starts in progress and conversations waiting for room, by role (told by the
+    /// service with [`Warm::set_holds_by`]).
+    hold_by: BTreeMap<String, usize>,
+}
+
+/// (G2a) A warm-up refused because the other model is working: which role wanted it, which run,
+/// and the refusal's words.
+#[derive(Clone, Debug)]
+struct BusyNote {
+    wanted: String,
+    run: u64,
+    failure: Failure,
 }
 
 struct Shared {
@@ -322,6 +370,8 @@ pub struct Warm {
     wake: Wake,
     clock: Clock,
     spec: Arc<LocalSpec>,
+    /// (G2a) Which roles the last list shows, readable without the route's lock.
+    roles: super::Roles,
     /// (SD3) The idle time in effect, in seconds: the user's sleep setting, else the data's
     /// `idle_s`. The route holds the same cell, so a load's `--ttl` follows it.
     idle: Arc<AtomicU64>,
@@ -339,6 +389,11 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Warm {
+    /// (G2a) The roles with a model in the last list read; never takes the route's lock.
+    pub fn roles(&self) -> &super::Roles {
+        &self.roles
+    }
+
     pub fn new(
         route: LocalRoute,
         machine: Arc<dyn Machine + Send + Sync>,
@@ -357,12 +412,13 @@ impl Warm {
         clock: Clock,
     ) -> Warm {
         let now = clock();
-        let (spec, idle) = {
+        let (spec, idle, roles) = {
             let r = locked(&route);
-            (r.spec.clone(), r.idle_cell())
+            (r.spec.clone(), r.idle_cell(), r.roles())
         };
         Warm {
             idle,
+            roles,
             closer: Arc::default(),
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
@@ -373,6 +429,7 @@ impl Warm {
                     gaming: false,
                     gaming_wait: false,
                     begin_waiting: false,
+                    begin_role: None,
                     server: None,
                     asks: Vec::new(),
                     ours: false,
@@ -393,6 +450,12 @@ impl Warm {
                     long: false,
                     long_new: false,
                     memory: Memory::Everyday,
+                    starting: String::new(),
+                    run: 0,
+                    before: None,
+                    busy_note: None,
+                    role_turns: BTreeMap::new(),
+                    hold_by: BTreeMap::new(),
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -431,13 +494,40 @@ impl Warm {
     /// conversations waiting for room. A hold that begins cancels a spindown that hasn't
     /// unloaded yet; one that ends counts idle from now.
     pub fn set_holds(&self, starts: usize, room: usize) {
+        self.set_holds_by(starts, room, BTreeMap::new());
+    }
+
+    /// [`Warm::set_holds`] with the same holds told by role too (G2a: `by` is the starts in
+    /// progress plus the conversations waiting for room, per role id; "" when the data lists no
+    /// roles): a swap to another model reads only the holds of the other roles.
+    pub fn set_holds_by(&self, starts: usize, room: usize, by: BTreeMap<String, usize>) {
         let mut g = self.inner();
+        g.hold_by = by;
         if g.starts == starts && g.room == room {
             return;
         }
         g.starts = starts;
         g.room = room;
         self.touch(&mut g);
+        Warm::busy_over(&mut g);
+    }
+
+    /// (G2a) Nothing holds the model any more: the line about the other model working goes.
+    fn busy_over(g: &mut Inner) {
+        if g.busy_note.is_some() && Warm::free(g) {
+            g.busy_note = None;
+            g.changed = true;
+        }
+    }
+
+    /// (G2a) Whether a conversation of a role other than `wanted` holds the model: a reply, a
+    /// tool, an open card, a start, or a wait for room. Read live under the one lock.
+    pub fn busy_other(&self, wanted: &str) -> bool {
+        let g = self.inner();
+        g.role_turns
+            .iter()
+            .chain(g.hold_by.iter())
+            .any(|(role, n)| role != wanted && *n > 0)
     }
 
     /// The server's id (the manifest's `[[local_service]]`).
@@ -456,7 +546,28 @@ impl Warm {
 
     /// The status line (`model_shown`: see [`Warmth::line`]); the app is the Workbench.
     pub fn line(&self, model_shown: bool) -> Option<Line> {
+        self.line_for(None, model_shown)
+    }
+
+    /// [`Warm::line`] for a page of `role` (G2a): when a warm-up for that role was refused because
+    /// the other model is working, the page says so (N5) until that reply is done.
+    pub fn line_for(&self, role: Option<&str>, model_shown: bool) -> Option<Line> {
         let g = self.inner();
+        if let Some(BusyNote {
+            wanted,
+            failure: Failure::OtherModelBusy { busy, wanted: name },
+            ..
+        }) = &g.busy_note
+        {
+            let mine = self.spec.resolve_role(role).unwrap_or_default();
+            if *wanted == mine && !matches!(g.warmth, Warmth::Starting) {
+                return Some(Line {
+                    text: words::busy(busy, name),
+                    tone: "off",
+                    retry: false,
+                });
+            }
+        }
         let denied = g.denied.then_some((self.spec.name.as_str(), "Workbench"));
         // Gaming mode (or the reservation) wins at once: a wake whose load is still finishing
         // isn't said (SD3).
@@ -563,6 +674,11 @@ impl Warm {
         self.line(false).map(|l| (l.text, l.tone))
     }
 
+    /// [`Warm::words`] for a page of `role` (G2a).
+    pub fn words_for(&self, role: Option<&str>) -> Option<(String, &'static str)> {
+        self.line_for(role, false).map(|l| (l.text, l.tone))
+    }
+
     /// True once after the status line changed.
     pub fn take_changed(&self) -> bool {
         std::mem::take(&mut self.inner().changed)
@@ -601,6 +717,11 @@ impl Warm {
     /// A Workbench page's `ui.visibility`: one coming into sight starts the warm-up. True when
     /// it started one.
     pub fn visibility(&self, panel: &str, state: &str) -> bool {
+        self.visibility_for(panel, state, None)
+    }
+
+    /// [`Warm::visibility`] for a page of `role` (G2a): the warm-up is for that role.
+    pub fn visibility_for(&self, panel: &str, state: &str, role: Option<&str>) -> bool {
         let came = {
             let mut g = self.inner();
             if state == "visible" {
@@ -615,7 +736,7 @@ impl Warm {
                 false
             }
         };
-        came && self.begin()
+        came && self.begin_for(role)
     }
 
     /// (SD4) The user took the composer or typed in it (`ui.activity`): input that counts the
@@ -624,6 +745,11 @@ impl Warm {
     /// load while a turn runs or a spindown is under way (the next Send wakes it), and does not
     /// try again a warm-up that failed (Retry and Send do). True when it started a warm-up.
     pub fn activity(&self) -> bool {
+        self.activity_for(None)
+    }
+
+    /// [`Warm::activity`] for a page of `role` (G2a).
+    pub fn activity_for(&self, role: Option<&str>) -> bool {
         {
             let mut g = self.inner();
             self.touch(&mut g);
@@ -631,21 +757,43 @@ impl Warm {
                 return false;
             }
         }
-        self.begin()
+        self.begin_for(role)
     }
 
     /// Starts the warm-up unless one runs, the model is ready, or the GPU is set aside. True
     /// when it started one.
     pub fn begin(&self) -> bool {
+        self.begin_for(None)
+    }
+
+    /// [`Warm::begin`] for `role` (G2a; none asked is the first role). A model that is ready
+    /// for the role is left as it is; one ready for another role is swapped for the role's by the
+    /// warm-up ([`LocalRoute::prepare_role`]). A warm-up for another role that runs is not
+    /// interrupted: the Send that wants this role waits for it and begins again.
+    pub fn begin_for(&self, role: Option<&str>) -> bool {
+        let want = self.spec.resolve_role(role);
         let mut g = self.inner();
-        if matches!(g.warmth, Warmth::Starting | Warmth::Ready { .. }) {
-            // A Send or Retry on a ready model: a spindown that hasn't unloaded yet is cancelled.
-            self.touch(&mut g);
-            return false;
+        match &g.warmth {
+            Warmth::Starting => {
+                self.touch(&mut g);
+                return false;
+            }
+            Warmth::Ready { .. }
+                if g.prepared
+                    .as_ref()
+                    .is_none_or(|p| self.spec.serves(&p.model, want.as_deref())) =>
+            {
+                // A Send or Retry on a ready model: a spindown that hasn't unloaded yet is
+                // cancelled.
+                self.touch(&mut g);
+                return false;
+            }
+            _ => {}
         }
         if g.gaming_wait {
             // The first read of the Gaming mode fact is out: begin when it is answered.
             g.begin_waiting = true;
+            g.begin_role = want;
             return false;
         }
         if let Some(held) = self.held(&g) {
@@ -655,7 +803,12 @@ impl Warm {
             }
             return false;
         }
+        // (G2a) Ready on another role's model: put back if the swap is refused for a working reply.
+        g.before = matches!(g.warmth, Warmth::Ready { .. }).then(|| g.warmth.clone());
         g.warmth = Warmth::Starting;
+        g.starting = want.clone().unwrap_or_default();
+        g.run += 1;
+        g.busy_note = None;
         self.wake_began(&mut g);
         // A warm-up beginning is input: a spindown waiting for the route's lock is cancelled.
         self.touch(&mut g);
@@ -667,7 +820,7 @@ impl Warm {
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("workbench-warm".into())
-            .spawn(move || me.run());
+            .spawn(move || me.run(want));
         if spawned.is_err() {
             self.settle(Err(NotPrepared::Refused(Failure::ServerDown {
                 server: self.spec.name.clone(),
@@ -696,8 +849,8 @@ impl Warm {
     }
 
     /// The warm-up, on its own thread.
-    fn run(&self) {
-        let got = self.warm_up();
+    fn run(&self, role: Option<String>) {
+        let got = self.warm_up(role.as_deref());
         self.settle(got);
     }
 
@@ -715,13 +868,26 @@ impl Warm {
         };
         let unload = matches!(got, Err(NotPrepared::Refused(_))) && g.turns == 0;
         Warm::wake_ended(&mut g);
+        let before = g.before.take();
         g.warmth = match got {
             Ok(p) => {
                 let model = p.model.clone();
                 g.prepared = Some(p);
                 g.last_used = now;
                 g.spin = None;
+                g.busy_note = None;
                 Warmth::Ready { model }
+            }
+            // (G2a) The other model is working: it stays loaded and ready, and a Send that wanted
+            // this role is told why (or this page says so).
+            Err(NotPrepared::Refused(failure @ Failure::OtherModelBusy { .. })) => {
+                g.last_used = now;
+                g.busy_note = Some(BusyNote {
+                    wanted: g.starting.clone(),
+                    run: g.run,
+                    failure: failure.clone(),
+                });
+                before.unwrap_or(Warmth::Failed(NotPrepared::Refused(failure)))
             }
             Err(NotPrepared::Refused(Failure::Gaming)) => Warmth::Gaming,
             Err(NotPrepared::Refused(Failure::GpuReserved { .. })) => Warmth::Reserved,
@@ -749,7 +915,7 @@ impl Warm {
         }
     }
 
-    fn warm_up(&self) -> Result<Prepared, NotPrepared> {
+    fn warm_up(&self, role: Option<&str>) -> Result<Prepared, NotPrepared> {
         let m = &*self.machine;
         let reserved = || {
             Err(NotPrepared::Refused(Failure::GpuReserved {
@@ -772,7 +938,25 @@ impl Warm {
             (g.reserved, g.memory)
         };
         let mut route = locked(&self.route);
-        route.prepare_with(m, fact, &self.shared.stop, &mut |_| {}, memory)
+        // (G2a) Another model of ours may be swapped for this role's, unless one of its
+        // conversations holds it. No conversation of ours is exempt: nothing here is a Send.
+        let wanted = self.spec.resolve_role(role).unwrap_or_default();
+        let busy = || self.busy_other(&wanted);
+        let close = || self.close_idle("");
+        let across = Swap {
+            busy: &busy,
+            close_idle: &close,
+        };
+        route.prepare_role(
+            m,
+            fact,
+            &self.shared.stop,
+            &mut |_| {},
+            memory,
+            None,
+            role,
+            Some(&across),
+        )
     }
 
     /// (W3-3) The memory the warm-up asks for: the Engines default (the page and a pick set it).
@@ -880,9 +1064,15 @@ impl Warm {
         if ask {
             (self.wake)();
         }
-        let waiting = std::mem::take(&mut self.inner().begin_waiting);
+        let (waiting, role) = {
+            let mut g = self.inner();
+            (
+                std::mem::take(&mut g.begin_waiting),
+                std::mem::take(&mut g.begin_role),
+            )
+        };
         if waiting {
-            self.begin();
+            self.begin_for(role.as_deref());
         }
     }
 
@@ -968,20 +1158,59 @@ impl Warm {
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
     ) -> Result<Prepared, NotPrepared> {
+        self.for_turn_for(limit, swap, memory, stop, on_step, None)
+    }
+
+    /// [`Warm::for_turn_with`] for a conversation of `role` (G2a). What the warm-up got ready is
+    /// handed over only when it serves the role; for another role a warm-up for this one begins
+    /// (it swaps the model unless a conversation of the other role is working, then the answer is
+    /// [`Failure::OtherModelBusy`]) and this Send waits for it. Another role's warm-up that runs
+    /// is waited for first, never interrupted.
+    pub fn for_turn_for(
+        &self,
+        limit: Duration,
+        swap: Option<&str>,
+        memory: Memory,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        role: Option<&str>,
+    ) -> Result<Prepared, NotPrepared> {
         let mut tried = swap.is_none();
+        let want = self.spec.resolve_role(role);
+        let key = want.clone().unwrap_or_default();
+        // A warm-up for another role at most ends once before this role's begins, and one more
+        // for the Send's own: more than that is a state this can't make sense of.
+        let mut rounds = 0;
         loop {
-            self.begin();
+            rounds += 1;
+            self.begin_for(role);
             let g = self.inner();
+            let began = g.run;
             let (mut g, _) = self
                 .shared
                 .cv
                 .wait_timeout_while(g, limit, |i| i.warmth == Warmth::Starting)
                 .unwrap_or_else(|p| p.into_inner());
+            // (G2a) The model of another role is working: nothing was unloaded, and this Send says
+            // why. Only a refusal of a warm-up that began no earlier than this Send's own counts.
+            if let Some(n) = g.busy_note.as_ref() {
+                if n.wanted == key && n.run >= began {
+                    return Err(NotPrepared::Refused(n.failure.clone()));
+                }
+            }
             match g.warmth.clone() {
                 Warmth::Ready { .. } => {
                     let Some(p) = g.prepared.clone() else {
                         return Err(NotPrepared::Stopped);
                     };
+                    if !self.spec.serves(&p.model, want.as_deref()) {
+                        // Ready for another role: a warm-up for this one begins on the next round.
+                        drop(g);
+                        if rounds >= 4 {
+                            return Err(NotPrepared::Refused(Failure::StartProblem));
+                        }
+                        continue;
+                    }
                     if let (false, Some(who)) = (tried, swap) {
                         // An Everyday conversation asks what the warm-up just tried: its load is the
                         // usual start (a later message may upgrade it).
@@ -995,7 +1224,7 @@ impl Warm {
                             // A failure of this start is this Send's answer (never a second
                             // load behind the user's back: a timed-out Long load may still
                             // finish); so is a Stop, which starts nothing more.
-                            self.own_start(who, memory, stop, on_step)?;
+                            self.own_start(who, memory, stop, on_step, role)?;
                             if stop.load(Ordering::SeqCst) {
                                 return Err(NotPrepared::Stopped);
                             }
@@ -1003,6 +1232,7 @@ impl Warm {
                         }
                     }
                     g.turns += 1;
+                    *g.role_turns.entry(key.clone()).or_default() += 1;
                     self.touch(&mut g);
                     return Ok(p.for_memory(memory));
                 }
@@ -1020,6 +1250,7 @@ impl Warm {
         memory: Memory,
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
+        role: Option<&str>,
     ) -> Result<(), NotPrepared> {
         // A swap is a wake: from its first step the page says waking, and the long-wake words
         // come at their deadline (settle ends it).
@@ -1045,7 +1276,24 @@ impl Warm {
                 busy: &busy,
                 close_idle: &close,
             };
-            route.prepare_full(&*self.machine, fact, stop, &mut stepped, memory, Some(&sw))
+            // (G2a) The same start may also swap the other role's model: held by that role's
+            // conversations only.
+            let wanted = self.spec.resolve_role(role).unwrap_or_default();
+            let busy_other = || self.busy_other(&wanted);
+            let across = Swap {
+                busy: &busy_other,
+                close_idle: &close,
+            };
+            route.prepare_role(
+                &*self.machine,
+                fact,
+                stop,
+                &mut stepped,
+                memory,
+                Some(&sw),
+                role,
+                Some(&across),
+            )
         }))
         .unwrap_or_else(|payload| {
             // The Workbench has no logger: stderr reaches its log file.
@@ -1081,8 +1329,15 @@ impl Warm {
     /// A turn began on an engine that is already live (its start's [`Warm::for_turn`] counted
     /// the first): idle waits until it ends.
     pub fn turn_began(&self) {
+        self.turn_began_for(None);
+    }
+
+    /// [`Warm::turn_began`] for a conversation of `role` (G2a).
+    pub fn turn_began_for(&self, role: Option<&str>) {
+        let key = self.spec.resolve_role(role).unwrap_or_default();
         let mut g = self.inner();
         g.turns += 1;
+        *g.role_turns.entry(key).or_default() += 1;
         self.touch(&mut g);
     }
 
@@ -1106,9 +1361,22 @@ impl Warm {
 
     /// A turn on the model ended: idle counts from now.
     pub fn turn_ended(&self) {
+        self.turn_ended_for(None);
+    }
+
+    /// [`Warm::turn_ended`] for a conversation of `role` (G2a).
+    pub fn turn_ended_for(&self, role: Option<&str>) {
+        let key = self.spec.resolve_role(role).unwrap_or_default();
         let mut g = self.inner();
         g.turns = g.turns.saturating_sub(1);
+        if let Some(n) = g.role_turns.get_mut(&key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                g.role_turns.remove(&key);
+            }
+        }
         self.touch(&mut g);
+        Warm::busy_over(&mut g);
         drop(g);
         (self.wake)();
     }
@@ -1118,6 +1386,8 @@ impl Warm {
     fn counting(g: &Inner) -> bool {
         let up = match g.warmth {
             Warmth::Ready { .. } => true,
+            // (G2a) Refused for the other model working: that model is up and spins down as usual.
+            Warmth::Failed(NotPrepared::Refused(Failure::OtherModelBusy { .. })) => true,
             Warmth::Cold | Warmth::Failed(_) | Warmth::Reserved | Warmth::Gaming => {
                 g.ours || g.adopted
             }
@@ -1325,6 +1595,22 @@ impl Warm {
         on_step: &mut dyn FnMut(super::Step),
         upgrade: Option<(&str, Memory)>,
     ) -> Reload {
+        self.reload_for(p, stop, on_step, upgrade, None)
+    }
+
+    /// [`Warm::reload_with`] for conversation `who` (G2a): its model may be gone while a model of
+    /// ours that serves another role was loaded since (the idle engine's model was let go, then
+    /// the other role woke). The reload never loads beside it: it swaps it (the other idle
+    /// engines are closed, `who`'s kept) unless a conversation of the other role is working, then
+    /// the answer is a refusal with [`Failure::OtherModelBusy`] and nothing runs.
+    pub fn reload_for(
+        &self,
+        p: &Prepared,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(super::Step),
+        upgrade: Option<(&str, Memory)>,
+        who: Option<&str>,
+    ) -> Reload {
         let (fact, may_wake) = {
             let g = self.inner();
             (
@@ -1401,7 +1687,19 @@ impl Warm {
                 }
             }
         }
-        let got = route.reload(&*self.machine, fact, stop, p, &mut stepped);
+        let wanted = self
+            .spec
+            .role_of_model(&p.model)
+            .map(|r| r.id.clone())
+            .or_else(|| self.spec.resolve_role(None))
+            .unwrap_or_default();
+        let busy_other = || self.busy_other(&wanted);
+        let close = || self.close_idle(who.unwrap_or(""));
+        let across = Swap {
+            busy: &busy_other,
+            close_idle: &close,
+        };
+        let got = route.reload_across(&*self.machine, fact, stop, p, &mut stepped, Some(&across));
         if got == Reload::Reloaded {
             // The load finished: gaming or the reservation may have begun while it ran.
             let late = {

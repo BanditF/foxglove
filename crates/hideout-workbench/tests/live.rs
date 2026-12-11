@@ -1285,6 +1285,7 @@ fn mcp_servers_via(w: &World, setup: Arc<Setup>) -> Value {
             reserved: false,
             stop: Arc::new(AtomicBool::new(false)),
             memory: Default::default(),
+            role: None,
             warm: None,
             key: false,
         },
@@ -1834,6 +1835,7 @@ fn conversations_in(w: &World, folders: &[String]) {
                 created: 1_000 + n as u64,
                 last_active: 1_000 + n as u64,
                 memory: Default::default(),
+                role: None,
             })
             .unwrap();
     }

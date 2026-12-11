@@ -15,6 +15,10 @@ kinds = ["chat"]
 # Hideout. The sequence is On-call's proven one (review\market\local-test-route.ps1, A0,
 # 2026-12-07).
 #
+# (G2) The route may load either of the Workbench's models, one at a time, always under the
+# identifier below; a start for the other role unloads ours and loads the asked one, unless the asked one
+# provably fits beside it.
+#
 # The server is shared (Hub, 12/08): the Local AI queue, tools\local-llm.ps1 and On-call's tests use it
 # too. The Workbench never starts or stops it itself: it asks the hub (A3 S2b, #1762; [service]
 # below), which starts it apart from every job and stops it only if the hub started it. When the hub
@@ -42,6 +46,10 @@ ttl_s = 600
 # (SD7): On-call measured a cold wake at about 20 s (server 2.8 s + load 14-15 s + first data
 # 3 s), so a short sleep costs one short wait; 30 seconds stays a choice on the Engines page.
 idle_s = 120
+# (G2) What the Workbench page with no conversation open wakes: "next", what the next new
+# conversation would use (the last pick, the first time the first role), or "wake", the role marked
+# `wake = true` in the models file. One line to switch back once the app has a quick-ask box.
+page_wakes = "next"
 # Time limits, in seconds, for each step. Each wait ends on its own event or at its limit.
 check_s = 3
 load_s = 240

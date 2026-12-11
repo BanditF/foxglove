@@ -156,6 +156,16 @@ is a hold (exit 0), not a failure; `tools\digest.ps1` gets the same 4 or 5 when 
 "local model failed, read the raw file".
 Tests: `scripts/ops/test-local-queue.ps1` (fake `lms`, fake model list, scratch lock, record and hub files).
 
+**Two Workbench models, one at a time (G2a).** The Workbench may load either of its models: `models.toml` lists
+`[[role]]`s ("deep thinker", "quick helper") and tags each model with the role it serves, and a conversation keeps
+the role it began with. Unless the second provably fits beside the first, a start for the other role unloads the Workbench's own instance of
+the first model (by identifier, as above) and loads the asked one, and the GPU lock is held from the unload to the
+end of the load, so the queue and other jobs cannot slip in between. Whatever the Workbench loads is still named
+`hideout-workbench-{pid}-{n}` and listed in `local-loads.json`, so the queue's hold rule in step 2 covers both
+models, and the queue never unloads either. A conversation answering on one model keeps it: a start for the
+other role then fails with a refusal and nothing is unloaded (waiting for it is a later slice). A load of the other
+model that someone else made is never unloaded; the fit check decides.
+
 **Review step:** a Sonnet agent at low effort reads every `local-review` comment against its input
 before anything is used or posted outward; then the Planner closes the issue or relabels it
 `compute:claude` as above. Update the accept-rate table after each batch.

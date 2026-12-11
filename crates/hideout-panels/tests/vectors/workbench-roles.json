@@ -1,0 +1,679 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "new_two_local": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "None chosen"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "choice",
+          "id": "wb-route",
+          "props": {
+            "label": "Runs on",
+            "options": [
+              "This PC, deep thinker (qwen/qwen4-35b-a3b)",
+              "This PC, quick helper (acme/quick-mini)"
+            ],
+            "value": "This PC, deep thinker (qwen/qwen4-35b-a3b)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-route-switch",
+          "props": {
+            "text": "Claude on this PC runs one of these at a time. Switching takes about 20 seconds.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Claude on this PC is awake.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "new_two_local_key": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "choice",
+          "id": "wb-route",
+          "props": {
+            "label": "Runs on",
+            "options": [
+              "This PC, deep thinker (qwen/qwen4-35b-a3b)",
+              "This PC, quick helper (acme/quick-mini)",
+              "Anthropic, with your API key"
+            ],
+            "value": "This PC, quick helper (acme/quick-mini)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-route-switch",
+          "props": {
+            "text": "Claude on this PC runs one of these at a time. Switching takes about 20 seconds.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Claude on this PC is awake.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "new_quick_waking": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "choice",
+          "id": "wb-route",
+          "props": {
+            "label": "Runs on",
+            "options": [
+              "This PC, deep thinker (qwen/qwen4-35b-a3b)",
+              "This PC, quick helper (acme/quick-mini)"
+            ],
+            "value": "This PC, quick helper (acme/quick-mini)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-route-switch",
+          "props": {
+            "text": "Claude on this PC runs one of these at a time. Switching takes about 20 seconds.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Waking Claude on this PC…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "new_anthropic": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "choice",
+          "id": "wb-route",
+          "props": {
+            "label": "Runs on",
+            "options": [
+              "This PC, deep thinker (qwen/qwen4-35b-a3b)",
+              "This PC, quick helper (acme/quick-mini)",
+              "Anthropic, with your API key"
+            ],
+            "value": "Anthropic, with your API key"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "new_busy": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "C:\\dev\\fox-den"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "choice",
+          "id": "wb-route",
+          "props": {
+            "label": "Runs on",
+            "options": [
+              "This PC, deep thinker (qwen/qwen4-35b-a3b)",
+              "This PC, quick helper (acme/quick-mini)"
+            ],
+            "value": "This PC, quick helper (acme/quick-mini)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-route-switch",
+          "props": {
+            "text": "Claude on this PC runs one of these at a time. Switching takes about 20 seconds.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Claude is answering in another conversation with the deep thinker. Send your message here when that reply is done, and the quick helper wakes.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "new_quick_missing": {
+      "type": "column",
+      "id": "wb-new",
+      "props": {},
+      "children": [
+        {
+          "type": "row",
+          "id": "wb-folder-row",
+          "props": {},
+          "children": [
+            {
+              "type": "value",
+              "id": "wb-folder",
+              "props": {
+                "label": "Folder",
+                "value": "None chosen"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-pick",
+              "props": {
+                "label": "Choose folder…",
+                "pick": "folder"
+              }
+            }
+          ]
+        },
+        {
+          "type": "label",
+          "id": "wb-route",
+          "props": {
+            "text": "Runs on this PC with qwen/qwen4-35b-a3b."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-local",
+          "props": {
+            "value": "Claude on this PC is awake.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-asks",
+          "props": {
+            "text": "Claude asks before it changes files or runs most commands. Change this with Mode once the conversation starts."
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "hint": "Message Claude",
+            "multiline": true,
+            "send": "Send",
+            "home": true,
+            "activity": true
+          }
+        }
+      ]
+    },
+    "conv_busy": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: acme/quick-mini"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Claude on this PC is answering in another conversation with the deep thinker, and the quick helper can't run beside it. Press Retry when that reply is done.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_quick_header": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: acme/quick-mini"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "conv_quick_reply": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: acme/quick-mini"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-0",
+          "props": {
+            "text": "Done: hello.txt has a second line."
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: 9,800 of 65,536 tokens",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    }
+  }
+}
