@@ -354,6 +354,10 @@ Foxglove controls them:
 Lights Foxglove sets turn off when the display turns off or the PC sleeps. They come back once
 the PC is awake and the display is on again. If the PC sleeps before Foxglove reaches a light,
 that light keeps what it was showing.
+The keyboard's lights do the same when Foxglove sets them through Windows Dynamic Lighting.
+What comes back is a colour you picked on the Keyboard card since Foxglove last started, or a
+running scene or Keyboard card effect; otherwise they stay dark until you pick a colour there.
+If the card says an app in Hideout has the lights, turn that app off in Hideout first.
 Lights you haven't set in Foxglove keep their own look, even while a scene or a preview colours
 them. A light on **Match keyboard** turns off too, and shows the keyboard's colour again
 afterwards. So does a light an app is using: afterwards it shows the app's colours, or, if the app

@@ -1,5 +1,6 @@
 //! When the PC's lights are dark (#1610): one tracker of the reasons, which every consumer
-//! asks and subscribes to, and [`Veiled`], the device handle that keeps what a board showed
+//! asks and subscribes to ([`super::pc_lights`], and [`super::lamp_hold`] for the keyboard's
+//! LampArrays, #1568), and [`Veiled`], the device handle that keeps what a board showed
 //! while it is dark.
 //!
 //! There are two reasons, the display being off and the PC asleep, and the lights come back
