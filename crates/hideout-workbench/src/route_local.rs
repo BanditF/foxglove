@@ -42,6 +42,7 @@ pub mod warm;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hideout_acp::model::Failure;
@@ -268,7 +269,12 @@ impl LocalSpec {
 
     /// The `--ttl` a load is given: the longer of `ttl_s` and the idle time plus a minute.
     pub fn load_ttl_s(&self) -> u64 {
-        self.ttl_s.max(self.idle_s.saturating_add(TTL_SLACK_S))
+        self.ttl_for(self.idle_s)
+    }
+
+    /// [`LocalSpec::load_ttl_s`] for an idle time in effect (SD3: the user's sleep setting).
+    pub fn ttl_for(&self, idle_s: u64) -> u64 {
+        self.ttl_s.max(idle_s.saturating_add(TTL_SLACK_S))
     }
 
     fn secs(s: u64) -> Duration {
@@ -502,10 +508,8 @@ pub enum Step {
 pub fn step_words(step: &Step) -> String {
     match step {
         Step::WaitingGpu => "Waiting for the GPU: another AI job is using it.".into(),
-        Step::Loading { model } => format!(
-            "Loading {}. The first load can take a few minutes.",
-            shown_name(model)
-        ),
+        // (SD3) A load is a wake: no "a few minutes" up front.
+        Step::Loading { .. } => warm::words::WAKING.into(),
     }
 }
 
@@ -645,6 +649,10 @@ pub struct LocalRoute {
     ours: BTreeSet<String>,
     /// The ownership record (SD2), when the app has a data folder to keep it in.
     record: Option<record::Record>,
+    /// (SD3) The idle time in effect, in seconds: the data's `idle_s` until the user's sleep
+    /// setting says otherwise. The warm-up holds the same cell, so a pick needs no route lock;
+    /// a load's `--ttl` is set from it at load time.
+    idle: Arc<AtomicU64>,
 }
 
 /// What [`LocalRoute::adopt`] did.
@@ -660,10 +668,21 @@ pub struct Adopted {
 impl LocalRoute {
     pub fn new(spec: LocalSpec) -> LocalRoute {
         LocalRoute {
+            idle: Arc::new(AtomicU64::new(spec.idle_s)),
             spec,
             ours: BTreeSet::new(),
             record: None,
         }
+    }
+
+    /// (SD3) The cell of the idle time in effect, shared with the warm-up.
+    pub fn idle_cell(&self) -> Arc<AtomicU64> {
+        self.idle.clone()
+    }
+
+    /// (SD3) The idle time in effect, in seconds.
+    pub fn idle_s(&self) -> u64 {
+        self.idle.load(Ordering::SeqCst)
     }
 
     /// Keeps the ownership record (SD2) in the file `path` (`local-loads.json` in the app's own
@@ -802,7 +821,7 @@ impl LocalRoute {
             .map(|w| {
                 w.replace("{identifier}", identifier)
                     .replace("{model}", model)
-                    .replace("{ttl}", &self.spec.load_ttl_s().to_string())
+                    .replace("{ttl}", &self.spec.ttl_for(self.idle_s()).to_string())
                     .replace("{context}", &ctx.to_string())
                     .replace("{gpu}", &gpu)
             })

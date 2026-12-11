@@ -30,7 +30,7 @@ use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, Sta
 
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
-use crate::route_local::warm::Warm;
+use crate::route_local::warm::{Warm, Warmth};
 use crate::route_local::{
     step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness, Reload,
 };
@@ -217,9 +217,7 @@ pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
         let _ = tx.send(Input::Started {
             id,
             gen,
-            result: Err(NotStarted::Refused(Failure::Other(
-                "Hideout couldn't start a thread".into(),
-            ))),
+            result: Err(NotStarted::Refused(Failure::StartProblem)),
         });
     }
 }
@@ -251,11 +249,17 @@ pub fn reload(
                         });
                     })
                 }))
-                .unwrap_or_else(|_| {
-                    log::warn!("workbench: the model check of a Send panicked");
-                    Reload::Refused(NotPrepared::Refused(Failure::Other(
-                        "Hideout couldn't start a thread".into(),
-                    )))
+                .unwrap_or_else(|payload| {
+                    // The Workbench has no logger, so `log` lines are dropped: stderr is what
+                    // reaches `hideout.workbench.log`, with Rust's own panic line before it.
+                    eprintln!(
+                        "hideout.workbench: the model check before a Send panicked \
+                         (conversation {id}): {}",
+                        panic_message(&*payload)
+                    );
+                    // The wake the check began has no end of its own now.
+                    warm.reload_over();
+                    Reload::Refused(NotPrepared::Refused(Failure::ReadyCheck))
                 });
                 let _ = tx.send(Input::Reloaded { id, gen, result });
             }
@@ -265,10 +269,45 @@ pub fn reload(
         let _ = tx.send(Input::Reloaded {
             id,
             gen,
-            result: Reload::Refused(NotPrepared::Refused(Failure::Other(
-                "Hideout couldn't start a thread".into(),
-            ))),
+            result: Reload::Refused(NotPrepared::Refused(Failure::ReadyCheck)),
         });
+    }
+}
+
+/// The longest panic message the log line carries.
+pub const PANIC_MESSAGE_CHARS: usize = 300;
+
+/// A character that could forge or hide a log line: a control character, the Unicode line and
+/// paragraph separators, or a bidirectional control.
+fn hides_a_line(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A panic's payload as one short line for the log: its text when it is a `&str` or a `String`,
+/// else "(no message)"; line breaks and control characters become spaces and it is cut to
+/// [`PANIC_MESSAGE_CHARS`] characters. The check holds the load's facts and the server's list,
+/// never a prompt, so no message text can reach it.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let text = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned());
+    match text {
+        Some(t) => {
+            let one: String = t
+                .chars()
+                .map(|c| if hides_a_line(c) { ' ' } else { c })
+                .take(PANIC_MESSAGE_CHARS)
+                .collect();
+            let one = one.trim();
+            if one.is_empty() {
+                "(no message)".to_string()
+            } else {
+                one.to_string()
+            }
+        }
+        None => "(no message)".to_string(),
     }
 }
 
@@ -294,10 +333,23 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         return Err(refused(Failure::NotInstalled));
     }
     stopped(&job.stop)?;
-    let (prepared, route_spec) = if let Some(warm) = &job.warm {
+    let (prepared, route_spec, idle_s) = if let Some(warm) = &job.warm {
+        // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
+        // never shows "Starting Claude…" for a minute. Gaming mode and the reservation win.
+        if matches!(
+            warm.warmth(),
+            Warmth::Cold | Warmth::Starting | Warmth::Failed(_)
+        ) && !warm.held_now()
+        {
+            let _ = tx.send(Input::Step {
+                id: job.id.clone(),
+                gen: job.gen,
+                words: crate::route_local::warm::words::WAKING.into(),
+            });
+        }
         // (A3 S2b) On this thread, never the app's loop: the hub's answers arrive there.
         let p = warm.for_turn(warm.turn_limit());
-        (p, setup.route().spec.clone())
+        (p, setup.route().spec.clone(), warm.idle_s())
     } else {
         let mut route = setup.route();
         let p = route.prepare(&*setup.machine, job.reserved, &job.stop, &mut |step| {
@@ -307,7 +359,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
                 words: step_words(&step),
             });
         });
-        (p, route.spec.clone())
+        (p, route.spec.clone(), route.idle_s())
     };
     let prepared = prepared.map_err(|e| match e {
         NotPrepared::Refused(f) => refused(f),
@@ -323,10 +375,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         id: job.id.clone(),
         gen: job.gen,
         note: prepared.note.clone(),
-        short: prepared
-            .short
-            .as_ref()
-            .map(|s| short_words(s, route_spec.idle_s)),
+        short: prepared.short.as_ref().map(|s| short_words(s, idle_s)),
         model: prepared.model.clone(),
     });
     stopped(&job.stop)?;

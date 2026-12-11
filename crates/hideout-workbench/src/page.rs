@@ -320,6 +320,16 @@ pub fn failure_words(f: &Failure, engine: &str) -> String {
         Failure::GpuBusy => {
             "Another AI job is still using the GPU. Press Retry in a minute.".into()
         }
+        // (SD3) The app's own problems say so, and that nothing was lost.
+        Failure::ReadyCheck => format!(
+            "The app hit a problem while getting {engine} on this PC ready, so your message \
+             wasn't sent. Nothing was lost. Press Retry. If it happens again, open Engines and \
+             press Test."
+        ),
+        Failure::StartProblem => format!(
+            "The app hit a problem while starting {engine}, so your message wasn't sent. \
+             Nothing was lost. Press Retry."
+        ),
         Failure::Other(why) => format!(
             "{engine} stopped with an error: {}. Press Retry.",
             visible::cut(why, 300)

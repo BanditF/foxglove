@@ -105,11 +105,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let adopting = warm.clone();
     let mut app = app.with_local(warm, Alarm::default());
     // (SD2) Takes over a dead Workbench's leftover loads; one list read, off the loop's thread.
-    let _ = std::thread::Builder::new()
+    // The page doesn't say "asleep" until it has finished.
+    adopting.adopting(true);
+    let undo = adopting.clone();
+    let started = std::thread::Builder::new()
         .name("workbench-adopt".into())
         .spawn(move || {
             adopting.adopt();
         });
+    if started.is_err() {
+        undo.adopting(false);
+    }
     service::run(BufReader::new(read), write, &mut app, &launch.token)?;
     Ok(())
 }

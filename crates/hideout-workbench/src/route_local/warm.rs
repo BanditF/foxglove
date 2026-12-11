@@ -28,6 +28,12 @@
 //!   said it started it and no model is loaded at all, under the GPU lock, and a Send before
 //!   the ask goes out cancels it. The hub refuses to stop what it didn't start, as a second guard.
 //!   Only the loads of this app (`hideout-workbench-{pid}-{n}`) are ever unloaded.
+//! - **Sleep setting and wake words (SD3).** The idle time in effect is the user's sleep setting
+//!   ([`crate::sleep`], `local_sleep_after_s`), else the data's `idle_s`; a pick or a hand edit
+//!   ([`Warm::set_idle_s`]) counts again from then, with no restart. A wake (a warm-up, or a
+//!   Send's reload of a model that is gone) is said as "Waking Claude on this PC…"; past
+//!   [`LONG_WAKE`] its words change once, by one one-shot deadline folded into [`Warm::deadline`]
+//!   (no ticking). Ready, a failure, Gaming mode or the reservation end the wake and its deadline.
 //! - **Reload.** [`Warm::reload`]: a Send on an engine that is still running checks its model is
 //!   still loaded, and loads it again under the same name and context when it isn't, with the
 //!   same gaming and reservation reads as any load, and a load that ends after gaming began is
@@ -44,7 +50,7 @@
 //! [`Ask`], wakes the loop, and the loop sends it ([`Warm::take_asks`]).
 
 use std::io::{self, BufRead, BufReader, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -70,24 +76,44 @@ pub const RETRY: &str = "wb-local-retry";
 /// Slack on top of the hub's own limit for its answer and event to arrive.
 const HUB_SLACK: Duration = Duration::from_secs(10);
 
+/// A wake that takes longer than this says so, once (SD3): one one-shot deadline, no ticking.
+pub const LONG_WAKE: Duration = Duration::from_secs(30);
+
+/// Whether Claude's model is unloaded, loading or loaded, for the Engines value (SD3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    Asleep,
+    Waking,
+    Awake,
+}
+
 /// The words of S2b. Each is the visible text and the accessible label.
 pub mod words {
     use super::shown_name;
 
-    pub const STARTING: &str = "Starting local model…";
-    pub const RESERVED: &str = "The local model waits while the GPU is set aside for a game. It \
-                                starts when you send a message after the game.";
+    /// A wake in progress: the status line of the Workbench page and of a conversation's wait.
+    pub const WAKING: &str = "Waking Claude on this PC…";
+    /// The same, past [`super::LONG_WAKE`], where nothing waits on it (the Workbench page and a
+    /// new conversation's page).
+    pub const STILL_WAKING: &str = "Still waking Claude on this PC. It can take a few minutes, \
+                                    longest the first time after the PC starts.";
+    /// The same, in a conversation whose message waits for it.
+    pub const STILL_WAKING_TURN: &str = "Still waking Claude on this PC. It can take a few \
+                                         minutes, longest the first time after the PC starts. \
+                                         Press Stop to cancel; your message stays here.";
+    pub const RESERVED: &str = "Claude on this PC waits while the graphics card is set aside for \
+                                a game. It wakes when you send a message after the game.";
     /// Gaming mode is on: the same words as the failed turn and the Engines section.
     pub const GAMING: &str = crate::engines::GAMING_WORDS;
-    pub const FAILED: &str = "The local model didn't start. Press Retry.";
+    pub const FAILED: &str = "Claude on this PC didn't wake. Press Retry.";
     /// Where the model is named a line above (a new conversation's page).
-    pub const READY: &str = "Local model ready.";
+    pub const READY: &str = "Claude on this PC is awake.";
     /// The status line's Retry.
     pub const RETRY: &str = "Retry";
 
-    /// "Local model ready: {model}."
+    /// "Claude on this PC is awake: {model}."
     pub fn ready(model: &str) -> String {
-        format!("Local model ready: {}.", shown_name(model))
+        format!("Claude on this PC is awake: {}.", shown_name(model))
     }
 
     /// The hub refused to start the server for want of the app's permission.
@@ -186,14 +212,21 @@ pub struct Line {
 impl Warmth {
     /// The status line; None when there is nothing to say. `model_shown`: the model is named
     /// a line above, so ready doesn't name it again. `denied`: the words for a start the hub
-    /// refused for want of permission (`server` and `app` named).
-    pub fn line(&self, model_shown: bool, denied: Option<(&str, &str)>) -> Option<Line> {
+    /// refused for want of permission (`server` and `app` named). `long`: the wake has taken
+    /// more than [`LONG_WAKE`].
+    pub fn line(
+        &self,
+        model_shown: bool,
+        denied: Option<(&str, &str)>,
+        long: bool,
+    ) -> Option<Line> {
         let line = |text: String, tone, retry| Some(Line { text, tone, retry });
         match self {
             Warmth::Cold => None,
             Warmth::Reserved => line(words::RESERVED.into(), "attention", false),
             Warmth::Gaming => line(words::GAMING.into(), "attention", false),
-            Warmth::Starting => line(words::STARTING.into(), "active", false),
+            Warmth::Starting if long => line(words::STILL_WAKING.into(), "active", false),
+            Warmth::Starting => line(words::WAKING.into(), "active", false),
             Warmth::Ready { .. } if model_shown => line(words::READY.into(), "off", false),
             Warmth::Ready { model } => line(words::ready(model), "off", false),
             Warmth::Failed(_) => match denied {
@@ -247,8 +280,19 @@ struct Inner {
     /// A leftover load of a Workbench that is gone was taken over (SD2): the timer counts for it
     /// like for a ready model, until the spindown has let it go.
     adopted: bool,
+    /// (SD3) The take-over of a dead Workbench's loads hasn't finished: a model may be loaded
+    /// that the app doesn't know of yet, so "asleep" isn't said.
+    adopting: bool,
     /// The hub's ask about the server waits for the first answer of the Gaming mode read.
     start_after_gaming: bool,
+    /// (SD3) When the wake in progress began (a warm-up, or a Send's reload of a model that is
+    /// gone); None when nothing wakes. The one long-wake deadline counts from it.
+    wake_since: Option<Instant>,
+    /// (SD3) The wake has run past [`LONG_WAKE`]: its words say so, once.
+    long: bool,
+    /// (SD3) `long` became true since the app last looked: conversations waiting on the wake
+    /// change their words.
+    long_new: bool,
 }
 
 struct Shared {
@@ -267,6 +311,9 @@ pub struct Warm {
     wake: Wake,
     clock: Clock,
     spec: Arc<LocalSpec>,
+    /// (SD3) The idle time in effect, in seconds: the user's sleep setting, else the data's
+    /// `idle_s`. The route holds the same cell, so a load's `--ttl` follows it.
+    idle: Arc<AtomicU64>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -292,8 +339,12 @@ impl Warm {
         clock: Clock,
     ) -> Warm {
         let now = clock();
-        let spec = locked(&route).spec.clone();
+        let (spec, idle) = {
+            let r = locked(&route);
+            (r.spec.clone(), r.idle_cell())
+        };
         Warm {
+            idle,
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
@@ -317,7 +368,11 @@ impl Warm {
                     starts: 0,
                     room: 0,
                     adopted: false,
+                    adopting: false,
                     start_after_gaming: false,
+                    wake_since: None,
+                    long: false,
+                    long_new: false,
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -383,7 +438,101 @@ impl Warm {
     pub fn line(&self, model_shown: bool) -> Option<Line> {
         let g = self.inner();
         let denied = g.denied.then_some((self.spec.name.as_str(), "Workbench"));
-        g.warmth.line(model_shown, denied)
+        // Gaming mode (or the reservation) wins at once: a wake whose load is still finishing
+        // isn't said (SD3).
+        let warmth = match (&g.warmth, g.gaming, g.reserved) {
+            (Warmth::Starting, true, _) => Warmth::Gaming,
+            (Warmth::Starting, false, true) => Warmth::Reserved,
+            // A Send's reload of a model that is gone is a wake too.
+            (Warmth::Cold, false, false) if g.wake_since.is_some() => Warmth::Starting,
+            (w, _, _) => w.clone(),
+        };
+        warmth.line(model_shown, denied, g.long)
+    }
+
+    /// (SD3) Unloaded, loading or loaded, for the Engines value. None while Gaming mode or the
+    /// reservation holds it, and after a failed start: no word is said for a state the app
+    /// doesn't know.
+    pub fn sleep_state(&self) -> Option<Sleep> {
+        let g = self.inner();
+        if g.gaming || g.reserved {
+            return None;
+        }
+        match g.warmth {
+            // Not read yet: the take-over may still find a loaded model.
+            Warmth::Cold if g.adopting && !g.adopted && g.wake_since.is_none() => None,
+            Warmth::Starting => Some(Sleep::Waking),
+            _ if g.wake_since.is_some() => Some(Sleep::Waking),
+            Warmth::Ready { .. } => Some(Sleep::Awake),
+            Warmth::Cold if g.adopted => Some(Sleep::Awake),
+            Warmth::Cold => Some(Sleep::Asleep),
+            Warmth::Reserved | Warmth::Gaming | Warmth::Failed(_) => None,
+        }
+    }
+
+    /// (SD3) The take-over of a dead Workbench's loads is about to run (`true`, set before its
+    /// thread starts) or is over without it (`false`). Until then a cold model is not said to be
+    /// asleep: a missing reading is never shown as one.
+    pub fn adopting(&self, on: bool) {
+        let mut g = self.inner();
+        if g.adopting != on {
+            g.adopting = on;
+            g.changed = true;
+            drop(g);
+            (self.wake)();
+        }
+    }
+
+    /// (SD3) The wake has run past [`LONG_WAKE`] (its words are the long ones).
+    pub fn long_wake(&self) -> bool {
+        self.inner().long
+    }
+
+    /// (SD3) True once after the wake ran past [`LONG_WAKE`]: a conversation waiting on it
+    /// changes its status words.
+    pub fn take_long(&self) -> bool {
+        std::mem::take(&mut self.inner().long_new)
+    }
+
+    /// (SD3) The idle time in effect, in seconds.
+    pub fn idle_s(&self) -> u64 {
+        self.idle.load(Ordering::SeqCst)
+    }
+
+    /// (SD3) The data's idle time: what an untouched setting follows.
+    pub fn data_idle_s(&self) -> u64 {
+        self.spec.idle_s
+    }
+
+    /// (SD3) The user's sleep time took effect, or changed by hand: the timer counts again from
+    /// now, at once and with no restart. A reply that runs is never cut and every hold still
+    /// holds (the timer only counts when nothing does). True when the time changed.
+    pub fn set_idle_s(&self, seconds: u64) -> bool {
+        // Under the one lock, so a tick never compares the new time with the old last use.
+        let mut g = self.inner();
+        if self.idle.swap(seconds, Ordering::SeqCst) == seconds {
+            return false;
+        }
+        self.touch(&mut g);
+        // The page shows the new state; the loop takes the deadline again.
+        g.changed = true;
+        drop(g);
+        (self.wake)();
+        true
+    }
+
+    /// A wake begins: the one long-wake deadline counts from now (when none runs already).
+    fn wake_began(&self, g: &mut Inner) {
+        if g.wake_since.is_none() {
+            g.wake_since = Some((self.clock)());
+        }
+    }
+
+    /// A wake ended, for any reason: its deadline and its long words go with it.
+    fn wake_ended(g: &mut Inner) {
+        g.wake_since = None;
+        g.long = false;
+        g.long_new = false;
     }
 
     /// The status line's words and tone, as on the Workbench page.
@@ -468,6 +617,7 @@ impl Warm {
             return false;
         }
         g.warmth = Warmth::Starting;
+        self.wake_began(&mut g);
         // A warm-up beginning is input: a spindown waiting for the route's lock is cancelled.
         self.touch(&mut g);
         g.server = None;
@@ -499,6 +649,13 @@ impl Warm {
         }
     }
 
+    /// Whether Gaming mode or the reservation holds the warm-up now, read live (SD3: no wake is
+    /// said for a load that will be refused).
+    pub fn held_now(&self) -> bool {
+        let g = self.inner();
+        self.held(&g).is_some()
+    }
+
     /// The warm-up, on its own thread.
     fn run(&self) {
         let got = self.warm_up();
@@ -518,6 +675,7 @@ impl Warm {
             (got, _) => got,
         };
         let unload = matches!(got, Err(NotPrepared::Refused(_))) && g.turns == 0;
+        Warm::wake_ended(&mut g);
         g.warmth = match got {
             Ok(p) => {
                 let model = p.model.clone();
@@ -687,6 +845,11 @@ impl Warm {
             return;
         };
         self.shared.stop.store(true, Ordering::SeqCst);
+        // (SD3) Gaming mode (or the reservation) ends the wake's words and its deadline now.
+        if g.wake_since.is_some() || g.long {
+            Warm::wake_ended(&mut g);
+            g.changed = true;
+        }
         let unload = (matches!(g.warmth, Warmth::Ready { .. }) || g.adopted) && g.turns == 0;
         if unload {
             g.adopted = false;
@@ -794,7 +957,13 @@ impl Warm {
     /// it, while the model is ready or a server the hub started is up.
     pub fn deadline(&self) -> Option<Instant> {
         let g = self.inner();
-        Warm::counting(&g).then(|| g.last_used + LocalSpec::secs(self.spec.idle_s))
+        let idle = Warm::counting(&g).then(|| g.last_used + LocalSpec::secs(self.idle_s()));
+        // (SD3) The long-wake words' one deadline, folded into the same alarm.
+        let long = g
+            .wake_since
+            .filter(|_| !g.long)
+            .map(|since| since + LONG_WAKE);
+        [idle, long].into_iter().flatten().min()
     }
 
     /// The loop woke (a line, a wake or its deadline): when idle has ended, the spindown begins
@@ -804,8 +973,16 @@ impl Warm {
         let now = (self.clock)();
         let gen = {
             let mut g = self.inner();
+            // (SD3) A wake past its long time says so, once.
+            if let Some(since) = g.wake_since {
+                if !g.long && now >= since + LONG_WAKE {
+                    g.long = true;
+                    g.long_new = true;
+                    g.changed = true;
+                }
+            }
             // Decided and marked under one lock: a Send cannot slip in between.
-            let due = Warm::counting(&g) && now >= g.last_used + LocalSpec::secs(self.spec.idle_s);
+            let due = Warm::counting(&g) && now >= g.last_used + LocalSpec::secs(self.idle_s());
             if !due {
                 return false;
             }
@@ -913,6 +1090,9 @@ impl Warm {
         let mut route = locked(&self.route);
         let got = route.adopt(m);
         let mut g = self.inner();
+        // The take-over is read: what it found is known, so the page may say asleep or awake.
+        g.adopting = false;
+        g.changed = true;
         let held = g.gaming || g.reserved || m.gaming() || m.reserved_file();
         if got.server_up && g.gaming_wait {
             // The first read of the Gaming mode fact is still out: ask when it is answered.
@@ -949,9 +1129,31 @@ impl Warm {
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(super::Step),
     ) -> Reload {
-        let fact = self.inner().reserved;
+        let (fact, may_wake) = {
+            let g = self.inner();
+            (
+                g.reserved,
+                matches!(g.warmth, Warmth::Cold | Warmth::Failed(_)) && !g.gaming && !g.reserved,
+            )
+        };
+        // (SD3) A Send on a model that is gone wakes it. That is known only when the check finds
+        // the model gone and a load follows: its first step (the wait for the graphics card or
+        // the load itself) begins the wake, so a model that is still there never reads as waking.
+        let mut began = false;
+        let mut stepped = |step: super::Step| {
+            if may_wake && !began {
+                began = true;
+                {
+                    let mut g = self.inner();
+                    self.wake_began(&mut g);
+                    g.changed = true;
+                }
+                (self.wake)();
+            }
+            on_step(step);
+        };
         let mut route = locked(&self.route);
-        let got = route.reload(&*self.machine, fact, stop, p, on_step);
+        let got = route.reload(&*self.machine, fact, stop, p, &mut stepped);
         if got == Reload::Reloaded {
             // The load finished: gaming or the reservation may have begun while it ran.
             let late = {
@@ -966,14 +1168,31 @@ impl Warm {
             };
             if let Some(f) = late {
                 route.release_one(&*self.machine, &p.api_id);
+                drop(route);
+                // The wake ends here too: nothing is waking for a Send that was refused.
+                self.reload_over();
+                (self.wake)();
                 return Reload::Refused(NotPrepared::Refused(f));
             }
         }
         drop(route);
+        self.reload_over();
         if matches!(got, Reload::Present | Reload::Reloaded) {
             self.ready_again(p);
+        } else {
+            (self.wake)();
         }
         got
+    }
+
+    /// (SD3) A Send's reload ended, whatever came of it (the check ran, was refused, or panicked):
+    /// its wake, with the long words and their deadline, is over.
+    pub fn reload_over(&self) {
+        let mut g = self.inner();
+        if !matches!(g.warmth, Warmth::Starting) && (g.wake_since.is_some() || g.long) {
+            Warm::wake_ended(&mut g);
+            g.changed = true;
+        }
     }
 
     /// The model of a running engine is loaded (again): the status says ready and the timer

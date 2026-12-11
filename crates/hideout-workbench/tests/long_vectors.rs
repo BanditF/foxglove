@@ -25,7 +25,7 @@ fn page(l: &Long, hold: Hold) -> Value {
         {"type": "markdown", "id": "wb-heading", "props": {"text": "# Workbench"}},
         {"type": "label", "id": "wb-lead",
          "props": {"text": "Start a conversation with Claude about a folder on this PC."}},
-        engines::section(&Readiness::Ready, reserved, gaming, "Claude"),
+        engines::section(&Readiness::Ready, reserved, gaming, "Claude", None),
         long::section(l, hold, &long::Folders::default()),
     ]})
 }

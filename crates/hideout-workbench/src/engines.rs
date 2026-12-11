@@ -11,7 +11,9 @@ use hideout_acp::EngineSpec;
 use serde_json::{json, Value};
 
 use crate::page::{heading, node, shown_name, toned, with_children};
+use crate::route_local::warm::Sleep;
 use crate::route_local::Readiness;
+use crate::sleep::{self, Setting};
 
 /// The section's id.
 pub const SECTION: &str = "wb-engines";
@@ -32,6 +34,19 @@ pub const GAMING_TURN_WORDS: &str =
 pub const PAUSED: &str = "Paused";
 /// The Engines section's gaming line.
 pub const GAMING_LINE: &str = "wb-engine-gaming";
+
+/// The Engines value while Claude is ready and its model is unloaded, loading, or loaded (SD3).
+/// Gaming mode, the reservation and every problem line win over these.
+pub const READY_ASLEEP: &str = "Ready, asleep";
+pub const READY_WAKING: &str = "Ready, waking…";
+pub const READY_AWAKE: &str = "Ready, awake";
+
+/// What the Engines section shows of the sleep setting (SD3): the live state (None: the app
+/// doesn't know it, so no sleep word is said) and the setting as the file says it.
+pub struct SleepView<'a> {
+    pub state: Option<Sleep>,
+    pub setting: &'a Setting,
+}
 
 /// The status value's words and tone.
 pub fn readiness_words(r: &Readiness, engine: &str) -> (String, &'static str) {
@@ -91,12 +106,26 @@ pub fn reserved_words(engine: &str) -> String {
 }
 
 /// The section: its title, "{engine} on this PC" with its state, the reservation's line while
-/// it is on, and Test.
-pub fn section(r: &Readiness, reserved: bool, gaming: bool, engine: &str) -> Value {
+/// it is on, Test, and (SD3, where the app has a local route) how long Claude may sit unused
+/// before it sleeps.
+pub fn section(
+    r: &Readiness,
+    reserved: bool,
+    gaming: bool,
+    engine: &str,
+    sleep: Option<&SleepView>,
+) -> Value {
     // While the GPU is set aside, "Ready" in green would contradict the line under it.
     let (words, tone) = match r {
         Readiness::Ready if gaming => (PAUSED.to_string(), "attention"),
         Readiness::Ready if reserved => ("Ready after the game.".to_string(), "attention"),
+        // (SD3) Only a state the app knows adds a sleep word.
+        Readiness::Ready => match sleep.and_then(|s| s.state) {
+            Some(Sleep::Asleep) => (READY_ASLEEP.to_string(), "ok"),
+            Some(Sleep::Waking) => (READY_WAKING.to_string(), "active"),
+            Some(Sleep::Awake) => (READY_AWAKE.to_string(), "ok"),
+            None => readiness_words(r, engine),
+        },
         r => readiness_words(r, engine),
     };
     let mut kids = vec![
@@ -130,6 +159,11 @@ pub fn section(r: &Readiness, reserved: bool, gaming: bool, engine: &str) -> Val
             json!({"label": "Test", "focus_after": LOCAL}),
         )],
     ));
+    // After Test, so that Test stays next to the value it re-checks. Drawn while Gaming mode is
+    // on too: a pick saves, and nothing loads.
+    if let Some(s) = sleep {
+        kids.extend(sleep::rows(engine, s.setting));
+    }
     with_children(node("column", SECTION, json!({})), kids)
 }
 

@@ -20,9 +20,9 @@
           "type": "value",
           "id": "wb-local",
           "props": {
-            "value": "Starting local model…",
+            "value": "Waking Claude on this PC…",
             "tone": "active",
-            "live": true
+            "live": false
           }
         },
         {
@@ -83,6 +83,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -211,9 +236,9 @@
           "type": "value",
           "id": "wb-local",
           "props": {
-            "value": "Local model ready: qwen/qwen4-35b-a3b.",
+            "value": "Claude on this PC is awake: qwen/qwen4-35b-a3b.",
             "tone": "off",
-            "live": true
+            "live": false
           }
         },
         {
@@ -274,6 +299,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -402,7 +452,7 @@
           "type": "value",
           "id": "wb-local",
           "props": {
-            "value": "The local model waits while the GPU is set aside for a game. It starts when you send a message after the game.",
+            "value": "Claude on this PC waits while the graphics card is set aside for a game. It wakes when you send a message after the game.",
             "tone": "attention",
             "live": true
           }
@@ -465,6 +515,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -593,7 +668,7 @@
           "type": "value",
           "id": "wb-local",
           "props": {
-            "value": "The local model didn't start. Press Retry.",
+            "value": "Claude on this PC didn't wake. Press Retry.",
             "tone": "attention",
             "live": true
           }
@@ -664,6 +739,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -863,6 +963,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -1054,6 +1179,31 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "choice",
+              "id": "wb-engine-sleep",
+              "props": {
+                "label": "Claude on this PC sleeps when unused for",
+                "options": [
+                  "30 seconds",
+                  "1 minute",
+                  "2 minutes",
+                  "5 minutes",
+                  "10 minutes",
+                  "30 minutes",
+                  "1 hour"
+                ],
+                "value": "10 minutes"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-sleep-note",
+              "props": {
+                "text": "Claude on this PC sleeps when you aren't using it, so games and other apps get the graphics card. It wakes when you open the Workbench or a conversation, or send a message, and the first reply waits for it. A shorter time frees the graphics card sooner; a longer one means fewer waits.",
+                "tone": "off"
+              }
             }
           ]
         },
@@ -1217,7 +1367,7 @@
             "type": "value",
             "id": "wb-local",
             "props": {
-              "value": "Starting local model…",
+              "value": "Waking Claude on this PC…",
               "tone": "active",
               "live": true
             }
@@ -1285,7 +1435,7 @@
             "type": "value",
             "id": "wb-local",
             "props": {
-              "value": "Local model ready.",
+              "value": "Claude on this PC is awake.",
               "tone": "off",
               "live": true
             }
@@ -1353,7 +1503,7 @@
             "type": "value",
             "id": "wb-local",
             "props": {
-              "value": "The local model waits while the GPU is set aside for a game. It starts when you send a message after the game.",
+              "value": "Claude on this PC waits while the graphics card is set aside for a game. It wakes when you send a message after the game.",
               "tone": "attention",
               "live": true
             }
@@ -1421,7 +1571,7 @@
             "type": "value",
             "id": "wb-local",
             "props": {
-              "value": "The local model didn't start. Press Retry.",
+              "value": "Claude on this PC didn't wake. Press Retry.",
               "tone": "attention",
               "live": true
             }

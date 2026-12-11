@@ -813,10 +813,10 @@ fn a_panic_in_the_reload_thread_ends_the_turn_and_releases_the_timer() {
     w.machine.panic_on_list.store(true, Ordering::SeqCst);
     send(&mut a, &id, "Again");
     until(&mut a, "the refusal", |a| ended(a, &id, 1));
-    assert!(
-        matches!(end_of(&a, &id, 1), Some(TurnEnd::Failed(_))),
-        "{:?}",
-        end_of(&a, &id, 1)
+    assert_eq!(
+        end_of(&a, &id, 1),
+        Some(TurnEnd::Failed(Failure::ReadyCheck)),
+        "the words say the check failed, not a thread"
     );
     assert!(a.is_live(&id), "the engine stays");
     assert_eq!(w.machine.of("load").len(), 1);
