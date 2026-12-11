@@ -15,6 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hideout_acp::model::Failure;
@@ -25,6 +26,7 @@ use hideout_workbench::route_local::{
 use serde_json::{json, Value};
 
 const QWEN4: &str = "qwen/qwen4-35b-a3b";
+const QWEN38: &str = "qwen/qwen3.8-27b";
 const QUICK: &str = "acme/quick-mini";
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -47,6 +49,13 @@ vram_mib = 28200
 switch_s = 20
 
 [[model]]
+roles = ["reasoner"]
+match = "*qwen3.8-27b*"
+name = "qwen/qwen3.8-27b"
+everyday_context = 32768
+vram_mib = 5000
+
+[[model]]
 roles = ["catcher"]
 match = "*quick-mini*"
 name = "acme/quick-mini"
@@ -55,10 +64,18 @@ vram_mib = 20000
 switch_s = 20
 "#;
 
+type Hook = Box<dyn Fn(&Fake)>;
+
 struct Fake {
     models: RefCell<Vec<Value>>,
     free: Cell<Option<u64>>,
     log: RefCell<Vec<String>>,
+    gaming: Cell<bool>,
+    reserved_file: Cell<bool>,
+    unload_ok: Cell<bool>,
+    load_ok: Cell<bool>,
+    /// Run when the event (a log word) happens, before its effect.
+    hooks: RefCell<Vec<(String, Hook)>>,
 }
 
 impl Fake {
@@ -67,14 +84,29 @@ impl Fake {
             models: RefCell::new(vec![
                 json!({"key": QWEN4, "size_bytes": 21 * GIB, "loaded_instances": []}),
                 json!({"key": QUICK, "size_bytes": 14 * GIB, "loaded_instances": []}),
+                json!({"key": QWEN38, "size_bytes": 16 * GIB, "loaded_instances": []}),
             ]),
             free: Cell::new(Some(40_000)),
             log: RefCell::new(vec![]),
+            gaming: Cell::new(false),
+            reserved_file: Cell::new(false),
+            unload_ok: Cell::new(true),
+            load_ok: Cell::new(true),
+            hooks: RefCell::new(vec![]),
         }
+    }
+
+    fn hook(&self, event: &str, f: impl Fn(&Fake) + 'static) {
+        self.hooks.borrow_mut().push((event.into(), Box::new(f)));
     }
 
     fn note(&self, what: &str) {
         self.log.borrow_mut().push(what.to_string());
+        for (e, f) in self.hooks.borrow().iter() {
+            if what == e || what.starts_with(&format!("{e}:")) {
+                f(self);
+            }
+        }
     }
 
     fn log(&self) -> Vec<String> {
@@ -136,6 +168,9 @@ impl Machine for Fake {
                 let at = args.iter().position(|a| a == "--identifier").unwrap();
                 let c = args.iter().position(|a| a == "--context-length").unwrap();
                 self.note(&format!("load:{}:{}", args[1], args[c + 1]));
+                if !self.load_ok.get() {
+                    return Ran::Exited(1);
+                }
                 let ctx: u64 = args[c + 1].parse().unwrap();
                 let mut all = self.models.borrow_mut();
                 let m = all
@@ -150,6 +185,9 @@ impl Machine for Fake {
             }
             "unload" => {
                 self.note(&format!("unload:{}", args[1]));
+                if !self.unload_ok.get() {
+                    return Ran::Exited(1);
+                }
                 for m in self.models.borrow_mut().iter_mut() {
                     m["loaded_instances"]
                         .as_array_mut()
@@ -168,11 +206,11 @@ impl Machine for Fake {
     }
 
     fn reserved_file(&self) -> bool {
-        false
+        self.reserved_file.get()
     }
 
     fn gaming(&self) -> bool {
-        false
+        self.gaming.get()
     }
 
     fn lock(&self, _: &str, _: Duration, _: &mut dyn FnMut()) -> Option<Held> {
@@ -205,6 +243,29 @@ fn start(
         m,
         false,
         &no_stop(),
+        &mut |_| {},
+        Memory::Everyday,
+        Some(&sw),
+        role,
+        Some(&sw),
+    )
+}
+
+fn start_stop(
+    r: &mut LocalRoute,
+    m: &Fake,
+    role: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Prepared, NotPrepared> {
+    let b = || false;
+    let sw = Swap {
+        busy: &b,
+        close_idle: &yes,
+    };
+    r.prepare_role(
+        m,
+        false,
+        stop,
         &mut |_| {},
         Memory::Everyday,
         Some(&sw),
@@ -289,21 +350,39 @@ fn a_model_that_fits_only_once_ours_is_given_back_swaps_under_one_lock() {
 }
 
 #[test]
-fn an_unknown_reading_is_never_fits_and_nothing_is_unloaded() {
+fn an_unknown_reading_swaps_never_loads_beside_and_never_says_missing() {
     let (mut r, m, _) = qwen_ours();
     m.free.set(None);
-    let got = start(&mut r, &m, Some("catcher"), false, &yes);
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("the swap goes ahead");
+    assert_eq!(p.model, QUICK);
+    let log = m.log();
+    let at = |w: &str| log.iter().position(|l| l.starts_with(w)).unwrap();
     assert!(
-        got.is_err() || got.as_ref().unwrap().model != QUICK,
-        "{got:?}"
+        at("unload") < at("load"),
+        "ours is given back first: {log:?}"
     );
+    assert_eq!(m.count("unload"), 1);
+    assert_eq!(m.count("load"), 1);
+    assert!(m.instances(QWEN4).is_empty());
+    // With a model of ours loaded of the same role, an unknown reading loads nothing beside it.
+    let mut r = route();
+    let m = Fake::new();
+    m.free.set(Some(8_000));
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(
+        p.model, QWEN38,
+        "Qwen 4 doesn't fit, the fallback is loaded"
+    );
+    m.clear_log();
+    m.free.set(None);
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(p.model, QWEN38, "used as it is");
     assert_eq!(
         m.count("unload") + m.count("load") + m.count("lock"),
         0,
         "{:?}",
         m.log()
     );
-    assert_eq!(m.instances(QWEN4).len(), 1);
 }
 
 #[test]
@@ -390,4 +469,175 @@ fn a_reload_of_a_gone_model_swaps_the_other_one_or_is_refused_while_it_works() {
     assert!(matches!(got, Reload::Reloaded), "{got:?}");
     assert!(m.instances(QUICK).is_empty());
     assert_eq!(m.instances(QWEN4).len(), 1);
+}
+
+/// Qwen 3.8 of ours loaded (the fallback, Qwen 4 didn't fit), with a reply of the same role
+/// counted: nothing about the deep thinker's own models may unload it.
+fn qwen38_ours() -> (LocalRoute, Fake, Prepared) {
+    let mut r = route();
+    let m = Fake::new();
+    m.free.set(Some(40_000));
+    let first = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(first.model, QWEN4);
+    // Qwen 4 went (spun down), then the fallback was loaded while the GPU was busy.
+    let id = m.instances(QWEN4)[0].clone();
+    m.run_tool(&["unload".into(), id], Duration::from_secs(1));
+    m.free.set(Some(8_000));
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(p.model, QWEN38);
+    m.clear_log();
+    m.free.set(Some(20_000));
+    (r, m, first)
+}
+
+#[test]
+fn a_model_of_the_same_role_is_never_swapped_out_by_a_start_or_a_reload() {
+    let (mut r, m, qwen4) = qwen38_ours();
+    // A start for the same role uses what is loaded; the reply on it is not touched.
+    let busy_other_role_only = false;
+    let p = start(&mut r, &m, Some("reasoner"), busy_other_role_only, &yes).unwrap();
+    assert_eq!(p.model, QWEN38);
+    assert_eq!(
+        m.count("unload") + m.count("load") + m.count("lock"),
+        0,
+        "{:?}",
+        m.log()
+    );
+    // A reload of Qwen 4's engine: it doesn't fit beside, and it is not this one's to swap.
+    let b = || false;
+    let sw = Swap {
+        busy: &b,
+        close_idle: &yes,
+    };
+    let stop = no_stop();
+    let got = r.reload_across(&m, false, &stop, &qwen4, &mut |_| {}, Some(&sw));
+    assert!(matches!(got, Reload::Restart), "{got:?}");
+    assert_eq!(
+        m.count("unload") + m.count("load") + m.count("lock"),
+        0,
+        "{:?}",
+        m.log()
+    );
+    assert_eq!(m.instances(QWEN38).len(), 1);
+}
+
+#[test]
+fn without_a_way_to_tell_what_holds_the_other_model_nothing_is_swapped() {
+    let (mut r, m, _) = qwen_ours();
+    let got = r.prepare_role(
+        &m,
+        false,
+        &no_stop(),
+        &mut |_| {},
+        Memory::Everyday,
+        None,
+        Some("catcher"),
+        None,
+    );
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(
+        m.count("unload") + m.count("load") + m.count("lock"),
+        0,
+        "{:?}",
+        m.log()
+    );
+}
+
+#[test]
+fn gaming_and_the_reservation_stop_a_swap_at_each_check_point() {
+    // (event the condition begins at, what is left after)
+    for (when, unloads, loads) in [
+        ("list", 0, 0),   // before anything
+        ("lock", 0, 0),   // after the lock was had
+        ("unload", 1, 0), // between the unload and the load
+    ] {
+        for gaming in [true, false] {
+            let (mut r, m, _) = qwen_ours();
+            let on = move |m: &Fake| {
+                if gaming {
+                    m.gaming.set(true);
+                } else {
+                    m.reserved_file.set(true);
+                }
+            };
+            m.hook(when, on);
+            let got = start(&mut r, &m, Some("catcher"), false, &yes);
+            let want = if gaming {
+                Failure::Gaming
+            } else {
+                Failure::GpuReserved {
+                    during_reply: false,
+                }
+            };
+            match got {
+                Err(NotPrepared::Refused(f)) => assert_eq!(f, want, "{when} {gaming}"),
+                other => panic!("{when} {gaming}: {other:?}"),
+            }
+            assert_eq!(m.count("unload"), unloads, "{when} {gaming}: {:?}", m.log());
+            assert_eq!(m.count("load"), loads, "{when} {gaming}: {:?}", m.log());
+        }
+    }
+}
+
+#[test]
+fn stop_ends_a_swap_before_the_unload_but_never_between_the_unload_and_the_load() {
+    let (mut r, m, _) = qwen_ours();
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    m.hook("lock", move |_| {
+        s.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    let got = start_stop(&mut r, &m, Some("catcher"), &stop);
+    assert!(matches!(got, Err(NotPrepared::Stopped)), "{got:?}");
+    assert_eq!(m.count("unload") + m.count("load"), 0, "{:?}", m.log());
+    // Stop pressed as the unload runs: the load still follows, the card is never left empty.
+    let (mut r, m, _) = qwen_ours();
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    m.hook("unload", move |_| {
+        s.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    let got = start_stop(&mut r, &m, Some("catcher"), &stop);
+    assert_eq!(got.unwrap().model, QUICK);
+    assert_eq!((m.count("unload"), m.count("load")), (1, 1));
+}
+
+#[test]
+fn a_failed_unload_means_no_load_and_a_failed_load_is_tried_once() {
+    let (mut r, m, _) = qwen_ours();
+    m.unload_ok.set(false);
+    let got = start(&mut r, &m, Some("catcher"), false, &yes);
+    assert!(
+        matches!(got, Err(NotPrepared::Refused(Failure::LoadFailed { .. }))),
+        "{got:?}"
+    );
+    assert_eq!((m.count("unload"), m.count("load")), (1, 0));
+    assert_eq!(m.instances(QWEN4).len(), 1, "Qwen stays as it was");
+    assert_eq!(r.ours().count(), 1, "and stays in the record");
+    // The unload works but the load fails: one load asked for, an error, nothing kept.
+    let (mut r, m, _) = qwen_ours();
+    m.load_ok.set(false);
+    let got = start(&mut r, &m, Some("catcher"), false, &yes);
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!((m.count("unload"), m.count("load")), (1, 1));
+    assert!(m.instances(QUICK).is_empty());
+}
+
+#[test]
+fn swapping_back_and_the_idle_end_unload_only_our_instance_of_whichever_is_loaded() {
+    let (mut r, m, _) = qwen_ours();
+    let quick = start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(quick.model, QUICK);
+    m.free.set(Some(3_800));
+    let back = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(back.model, QWEN4);
+    assert!(m.instances(QUICK).is_empty());
+    assert_eq!(m.instances(QWEN4), std::slice::from_ref(&back.api_id));
+    assert_eq!(r.ours().count(), 1);
+    // Another program's instance of the other model is not ours: the idle end leaves it.
+    m.other_loads(QUICK, "someone-else", 65_536);
+    assert!(r.release(&m));
+    assert!(m.instances(QWEN4).is_empty());
+    assert_eq!(m.instances(QUICK), ["someone-else"]);
+    assert_eq!(r.ours().count(), 0);
 }

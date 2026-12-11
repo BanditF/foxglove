@@ -65,12 +65,16 @@ impl LocalRoute {
         resident: &Listed,
         wanted: &str,
     ) -> Result<Held, Blocked> {
-        let (none_busy, all_closed) = (|| false, || true);
-        let (busy, close): (&dyn Fn() -> bool, &dyn Fn() -> bool) = match sw {
-            Some(sw) => (sw.busy, sw.close_idle),
-            None => (&none_busy, &all_closed),
-        };
         let server = self.spec.name.clone();
+        // No way to tell what holds the other model or to close its idle engines: nothing is
+        // swapped (as a reload with no swap restarts).
+        let Some(sw) = sw else {
+            return Err(Blocked::Keep(Failure::LoadFailed {
+                model: wanted.to_string(),
+                server,
+            }));
+        };
+        let (busy, close): (&dyn Fn() -> bool, &dyn Fn() -> bool) = (sw.busy, sw.close_idle);
         let words_busy = |this: &LocalRoute| {
             Blocked::Refuse(NotPrepared::Refused(Failure::OtherModelBusy {
                 busy: this.spec.model_words(&resident.id),

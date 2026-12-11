@@ -1255,7 +1255,14 @@ impl LocalRoute {
             let top = long.map_or(spec.everyday_context, |l| l.context);
             if !e.loaded {
                 let free = *free_read.get_or_insert_with(&mut *free);
+                // Any model of ours in memory makes an unknown reading "not fits"; only one that
+                // does not serve the asked role may be swapped out (a model of the same role may
+                // be answering: a reply of that role is not counted against the swap).
                 let beside = resident.iter().copied().find(|l| l.id != e.id);
+                let swappable = resident
+                    .iter()
+                    .copied()
+                    .find(|l| l.id != e.id && !self.spec.serves(&l.id, role));
                 // The first step that fits `free`. `strict`: an unknown reading or need is never
                 // "fits" (a model of ours is in memory).
                 let find_fit = |free: Option<u64>, strict: bool| {
@@ -1280,7 +1287,7 @@ impl LocalRoute {
                     })
                 };
                 let direct = find_fit(free, beside.is_some());
-                let (fits, shown_free) = match (direct, beside) {
+                let (fits, shown_free) = match (direct, swappable) {
                     (Some(r), _) => (Some(r), free),
                     (None, Some(res)) => {
                         // (G2) What is free once our other model is given back.
@@ -1293,7 +1300,14 @@ impl LocalRoute {
                         });
                         let after = free.zip(back).map(|(f, b)| f.saturating_add(b));
                         across = Some(res);
-                        (find_fit(after, true), after)
+                        // Known on both sides: the step that fits once it is given back. An
+                        // unknown reading or need: the swap goes ahead at the everyday step
+                        // (once ours is unloaded the W3-1 rule applies; the load itself says if
+                        // it didn't fit).
+                        match after {
+                            Some(_) => (find_fit(after, true), after),
+                            None => (find_fit(None, false), after),
+                        }
                     }
                     (None, None) => (None, free),
                 };
@@ -2097,12 +2111,18 @@ impl LocalRoute {
         if entry.loaded {
             return Reload::Restart;
         }
-        // (G2) A model of ours that serves another role is in memory.
-        let resident = list
+        // (G2) A model of ours is in memory. Only one that does not serve this model's role may
+        // be swapped out; one of the same role may be answering, so it is never touched: unless
+        // this model provably fits beside it, the ordinary start runs (it uses what is loaded).
+        let other = list
             .iter()
             .find(|l| l.id != p.model && l.instances.iter().any(|i| self.ours.contains(i)))
             .cloned();
-        let beside = match &resident {
+        let role = self.spec.role_of_model(&p.model).map(|r| r.id.clone());
+        let resident = other
+            .clone()
+            .filter(|l| !self.spec.serves(&l.id, role.as_deref()));
+        let beside = match &other {
             Some(_) => match (
                 self.spec.need_at(&spec, entry.size_mib, p.load),
                 m.free_vram_mib(),
@@ -2113,6 +2133,9 @@ impl LocalRoute {
             },
             None => false,
         };
+        if other.is_some() && resident.is_none() && !beside {
+            return Reload::Restart;
+        }
         let held = match resident {
             Some(res) if !beside => {
                 let Some(sw) = sw else {

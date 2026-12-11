@@ -612,8 +612,38 @@ fn a_send_gets_a_model_that_serves_its_role_and_swaps_when_idle() {
 }
 
 #[test]
+fn deleting_a_conversation_mid_turn_releases_the_role_it_was_counted_under() {
+    let mut r = Rig::new("delete", true, false, true);
+    r.read_the_list();
+    let quick = r.new_draft();
+    r.pick(&quick, QUICK_OPT);
+    r.event(&quick, "wb-composer", "submit", json!("Quick one."));
+    // The one conversation of the quick helper is working.
+    r.app.count_local_turn(&quick);
+    assert!(r.warm.busy_other("reasoner"), "the quick helper is working");
+    // It is deleted mid-turn (the entry is gone before the turn is released).
+    let out = r.call(
+        "ui.child.action",
+        json!({"panel": format!("{PANEL}.{quick}")}),
+    );
+    assert!(out.get("error").is_none(), "{out:?}");
+    assert!(
+        !r.warm.busy_other("reasoner"),
+        "the count went with it: no deep-thinker swap is refused for a reply that is gone"
+    );
+}
+
+#[test]
 fn the_new_words_say_none_of_the_internal_words() {
-    let all = [
+    // The words of the shipped data too (what a page says is built from them).
+    let shipped = LocalSpec::shipped();
+    let words: Vec<String> = shipped
+        .role
+        .iter()
+        .filter_map(|r| r.words.clone())
+        .collect();
+    assert!(words.len() >= 2, "the shipped roles carry words: {words:?}");
+    let mut all = vec![
         keyroute::role_option(Some("deep thinker"), QWEN4),
         keyroute::switch_note(Some(20)),
         keyroute::switch_note(None),
@@ -627,6 +657,7 @@ fn the_new_words_say_none_of_the_internal_words() {
             false,
         ),
     ];
+    all.extend(words);
     for text in all {
         let low = text.to_lowercase();
         for banned in [
@@ -644,6 +675,10 @@ fn the_new_words_say_none_of_the_internal_words() {
             "vendor",
             "sdk",
             "acp",
+            "hash",
+            "thicket",
+            "arbiter",
+            "ledger",
         ] {
             assert!(!low.contains(banned), "{banned} in {text}");
         }

@@ -418,7 +418,12 @@ pub struct Service {
     /// (A3 S2b) The local route's warm-up and idle end, and the loop's one deadline.
     local: Option<(Warm, Alarm)>,
     /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
-    warm_turns: HashSet<String>,
+    /// (G2a) Each with the role it was counted under, so the count is released by what was
+    /// recorded, even when the entry is gone by then (a delete during the turn).
+    warm_turns: HashMap<String, Option<String>>,
+    /// (G2a) The role a conversation's start began with, kept from `start_engine` until its turn
+    /// is released ([`Service::warm_turn_ended`]).
+    start_roles: HashMap<String, Option<String>>,
     /// (SD1) Conversations whose Send on a running engine waits for the model check or reload:
     /// the start's number and the message.
     reloading: HashMap<String, (u64, String)>,
@@ -735,7 +740,8 @@ impl Service {
             held: HashMap::new(),
             sent_at: HashMap::new(),
             local: None,
-            warm_turns: HashSet::new(),
+            warm_turns: HashMap::new(),
+            start_roles: HashMap::new(),
             reloading: HashMap::new(),
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
@@ -841,11 +847,41 @@ impl Service {
         self.tx.clone()
     }
 
+    /// (G2a) The role `id` began with: what its start recorded, else its entry's.
+    fn role_of(&self, id: &str) -> Option<String> {
+        match self.start_roles.get(id) {
+            Some(r) => r.clone(),
+            None => self.store.get(id).and_then(|e| e.role.clone()),
+        }
+    }
+
+    /// (G2a) Counts a turn for `id` once; the role it is counted under is kept. Some(role) when it
+    /// was newly counted.
+    fn count_turn(&mut self, id: &str) -> Option<Option<String>> {
+        if self.warm_turns.contains_key(id) {
+            return None;
+        }
+        let role = self.role_of(id);
+        self.warm_turns.insert(id.to_string(), role.clone());
+        Some(role)
+    }
+
+    /// Counts a turn for `id` on the warm-up's model as a Send on a live engine does, for tests
+    /// that have no engine to run (G2a: the role it is counted under is the one recorded now).
+    #[doc(hidden)]
+    pub fn count_local_turn(&mut self, id: &str) {
+        if let Some(role) = self.count_turn(id) {
+            if let Some(w) = self.warm() {
+                w.turn_began_for(role.as_deref());
+            }
+        }
+    }
+
     /// (A3 S2b) `id`'s turn on the warm-up's model ended (its reply, a failed or stopped start,
     /// its engine closed): idle counts from now. Once per counted turn.
     fn warm_turn_ended(&mut self, id: &str) {
-        if self.warm_turns.remove(id) {
-            let role = self.store.get(id).and_then(|e| e.role.clone());
+        self.start_roles.remove(id);
+        if let Some(role) = self.warm_turns.remove(id) {
             if let Some(w) = self.warm() {
                 w.turn_ended_for(role.as_deref());
             }
@@ -1451,7 +1487,7 @@ impl Service {
                 id.as_str() != except
                     && !r.key
                     && r.engine.is_some()
-                    && !self.warm_turns.contains(*id)
+                    && !self.warm_turns.contains_key(*id)
                     && !self.reloading.contains_key(*id)
                     && self.convs.get(*id).is_some_and(|c| c.phase == Phase::Ready)
             })
@@ -2434,13 +2470,11 @@ impl Service {
             Ok(()) => {
                 self.noted(id, noted);
                 // (A3 S2b) A turn on a live engine: idle waits until it ends.
-                if self.warm().is_some()
-                    && !self.is_key(id)
-                    && self.warm_turns.insert(id.to_string())
-                {
-                    let role = self.store.get(id).and_then(|e| e.role.clone());
-                    if let Some(w) = self.warm() {
-                        w.turn_began_for(role.as_deref());
+                if self.warm().is_some() && !self.is_key(id) {
+                    if let Some(role) = self.count_turn(id) {
+                        if let Some(w) = self.warm() {
+                            w.turn_began_for(role.as_deref());
+                        }
                     }
                 }
                 if let Some(c) = self.convs.get_mut(id) {
@@ -2470,8 +2504,8 @@ impl Service {
             .get(id)
             .map(|r| r.stop.clone())
             .unwrap_or_default();
-        if self.warm_turns.insert(id.to_string()) {
-            warm.turn_began_for(self.store.get(id).and_then(|e| e.role.as_deref()));
+        if let Some(role) = self.count_turn(id) {
+            warm.turn_began_for(role.as_deref());
         }
         // (SD3) A model that is gone (spun down, or being unloaded now) is a wake from the moment
         // of the Send; one that is there shows nothing more than the start's own words.
@@ -2598,6 +2632,7 @@ impl Service {
             return;
         };
         self.gen += 1;
+        self.start_roles.insert(id.to_string(), entry.role.clone());
         let stop = Arc::new(AtomicBool::new(false));
         // (W3-4b) A conversation with the user's own key: nothing of the local route is read,
         // asked, queued or held for it.
@@ -2994,8 +3029,10 @@ impl Service {
                 // this conversation's until its turn ends; a start no longer current gives it
                 // back at once.
                 if let Some(w) = self.warm().cloned() {
-                    if !self.current(&id, gen) || !self.warm_turns.insert(id.clone()) {
-                        w.turn_ended_for(self.store.get(&id).and_then(|e| e.role.as_deref()));
+                    let role = self.role_of(&id);
+                    let counted = self.current(&id, gen) && self.count_turn(&id).is_some();
+                    if !counted {
+                        w.turn_ended_for(role.as_deref());
                     }
                 }
                 if self.current(&id, gen) {

@@ -16,7 +16,8 @@ kinds = ["chat"]
 # 2026-12-07).
 #
 # (G2) The route may load either of the Workbench's models, one at a time, always under the
-# identifier below; a start for the other role unloads ours and loads the asked one.
+# identifier below; a start for the other role unloads ours and loads the asked one, unless the asked one
+# provably fits beside it.
 #
 # The server is shared (Hub, 12/08): the Local AI queue, tools\local-llm.ps1 and On-call's tests use it
 # too. The Workbench never starts or stops it itself: it asks the hub (A3 S2b, #1762; [service]
