@@ -32,6 +32,8 @@
 //!   folder, and the pause file Gaming mode and the reservation write for it.
 //! - [`sleep`] (SD3): the sleep setting of the Engines section: how long Claude on this PC may sit
 //!   unused before its model is let go, saved as `local_sleep_after_s`, and its words.
+//! - [`memory`] (W3-3): the Memory picker: Everyday or Long per conversation, the default in
+//!   Engines, and which Long sizes are offered.
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
 //!   hub's runtime folder for the pinned engine.
 
@@ -43,6 +45,7 @@ pub mod engines;
 pub mod folders;
 pub mod live;
 pub mod long;
+pub mod memory;
 pub mod page;
 pub mod pictures;
 pub mod recall;

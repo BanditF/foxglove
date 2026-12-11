@@ -721,6 +721,10 @@ fn header(c: &Conversation) -> Vec<Value> {
             label("wb-model", format!("Model: {current}"))
         });
     }
+    // (W3-3) Memory, after Mode and Model: only where Long is offered for this model.
+    if let Some(h) = &c.memory {
+        out.push(h.node());
+    }
     out
 }
 
@@ -819,6 +823,12 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         json!({"label": c.engine, "value": words, "tone": tone, "live": true}),
     ));
     kids.push(context_meter(c));
+    // (W3-3) What the next message does after a Memory change: live, so it is announced.
+    if let Some(words) = &c.memory_next {
+        let mut line = toned(crate::memory::NEXT, words.clone(), "off");
+        line["props"]["live"] = json!(true);
+        kids.push(line);
+    }
     if let Some(words) = &c.memory_short {
         let mut line = toned("wb-memory-short", words.clone(), "attention");
         line["props"]["live"] = json!(true);

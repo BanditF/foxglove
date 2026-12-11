@@ -31,8 +31,9 @@ use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, Sta
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
 use crate::route_local::warm::{Warm, Warmth};
+use crate::route_local::Short;
 use crate::route_local::{
-    step_words, LocalRoute, Machine, NotPrepared, Prepared, Readiness, Reload,
+    step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload,
 };
 
 /// Everything the app's loop hears, in one channel.
@@ -68,6 +69,9 @@ pub enum Input {
         id: String,
         gen: u64,
         result: Reload,
+        /// (W3-3) The shorter-memory fact when the message's swap met a Long size that
+        /// doesn't load on this PC: the conversation's line says so from now on.
+        short: Option<Short>,
     },
     /// The Engines section's Test answered.
     Tested(Readiness),
@@ -93,6 +97,9 @@ pub enum Input {
     },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
+    /// (W3-3) A swap of the model's load asks the app to close the idle engines of every
+    /// conversation but `except`'s, and waits for the answer (one event, with a limit).
+    CloseIdle { except: String, ack: Sender<()> },
 }
 
 /// A started engine, its session open and safe.
@@ -194,6 +201,8 @@ pub struct StartJob {
     /// The `gpu.reserved` fact as last told.
     pub reserved: bool,
     pub stop: Arc<AtomicBool>,
+    /// (W3-3) The memory the conversation asks for (its own choice, kept on its entry).
+    pub memory: Memory,
     /// (A3 S2b) The local route's warm-up: the start waits for it ([`Warm::for_turn`]) instead
     /// of preparing the route itself, so Send uses what the page's warm-up got ready.
     pub warm: Option<Warm>,
@@ -208,7 +217,19 @@ pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
             let tx = tx.clone();
             let id = id.clone();
             move || {
-                let result = run(&setup, &job, &tx).map(Box::new);
+                // A panic must not leave the conversation starting for ever, nor a turn counted:
+                // it ends as a refusal, like a thread that couldn't start.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&setup, &job, &tx)
+                }))
+                .unwrap_or_else(|payload| {
+                    eprintln!(
+                        "hideout.workbench: a start panicked (conversation {id}): {}",
+                        panic_message(&*payload)
+                    );
+                    Err(NotStarted::Refused(Failure::StartProblem))
+                })
+                .map(Box::new);
                 let _ = tx.send(Input::Started { id, gen, result });
             }
         });
@@ -232,6 +253,9 @@ pub fn reload(
     gen: u64,
     stop: Arc<AtomicBool>,
     tx: Sender<Input>,
+    // (W3-3) The conversation's Memory when its start was shorter than it asks: the message may
+    // swap our smaller load for the larger one.
+    upgrade: Option<Memory>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("workbench-reload".into())
@@ -241,13 +265,18 @@ pub fn reload(
                 // A panic must not leave the turn counted and the conversation waiting for
                 // ever: it ends as a refusal, like a thread that couldn't start.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    warm.reload(&prepared, &stop, &mut |step| {
-                        let _ = tx.send(Input::Step {
-                            id: id.clone(),
-                            gen,
-                            words: step_words(&step),
-                        });
-                    })
+                    warm.reload_with(
+                        &prepared,
+                        &stop,
+                        &mut |step| {
+                            let _ = tx.send(Input::Step {
+                                id: id.clone(),
+                                gen,
+                                words: step_words(&step),
+                            });
+                        },
+                        upgrade.map(|m| (id.as_str(), m)),
+                    )
                 }))
                 .unwrap_or_else(|payload| {
                     // The Workbench has no logger, so `log` lines are dropped: stderr is what
@@ -261,7 +290,14 @@ pub fn reload(
                     warm.reload_over();
                     Reload::Refused(NotPrepared::Refused(Failure::ReadyCheck))
                 });
-                let _ = tx.send(Input::Reloaded { id, gen, result });
+                // After the check, off the loop's thread: the route's own answer.
+                let short = upgrade.and_then(|_| warm.long_failed_short(&prepared));
+                let _ = tx.send(Input::Reloaded {
+                    id,
+                    gen,
+                    result,
+                    short,
+                });
             }
         });
     if let Err(e) = spawned {
@@ -270,6 +306,7 @@ pub fn reload(
             id,
             gen,
             result: Reload::Refused(NotPrepared::Refused(Failure::ReadyCheck)),
+            short: None,
         });
     }
 }
@@ -333,7 +370,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         return Err(refused(Failure::NotInstalled));
     }
     stopped(&job.stop)?;
-    let (prepared, route_spec, idle_s) = if let Some(warm) = &job.warm {
+    let (prepared, route_spec, _idle_s) = if let Some(warm) = &job.warm {
         // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
         // never shows "Starting Claude…" for a minute. Gaming mode and the reservation win.
         if matches!(
@@ -348,17 +385,37 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
             });
         }
         // (A3 S2b) On this thread, never the app's loop: the hub's answers arrive there.
-        let p = warm.for_turn(warm.turn_limit());
+        // (W3-3) A load smaller than this conversation asks for may be swapped, and says so as
+        // a wake.
+        let p = warm.for_turn_with(
+            warm.turn_limit(),
+            Some(&job.id),
+            job.memory,
+            &job.stop,
+            &mut |step| {
+                let _ = tx.send(Input::Step {
+                    id: job.id.clone(),
+                    gen: job.gen,
+                    words: step_words(&step),
+                });
+            },
+        );
         (p, setup.route().spec.clone(), warm.idle_s())
     } else {
         let mut route = setup.route();
-        let p = route.prepare(&*setup.machine, job.reserved, &job.stop, &mut |step| {
-            let _ = tx.send(Input::Step {
-                id: job.id.clone(),
-                gen: job.gen,
-                words: step_words(&step),
-            });
-        });
+        let p = route.prepare_with(
+            &*setup.machine,
+            job.reserved,
+            &job.stop,
+            &mut |step| {
+                let _ = tx.send(Input::Step {
+                    id: job.id.clone(),
+                    gen: job.gen,
+                    words: step_words(&step),
+                });
+            },
+            job.memory,
+        );
         (p, route.spec.clone(), route.idle_s())
     };
     let prepared = prepared.map_err(|e| match e {
@@ -375,7 +432,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         id: job.id.clone(),
         gen: job.gen,
         note: prepared.note.clone(),
-        short: prepared.short.as_ref().map(|s| short_words(s, idle_s)),
+        short: prepared.short.as_ref().map(short_words),
         model: prepared.model.clone(),
     });
     stopped(&job.stop)?;

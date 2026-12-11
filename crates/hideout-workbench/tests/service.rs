@@ -565,6 +565,7 @@ fn entry(n: usize, folder: &str, title: &str, at: u64) -> Entry {
         user_mode: None,
         created: at,
         last_active: at,
+        memory: Default::default(),
     }
 }
 

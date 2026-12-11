@@ -1284,6 +1284,7 @@ fn mcp_servers_via(w: &World, setup: Arc<Setup>) -> Value {
             session: None,
             reserved: false,
             stop: Arc::new(AtomicBool::new(false)),
+            memory: Default::default(),
             warm: None,
         },
         tx,
@@ -1831,6 +1832,7 @@ fn conversations_in(w: &World, folders: &[String]) {
                 user_mode: None,
                 created: 1_000 + n as u64,
                 last_active: 1_000 + n as u64,
+                memory: Default::default(),
             })
             .unwrap();
     }
@@ -2347,7 +2349,7 @@ fn a_shorter_memory_than_everyday_shows_one_attention_line_through_the_app() {
     assert!(
         words.starts_with("Started with a shorter memory, 131K,")
             && words.contains("To get 262K, close games")
-            && words.contains("10 minutes,"),
+            && words.contains("send your next message here"),
         "{words}"
     );
     assert_eq!(line["props"]["tone"], "attention");

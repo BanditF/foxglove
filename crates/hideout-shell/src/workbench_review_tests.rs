@@ -483,6 +483,8 @@ mod live;
 mod local;
 #[path = "workbench_long_tests.rs"]
 mod long;
+#[path = "workbench_memory_tests.rs"]
+mod memory;
 #[path = "workbench_plugins_tests.rs"]
 mod plugins;
 #[path = "workbench_projects_tests.rs"]

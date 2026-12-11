@@ -47,6 +47,7 @@ fn entry(n: u8, folder: &str, title: &str, at: u64) -> Entry {
         user_mode: None,
         created: at,
         last_active: at,
+        memory: Default::default(),
     }
 }
 

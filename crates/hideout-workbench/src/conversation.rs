@@ -110,6 +110,11 @@ pub struct Conversation {
     /// The shorter-memory line (plan W3-1): shown from the start that began with less memory
     /// than the everyday size until the next start.
     pub memory_short: Option<String>,
+    /// (W3-3) The header's Memory choice, set by the service where Long is offered for this
+    /// conversation's model (None: no box).
+    pub memory: Option<crate::memory::Header>,
+    /// (W3-3) What the next message does after a Memory change, until Claude starts again.
+    pub memory_next: Option<String>,
     /// An engine runs for this conversation now (the Workbench service sets it). With none, a
     /// turn that failed leaves the status at "Not running" rather than "Ready".
     pub engine_live: bool,
@@ -143,6 +148,8 @@ impl Conversation {
             preparing: None,
             route_note: None,
             memory_short: None,
+            memory: None,
+            memory_next: None,
             engine_live: false,
             waiting_room: false,
             model_name: None,
