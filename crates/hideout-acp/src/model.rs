@@ -853,6 +853,16 @@ pub enum Failure {
     },
     /// The local route: another AI job held the GPU lock past the wait.
     GpuBusy,
+    /// The local route (SD3): the app's own check of the model before a Send went wrong (a
+    /// bug in the check, or its thread couldn't start). The engine is live and nothing was
+    /// sent. Words: "The app hit a problem while getting Claude on this PC ready, so your
+    /// message wasn't sent. Nothing was lost. Press Retry. If it happens again, open Engines
+    /// and press Test."
+    ReadyCheck,
+    /// (SD3) The app couldn't start the thread that starts Claude, so nothing was sent. Words:
+    /// "The app hit a problem while starting Claude, so your message wasn't sent. Nothing was
+    /// lost. Press Retry."
+    StartProblem,
     /// Anything else, with the engine's message (shown as text only).
     Other(String),
 }

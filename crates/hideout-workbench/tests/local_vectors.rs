@@ -138,7 +138,7 @@ fn engines_page_in(r: Readiness, reserved: bool, gaming: bool) -> Value {
         {"type": "label", "id": "wb-heading", "props": {"text": "Workbench"}},
         {"type": "label", "id": "wb-line",
          "props": {"text": "Start a conversation with Claude about a folder on this PC."}},
-        engines::section(&r, reserved, gaming, "Claude"),
+        engines::section(&r, reserved, gaming, "Claude", None),
     ]})
 }
 

@@ -487,6 +487,8 @@ mod plugins;
 mod projects;
 #[path = "workbench_service_tests.rs"]
 mod service;
+#[path = "workbench_sleep_tests.rs"]
+mod sleep;
 #[path = "workbench_terminal_tests.rs"]
 mod terminal;
 #[path = "workbench_undo_tests.rs"]

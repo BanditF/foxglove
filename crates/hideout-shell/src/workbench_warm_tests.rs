@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The Workbench's local-route status line of A3 S2b (#1762) as `hideout-workbench` builds it
 //! (`hideout-panels/tests/vectors/workbench-warm.json`, written by that crate's
-//! `tests/warm.rs`): "Starting local model…", ready, set aside for a game, and didn't start,
+//! `tests/warm.rs`): "Waking Claude on this PC…", awake, set aside for a game, and didn't start,
 //! on the Workbench page and on a new conversation's page. Through the real frame code with a
 //! mock feed, window-free; the review pictures at 100% and 150% in both themes go to
 //! `HIDEOUT_REVIEW_DIR` (files `a3-s2b-*.png`).

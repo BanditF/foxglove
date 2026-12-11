@@ -68,7 +68,7 @@ use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::earlier::{self, Earlier, Effect};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::page::{folder_name, heading, page_from};
-use crate::route_local::warm::{self, Alarm, Server, Warm};
+use crate::route_local::warm::{self, Alarm, Server, Warm, Warmth};
 use crate::route_local::{during_reservation, Readiness};
 use crate::route_local::{NotPrepared, Prepared, Reload};
 use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
@@ -757,8 +757,22 @@ impl Service {
     pub fn with_local(mut self, warm: Warm, alarm: Alarm) -> Service {
         if warm::prewarms(&self.engine.route) {
             self.local = Some((warm, alarm));
+            // (SD3) The user's sleep time, from the file, counts from the start (no restart is
+            // ever needed for a pick; this is the app's own start and a hand-edited file).
+            let _ = self.sleep_setting();
         }
         self
+    }
+
+    /// (SD3) The sleep setting as the file says it now, fed to the warm-up (so a hand edit is
+    /// seen at the next draw or app start; a pick is fed at once by [`Service::sleep_changed`]).
+    /// None where the app has no local route: it has no model to let go.
+    fn sleep_setting(&self) -> Option<crate::sleep::Setting> {
+        let w = self.warm()?;
+        let setting =
+            crate::sleep::Setting::read_keeping(self.store.dir(), w.data_idle_s(), w.idle_s());
+        w.set_idle_s(setting.seconds);
+        Some(setting)
     }
 
     /// The local route's warm-up, if this route has one.
@@ -789,10 +803,14 @@ impl Service {
         let Some(line) = self.warm().and_then(|w| w.line(model_shown)) else {
             return Vec::new();
         };
+        // On the Workbench page the Engines value announces the wake and the awake state; this
+        // line is announced for the rest (the long wake, a failure, Gaming mode, the
+        // reservation). A new conversation's page has no Engines value, so it announces all.
+        let live = model_shown || !(line.text == warm::words::WAKING || line.tone == "off");
         let mut out = vec![node(
             "value",
             warm::LINE,
-            json!({"value": line.text, "tone": line.tone, "live": true}),
+            json!({"value": line.text, "tone": line.tone, "live": live}),
         )];
         if line.retry {
             out.push(node(
@@ -847,6 +865,10 @@ impl Service {
         let starts = self.runners.values().filter(|r| r.engine.is_none()).count();
         w.set_holds(starts, self.room.len());
         w.tick();
+        // (SD3) A wake that ran past its long time: the conversations waiting on it say so.
+        if w.take_long() {
+            self.long_wake_words();
+        }
         for ask in w.take_asks() {
             session.request(ask.method(), json!({"service": w.service()}))?;
         }
@@ -864,6 +886,44 @@ impl Service {
         }
         alarm.set(w.deadline());
         Ok(())
+    }
+
+    /// (SD3) A wake that has run past its long time: a conversation whose status is the wake's
+    /// says so (once; the lock wait and the engine's own start keep their words).
+    fn long_wake_words(&mut self) {
+        let ids: Vec<String> = self
+            .convs
+            .iter()
+            .filter(|(_, c)| c.preparing.as_deref() == Some(warm::words::WAKING))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(c) = self.convs.get_mut(&id) {
+                c.preparing = Some(warm::words::STILL_WAKING_TURN.into());
+            }
+            self.changed(&id);
+        }
+    }
+
+    /// (SD3) Gaming mode or the reservation began: no conversation says it is waking.
+    fn clear_wake_words(&mut self) {
+        let ids: Vec<String> = self
+            .convs
+            .iter()
+            .filter(|(_, c)| {
+                matches!(
+                    c.preparing.as_deref(),
+                    Some(warm::words::WAKING | warm::words::STILL_WAKING_TURN)
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(c) = self.convs.get_mut(&id) {
+                c.preparing = None;
+            }
+            self.changed(&id);
+        }
     }
 
     pub fn store(&self) -> &Store {
@@ -968,11 +1028,17 @@ impl Service {
         }
         kids.extend(self.delete_lines());
         kids.extend(self.earlier.lines(DELETE_STATUS));
+        let sleep = self.sleep_setting();
+        let view = sleep.as_ref().map(|setting| crate::engines::SleepView {
+            state: self.warm().and_then(Warm::sleep_state),
+            setting,
+        });
         kids.push(crate::engines::section(
             &self.readiness,
             self.reserved,
             self.gaming,
             &self.engine.short,
+            view.as_ref(),
         ));
         // (C4a) What Claude does as a conversation grows long: read from the settings file now,
         // so the page shows what the next engine start will use.
@@ -1053,7 +1119,15 @@ impl Service {
                 crate::long::STALE
             }));
         };
-        match crate::settings::save(&dir, &id, |t| change.edit(&id, t)) {
+        self.save_setting(|t| change.edit(&id, t))
+    }
+
+    /// (C4a, SD3) Saves one edit of the settings file through [`crate::settings::save`], and
+    /// draws the page; a refusal carries the page's words (the hub puts the control back).
+    fn save_setting(&mut self, edit: impl FnOnce(&mut toml::Table)) -> Result<Value, RpcError> {
+        let dir = self.store.dir().to_path_buf();
+        let id = self.engine.id.clone();
+        match crate::settings::save(&dir, &id, edit) {
             Ok(saved) => {
                 if let crate::settings::Saved::SetAside(to) = saved {
                     log::warn!(
@@ -1074,6 +1148,25 @@ impl Service {
                 }))
             }
         }
+    }
+
+    /// (SD3) The sleep choice changed: saved at once as `local_sleep_after_s`, and the idle timer
+    /// counts again from now with no restart. A value the page no longer shows is stale (the
+    /// page is drawn again and says so); a refused save leaves the file and the timer as they
+    /// were.
+    fn sleep_changed(&mut self, value: &Value) -> Result<Value, RpcError> {
+        let Some(w) = self.warm().cloned() else {
+            return Err(RpcError::new(code::INVALID_PARAMS, "no such control"));
+        };
+        let now =
+            crate::sleep::Setting::read_keeping(self.store.dir(), w.data_idle_s(), w.idle_s());
+        let Some(seconds) = value.as_str().and_then(|said| now.pick(said)) else {
+            self.page_changed();
+            return Err(refused(crate::long::STALE));
+        };
+        let saved = self.save_setting(|t| crate::sleep::edit(seconds, t))?;
+        w.set_idle_s(seconds);
+        Ok(saved)
     }
 
     /// (A3 S5) The last delete's line, then one line per copy a delete kept, each with Try
@@ -1694,9 +1787,18 @@ impl Service {
         if self.warm_turns.insert(id.to_string()) {
             warm.turn_began();
         }
+        // (SD3) A model that is gone (spun down, or being unloaded now) is a wake from the moment
+        // of the Send; one that is there shows nothing more than the start's own words.
+        let waking = matches!(warm.warmth(), Warmth::Cold | Warmth::Failed(_)) && !warm.held_now();
         if let Some(c) = self.convs.get_mut(id) {
             c.phase = Phase::Starting;
-            c.preparing = None;
+            c.preparing = waking.then(|| {
+                if warm.long_wake() {
+                    warm::words::STILL_WAKING_TURN.to_string()
+                } else {
+                    warm::words::WAKING.to_string()
+                }
+            });
         }
         self.lifecycle.set(id, Activity::Working, Instant::now());
         self.reloading
@@ -2021,6 +2123,13 @@ impl Service {
         match input {
             Input::Hub(_) | Input::Wake => {}
             Input::Step { id, gen, words } => {
+                // (SD3) A wake that is already long says so from the first word.
+                let words =
+                    if words == warm::words::WAKING && self.warm().is_some_and(Warm::long_wake) {
+                        warm::words::STILL_WAKING_TURN.to_string()
+                    } else {
+                        words
+                    };
                 if self.current(&id, gen) {
                     if let Some(c) = self.convs.get_mut(&id) {
                         c.preparing = Some(words);
@@ -2768,6 +2877,10 @@ impl Service {
     /// The reservation or Gaming mode changed.
     fn hold_changed(&mut self, before: bool) {
         let held = self.reserved || self.gaming;
+        if held {
+            // (SD3) A wake is not said under Gaming mode or the reservation.
+            self.clear_wake_words();
+        }
         // (C5) Project search pauses with either, and says which.
         if let Some(search) = self.setup.as_ref().and_then(|s| s.search.as_ref()) {
             search.write_pause(self.gaming, self.reserved);
@@ -2934,6 +3047,7 @@ impl Handler for Service {
                     self.page_changed();
                     Ok(json!({}))
                 }
+                (crate::sleep::CHOICE, "change") => self.sleep_changed(&event.value),
                 (n, "change") if n.starts_with("wb-lc-") => self.long_changed(n, &event.value),
                 (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
                 (n, "click") if self.earlier.try_again(n, Instant::now()) => {

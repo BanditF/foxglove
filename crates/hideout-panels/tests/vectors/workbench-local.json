@@ -37,7 +37,7 @@
           "id": "wb-state",
           "props": {
             "label": "Claude",
-            "value": "Loading qwen/qwen4-35b-a3b. The first load can take a few minutes.",
+            "value": "Waking Claude on this PC…",
             "tone": "active",
             "live": true
           }

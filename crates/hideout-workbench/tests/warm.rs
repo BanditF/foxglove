@@ -5,7 +5,7 @@
 //!
 //! What must hold:
 //! - A page in sight with the local route asks the hub to start a server that doesn't answer,
-//!   then loads the model under the lock; the status line says "Starting local model…", then
+//!   then loads the model under the lock; the status line says "Waking Claude on this PC…", then
 //!   ready. A server that answers already is never asked for.
 //! - Nothing warms while the GPU is set aside (the fact or the file); an API-key route never does.
 //! - Send during the warm-up waits for it and gets what it got ready.
@@ -250,7 +250,7 @@ fn a_page_in_sight_starts_the_server_through_the_hub_then_loads() {
     assert!(r.warm.visibility("workbench", "visible"));
     assert_eq!(
         r.warm.words(),
-        Some((words::STARTING.to_string(), "active")),
+        Some((words::WAKING.to_string(), "active")),
         "the status line while warming"
     );
     assert_eq!(r.asks_until(&[Ask::Start]), [Ask::Start]);
@@ -609,13 +609,10 @@ fn the_app_warms_on_sight_sends_the_hubs_call_and_draws_the_status_line() {
         json!({"panel": "workbench", "state": "visible"}),
     );
     assert_eq!(r.warm.warmth(), Warmth::Starting);
-    assert_eq!(
-        local_line(&app.page_tree()).as_deref(),
-        Some(words::STARTING)
-    );
+    assert_eq!(local_line(&app.page_tree()).as_deref(), Some(words::WAKING));
     assert_eq!(
         local_line(&app.draft_tree(None)).as_deref(),
-        Some(words::STARTING)
+        Some(words::WAKING)
     );
     // The loop sends the worker's ask on its own connection.
     let end = Instant::now() + WAIT;
@@ -652,7 +649,11 @@ fn the_app_warms_on_sight_sends_the_hubs_call_and_draws_the_status_line() {
     let page = app.page_tree();
     let line = find(&page, warm::LINE).unwrap();
     assert_eq!(line["type"], "value");
-    assert_eq!(line["props"]["live"], true);
+    // The Workbench page's Engines value announces the awake state (SD3): this line stays quiet
+    // for it, and a new conversation's page, with no Engines value, announces it.
+    assert_eq!(line["props"]["live"], false);
+    let draft = app.draft_tree(None);
+    assert_eq!(find(&draft, warm::LINE).unwrap()["props"]["live"], true);
     assert!(find(&page, warm::RETRY).is_none(), "no Retry while ready");
     // The idle deadline is the loop's alarm.
     let mut s = Session::new(std::io::empty(), Vec::new());
@@ -764,7 +765,7 @@ fn the_warm_states_pass_the_contract_and_are_kept() {
     }
     assert_eq!(
         local_line(&own["page_starting"]).as_deref(),
-        Some(words::STARTING)
+        Some(words::WAKING)
     );
     assert_eq!(local_line(&own["page_ready"]), Some(words::ready(QWEN4)));
     assert_eq!(
@@ -851,10 +852,7 @@ fn a_failed_start_says_retry_and_a_refused_permission_says_where_to_allow_it() {
     };
     app.ui_event(press("workbench")).unwrap();
     assert_eq!(r.warm.warmth(), Warmth::Starting);
-    assert_eq!(
-        local_line(&app.page_tree()).as_deref(),
-        Some(words::STARTING)
-    );
+    assert_eq!(local_line(&app.page_tree()).as_deref(), Some(words::WAKING));
     r.asks_until(&[Ask::Start]);
     // An older hub (or a lab hub) doesn't serve it: the plain failed line, with Retry.
     app.response(
@@ -1044,7 +1042,11 @@ fn nothing_unloads_while_a_hold_lasts_and_idle_counts_from_its_end() {
     r.warm.visibility("workbench", "visible");
     r.asks_until(&[Ask::Start]);
     r.advance(100_000);
-    assert_eq!((r.warm.deadline(), r.warm.tick()), (None, false));
+    // (SD3) The only deadline is the long-wake words' one, never an idle time; it rings once.
+    assert!(r.warm.deadline().is_some());
+    assert!(!r.warm.tick());
+    assert!(r.warm.long_wake());
+    assert_eq!(r.warm.deadline(), None);
     // Two holds at once: only the last to end re-arms.
     let r = ready_rig(30);
     r.warm.set_holds(1, 1);
@@ -1466,4 +1468,100 @@ fn a_begin_from_cold_with_no_runner_cancels_a_spindown_waiting_for_the_lock() {
         r.warm.take_asks().is_empty(),
         "and the server is not stopped"
     );
+}
+
+#[test]
+fn a_hold_found_when_the_reloads_load_ends_ends_the_wake_and_its_deadline_too() {
+    // (SD3) The reservation's file shows up while the load runs, before the app was told of it:
+    // the load is unloaded and refused, and nothing is left saying "waking".
+    let r = ready_rig(30);
+    r.warm.turn_began();
+    let p = r.warm.for_turn(WAIT).unwrap();
+    r.warm.turn_ended();
+    r.warm.turn_ended();
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    r.warm.turn_began();
+    let fake = r.fake.clone();
+    *r.fake.in_load.lock().unwrap() = Some(Box::new(move || {
+        fake.reserved_file.store(true, Ordering::SeqCst)
+    }));
+    let got = r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {});
+    assert_eq!(
+        got,
+        Reload::Refused(NotPrepared::Refused(Failure::GpuReserved {
+            during_reply: false
+        }))
+    );
+    assert_ne!(r.warm.sleep_state(), Some(warm::Sleep::Waking));
+    assert!(!r.warm.long_wake());
+    assert_eq!(r.warm.deadline(), None, "no long-wake alarm is left behind");
+    r.advance(60);
+    assert!(!r.warm.tick() && !r.warm.long_wake(), "it never rings");
+    assert_eq!(r.warm.line(false).map(|l| l.text), None);
+}
+
+#[test]
+fn a_new_sleep_time_is_set_and_counted_under_one_lock_so_no_tick_unloads_on_the_old_clock() {
+    // (SD3) Idle for 400 s of 600: a pick of 300 would be "due" against the old last use. It
+    // counts again from the pick instead, however a tick falls between the two steps.
+    let r = ready_rig(600);
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticker = {
+        let (warm, stop) = (r.warm.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                warm.tick();
+            }
+        })
+    };
+    for _ in 0..1500 {
+        r.advance(400);
+        assert!(r.warm.set_idle_s(300));
+        assert!(r.warm.set_idle_s(600));
+    }
+    stop.store(true, Ordering::SeqCst);
+    ticker.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(&r), 0, "{:?}", r.fake.runs());
+}
+
+#[test]
+fn the_take_over_not_read_yet_is_no_reading_not_asleep() {
+    // (SD3) Before the take-over has read what is loaded, a cold model isn't said to sleep.
+    let r = rig(true);
+    assert_eq!(r.warm.sleep_state(), Some(warm::Sleep::Asleep));
+    r.warm.adopting(true);
+    assert_eq!(r.warm.sleep_state(), None);
+    r.warm.adopt();
+    assert_eq!(r.warm.sleep_state(), Some(warm::Sleep::Asleep));
+    r.warm.adopting(true);
+    r.warm.adopting(false);
+    assert_eq!(r.warm.sleep_state(), Some(warm::Sleep::Asleep));
+}
+
+#[test]
+fn a_reload_that_finds_the_model_there_never_reads_as_waking() {
+    // (SD3) A Send on a running engine whose model is loaded: Cold on the books (a spindown that
+    // the app hasn't heard of, say), loaded in fact. No wake begins, so the Engines value never
+    // flips to waking.
+    let r = ready_rig(30);
+    r.warm.turn_began();
+    let p = r.warm.for_turn(WAIT).unwrap();
+    r.warm.turn_ended();
+    r.warm.turn_ended();
+    r.advance(30);
+    assert!(r.warm.tick());
+    r.until("unloaded", |_| unloads(&r) == 1);
+    r.fake.loaded.lock().unwrap().insert(p.api_id.clone());
+    r.warm.turn_began();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (w, s) = (r.warm.clone(), seen.clone());
+    let got = r.warm.reload(&p, &AtomicBool::new(false), &mut |_| {
+        s.lock().unwrap().push(w.sleep_state());
+    });
+    assert_eq!(got, Reload::Present);
+    assert!(seen.lock().unwrap().is_empty(), "no step, so no wake");
+    assert_ne!(r.warm.sleep_state(), Some(warm::Sleep::Waking));
 }

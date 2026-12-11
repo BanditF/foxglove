@@ -30,6 +30,8 @@
 //!   after it, a journal per conversation, and the note to Claude after an Undo.
 //! - [`search`] (C5): project search: the tool server the engine is given for a conversation's
 //!   folder, and the pause file Gaming mode and the reservation write for it.
+//! - [`sleep`] (SD3): the sleep setting of the Engines section: how long Claude on this PC may sit
+//!   unused before its model is let go, saved as `local_sleep_after_s`, and its words.
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
 //!   hub's runtime folder for the pinned engine.
 
@@ -47,6 +49,7 @@ pub mod route_local;
 pub mod search;
 pub mod service;
 pub mod settings;
+pub mod sleep;
 pub mod store;
 pub mod transcript;
 pub mod undo;

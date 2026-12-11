@@ -373,7 +373,7 @@ fn toggle(id: &str, label: &str, on: bool) -> Value {
     node("toggle", id, json!({"label": label, "value": on}))
 }
 
-fn choice(id: &str, label: &str, opts: &[(String, u64)], current: u64) -> Value {
+pub(crate) fn choice(id: &str, label: &str, opts: &[(String, u64)], current: u64) -> Value {
     let words: Vec<&str> = opts.iter().map(|(w, _)| w.as_str()).collect();
     let value = opts
         .iter()

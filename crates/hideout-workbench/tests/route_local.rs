@@ -401,10 +401,7 @@ fn the_load_carries_the_ttl_the_whole_context_and_the_gpu_share() {
             model: QWEN4.into()
         }]
     );
-    assert_eq!(
-        step_words(&steps[0]),
-        "Loading qwen/qwen4-35b-a3b. The first load can take a few minutes."
-    );
+    assert_eq!(step_words(&steps[0]), "Waking Claude on this PC…");
     assert_eq!(
         (p.model.as_str(), p.context, p.note.clone()),
         (QWEN4, 262_144, None)
