@@ -359,10 +359,15 @@ struct Runner {
     /// (W3-4b) The key was replaced or removed while this ran: its engine closes when its
     /// reply ends (an idle one closed at once).
     retire: bool,
+    /// (W3-4c) Which key this engine started with: a Replace or Remove makes it an older one,
+    /// and what its turns show about the key no longer says anything about the new one.
+    key_gen: u64,
 }
 
 /// The Workbench app.
 pub struct Service {
+    /// (W3-4c) Counts the Replaces and Removes of the key; runners carry the one they began in.
+    key_gen: u64,
     store: Store,
     engine: Engine,
     instance: String,
@@ -694,6 +699,7 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let undo_root = store.dir().join(crate::undo::FOLDER);
         Service {
+            key_gen: 0,
             store,
             engine,
             instance: instance.into(),
@@ -2364,6 +2370,7 @@ impl Service {
                 prepared: None,
                 key,
                 retire: false,
+                key_gen: self.key_gen,
             },
         );
         self.share_in_use();
@@ -2468,6 +2475,52 @@ impl Service {
         }
     }
 
+    /// (W3-4c) What a key conversation's turn showed about the key: Anthropic refused it
+    /// (Engines says so until a Save, a Remove or a reply that works), or a reply came back
+    /// (the refusal is over). Other turns and conversations on this PC say nothing about it.
+    fn key_news(&mut self, id: &str, end: &TurnEnd) {
+        if !self.is_key(id) {
+            return;
+        }
+        // An engine that began with a key since replaced or removed says nothing of the new one.
+        if self
+            .runners
+            .get(id)
+            .is_some_and(|r| r.key_gen != self.key_gen)
+        {
+            return;
+        }
+        let before = self.key.is_refused();
+        match end {
+            TurnEnd::Failed(Failure::KeyRefused) => self.key.key_refused(),
+            // Anthropic took the key only if a reply came back: text or a tool call.
+            TurnEnd::Stopped(why)
+                if matches!(why.as_str(), "end_turn" | "max_tokens" | "refusal")
+                    && self.produced_reply(id) =>
+            {
+                self.key.key_worked()
+            }
+            _ => {}
+        }
+        if before != self.key.is_refused() {
+            self.page_changed();
+        }
+    }
+
+    /// Whether the conversation's latest turn holds a reply: some text or a tool call.
+    fn produced_reply(&self, id: &str) -> bool {
+        self.convs
+            .get(id)
+            .and_then(|c| c.thread.turns.last())
+            .is_some_and(|t| {
+                t.items.iter().any(|i| match i {
+                    Item::Text(x) => !x.trim().is_empty(),
+                    Item::Tool(_) => true,
+                    _ => false,
+                })
+            })
+    }
+
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
         self.warm_turn_ended(id);
@@ -2479,6 +2532,7 @@ impl Service {
             return;
         }
         let line = transcript::end_line(&end);
+        let for_key = end.clone();
         c.thread.end(end);
         c.phase = Phase::Ready;
         // "Still working" is no longer true.
@@ -2488,6 +2542,7 @@ impl Service {
         c.preparing = None;
         c.waiting_room = false;
         self.record(id, &line);
+        self.key_news(id, &for_key);
     }
 
     /// Closes `id`'s engine (idle, the live limit, gaming): off this thread, the session closed
@@ -2950,7 +3005,8 @@ impl Service {
                     self.lifecycle.set(id, Activity::Working, now);
                 }
             }
-            EngineEvent::TurnEnded { .. } => {
+            EngineEvent::TurnEnded { end, .. } => {
+                self.key_news(id, end);
                 if let Some(r) = self.runners.get_mut(id) {
                     r.text.clear();
                 }
@@ -4049,6 +4105,14 @@ impl Service {
         }
         if !self.key.take_retired() {
             return;
+        }
+        self.key_gen += 1;
+        // A start still waiting for its key reads the new one.
+        let gen = self.key_gen;
+        for w in &self.key_waits {
+            if let Some(r) = self.runners.get_mut(&w.id) {
+                r.key_gen = gen;
+            }
         }
         let ids: Vec<String> = self
             .runners

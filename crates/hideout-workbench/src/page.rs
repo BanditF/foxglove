@@ -241,12 +241,31 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             .into(),
         Failure::KeyNotApiKey => "The saved key isn't an API key. Open Engines on the Workbench page, press Replace key and paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Retry here."
             .into(),
-        Failure::KeyRefused => "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key, then press Retry here."
+        Failure::KeyRefused => "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key from your Claude Console account, then press Retry here."
+            .into(),
+        // (W3-4c) The account, not the key: a new key would fail the same way.
+        Failure::AccountRefused => "Anthropic says your account can't do this with your API key right now. Sign in to your Claude Console account (platform.claude.com) to see why, then press Retry."
             .into(),
         Failure::OutOfCredit => "Your Anthropic account is out of credit. Add credit in your Claude Console account (platform.claude.com, under Billing), then press Retry."
             .into(),
+        // Claude on this PC talks to a model on this PC, never to Anthropic: its own words.
+        Failure::Offline if !key_route => format!(
+            "{engine} couldn't reach the model on this PC. Press Retry. If it fails again, open Engines and press Test."
+        ),
+        Failure::RateLimited | Failure::Overloaded if !key_route => {
+            "The model on this PC is busy. Wait a moment, then press Retry. If it fails again, open Engines and press Test."
+                .into()
+        }
         Failure::Offline => {
             "Can't reach Anthropic. Check this PC's internet connection, then press Retry.".into()
+        }
+        // (W3-4c) The plan's two lines for Anthropic limiting or being busy.
+        Failure::RateLimited => {
+            "Anthropic is limiting how fast this account can send. Wait a minute, then press Retry. If this keeps coming back, check the limits in your Claude Console account (platform.claude.com, under Limits)."
+                .into()
+        }
+        Failure::Overloaded => {
+            "Anthropic's service is busy right now. Wait a few minutes, then press Retry.".into()
         }
         Failure::NotInstalled => format!(
             "{engine} isn't installed on this PC, so your message wasn't sent. Press Retry. If \
@@ -346,9 +365,15 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             "The app hit a problem while starting {engine}, so your message wasn't sent. \
              Nothing was lost. Press Retry."
         ),
+        Failure::Other(why) if key_route => format!(
+            "{engine} stopped with an error: {}. Press Retry. If the same error comes back, start a new conversation in this folder; this one stays here to read.",
+            // Masked again at the draw: an older log may hold text from before the mask.
+            visible::cut(&hideout_acp::env::mask_secrets(why), 300)
+        ),
         Failure::Other(why) => format!(
             "{engine} stopped with an error: {}. Press Retry.",
-            visible::cut(why, 300)
+            // Masked again at the draw: an older log may hold text from before the mask.
+            visible::cut(&hideout_acp::env::mask_secrets(why), 300)
         ),
     }
 }

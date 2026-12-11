@@ -810,8 +810,17 @@ pub enum Failure {
     KeyNotApiKey,
     /// Out of credit (402 / credit balance).
     OutOfCredit,
-    /// Anthropic could not be reached.
+    /// Anthropic could not be reached (a connect failure, a dropped link or a request that
+    /// timed out: one next step for all three).
     Offline,
+    /// (W3-4c) The account, not the key, is refused (a disabled organization, a permission
+    /// error, a 403): a new key from the same account would fail the same way, so Engines'
+    /// "didn't accept this key" is not set for it.
+    AccountRefused,
+    /// (W3-4c) Anthropic is limiting how fast the account can send (429).
+    RateLimited,
+    /// (W3-4c) Anthropic's service is busy (529, overloaded).
+    Overloaded,
     /// The engine is missing or differs from its pins.
     NotInstalled,
     /// The engine process ended mid-turn.
@@ -882,21 +891,48 @@ pub const AUTH_REQUIRED: i64 = -32000;
 pub const NOT_FOUND: i64 = -32002;
 
 impl Failure {
-    /// Reads a JSON-RPC error the engine answered a prompt with.
+    /// Reads a JSON-RPC error the engine answered a prompt with. The text is sorted by what it
+    /// says (the engine's own wording varies), and `Other` keeps it as one plain line with
+    /// key-shaped words hidden, so no key the engine echoes is ever shown, logged or kept.
     pub fn classify(code: i64, message: &str) -> Failure {
         let m = message.to_ascii_lowercase();
         let has = |w: &[&str]| w.iter().any(|x| m.contains(x));
+        let status = |n: &str| has_status(&m, n);
         if code == AUTH_REQUIRED {
             Failure::NeedsKey
-        } else if has(&["credit balance", "402", "billing", "insufficient credit"]) {
-            Failure::OutOfCredit
         } else if has(&[
-            "401",
+            "disabled organization",
+            "organization has been disabled",
+            "disabled api key authentication",
+        ]) {
+            Failure::AccountRefused
+        } else if has(&[
+            "credit balance",
+            "billing",
+            "insufficient credit",
+            "insufficient_quota",
+        ]) || status("402")
+        {
+            Failure::OutOfCredit
+        } else if has(&["permission_error"]) || status("403") {
+            Failure::AccountRefused
+        } else if has(&[
             "invalid x-api-key",
             "authentication_error",
             "invalid api key",
-        ]) {
+        ]) || status("401")
+        {
             Failure::KeyRefused
+        } else if has(&[
+            "rate_limit",
+            "rate limit",
+            "too many requests",
+            "request rejected (429)",
+        ]) || status("429")
+        {
+            Failure::RateLimited
+        } else if has(&["overloaded"]) || status("529") {
+            Failure::Overloaded
         } else if has(&[
             "econnrefused",
             "enotfound",
@@ -905,12 +941,32 @@ impl Failure {
             "fetch failed",
             "network",
             "connection error",
+            "unable to connect to api",
+            "can't reach the api server",
+            "no internet route",
+            "connection dropped",
+            "request timed out",
         ]) {
             Failure::Offline
         } else {
-            Failure::Other(crate::visible::one_line(message))
+            Failure::Other(crate::env::mask_secrets(&crate::visible::one_line(message)))
         }
     }
+}
+
+/// Whether `m` (lower case) holds the HTTP status `n` as a number of its own: not part of a
+/// longer run of digits, not glued to letters or an underscore (a request id such as
+/// `req_401abc`, a UUID group `a401`), and not a file name or path piece (`C:\x\429.txt`).
+fn has_status(m: &str, n: &str) -> bool {
+    let b = m.as_bytes();
+    let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    m.match_indices(n).any(|(i, _)| {
+        let end = i + n.len();
+        let before = i == 0 || !(glued(b[i - 1]) || matches!(b[i - 1], b'\\' | b'/'));
+        let after = end >= b.len()
+            || !(glued(b[end]) || (b[end] == b'.' && b.get(end + 1).is_some_and(|c| glued(*c))));
+        before && after
+    })
 }
 
 /// One item of a turn.
@@ -1426,6 +1482,59 @@ mod tests {
             Failure::classify(-32603, "fetch failed: ECONNREFUSED"),
             Failure::Offline
         );
+        for (text, want) in [
+            ("API Error: 429 rate_limit_error", Failure::RateLimited),
+            ("Request rejected (429)", Failure::RateLimited),
+            ("API Error: 529 overloaded_error", Failure::Overloaded),
+            (
+                "Unable to connect to API (ConnectionRefused)",
+                Failure::Offline,
+            ),
+            ("Request timed out.", Failure::Offline),
+            (
+                "This organization has been disabled.",
+                Failure::AccountRefused,
+            ),
+            ("disabled organization", Failure::AccountRefused),
+            ("API Error: 403 forbidden", Failure::AccountRefused),
+            ("permission_error: not allowed", Failure::AccountRefused),
+            ("API Error: 401 invalid x-api-key", Failure::KeyRefused),
+            // The first match wins: a disabled organization that mentions billing.
+            (
+                "disabled organization, see billing",
+                Failure::AccountRefused,
+            ),
+            (
+                "Your credit balance is too low to access the API",
+                Failure::OutOfCredit,
+            ),
+        ] {
+            assert_eq!(Failure::classify(-32603, text), want, "{text}");
+        }
+        // A number glued to letters, an underscore, a path or a file name is not a status.
+        for text in [
+            r"ENOENT: C:\notes\429.txt",
+            "no such file /tmp/403.log",
+            "req_401abc failed",
+            "request id req_01a403bc",
+            "id 3f2a1c9e-a401-4b3d-8c5e-0123456789ab",
+            "x529 and 529x",
+        ] {
+            assert!(
+                matches!(Failure::classify(-32603, text), Failure::Other(_)),
+                "{text}"
+            );
+        }
+        // A real status next to punctuation still is one.
+        assert_eq!(
+            Failure::classify(-32603, "API Error: 429."),
+            Failure::RateLimited
+        );
+        // A number inside a longer one is not a status.
+        assert!(matches!(
+            Failure::classify(-32603, "port 15290 and id 4290"),
+            Failure::Other(_)
+        ));
         assert_eq!(
             Failure::classify(-32603, "odd\u{202E}"),
             Failure::Other("odd\\u{202E}".into())

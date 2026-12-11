@@ -479,6 +479,8 @@ mod engines;
 mod folders;
 #[path = "workbench_key_tests.rs"]
 mod key;
+#[path = "workbench_keyerrors_tests.rs"]
+mod keyerrors;
 #[path = "workbench_keyroute_tests.rs"]
 mod keyroute;
 #[path = "workbench_live_tests.rs"]
