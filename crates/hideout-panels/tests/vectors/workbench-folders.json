@@ -115,7 +115,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -321,7 +321,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -553,7 +553,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -841,7 +841,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -1039,7 +1039,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -1245,7 +1245,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },
@@ -1573,7 +1573,7 @@
               "type": "label",
               "id": "wb-lc-search-note",
               "props": {
-                "text": "Claude can search a conversation's folder by what the text means. The files are read on this PC's processor, never the graphics card, and nothing leaves this PC.",
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
                 "tone": "off"
               }
             },

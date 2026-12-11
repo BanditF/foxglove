@@ -18,10 +18,19 @@ family = "hideout"
 hub = "1.16"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
-permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "local.service:lm-studio"]
+# (W3-4a, plan w34-ux-plan.md) `secrets` keeps the user's API key for Claude with your API key, in the
+# hub's per-app secrets (one name below); the hub asks the user once, with its own Allow card, and
+# until then answers the app's secret calls with "not allowed". `net.connect:api.anthropic.com:443`
+# is declared so that card truthfully says the app reaches Anthropic (the hub does not enforce it
+# for an ordinary program; it rides the same single Allow). Contract 1.31's `secret` field, hub 1.16.
+permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "local.service:lm-studio", "secrets", "net.connect:api.anthropic.com:443"]
 
 [activation]
 on = ["open"]
+
+[[secrets]]
+name = "anthropic-api-key"
+label = "Claude API key"
 
 [[ui.panels]]
 id = "workbench"

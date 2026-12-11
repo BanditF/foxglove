@@ -477,6 +477,8 @@ mod earlier;
 mod engines;
 #[path = "workbench_folders_tests.rs"]
 mod folders;
+#[path = "workbench_key_tests.rs"]
+mod key;
 #[path = "workbench_live_tests.rs"]
 mod live;
 #[path = "workbench_local_tests.rs"]
