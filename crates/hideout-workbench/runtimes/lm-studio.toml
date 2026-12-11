@@ -1,0 +1,131 @@
+# The Workbench's local route, runtime half (plan G1, the engine registry): everything about ONE
+# model server and its command-line tool. The models it may load are in ../models.toml, each naming
+# its runtime; a new server of this kind is a new file here, a new model is a line there.
+# Read together as one route (LocalSpec::from_parts). Was routes/local.toml (A3 S2); the keys are
+# the same, so nothing in the app's behaviour changed.
+#
+# The id of this runtime, which a model's `runtime` names, and the kinds of model it can run
+# (`chat` now; `image` and `video` are known kinds nothing uses yet: a model of a kind not listed
+# here is refused at load).
+id = "lm-studio"
+kinds = ["chat"]
+
+# (A3 §3, S2) Claude on this PC through a model server. Everything about the server and its
+# command-line tool is data; the code knows none of it, so a new server or model needs no new
+# Hideout. The sequence is On-call's proven one (review\market\local-test-route.ps1, A0,
+# 2026-12-07).
+#
+# The server is shared (Hub, 12/08): the Local AI queue, tools\local-llm.ps1 and On-call's tests use it
+# too. The Workbench never starts or stops it itself: it asks the hub (A3 S2b, #1762; [service]
+# below), which starts it apart from every job and stops it only if the hub started it. When the hub
+# can't, Send says to start it in LM Studio. It unloads only a model it loaded itself: after idle_s idle (and the server's ttl_s, if Hideout was killed), when
+# its last local engine closes, when the GPU is set aside for a game, and when Hideout quits.
+
+# The server's name, said only where the user must act in it.
+name = "LM Studio"
+# Where it answers. Only this PC (127.0.0.1, localhost or [::1]); the engine's only base address.
+# Whatever answers here is trusted with the conversation: with LM Studio down, another program of this
+# user's listening on this port would see prompts and files (the same-user boundary, accepted).
+address = "http://127.0.0.1:1234"
+# Its command-line tool. %NAME% is this user's environment variable.
+lms = '%USERPROFILE%\.lmstudio\bin\lms.exe'
+
+# The server's own backstop (lms load --ttl), in seconds: it unloads a model the Workbench loaded
+# after this long unused, even if Hideout was killed. A load is given the longer of this and
+# idle_s + 60, so the server never ends a load before the Workbench's own idle time does.
+ttl_s = 600
+# Seconds the Workbench waits after the last use (a Send, a Retry, a page coming into sight, the
+# end of a reply) with nothing holding it (a reply, a tool, an open permission card, a start in
+# progress, a conversation waiting for room), then lets its model go (the spindown), and the
+# server too when the hub started it and nothing else is loaded on it. 10 to 3600; a missing or
+# damaged value is 600 (one log line, the app goes on). Read at each start of the app. Stays 10
+# minutes until On-call has measured the cold start; a later one-line change makes it shorter.
+idle_s = 600
+# Time limits, in seconds, for each step. Each wait ends on its own event or at its limit.
+check_s = 3
+load_s = 240
+unload_s = 60
+
+# Thicket's GPU lock: an OS lock on byte 0 of this file, the authority for the GPU, with a holder
+# record beside it (<file>.holder). Never under AppData (packaged apps get a private copy).
+gpu_lock = 'C:\AI\config\arete-gpu.lock'
+# The longest wait for it before a load is refused, and before an unload goes ahead without it (as
+# local-test-route.ps1 does, so quitting never hangs on it).
+lock_wait_s = 120
+unload_lock_wait_s = 10
+# Thicket's gaming reservation: while this file exists nothing loads (the gpu.reserved fact says the
+# same; the file covers Thicket not running).
+reservation = 'C:\AI\config\arete-gpu.reserved'
+
+# GPU memory (MiB) kept back for the context and the server when a model's need is worked out from
+# its size (local_models.toml [load] reserve_mib). A measured vram_mib wins over it.
+reserve_mib = 1024
+# The context sizes a model is tried at, largest first (plan W3-1): at the model's everyday size,
+# then each step below it while the free graphics memory is short. A load that was thought to fit
+# and fails is not tried again at a smaller step: it fails with its own words and Retry.
+ladder = [262144, 131072, 65536, 32768]
+# The largest Long size any model may be given (plan W3-2): a model's Long size is kept in the per-PC
+# model file (<data>\local-models.toml, written by `hideout-workbench recall record`) and is used only
+# with a recall pass for exactly that model and size. It must be above the ladder's top.
+long_max = 1048576
+# The most graphics memory (MiB) a measured Long need may say; the recall command refuses more.
+long_mib_max = 262144
+# The name each load of the Workbench's own is given ({pid} of this app, {n} counting its loads), so
+# only that instance is ever unloaded, never another job's load of the same model.
+identifier = "hideout-workbench-{pid}-{n}"
+# {gpu} for a model with no gpu_offload share: all of it on the GPU ("max" counts as 1.0).
+default_gpu = "max"
+
+# The server as the hub starts it (A3 S2b): the Workbench manifest's [[local_service]] of this id,
+# whose start, stop and health commands are the hub's to run (a test keeps this table and that entry
+# the same). The Workbench only asks: `local.service.start` when the route needs the server and
+# nothing answers at `address`, and `local.service.stop` once it has been idle for idle_s with no
+# model loaded, and only when the hub said it started it.
+[service]
+id = "lm-studio"
+# The manifest's start_s: the longest the hub's start takes, its health reads included.
+start_s = 90
+# What the hub runs, the same words as the manifest's (read by the test, never run from here).
+start = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "up"],
+         ['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "start", "--port", "1234"]]
+stop = [['%USERPROFILE%\.lmstudio\bin\lms.exe', "server", "stop"],
+        ['%USERPROFILE%\.lmstudio\bin\lms.exe', "daemon", "down"]]
+health = "http://127.0.0.1:1234/api/v1/models"
+# The manifest's stop_with_app (contract 1.44): when Hideout quits the hub stops the server if it
+# started it, the backstop for a quit before the spindown above ran. The hub reads it from the
+# manifest; a test keeps this the same.
+stop_with_app = true
+
+# The server's model list (the same keys as Thicket's local_models.toml, so the two files can merge).
+[list]
+path = "/api/v1/models"
+list_key = "models"                    # the answer's field that holds the list
+id_field = "key"                       # each entry's id, as lms load takes it
+size_field = "size_bytes"              # its size in bytes
+loaded_field = "loaded_instances"      # non-empty while it is loaded
+loaded_context = "config.context_length"  # in a loaded instance: the context it was loaded with
+
+# The tool's commands, only to load and unload; nothing here starts or stops the server. {model},
+# {identifier}, {ttl}, {context} and {gpu} are filled in. The context is always sent: lms load ignores
+# the context saved for a model.
+[commands]
+load = ["load", "{model}", "--identifier", "{identifier}", "--ttl", "{ttl}", "--context-length", "{context}", "--gpu", "{gpu}"]
+unload = ["unload", "{identifier}"]
+
+# What the engine is started with on this route (A0's set). {model} is what the engine asks the server
+# for: the identifier of the Workbench's own load, else the id of a model already loaded. {context} is
+# its context. Only these names are allowed (hideout-acp ROUTE_ENV_NAMES): never a
+# key, token, address or config folder. Thinking is off here (CLAUDE_CODE_DISABLE_THINKING): the
+# engine's requests can't carry Thicket's reasoning_effort = "none" field.
+[env]
+ANTHROPIC_MODEL = "{model}"
+ANTHROPIC_DEFAULT_OPUS_MODEL = "{model}"
+ANTHROPIC_DEFAULT_SONNET_MODEL = "{model}"
+ANTHROPIC_DEFAULT_HAIKU_MODEL = "{model}"
+CLAUDE_CODE_SUBAGENT_MODEL = "{model}"
+CLAUDE_CODE_MAX_CONTEXT_TOKENS = "{context}"
+CLAUDE_CODE_DISABLE_THINKING = "1"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = "1"
+CLAUDE_CODE_ATTRIBUTION_HEADER = "0"
+API_TIMEOUT_MS = "1800000"

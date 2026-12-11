@@ -88,7 +88,7 @@ OPEN = {
         '(only USERPROFILE, APPDATA and CLAUDE_CONFIG_DIR, enforced by name, read as paths); it '
         'can only refuse a delete, never widen one, and reads no switch',
     ('crates/hideout-workbench/src/route_local/real.rs', 'new'):
-        "expands %NAME% in the local route's tool path (routes/local.toml); reads no switch",
+        "expands %NAME% in the local route's tool path (runtimes/lm-studio.toml); reads no switch",
     ('crates/hideout-workbench/src/route_local/tool.rs', 'run'):
         "copies only the fixed WINDOWS_VARS list into the model server tool's block; reads no switch",
     ('crates/hideout/src/find_installed.rs', 'env'):

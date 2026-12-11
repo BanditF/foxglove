@@ -17,19 +17,31 @@
 //!   a plain file, not text, not this format) is set aside as `local-models.toml.bad` (never
 //!   deleted), with one log line, and reads as no Long. A file that merely can't be read just
 //!   now is left alone.
+//! - (G1) Each note belongs to a runtime. Version 1 has no `runtime` key and every note in it is
+//!   the `lm-studio` runtime's; version 2 names the runtime on every note. A file is written as
+//!   version 1 while every note is `lm-studio`'s and was read or made without a `runtime`, so an
+//!   existing file keeps its shape and an older build still reads it; the first note that names a
+//!   runtime makes it version 2. An older build reads a version 2 file as odd (an unknown key, an
+//!   unknown version) and sets it aside, never guessing at it. A Long size is offered only to the
+//!   runtime its note names.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::record::{bad_name, plain_id, put_with};
+use super::RUNTIME_LM_STUDIO;
 
 /// The file's name in the data folder.
 pub const FILE: &str = "local-models.toml";
+/// The longest runtime name in a note.
+const MAX_RUNTIME: usize = 64;
 /// The most models kept.
 pub const MAX_MODELS: usize = 32;
-/// The file's format.
-const VERSION: u64 = 1;
+/// The file's format before runtimes (G1): no `runtime` key, every note `lm-studio`'s.
+const VERSION_1: u64 = 1;
+/// The file's format with a `runtime` on every note (G1).
+const VERSION_2: u64 = 2;
 
 /// What On-call's test found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +71,10 @@ pub struct Recall {
 pub struct Note {
     /// The server's id of the model.
     pub id: String,
+    /// (G1) The runtime the model is on. None in a version 1 file and in a note made here with no
+    /// runtime named: both mean `lm-studio` ([`Note::runtime`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     /// The larger window a user may pick for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context: Option<u64>,
@@ -67,6 +83,13 @@ pub struct Note {
     pub vram_mib_long: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recall: Option<Recall>,
+}
+
+impl Note {
+    /// The runtime this note is for: `lm-studio` unless the note names another (G1).
+    pub fn runtime(&self) -> &str {
+        self.runtime.as_deref().unwrap_or(RUNTIME_LM_STUDIO)
+    }
 }
 
 /// The file's content.
@@ -110,6 +133,9 @@ fn number(n: u64) -> bool {
 
 fn note_ok(n: &Note) -> bool {
     plain_id(&n.id)
+        && n.runtime
+            .as_deref()
+            .is_none_or(|r| plain_id(r) && r.len() <= MAX_RUNTIME)
         && n.long_context.is_none_or(number)
         && n.vram_mib_long.is_none_or(number)
         && n.recall.as_ref().is_none_or(|r| {
@@ -142,7 +168,13 @@ fn parse(bytes: &[u8]) -> Result<Models, &'static str> {
         .and_then(|t| toml::from_str::<Doc>(t).map_err(|_| "it isn't this format"))
         .and_then(|d| {
             let mut seen = std::collections::HashSet::new();
-            let ok = d.version == VERSION
+            // Version 1 has no runtime on a note; version 2 has one on every note.
+            let runtimes_ok = match d.version {
+                VERSION_1 => d.model.iter().all(|n| n.runtime.is_none()),
+                VERSION_2 => d.model.iter().all(|n| n.runtime.is_some()),
+                _ => false,
+            };
+            let ok = runtimes_ok
                 && d.model.len() <= MAX_MODELS
                 && d.model
                     .iter()
@@ -200,6 +232,7 @@ impl Models {
         }
         self.notes.push(Note {
             id: id.to_string(),
+            runtime: None,
             long_context: None,
             vram_mib_long: None,
             recall: None,
@@ -213,7 +246,19 @@ impl Models {
     /// noted one (the command always notes it; a hand-written pass without one is for any file).
     /// Anything else is None: the everyday size.
     pub fn long(&self, id: &str, file_bytes: Option<u64>, floor: u64, max: u64) -> Option<Long> {
-        let note = self.note(id)?;
+        self.long_for(RUNTIME_LM_STUDIO, id, file_bytes, floor, max)
+    }
+
+    /// [`Models::long`] for a note of the named runtime (G1): a note of another runtime is none.
+    pub fn long_for(
+        &self,
+        runtime: &str,
+        id: &str,
+        file_bytes: Option<u64>,
+        floor: u64,
+        max: u64,
+    ) -> Option<Long> {
+        let note = self.note(id).filter(|n| n.runtime() == runtime)?;
         let size = note.long_context.filter(|s| *s > floor && *s <= max)?;
         let recall = note.recall.as_ref()?;
         let passed = recall.result == Verdict::Pass
@@ -227,11 +272,18 @@ impl Models {
 
     /// The file's text.
     fn text(&self) -> String {
-        let doc = Doc {
-            version: VERSION,
-            model: self.notes.clone(),
-        };
-        let body = toml::to_string(&doc).unwrap_or_else(|_| format!("version = {VERSION}\n"));
+        // Version 1 while no note names a runtime; otherwise version 2, naming it on every note.
+        let v2 = self.notes.iter().any(|n| n.runtime.is_some());
+        let version = if v2 { VERSION_2 } else { VERSION_1 };
+        let mut model = self.notes.clone();
+        if v2 {
+            for n in &mut model {
+                n.runtime
+                    .get_or_insert_with(|| RUNTIME_LM_STUDIO.to_string());
+            }
+        }
+        let doc = Doc { version, model };
+        let body = toml::to_string(&doc).unwrap_or_else(|_| format!("version = {version}\n"));
         format!("# Written by hideout-workbench recall (what On-call's test found for a model on this PC).\n{body}")
     }
 }
