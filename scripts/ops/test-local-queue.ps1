@@ -21,6 +21,7 @@ $env:LQ_DIR = $tmp
 $env:LQ_HUB_CODE = '0'
 $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'   # the stubs are .cmd files; the name rule is tested on its own below
 $env:LQ_SERVER_UP = '0'   # never probe the real LM Studio port (a pilot may have left it up)
+$env:FOXGLOVE_GPU_LOCK = Join-Path $tmp 'env-gpu.lock'   # a run that forgot -GpuLock never touches the real lock file
 try {
     # --- stubs ---
     $stub = Join-Path $tmp 'stub'; New-Item -ItemType Directory $stub | Out-Null
@@ -43,20 +44,44 @@ if ($args[0] -eq 'issue' -and $args[1] -eq 'comment') {
     $i = [array]::IndexOf($args, '-F'); Copy-Item $args[$i + 1] (Join-Path $env:LQ_DIR ("comment-$($args[2]).txt")); exit 0 }
 exit 0
 '@
-    # fake wrapper: modes via $env:LQ_LLM = ok | long | hang | fail | game. Logs its args and the prompt.
+    # fake wrapper: modes via $env:LQ_LLM = ok | long | hang | fail | game | hang-foreign | game-foreign. Logs its args and the prompt;
+    # llm-env.log holds what the queue told it (own identifier | lock-held word | model to use as it is | whether it could lock the
+    # GPU lock file itself: busy = the queue holds it). A wrapper that carries SD5 reads $env:FOXGLOVE_LLM_IDENTIFIER and loads with --identifier
     Set-Content -Encoding UTF8 (Join-Path $stub 'llm.ps1') @'
 param([string[]]$PromptFile, [string[]]$OutFile, [string]$Model, [int]$TimeoutSec, [string]$Task)
+# an updated wrapper loads with --identifier $env:FOXGLOVE_LLM_IDENTIFIER (the queue looks for both)
 Add-Content (Join-Path $env:LQ_DIR 'llm.log') "$Task|$Model|$TimeoutSec|$((Get-Process -Id $PID).PriorityClass)"
+$probe = 'free'
+try { $f = New-Object IO.FileStream($env:LQ_GPU_LOCK, 'OpenOrCreate', 'ReadWrite', 'ReadWrite'); try { $f.Lock(0, 1); $f.Unlock(0, 1) } catch { $probe = 'busy' } finally { $f.Dispose() } } catch { $probe = 'error' }
+Add-Content (Join-Path $env:LQ_DIR 'llm-env.log') "$env:FOXGLOVE_LLM_IDENTIFIER|$env:FOXGLOVE_GPU_LOCK_HELD|$env:FOXGLOVE_LLM_USE_LOADED|$probe"
 Copy-Item $PromptFile[0] (Join-Path $env:LQ_DIR ("prompt-" + [IO.Path]::GetFileName($PromptFile[0])))
+# the wrapper "starts the server" (lms ps answers from now on) and loads: its own model, and (unless $OwnOnly) another app's
+function Show-Loaded([switch]$OwnOnly) { $own = $env:FOXGLOVE_LLM_IDENTIFIER; Remove-Item (Join-Path $env:LQ_DIR 'ps-fail.flag') -ErrorAction SilentlyContinue
+    $l = @(@{ identifier = $own; modelKey = $Model }); if (-not $OwnOnly) { $l += @{ identifier = 'thicket-job'; modelKey = 'other/model' } }
+    ConvertTo-Json -Compress -InputObject $l | Set-Content (Join-Path $env:LQ_DIR 'ps.json') }
 switch ($env:LQ_LLM) {
     'hang' { Start-Sleep -Seconds 60 }
+    'hang-foreign' { Show-Loaded; Start-Sleep -Seconds 60 }
+    'leave-own' { Show-Loaded -OwnOnly; "FAIL one: boom" | Set-Content $OutFile[0]; exit 0 }
+    'exit4' { exit 4 }
+    'exit5' { exit 5 }
     'fail' { exit 1 }
     'game' { exit 3 }
+    'game-foreign' { Show-Loaded; exit 3 }
     'long' { 1..40 | ForEach-Object { "line $_" } | Set-Content $OutFile[0]; exit 0 }
     default { "FAIL one: boom`nsecond line" | Set-Content $OutFile[0]; exit 0 }
 }
 '@
-    Set-Content (Join-Path $stub 'lms.cmd') "@echo off`r`necho %* >> `"%LQ_DIR%\lms.log`"`r`nexit /b 0"
+    # a wrapper from before SD5: the same stub without the variable's name anywhere in it
+    Set-Content -Encoding UTF8 (Join-Path $stub 'llm-old.ps1') ((Get-Content -Raw (Join-Path $stub 'llm.ps1')) -replace 'FOXGLOVE_LLM_IDENTIFIER', 'FOXGLOVE_NOT_THE_NAME')
+    # fake lms: logs every call; `ps --json` answers with $LQ_DIR\ps.json (nothing loaded when there is none) and fails while
+    # $LQ_DIR\ps-fail.flag exists (a server that is down: the tool can't reach it)
+    Set-Content (Join-Path $stub 'lms.cmd') @(
+        '@echo off', 'echo %* >> "%LQ_DIR%\lms.log"',
+        'if "%1"=="ps" if exist "%LQ_DIR%\ps-fail.flag" exit /b 1',
+        'if "%1"=="ps" if exist "%LQ_DIR%\ps.json" type "%LQ_DIR%\ps.json"',
+        'if "%1"=="ps" if not exist "%LQ_DIR%\ps.json" echo []',
+        'exit /b 0')
     # fake hideout: a .cmd whose text carries "--gaming" (so the capability probe passes). Every run is logged.
     # Exit code = %LQ_HUB_CODE%; LQ_HUB_ON_AT=n makes the n-th and later runs exit 3; LQ_HUB_CODE=hang sleeps (ping, 31 s).
     Set-Content (Join-Path $stub 'hideout-new.cmd') @(
@@ -69,18 +94,27 @@ switch ($env:LQ_LLM) {
     # an older hideout: no "--gaming" anywhere in it. Running it at all is a failure (it would start Hideout).
     Set-Content (Join-Path $stub 'hideout-old.cmd') "@echo off`r`necho %* >> `"%LQ_DIR%\hub.log`"`r`nexit /b 0"
     $script:hubExe = Join-Path $stub 'hideout-new.cmd'
+    $gpu = Join-Path $tmp 'gpu.lock'; $env:LQ_GPU_LOCK = $gpu
+    $wbRec = Join-Path $tmp 'workbench-local-loads.json'; $hubRec = Join-Path $tmp 'hub-local-services.json'
     $log = Join-Path $tmp 'logs'; New-Item -ItemType Directory $log | Out-Null
     $myLog = Join-Path $log 'gate.log'; Set-Content $myLog "test a ... ok`ntest b ... FAILED`n"
     $issuesFile = Join-Path $tmp 'issues.json'
     function Set-Issues($arr) { $arr | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $issuesFile }
     function Issue($n, $body, $labels = @('compute:local-llm')) { @{ number = $n; title = "t$n"; body = $body; labels = @($labels | ForEach-Object { @{ name = $_ } }) } }
-    function Reset-State { Remove-Item (Join-Path $tmp '*.txt'), (Join-Path $tmp '*.log'), (Join-Path $tmp '*.cnt') -ErrorAction SilentlyContinue; $env:LQ_GAME_AT = '0'; $env:LQ_LLM = 'ok'; $env:LQ_HUB_CODE = '0'; $env:LQ_HUB_ON_AT = '0'; $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'; $script:hubExe = Join-Path $stub 'hideout-new.cmd' }
+    # The fake server: '1' = answers (HTTP probe up, lms ps works), '0' = down (probe down, lms ps fails). The probe value may be
+    # set apart from the tool by writing $env:LQ_SERVER_UP directly after.
+    function Set-Up($v) { $env:LQ_SERVER_UP = $v; $f = Join-Path $tmp 'ps-fail.flag'; if ($v -like '0*') { Set-Content $f 'down' } else { Remove-Item $f -ErrorAction SilentlyContinue } }
+    function Test-LockFree { $lf = New-Object IO.FileStream($gpu, 'OpenOrCreate', 'ReadWrite', 'ReadWrite'); $ok = $true; try { $lf.Lock(0, 1); $lf.Unlock(0, 1) } catch { $ok = $false } finally { $lf.Dispose() }; $ok }
+    function Reset-State { Remove-Item (Join-Path $tmp '*.txt'), (Join-Path $tmp '*.log'), (Join-Path $tmp '*.cnt'), (Join-Path $tmp 'ps.json'), $wbRec, $hubRec -ErrorAction SilentlyContinue; Set-Up '0'; $script:llmScript = 'llm.ps1'; $env:LQ_GAME_AT = '0'; $env:LQ_LLM = 'ok'; $env:LQ_HUB_CODE = '0'; $env:LQ_HUB_ON_AT = '0'; $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'; $script:hubExe = Join-Path $stub 'hideout-new.cmd' }
     function Run-Queue([string[]]$More = @()) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $queue, '-OpsScripts', $stub, '-Gh', (Join-Path $stub 'gh.cmd'),
-            '-LlmScript', (Join-Path $stub 'llm.ps1'), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log, '-HideoutExe', $script:hubExe) + $More
+            '-LlmScript', (Join-Path $stub $script:llmScript), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log, '-HideoutExe', $script:hubExe,
+            '-GpuLock', $gpu, '-WorkbenchRecord', $wbRec, '-HubRecord', $hubRec) + $More
         $script:out = Invoke-HiddenText $ps $a
         $script:code = $LASTEXITCODE
     }
+    function Set-Loaded($arr) { ConvertTo-Json -Compress -InputObject @($arr) | Set-Content -Encoding UTF8 (Join-Path $tmp 'ps.json') }
+    function Loaded($id, $key = 'qwen3.6-35b-a3b') { @{ identifier = $id; modelKey = $key } }
     function Read-Log($n) { $p = Join-Path $tmp $n; if (Test-Path $p) { @(Get-Content $p) } else { @() } }
 
     # --- pure functions ---
@@ -208,7 +242,7 @@ switch ($env:LQ_LLM) {
     Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
     $env:LQ_HUB_ON_AT = '3'
     Run-Queue
-    Check 'hub turns on after job 1: job 2 held, clean summary' ($code -eq 0 -and $out -match 'local-queue held: ' -and $out -match "Paused while you're gaming" -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (Read-Log 'comment-2.txt').Count -eq 0 -and -not (Read-Log 'lms.log').Count)
+    Check 'hub turns on after job 1: job 2 held, clean summary' ($code -eq 0 -and $out -match 'local-queue held: ' -and $out -match "Paused while you're gaming" -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (Read-Log 'comment-2.txt').Count -eq 0 -and ((Read-Log 'lms.log') -join ' ') -notmatch 'unload|server|load ')
     # a hung exe: killed at the time limit (HubTimeoutSec 1), fails open, nothing left running
     Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = 'hang'
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -222,6 +256,191 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'name rule: a file not named hideout.exe is never run' ($code -eq 0 -and -not (Read-Log 'hub.log').Count -and $out -match 'posted 1' -and $out -match "Couldn't check whether the app's Gaming mode")
 
+
+    # --- SD5: the queue is a guest on the shared model server ---
+    Check 'static: the queue source never says unload --all' (-not ((Get-Content -Raw $queue) -match "'--all'|unload\s+--all"))
+    # pure
+    $pre = 'local-queue-77-'
+    $O = @{ Id = 'local-queue-77-1'; Key = 'm' }; $W = @{ Id = 'hideout-workbench-9-2'; Key = 'm' }; $R = @{ Id = 'listed-in-record'; Key = 'm' }; $F = @{ Id = 'thicket-job'; Key = 'x' }
+    Check 'owner: own prefix, workbench name, record id, foreign' ((Get-LoadOwner $O $pre @()) -eq 'own' -and (Get-LoadOwner $W $pre @()) -eq 'workbench' -and (Get-LoadOwner $R $pre @('LISTED-in-record')) -eq 'workbench' -and (Get-LoadOwner $R $pre @()) -eq 'foreign' -and (Get-LoadOwner $F $pre @()) -eq 'foreign')
+    Check 'owner: another queue run (other pid) is foreign, never ours' ((Get-LoadOwner @{ Id = 'local-queue-78-1' } $pre @()) -eq 'foreign')
+    $rec0 = @{ Ok = $true; Ids = @() }
+    Check 'gate: nothing loaded runs' (-not (Get-JobGate @{ Ok = $true; Items = @() } $rec0 'm' $true $pre).Hold)
+    Check 'gate: no reading holds' ((Get-JobGate @{ Ok = $false; Items = @() } $rec0 'm' $true $pre).Hold -match "couldn't tell")
+    Check 'gate: a Workbench load holds, wrapper or not' ((Get-JobGate @{ Ok = $true; Items = @($W) } $rec0 'm' $true $pre).Hold -match 'Workbench is using')
+    Check 'gate: a recorded id holds' ((Get-JobGate @{ Ok = $true; Items = @($R) } @{ Ok = $true; Ids = @('listed-in-record') } 'm' $true $pre).Hold -match 'Workbench is using')
+    Check 'gate: foreign model of the queue model is used as it is' ((Get-JobGate @{ Ok = $true; Items = @(@{ Id = 'mine-by-hand'; Key = 'm' }) } $rec0 'm' $true $pre).UseLoaded -eq 'mine-by-hand')
+    Check 'gate: foreign other model runs, nothing to use' ((Get-JobGate @{ Ok = $true; Items = @($F) } $rec0 'm' $true $pre) -and -not (Get-JobGate @{ Ok = $true; Items = @($F) } $rec0 'm' $true $pre).Hold -and -not (Get-JobGate @{ Ok = $true; Items = @($F) } $rec0 'm' $true $pre).UseLoaded)
+    Check 'gate: foreign model + old wrapper holds' ((Get-JobGate @{ Ok = $true; Items = @($F) } $rec0 'm' $false $pre).Hold -match 'not updated')
+    Check 'gate: foreign model + unreadable record holds' ((Get-JobGate @{ Ok = $true; Items = @($F) } @{ Ok = $false; Ids = @() } 'm' $true $pre).Hold -match "couldn't read")
+    $recT = Join-Path $tmp 'rec-unit.json'
+    Check 'record: missing file lists none' ((Read-WorkbenchIds $recT).Ok -and (Read-WorkbenchIds $recT).Ids.Count -eq 0)
+    Set-Content $recT '{"version":1,"loads":[{"identifier":"hideout-workbench-5-1"},{"identifier":"other-id"}]}'
+    Check 'record: identifiers read' ((Read-WorkbenchIds $recT).Ids -contains 'other-id' -and (Read-WorkbenchIds $recT).Ids.Count -eq 2)
+    Set-Content $recT '{"version":1,"loads":[]}'
+    Check 'record: empty list is fine' ((Read-WorkbenchIds $recT).Ok -and (Read-WorkbenchIds $recT).Ids.Count -eq 0)
+    Set-Content $recT 'not json {'
+    Check 'record: damaged file is no reading' (-not (Read-WorkbenchIds $recT).Ok)
+    Set-Content $recT '{"started":[{"module":"hideout-workbench","service":"lm-studio"}]}'
+    Check 'hub record: says it started the server' (Test-HubStartedServer $recT)
+    Set-Content $recT '{"started":[{"module":"x","service":"other"}]}'
+    Check 'hub record: another service is not the model server' (-not (Test-HubStartedServer $recT))
+    Set-Content $recT '{ broken'
+    Check 'hub record: unreadable counts as ours-not-to-stop' (Test-HubStartedServer $recT)
+    Remove-Item $recT
+    Check 'hub record: missing file says nothing started' (-not (Test-HubStartedServer $recT))
+    # the lock itself, in this process: a second taker is refused at once, a release frees it
+    $lk = Join-Path $tmp 'unit.lock'
+    $l1 = Enter-GpuLock $lk 'unit'
+    $l2 = Enter-GpuLock $lk 'unit2'
+    Check 'lock: first taker has it, second is refused, holder words written' ($l1.Fs -and -not $l2.Fs -and $l2.Why -match 'another job has the GPU \(unit\)' -and (Get-Content -Raw "$lk.holder") -match '"purpose":"unit"')
+    Exit-GpuLock $l1
+    $l3 = Enter-GpuLock $lk 'unit3'
+    Check 'lock: free again after release' ([bool]$l3.Fs)
+    Exit-GpuLock $l3
+
+    # the queue holds the lock for the whole job and releases it after; the wrapper is told its own name and that the lock is held
+    Reset-State; Set-Issues $oneJob
+    Run-Queue
+    $env1 = @(Read-Log 'llm-env.log')
+    Check 'job: wrapper sees the GPU lock held by the queue (busy), its own identifier and the held word' ($code -eq 0 -and $out -match 'posted 1' -and $env1.Count -eq 1 -and $env1[0] -match '^local-queue-\d+-1\|\d+\|\|busy$')
+    $lf = New-Object IO.FileStream($gpu, 'OpenOrCreate', 'ReadWrite', 'ReadWrite'); $freed = $true
+    try { $lf.Lock(0, 1); $lf.Unlock(0, 1) } catch { $freed = $false } finally { $lf.Dispose() }
+    Check 'job: the lock is released when the batch ends' $freed
+    Reset-State
+    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Run-Queue
+    $env2 = @(Read-Log 'llm-env.log')
+    Check 'two jobs: each its own identifier (-1, -2), lock free between' ($env2.Count -eq 2 -and $env2[0] -match '^local-queue-\d+-1\|' -and $env2[1] -match '^local-queue-\d+-2\|')
+
+    # the lock held by someone else: nothing runs, nothing is loaded, unloaded or stopped, exit 0
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    $held = New-Object IO.FileStream($gpu, 'OpenOrCreate', 'ReadWrite', 'ReadWrite'); $held.Lock(0, 1)
+    try { Run-Queue } finally { $held.Unlock(0, 1); $held.Dispose() }
+    Check 'lock held elsewhere: batch holds, exit 0, wrapper never runs, no lms call' ($code -eq 0 -and $out -match 'held: Paused: another job has the GPU' -and -not (Read-Log 'llm.log').Count -and -not (Read-Log 'lms.log').Count -and -not (Read-Log 'gh.log' | Where-Object { $_ -match 'comment|edit' }))
+
+    # a Workbench load: held, and not one lms command (no unload, no server stop)
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Loaded @((Loaded 'hideout-workbench-4242-3' 'qwen/qwen4-35b-a3b'))
+    Run-Queue
+    $lm = (Read-Log 'lms.log') -join "`n"
+    Check 'Workbench load listed: batch holds, wrapper never runs, nothing unloaded or stopped' ($code -eq 0 -and $out -match 'held: Paused: the Workbench is using the local model' -and -not (Read-Log 'llm.log').Count -and $lm -notmatch 'unload|server|load ')
+    # same model by the Workbench's record under a name that does not match its pattern
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Loaded @((Loaded 'adopted-by-wb'))
+    Set-Content -Encoding UTF8 $wbRec '{"version":1,"loads":[{"identifier":"adopted-by-wb","model":"qwen3.6-35b-a3b"}]}'
+    Run-Queue
+    Check 'recorded load: batch holds, nothing touched' ($code -eq 0 -and $out -match 'the Workbench is using' -and -not (Read-Log 'llm.log').Count -and ((Read-Log 'lms.log') -join ' ') -notmatch 'unload')
+    # a damaged list from the tool: no reading is never "none loaded"
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Content (Join-Path $tmp 'ps.json') 'garbage'
+    Run-Queue
+    Check 'list unreadable: batch holds, wrapper never runs' ($code -eq 0 -and $out -match "couldn't tell what is loaded" -and -not (Read-Log 'llm.log').Count)
+
+    # someone else's load of the queue's own model: used as it is, never unloaded
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Loaded @((Loaded 'my-hand-load'))
+    Run-Queue
+    $env3 = @(Read-Log 'llm-env.log')
+    Check 'foreign load of the same model: used as is (named to the wrapper), job runs' ($code -eq 0 -and $out -match 'posted 1' -and $env3[0] -match '\|my-hand-load\|')
+    Check 'foreign load of the same model: queue never unloads it, never stops the server' (((Read-Log 'lms.log') -join ' ') -notmatch 'unload my-hand-load|unload qwen|server')
+    # another model loaded by someone else: not touched, the job runs on its own name
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Loaded @((Loaded 'thicket-job' 'other/model'))
+    Run-Queue
+    Check 'foreign other model: job runs on its own identifier, nothing of the other is unloaded' ($code -eq 0 -and $out -match 'posted 1' -and @(Read-Log 'llm-env.log')[0] -match '^local-queue-\d+-1\|\d+\|\|busy$' -and ((Read-Log 'lms.log') -join ' ') -notmatch 'unload thicket-job|--all')
+    # a wrapper from before SD5 is not trusted near someone else's model; with nothing loaded it may run
+    Reset-State; Set-Issues $oneJob; Set-Up '1'; $script:llmScript = 'llm-old.ps1'
+    Set-Loaded @((Loaded 'thicket-job' 'other/model'))
+    Run-Queue
+    Check 'old wrapper + foreign load: batch holds, wrapper never runs' ($code -eq 0 -and $out -match 'not updated to leave it alone' -and -not (Read-Log 'llm.log').Count)
+    Reset-State; Set-Issues $oneJob; Set-Up '1'; $script:llmScript = 'llm-old.ps1'
+    Run-Queue
+    Check 'old wrapper + nothing loaded: runs' ($code -eq 0 -and $out -match 'posted 1')
+
+    # killed at the cap with someone else's model loaded meanwhile: own identifier only, server left up
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang-foreign'; Set-Up '0'
+    Run-Queue @('-JobTimeoutSec', '4', '-BatchTimeoutSec', '100')
+    $lm = (Read-Log 'lms.log') -join "`n"
+    Check 'kill with a foreign model loaded: only the own identifier unloaded, no server stop, no --all' ($code -eq 1 -and $out -match 'killed at the 4 s cap' -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'unload thicket-job|unload other|unload qwen|--all|server stop')
+    # killed, server found down, nothing else loaded and the hub says it started the server: not stopped
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'
+    Set-Content -Encoding UTF8 $hubRec '{"boot":1,"started":[{"module":"hideout-workbench","service":"lm-studio"}]}'
+    Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
+    $lm = (Read-Log 'lms.log') -join "`n"
+    Check 'kill, server the hub started: own unload only, server left to the hub' ($code -eq 1 -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'server stop')
+    # the wrapper stops for a game while someone else's model is loaded: own only
+    Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'game-foreign'; Set-Up '1'
+    Run-Queue
+    $lm = (Read-Log 'lms.log') -join "`n"
+    Check 'game during a job: held, own identifier unloaded, the other model and the server untouched' ($code -eq 0 -and $out -match 'held: game running' -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'thicket-job|other|--all|server')
+    # a job that ends normally while its own load is still listed (a wrapper that forgot): the queue lets that one go, no other
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Run-Queue
+    Check 'normal job, nothing left listed: no unload, no stop' ((((Read-Log 'lms.log') -join ' ') -notmatch 'unload|server') -and $code -eq 0)
+    # gaming on at the start: no lock taken, no lms at all (the lock file is still free for the test to take)
+    Reset-State; Set-Issues $oneJob; $env:LQ_GAME_AT = '1'; Set-Up '1'
+    Run-Queue
+    Check 'gaming on: held, no lms call, wrapper never runs' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'lms.log').Count -and -not (Read-Log 'llm.log').Count)
+    Reset-State
+
+    # --- review fixes (PR 1802) ---
+    # S1: a list whose entries lack the fields we read (a renamed field) is no reading: the batch holds, never "nothing loaded"
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Content (Join-Path $tmp 'ps.json') '[{"foo":1}]'
+    Run-Queue
+    Check 'renamed fields in the list: batch holds, wrapper never runs' ($code -eq 0 -and $out -match "couldn't tell what is loaded" -and -not (Read-Log 'llm.log').Count)
+    Reset-State; Set-Issues $oneJob; Set-Up '1'
+    Set-Loaded @((Loaded 'thicket-job' 'other/model'), @{ name = 'x' })
+    Run-Queue
+    Check 'one unreadable entry among good ones: no reading, batch holds' ($code -eq 0 -and $out -match "couldn't tell what is loaded" -and -not (Read-Log 'llm.log').Count)
+    # S2: the HTTP probe says down but the tool answers and lists a Workbench model: held (the probe is not evidence)
+    Reset-State; Set-Issues $oneJob; $env:LQ_SERVER_UP = '0'; Remove-Item (Join-Path $tmp 'ps-fail.flag') -ErrorAction SilentlyContinue
+    Set-Loaded @((Loaded 'hideout-workbench-4242-1' 'qwen/qwen4-35b-a3b'))
+    Run-Queue
+    Check 'probe says down, tool lists a Workbench model: batch holds, wrapper never runs' ($code -eq 0 -and $out -match 'Workbench is using' -and -not (Read-Log 'llm.log').Count)
+    # probe up but the tool fails: no reading, held (never "none loaded")
+    Reset-State; Set-Issues $oneJob; Set-Up '1'; Set-Content (Join-Path $tmp 'ps-fail.flag') 'x'
+    Run-Queue
+    Check 'probe up, tool fails: batch holds' ($code -eq 0 -and $out -match "couldn't tell what is loaded" -and -not (Read-Log 'llm.log').Count)
+    # server really down (probe down and tool fails): nothing is loaded, the job runs
+    Reset-State; Set-Issues $oneJob
+    Run-Queue
+    Check 'server down (probe and tool agree): the job runs' ($code -eq 0 -and $out -match 'posted 1')
+    # the server was up if the tool answered, whatever the probe said: a kill then never stops it
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'; $env:LQ_SERVER_UP = '0'; Remove-Item (Join-Path $tmp 'ps-fail.flag') -ErrorAction SilentlyContinue
+    Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
+    Check 'tool answered, probe missed: server counted up, no server stop after a kill' ($code -eq 1 -and ((Read-Log 'lms.log') -join ' ') -match 'unload local-queue-\d+-1' -and ((Read-Log 'lms.log') -join ' ') -notmatch 'server stop')
+    # S4: the lock is free again after every way out
+    Reset-State; Set-Issues $oneJob; Set-Up '1'; Set-Loaded @((Loaded 'hideout-workbench-4242-3'))
+    Run-Queue
+    Check 'lock released after a Workbench hold' ($out -match 'Workbench is using' -and (Test-LockFree))
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'
+    Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
+    Check 'lock released after a kill' ($out -match 'killed at the 3 s cap' -and (Test-LockFree))
+    Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'game'
+    Run-Queue
+    Check 'lock released after a game exit' ($out -match 'held: game running' -and (Test-LockFree))
+    Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'fail'
+    Run-Queue
+    Check 'lock released after a wrapper failure' ($code -eq 1 -and (Test-LockFree))
+    # S7: the wrapper exits 0 but its own load is still listed: the queue lets that one go, and only that one
+    Reset-State; Set-Issues $oneJob; Set-Up '1'; $env:LQ_LLM = 'leave-own'
+    Run-Queue
+    $lm = (Read-Log 'lms.log') -join "`n"
+    Check 'own load left listed after a normal exit: unloaded by its identifier, nothing else' ($code -eq 0 -and $out -match 'posted 1' -and @($lm -split "`n" | Where-Object { $_ -match '^unload ' }).Count -eq 1 -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch '--all|server|thicket')
+    # S8: the wrapper's own holds (4: lock, 5: Workbench model) hold the batch, exit 0, no failure
+    Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'exit4'
+    Run-Queue
+    Check 'wrapper exit 4: held with a note, exit 0, not a failure, nothing posted' ($code -eq 0 -and $out -match 'held: Paused: another job has the GPU' -and $out -notmatch 'failed [1-9]' -and -not ((Read-Log 'gh.log') -match 'comment|edit') -and (Test-LockFree))
+    Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'exit5'
+    Run-Queue
+    Check 'wrapper exit 5: held with a note, exit 0, not a failure, nothing posted' ($code -eq 0 -and $out -match 'held: Paused: the Workbench is using' -and $out -notmatch 'failed [1-9]' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+    # the wrapper test: a comment that merely names the variable is not a wrapper that carries the rule
+    $cmt = Join-Path $tmp 'wrapper-comment.ps1'; Set-Content $cmt '# FOXGLOVE_LLM_IDENTIFIER is coming'
+    Check 'old wrapper that only mentions the variable is not trusted' (-not (Test-WrapperOwnsIdentifier $cmt) -and (Test-WrapperOwnsIdentifier (Join-Path $stub 'llm.ps1')))
+    Reset-State
+
     # --- caps ---
     Reset-State
     Set-Issues @(1..4 | ForEach-Object { Issue $_ "type: log-triage`ninput: $myLog" })
@@ -232,13 +451,13 @@ switch ($env:LQ_LLM) {
     Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
     $lms = (Read-Log 'lms.log') -join "`n"
     Check 'job timeout: killed, exit 1, nothing posted' ($code -eq 1 -and $out -match 'killed at the 3 s cap' -and -not ((Read-Log 'gh.log') -match 'comment'))
-    Check 'job timeout: model unloaded and server stopped' ($lms -match 'unload qwen3\.6-35b-a3b' -and $lms -match 'server stop')
+    Check 'job timeout: only its own identifier unloaded, server stopped' ($lms -match 'unload local-queue-\d+-1' -and $lms -notmatch 'unload qwen3' -and $lms -notmatch '--all' -and $lms -match 'server stop')
     Reset-State; $env:LQ_LLM = 'fail'
     Run-Queue
     Check 'wrapper failure: exit 1, no comment, no label' ($code -eq 1 -and $out -match 'failed 1' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
 }
 finally {
-    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE -ErrorAction SilentlyContinue
+    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_GPU_LOCK, Env:LQ_GPU_LOCK -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails local-queue test(s) failed"; exit 1 }

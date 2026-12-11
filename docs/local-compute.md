@@ -107,15 +107,48 @@ if it is named `hideout.exe` (`-HideoutExe`, env `FOXGLOVE_HIDEOUT_EXE`, default
 (it would start Hideout). The check is before each job only: a switch to Gaming mode during a running job (up to
 10 minutes), or a direct run of the git-ignored `tools\local-llm.ps1`, is covered only once that wrapper gets the
 same call (On-call). BelowNormal priority; 10 minutes per job (`-JobTimeoutSec`), 45 minutes per batch
-(`-BatchTimeoutSec`), 5 jobs (`-MaxJobs`). A job that overruns is killed by exact PID and the model is
-unloaded with `lms.exe` (the server stopped if the run found it down), so nothing stays resident. The
+(`-BatchTimeoutSec`), 5 jobs (`-MaxJobs`). A job that overruns is killed by exact PID and its own load is
+unloaded with `lms.exe` by identifier (the server stopped only if the run found it down and nothing is loaded), so nothing of the queue's stays resident. The
 wrapper writes the `local-llm-usage.csv` row (task `local-queue:<type>`). The summary line goes to
 `%LOCALAPPDATA%\Foxglove\ops\summary.log` like the other ops scripts. Tests: `scripts/ops/test-local-queue.ps1`
 (stubs only, part of `test-ops.ps1`).
+
+**Sharing the model server (SD5).** The queue is a guest on the one model server the Workbench also uses
+(`docs/hideout-contract.md` §8.13; the Workbench's models are named `hideout-workbench-{pid}-{n}` and listed
+in `<data>\workbench\local-loads.json`). Per job the queue:
+1. takes the **same GPU lock** the Workbench takes (`C:\AI\config\arete-gpu.lock`, `-GpuLock` or env
+   `FOXGLOVE_GPU_LOCK`; an exclusive lock on byte 0, holder words in `<file>.holder`) for the whole job. One try,
+   no wait: if another job holds it the batch holds (exit 0, `held: Paused: another job has the GPU ...`) and
+   runs again at the next hand-over event;
+2. reads what is loaded (`lms ps --json` is the evidence, taken after the lock; a list with an entry it can't read
+   is no reading; a tool that fails while the server answers is "can't tell" and holds; a server that is down lists
+   nothing) and **holds** while a `hideout-workbench-*` instance, or an identifier the Workbench's record
+   lists, is loaded: the Workbench wins, the queue is batch and waits;
+3. gives the wrapper its own identifier `local-queue-<pid>-<n>` (env `FOXGLOVE_LLM_IDENTIFIER`) and tells it the
+   lock is already held (env `FOXGLOVE_GPU_LOCK_HELD` = the queue's pid). A model someone else loaded (another
+   app, the user's own, a dead queue run) is never counted as the queue's: if it is the queue's model it is
+   used as it is (env `FOXGLOVE_LLM_USE_LOADED`) and never unloaded or reloaded; another model is left alone;
+4. unloads **only its own identifier** (after each job if still listed, blind after a kill or a game exit), never by
+   the model's name and never `unload --all`, and stops the server only if this run found it down, the list shows
+   nothing at all loaded and the hub's record (`local-services.json`) doesn't say the hub started it for an app;
+5. never loads with Gaming mode or a game on (unchanged); when it must back off it unloads its own load only.
+A wrapper that does not mention `FOXGLOVE_LLM_IDENTIFIER` yet is not trusted near anyone else's model: the batch
+holds while any model it doesn't own is loaded (it runs when nothing is loaded). The wrapper is git-ignored, so
+its half is a hand-off patch (`review\workbench\sd5-local-llm-patch.md`) that On-call applies after gaming.
+Notes: an old wrapper loads by model name, so after a kill the queue's unload of its own identifier finds
+nothing and the model stays resident until its TTL (safe: nothing of anyone else's is touched; it ends when the
+patch is applied). The queue may load its model beside another app's resident one; if the card can't hold both the
+load fails and the job fails, nothing is unloaded. A queue job holds the lock for up to its time cap, so a
+Workbench Send during it waits its own 2 minutes and then says the GPU is busy (rare: the queue holds while a
+Workbench model is loaded and while gaming). If the queue itself is killed from outside, the OS frees the lock;
+a wrapper it started runs on to its own time limit. A wrapper's exit 4 (lock held) or 5 (Workbench model loaded)
+is a hold (exit 0), not a failure; `tools\digest.ps1` gets the same 4 or 5 when the Workbench is busy and says
+"local model failed, read the raw file".
+Tests: `scripts/ops/test-local-queue.ps1` (fake `lms`, fake model list, scratch lock, record and hub files).
 
 **Review step:** a Sonnet agent at low effort reads every `local-review` comment against its input
 before anything is used or posted outward; then the Planner closes the issue or relabels it
 `compute:claude` as above. Update the accept-rate table after each batch.
 
 ## Digests of big outputs: pointer only (Meta-planner, 11/14)
-`tools\digest.ps1 <file>` (outputs over 8k chars; 10-min model TTL, unloaded on a game) returns SUMMARY, verbatim KEY LINES (each checked against the raw) and WHERE TO LOOK. It saves tokens only as a pointer: open the raw lines it names before acting, never quote the digest as fact, read the raw whole when it says "not stated" or you act on a cause, verdict or count. Shadow test of 30 real outputs: 28 fine, 2 inverted a clause (a cause; a CI status). If a digest ever misleads someone, say so on the Meta-planner's issue and the prompt is tightened again.
+`tools\digest.ps1 <file>` (outputs over 8k chars; 10-min model TTL; a game no longer unloads it, it ends at the TTL) returns SUMMARY, verbatim KEY LINES (each checked against the raw) and WHERE TO LOOK. It saves tokens only as a pointer: open the raw lines it names before acting, never quote the digest as fact, read the raw whole when it says "not stated" or you act on a cause, verdict or count. Shadow test of 30 real outputs: 28 fine, 2 inverted a clause (a cause; a CI status). If a digest ever misleads someone, say so on the Meta-planner's issue and the prompt is tightened again.
