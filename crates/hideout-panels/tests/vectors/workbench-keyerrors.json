@@ -1,0 +1,1104 @@
+{
+  "reply": {
+    "panel": "none",
+    "text": ""
+  },
+  "pages": {
+    "needs_key": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Claude with your API key needs a key first. Open Engines on the Workbench page, paste your key and press Save, then press Retry here.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "not_allowed": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "The app can't use your API key until you allow it in Hideout. Press Allow on the Workbench's card on Hideout's Apps page, then press Retry here. If this still shows after you pressed Allow, restart Hideout.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "key_unreadable": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "The app couldn't read your API key on this PC. Press Retry. If it happens again, restart Hideout, then press Retry here.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "key_refused": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key from your Claude Console account, then press Retry here.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "out_of_credit": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Your Anthropic account is out of credit. Add credit in your Claude Console account (platform.claude.com, under Billing), then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "offline": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Can't reach Anthropic. Check this PC's internet connection, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "rate_limited": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Anthropic is limiting how fast this account can send. Wait a minute, then press Retry. If this keeps coming back, check the limits in your Claude Console account (platform.claude.com, under Limits).",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "overloaded": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Anthropic's service is busy right now. Wait a few minutes, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "account_refused": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Anthropic says your account can't do this with your API key right now. Sign in to your Claude Console account (platform.claude.com) to see why, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "other_masked": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox den · Claude with your API key"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-mode",
+          "props": {
+            "label": "Mode",
+            "options": [
+              "Manual",
+              "Accept edits",
+              "Plan",
+              "Auto",
+              "Bypass permissions"
+            ],
+            "value": "Manual"
+          }
+        },
+        {
+          "type": "choice",
+          "id": "wb-model",
+          "props": {
+            "label": "Model",
+            "options": [
+              "Default (recommended)",
+              "Opus",
+              "Haiku"
+            ],
+            "value": "Default (recommended)"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Summarise this folder."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Claude stopped with an error: Bad request: x-api-key was [hidden], then [hidden], then key=[hidden]. Press Retry. If the same error comes back, start a new conversation in this folder; this one stays here to read.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Ready",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    }
+  }
+}

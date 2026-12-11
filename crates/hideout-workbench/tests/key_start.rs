@@ -1446,12 +1446,16 @@ fn the_start_words_use_the_apps_own_words() {
         Failure::KeyRefused,
         Failure::OutOfCredit,
         Failure::Offline,
+        Failure::RateLimited,
+        Failure::Overloaded,
+        Failure::AccountRefused,
+        Failure::Other("odd".into()),
     ]
     .map(|f| failure_words_for(&f, "Claude", true));
     // The plan's words for the lines a key conversation can end with, word for word.
     assert_eq!(
         all[4],
-        "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key, then press Retry here."
+        "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key from your Claude Console account, then press Retry here."
     );
     assert_eq!(
         all[5],
@@ -1460,6 +1464,19 @@ fn the_start_words_use_the_apps_own_words() {
     assert_eq!(
         all[6],
         "Can't reach Anthropic. Check this PC's internet connection, then press Retry."
+    );
+    assert_eq!(
+        all[7],
+        "Anthropic is limiting how fast this account can send. Wait a minute, then press Retry. If this keeps coming back, check the limits in your Claude Console account (platform.claude.com, under Limits)."
+    );
+    assert_eq!(
+        all[8],
+        "Anthropic's service is busy right now. Wait a few minutes, then press Retry."
+    );
+    assert_eq!(all[9], "Anthropic says your account can't do this with your API key right now. Sign in to your Claude Console account (platform.claude.com) to see why, then press Retry.");
+    assert_eq!(
+        all[10],
+        "Claude stopped with an error: odd. Press Retry. If the same error comes back, start a new conversation in this folder; this one stays here to read."
     );
     assert_eq!(
         all[1],
@@ -1778,4 +1795,519 @@ fn the_pages_pass_the_contract_and_are_kept_for_the_hubs_render_tests() {
     for page in ["conv_key_header", "conv_key_reply", "conv_key_gaming"] {
         assert!(!kept[page].to_string().contains("qwen"), "{page}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// (W3-4c) The engine's errors, sorted, in words, and masked.
+
+/// A scenario whose first turn ends with the engine's error `message`, then a plain reply.
+fn erroring(message: &str, local: bool) -> Scenario {
+    let base = if local { local_quick() } else { quick() };
+    Scenario {
+        turns: vec![
+            vec![Step::Error(hideout_acp::scenario::RpcError {
+                code: -32603,
+                message: message.into(),
+            })],
+            vec![chunk("Fine.")],
+        ],
+        ..base
+    }
+}
+
+/// A key conversation whose first turn ends with `message`: what it ended with and what the
+/// page says (line, tone, Retry).
+fn errored(name: &str, message: &str) -> (Rig, String, TurnEnd, (String, String, bool)) {
+    let mut r = Rig::new(name, &erroring(message, false), Some(fake_key()));
+    let id = r.conversation(true, "Hello.");
+    let end = r.ended(&id, 0);
+    let words = failed_words(&r, &id);
+    (r, id, end, words)
+}
+
+/// One failed turn's line: exactly `line`, in `attention`, with Retry, and no key anywhere.
+fn assert_error_line(name: &str, message: &str, want: Failure, line: &str) {
+    let (r, id, end, (text, tone, retry)) = errored(name, message);
+    assert_eq!(end, TurnEnd::Failed(want), "{message}");
+    assert_eq!(text, line);
+    assert_eq!(tone, "attention");
+    assert!(retry, "Retry is drawn");
+    // The page's accessible label is the visible text.
+    let t = r.tree(&id);
+    assert_eq!(find(&t, "t0-why").unwrap()["props"]["text"], line);
+    assert_no_key(&r, &fake_key(), &[&id]);
+}
+
+#[test]
+fn a_rate_limit_says_to_wait_a_minute_and_press_retry() {
+    assert_error_line(
+        "e429",
+        "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}",
+        Failure::RateLimited,
+        "Anthropic is limiting how fast this account can send. Wait a minute, then press Retry. If this keeps coming back, check the limits in your Claude Console account (platform.claude.com, under Limits).",
+    );
+}
+
+#[test]
+fn an_overloaded_service_says_to_wait_a_few_minutes_and_press_retry() {
+    assert_error_line(
+        "e529",
+        "API Error: 529 overloaded_error",
+        Failure::Overloaded,
+        "Anthropic's service is busy right now. Wait a few minutes, then press Retry.",
+    );
+}
+
+#[test]
+fn a_connect_failure_says_this_pcs_internet_connection() {
+    assert_error_line(
+        "econnect",
+        "Unable to connect to API (ConnectionRefused)",
+        Failure::Offline,
+        "Can't reach Anthropic. Check this PC's internet connection, then press Retry.",
+    );
+}
+
+#[test]
+fn a_request_that_timed_out_says_this_pcs_internet_connection_too() {
+    assert_error_line(
+        "etimeout",
+        "Request timed out.",
+        Failure::Offline,
+        "Can't reach Anthropic. Check this PC's internet connection, then press Retry.",
+    );
+}
+
+#[test]
+fn a_refused_key_says_replace_it_and_engines_says_so_until_a_reply_works() {
+    let (mut r, id, end, (text, tone, retry)) = errored(
+        "e401",
+        "API Error: 401 {\"error\":{\"message\":\"invalid x-api-key\"}}",
+    );
+    assert_eq!(end, TurnEnd::Failed(Failure::KeyRefused));
+    assert_eq!(
+        text,
+        "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key from your Claude Console account, then press Retry here."
+    );
+    assert_eq!((tone.as_str(), retry), ("attention", true));
+    // Engines carries the refusal (the saved key is unchanged, so Replace and Remove stay).
+    let page = r.page().to_string();
+    assert!(page.contains(key::NOT_ACCEPTED), "{page}");
+    // A reply that works ends it.
+    r.send(&id, "Again.");
+    let end = r.ended(&id, 1);
+    assert!(matches!(end, TurnEnd::Stopped(_)), "{end:?}");
+    r.drain();
+    let page = r.page().to_string();
+    assert!(!page.contains(key::NOT_ACCEPTED), "{page}");
+    assert_no_key(&r, &fake_key(), &[&id]);
+}
+
+#[test]
+fn a_disabled_organization_or_a_403_is_the_account_not_the_key_and_engines_keeps_key_saved() {
+    for (name, message) in [
+        ("edisabled", "This organization has been disabled."),
+        ("edisabled2", "Error: disabled organization"),
+        ("edisabled3", "disabled api key authentication"),
+        (
+            "e403",
+            "API Error: 403 {\"error\":{\"type\":\"permission_error\"}}",
+        ),
+    ] {
+        let (r, id, end, (text, tone, retry)) = errored(name, message);
+        assert_eq!(end, TurnEnd::Failed(Failure::AccountRefused), "{message}");
+        assert_eq!(
+            text,
+            "Anthropic says your account can't do this with your API key right now. Sign in to your Claude Console account (platform.claude.com) to see why, then press Retry."
+        );
+        assert_eq!((tone.as_str(), retry), ("attention", true));
+        // The key is not what is wrong: Engines still says "Key saved".
+        let page = r.page().to_string();
+        assert!(page.contains("Key saved"), "{page}");
+        assert!(!page.contains(key::NOT_ACCEPTED), "{page}");
+        assert_no_key(&r, &fake_key(), &[&id]);
+    }
+}
+
+#[test]
+fn a_credit_balance_error_says_to_add_credit() {
+    assert_error_line(
+        "ecredit",
+        "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.",
+        Failure::OutOfCredit,
+        "Your Anthropic account is out of credit. Add credit in your Claude Console account (platform.claude.com, under Billing), then press Retry.",
+    );
+}
+
+/// The key as an engine might echo it back: whole, in capitals, glued to a word.
+fn echoed(key: &str) -> String {
+    format!(
+        "Bad request: x-api-key was {key}, then {}, then key=Bearer-{key}",
+        key.to_uppercase()
+    )
+}
+
+/// No needle of `key` in any case in `hay`.
+fn assert_not_in_any_case(hay: &str, key: &str, what: &str) {
+    let hay = hay.to_lowercase();
+    for n in needles(key) {
+        assert!(!hay.contains(&n.to_lowercase()), "{n:?} is in {what}");
+    }
+}
+
+#[test]
+fn an_unknown_error_is_kept_as_today_with_a_key_shaped_word_hidden() {
+    let key = fake_key();
+    let (r, id, end, (text, tone, retry)) = errored("eother", &echoed(&key));
+    let TurnEnd::Failed(Failure::Other(kept)) = end.clone() else {
+        panic!("{end:?}")
+    };
+    // What is kept is masked, not only what is drawn.
+    assert!(kept.contains("[hidden]"), "{kept}");
+    assert_not_in_any_case(&kept, &key, "the kept failure");
+    // Today's line, with the masked text, and Retry.
+    assert!(
+        text.starts_with("Claude stopped with an error: Bad request: x-api-key was [hidden]"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            ". Press Retry. If the same error comes back, start a new conversation in this folder; this one stays here to read."
+        ),
+        "{text}"
+    );
+    assert_eq!((tone.as_str(), retry), ("attention", true));
+    assert_not_in_any_case(&text, &key, "the failed turn's line");
+    assert_no_key(&r, &key, &[&id]);
+    // Every file the app wrote, in any case.
+    let mut files = Vec::new();
+    files_under(&r.w.root, &mut files);
+    for f in files {
+        if f.file_name().is_some_and(|n| n == "sc.json" || n == FAKE) {
+            continue;
+        }
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        assert_not_in_any_case(
+            &String::from_utf8_lossy(&bytes),
+            &key,
+            &f.display().to_string(),
+        );
+    }
+    for line in LOG.get_or_init(Default::default).lock().unwrap().iter() {
+        assert_not_in_any_case(line, &key, "a log line");
+    }
+}
+
+#[test]
+fn a_conversation_on_this_pc_masks_its_error_text_too() {
+    let key = fake_key();
+    let mut r = Rig::new(
+        "elocal",
+        &erroring(&format!("Server said: {key} is not valid here"), true),
+        Some(key.clone()),
+    );
+    let id = r.conversation(false, "Hello.");
+    let end = r.ended(&id, 0);
+    let TurnEnd::Failed(Failure::Other(kept)) = &end else {
+        panic!("{end:?}")
+    };
+    assert!(kept.contains("[hidden]"), "{kept}");
+    assert_not_in_any_case(kept, &key, "the kept failure");
+    let (text, _, retry) = failed_words(&r, &id);
+    assert!(text.contains("[hidden]") && retry, "{text}");
+    assert_not_in_any_case(&text, &key, "the line");
+    assert_no_key(&r, &key, &[&id]);
+}
+
+#[test]
+fn text_a_log_held_before_the_mask_is_masked_again_at_the_draw() {
+    use hideout_workbench::page::failure_words_for;
+    let key = fake_key();
+    for route in [true, false] {
+        let raw = Failure::Other(format!("old line with {} in it", key.to_uppercase()));
+        let words = failure_words_for(&raw, "Claude", route);
+        assert!(words.contains("[hidden]"), "{words}");
+        assert_not_in_any_case(&words, &key, "the line");
+    }
+}
+
+// ---- The pages kept for the hub's render tests (W3-4c).
+
+const ERROR_VECTORS: &str = "../hideout-panels/tests/vectors/workbench-keyerrors.json";
+
+/// A key conversation whose first turn failed one way, as its page reads then.
+fn failed_page(name: &str, sc: &Scenario, vault: impl FnOnce(&mut Vault)) -> (Value, String) {
+    let mut r = Rig::new(name, sc, Some(fake_key()));
+    vault(&mut r.vault);
+    let id = r.conversation(true, "Summarise this folder.");
+    r.until("the turn to fail", |r| end_of(&r.app, &id, 0).is_some());
+    r.drain();
+    let tree = r.tree(&id);
+    let den = r.w.den.display().to_string();
+    assert_no_key(&r, &fake_key(), &[&id]);
+    r.app.shutdown();
+    (tree, den)
+}
+
+#[test]
+fn the_error_pages_pass_the_contract_and_are_kept_for_the_hubs_render_tests() {
+    let mut kept = serde_json::Map::new();
+    let mut dens = Vec::new();
+    let mut add = |key: &str, (tree, den): (Value, String)| {
+        kept.insert(key.into(), tree);
+        dens.push(den);
+    };
+    add(
+        "needs_key",
+        failed_page("v-needs", &quick(), |v| v.value = None),
+    );
+    add(
+        "not_allowed",
+        failed_page("v-denied", &quick(), |v| v.fail = Some(5)),
+    );
+    add(
+        "key_unreadable",
+        failed_page("v-broken", &quick(), |v| v.fail = Some(6)),
+    );
+    for (key, message) in [
+        ("key_refused", "API Error: 401 invalid x-api-key"),
+        (
+            "out_of_credit",
+            "Your credit balance is too low to access the Anthropic API.",
+        ),
+        ("offline", "Unable to connect to API (ConnectionRefused)"),
+        ("rate_limited", "API Error: 429 rate_limit_error"),
+        ("overloaded", "API Error: 529 overloaded_error"),
+    ] {
+        add(
+            key,
+            failed_page(&format!("v-{key}"), &erroring(message, false), |_| {}),
+        );
+    }
+    add(
+        "account_refused",
+        failed_page(
+            "v-account",
+            &erroring("This organization has been disabled.", false),
+            |_| {},
+        ),
+    );
+    // An unknown error that echoed a key-shaped word (the fake one, in capitals too).
+    add(
+        "other_masked",
+        failed_page("v-other", &erroring(&echoed(&fake_key()), false), |_| {}),
+    );
+    for (name, tree) in &kept {
+        hideout_contract::panel::validate(&contract_panel(tree), &hideout_contract::panel::LIMITS)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+    let v = json!({"reply": {"panel": "none", "text": ""}, "pages": kept});
+    let mut text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    for den in dens {
+        let escaped = serde_json::to_string(&den).unwrap();
+        let fixed = serde_json::to_string(r"C:\Users\fox\fox den").unwrap();
+        let (escaped, fixed) = (&escaped[1..escaped.len() - 1], &fixed[1..fixed.len() - 1]);
+        let cut = escaped.char_indices().map(|(k, _)| k);
+        for k in cut.filter(|k| escaped.len() - k >= 20) {
+            text = text.replace(&format!("\u{2026}{}", &escaped[k..]), fixed);
+        }
+        text = text.replace(escaped, fixed);
+    }
+    assert!(!text.contains("keystart"), "a scratch path is in the pages");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ERROR_VECTORS);
+    if std::env::var_os("HIDEOUT_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        on_disk.replace("\r\n", "\n") == text,
+        "{} is not what the pages are now; run with HIDEOUT_BLESS=1 and review the diff",
+        path.display()
+    );
+    // No key, whole or in part, in any case; only the placeholder shows.
+    let lower = text.to_lowercase();
+    for n in needles(&fake_key()) {
+        assert!(!lower.contains(&n.to_lowercase()), "{n}");
+    }
+    assert!(text.contains("[hidden]"));
+}
+
+// ---- (W3-4c, after review) Routes, replies and the key's generation.
+
+/// A conversation on this PC whose first turn ends with the engine's error `message`.
+fn local_error(name: &str, message: &str) -> (Rig, String, TurnEnd, String) {
+    let mut r = Rig::new(name, &erroring(message, true), Some(fake_key()));
+    let id = r.conversation(false, "Hello.");
+    let end = r.ended(&id, 0);
+    let (text, tone, retry) = failed_words(&r, &id);
+    assert_eq!((tone.as_str(), retry), ("attention", true));
+    (r, id, end, text)
+}
+
+#[test]
+fn a_local_conversation_never_blames_anthropic_or_the_internet_for_its_model() {
+    let drop_line = "Claude couldn't reach the model on this PC. Press Retry. If it fails again, open Engines and press Test.";
+    let busy_line = "The model on this PC is busy. Wait a moment, then press Retry. If it fails again, open Engines and press Test.";
+    for (name, message, want, line) in [
+        (
+            "l-conn",
+            "Unable to connect to API (ConnectionRefused)",
+            Failure::Offline,
+            drop_line,
+        ),
+        ("l-time", "Request timed out.", Failure::Offline, drop_line),
+        (
+            "l-429",
+            "API Error: 429 rate_limit_error",
+            Failure::RateLimited,
+            busy_line,
+        ),
+        (
+            "l-529",
+            "API Error: 529 overloaded_error",
+            Failure::Overloaded,
+            busy_line,
+        ),
+    ] {
+        let (r, id, end, text) = local_error(name, message);
+        assert_eq!(end, TurnEnd::Failed(want), "{message}");
+        assert_eq!(text, line);
+        assert!(
+            !text.contains("Anthropic") && !text.contains("internet"),
+            "{text}"
+        );
+        assert_no_key(&r, &fake_key(), &[&id]);
+    }
+}
+
+#[test]
+fn the_key_route_keeps_its_anthropic_lines_and_the_local_route_has_its_own() {
+    use hideout_workbench::page::failure_words_for;
+    for f in [Failure::Offline, Failure::RateLimited, Failure::Overloaded] {
+        let key = failure_words_for(&f, "Claude", true);
+        let local = failure_words_for(&f, "Claude", false);
+        assert!(key.contains("Anthropic"), "{key}");
+        assert!(
+            !local.contains("Anthropic") && !local.contains("internet"),
+            "{local}"
+        );
+        assert_ne!(key, local);
+    }
+}
+
+/// A key conversation whose turns are: refused, an end with no reply, a reply cut at
+/// `max_tokens`.
+fn refused_then(second: Vec<Step>, third: Vec<Step>) -> Scenario {
+    Scenario {
+        turns: vec![
+            vec![Step::Error(hideout_acp::scenario::RpcError {
+                code: -32603,
+                message: "API Error: 401 invalid x-api-key".into(),
+            })],
+            second,
+            third,
+        ],
+        ..quick()
+    }
+}
+
+#[test]
+fn engines_refused_row_clears_only_when_a_reply_came_back() {
+    // A fake bad key; turn 2 ends `end_turn` with nothing said, turn 3 says something and is
+    // cut at `max_tokens`, turn 4 (below) ends `refusal` after a reply.
+    let mut sc = refused_then(
+        vec![],
+        vec![chunk("Part of an answer."), Step::Stop("max_tokens".into())],
+    );
+    sc.turns
+        .push(vec![chunk("No."), Step::Stop("refusal".into())]);
+    sc.turns
+        .push(vec![Step::Error(hideout_acp::scenario::RpcError {
+            code: -32603,
+            message: "API Error: 401 invalid x-api-key".into(),
+        })]);
+    sc.turns.push(vec![Step::Stop("cancelled".into())]);
+    let mut r = Rig::new("refused-clears", &sc, Some(fake_key()));
+    let id = r.conversation(true, "Hello.");
+    assert_eq!(r.ended(&id, 0), TurnEnd::Failed(Failure::KeyRefused));
+    assert!(r.page().to_string().contains(key::NOT_ACCEPTED));
+    // An end with no reply says nothing about the key.
+    r.send(&id, "Again.");
+    assert_eq!(r.ended(&id, 1), TurnEnd::Stopped("end_turn".into()));
+    r.drain();
+    assert!(
+        r.page().to_string().contains(key::NOT_ACCEPTED),
+        "a turn with no reply cleared the refused row"
+    );
+    // A reply cut short still shows Anthropic took the key.
+    r.send(&id, "More.");
+    assert_eq!(r.ended(&id, 2), TurnEnd::Stopped("max_tokens".into()));
+    r.drain();
+    assert!(!r.page().to_string().contains(key::NOT_ACCEPTED));
+    // Refused again; a `refusal` that carried a reply clears it too.
+    r.send(&id, "Third.");
+    assert_eq!(r.ended(&id, 3), TurnEnd::Stopped("refusal".into()));
+    r.drain();
+    assert!(!r.page().to_string().contains(key::NOT_ACCEPTED));
+    // And an end that was a cancel with nothing said does not clear a refusal.
+    r.send(&id, "Fourth.");
+    assert_eq!(r.ended(&id, 4), TurnEnd::Failed(Failure::KeyRefused));
+    assert!(r.page().to_string().contains(key::NOT_ACCEPTED));
+    r.send(&id, "Fifth.");
+    r.ended(&id, 5);
+    r.drain();
+    assert!(r.page().to_string().contains(key::NOT_ACCEPTED));
+    assert_no_key(&r, &fake_key(), &[&id]);
+}
+
+#[test]
+fn an_old_keys_turn_that_ends_refused_after_a_replace_says_nothing_of_the_new_key() {
+    let card = Step::Permission(json!({
+    "toolCall": {"toolCallId": "t-write", "title": "Write a.txt", "kind": "edit",
+        "content": [{"type": "diff", "path": "a.txt", "oldText": null, "newText": "x\n"}]},
+    "options": [
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}
+    ]}));
+    let sc = Scenario {
+        turns: vec![vec![
+            card,
+            Step::Error(hideout_acp::scenario::RpcError {
+                code: -32603,
+                message: "API Error: 401 invalid x-api-key".into(),
+            }),
+        ]],
+        ..quick()
+    };
+    let mut r = Rig::new("stale-key", &sc, Some(fake_key()));
+    let id = r.conversation(true, "Write a.txt.");
+    r.until("the card", |r| {
+        r.app
+            .conversation(&id)
+            .is_some_and(|c| c.thread.waiting() > 0)
+    });
+    // The user replaces the key while the old key's reply waits.
+    r.event("", key::REPLACE, "click", Value::Null);
+    r.event("", key::FIELD, "submit", json!(second_key()));
+    // The old key's turn then ends refused: it says nothing about the new key.
+    r.event(&id, "t0-0-o0", "click", Value::Null);
+    assert_eq!(r.ended(&id, 0), TurnEnd::Failed(Failure::KeyRefused));
+    r.drain();
+    let page = r.page().to_string();
+    assert!(!page.contains(key::NOT_ACCEPTED), "{page}");
+    assert!(page.contains("Key saved"), "{page}");
+    assert_no_key(&r, &fake_key(), &[&id]);
+    assert_no_key(&r, &second_key(), &[&id]);
+}
+
+#[test]
+fn a_short_key_shaped_echo_is_hidden_on_the_page_in_any_case() {
+    let (r, id, end, (text, _, _)) = errored(
+        "eshort",
+        "Bad request: header Bearer-sk-ant-api03-ab and x-SK-ANT-q and key:xsk-ant-api03-zz",
+    );
+    assert!(matches!(end, TurnEnd::Failed(Failure::Other(_))), "{end:?}");
+    assert!(!text.to_lowercase().contains("sk-ant"), "{text}");
+    assert_eq!(text.matches("[hidden]").count(), 3, "{text}");
+    assert_no_key(&r, &fake_key(), &[&id]);
 }

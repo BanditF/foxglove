@@ -611,7 +611,10 @@ pub fn mask_secrets(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String| {
-        let keyish = word.starts_with("sk-")
+        // Any case, and anywhere in the word (`x-sk-ant-...`): the family prefix is enough.
+        let low = word.to_ascii_lowercase();
+        let keyish = low.starts_with("sk-")
+            || low.contains("sk-ant-")
             || (word.len() >= 32
                 && word.chars().any(|c| c.is_ascii_digit())
                 && word.chars().any(|c| c.is_ascii_alphabetic()));
@@ -685,6 +688,31 @@ mod tests {
 
     fn build(auth: Auth) -> ChildEnv {
         ChildEnv::build(&spec(), Some(CFG.into()), auth, parent).unwrap()
+    }
+
+    #[test]
+    fn mask_hides_key_shaped_words_in_any_case_and_glued_to_other_words() {
+        let fake = FAKE_KEY.to_string();
+        for text in [
+            fake.clone(),
+            fake.to_uppercase(),
+            format!("Bearer-{fake} and more"),
+            format!("x-api-key={fake}"),
+            "SK-ANT-API03-abcdefgh".to_string(),
+            "sk-ant-a".to_string(),
+            // Short and glued: only the family prefix anywhere in a word catches these.
+            "Bearer-sk-ant-api03-ab".to_string(),
+            "x-SK-ANT-q".to_string(),
+            "key:xsk-ant-api03-zz".to_string(),
+        ] {
+            let out = mask_secrets(&text);
+            assert!(out.contains("[hidden]"), "{text} -> {out}");
+            assert!(!out.to_lowercase().contains("sk-ant-"), "{out}");
+        }
+        assert_eq!(
+            mask_secrets("plain words, 429 and 15290"),
+            "plain words, 429 and 15290"
+        );
     }
 
     #[test]
