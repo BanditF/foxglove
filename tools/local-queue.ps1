@@ -27,6 +27,19 @@
 # down), so nothing stays resident. The wrapper appends the tools\local-llm-usage.csv row per job
 # (task = local-queue:<type>). Helpers come from scripts\ops (ops-common.ps1, game-check.ps1);
 # -OpsScripts points elsewhere if this file is copied out of the repo.
+#
+# Sharing the model (SD5): the queue is a guest on the PC's one model server. Per job it (1) takes the
+# same GPU lock the Workbench takes (arete-gpu.lock, byte 0, one try, no wait: held = the batch holds),
+# for the whole job; (2) reads what is loaded (`lms ps --json`) and HOLDS while a `hideout-workbench-*`
+# instance or one the Workbench's record (`local-loads.json`) lists is loaded; (3) gives the wrapper its
+# own identifier (`local-queue-<pid>-<n>`, env FOXGLOVE_LLM_IDENTIFIER) and tells it the lock is held
+# (FOXGLOVE_GPU_LOCK_HELD); a model someone else loaded is "someone else's": used as is when it is the
+# queue's model (FOXGLOVE_LLM_USE_LOADED) and never unloaded, reloaded or counted as the queue's own;
+# (4) unloads only its own identifier (never by model name, never `--all`), after a kill, after gaming
+# and after each job, and stops the server only when it found it down, nothing at all is loaded and the
+# hub's record (`local-services.json`) doesn't say the hub started it for an app. A wrapper that doesn't
+# carry FOXGLOVE_LLM_IDENTIFIER yet is not trusted near anyone else's model: the batch holds while one is
+# loaded (docs/local-compute.md has the patch for the git-ignored wrapper).
 [CmdletBinding()]
 param(
     [switch]$List,
@@ -41,6 +54,10 @@ param(
     [string]$Gh = 'gh',
     [string]$Lms = $(if ($env:FOXGLOVE_LMS) { $env:FOXGLOVE_LMS } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' }),
     [string[]]$AllowRoot = @(),                         # extra folders an input: path may point into
+    [string]$GpuLock = $(if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { 'C:\AI\config\arete-gpu.lock' }),  # the Workbench's lock file (route local.toml gpu_lock)
+    [string]$WorkbenchRecord,                           # default: the Workbench's <data>\local-loads.json
+    [string]$HubRecord,                                 # default: the hub's local-services.json
+    [string]$ServerServiceId = 'lm-studio',             # the hub's id for the model server (module.toml [[local_service]])
     [int]$HubTimeoutSec = 3,                            # how long hideout.exe --gaming may take (tests shorten it)
     [string]$HideoutExe = $(if ($env:FOXGLOVE_HIDEOUT_EXE) { $env:FOXGLOVE_HIDEOUT_EXE } else { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' })
 )
@@ -154,15 +171,156 @@ function Invoke-Hard([string]$File, [string[]]$Arguments, [int]$TimeoutSec) {
 }
 
 function Test-ServerUp {
-    if ($env:LQ_SERVER_UP) { return $env:LQ_SERVER_UP -eq '1' }   # tests pin it: the real port may be up (pilot TTL leaves it)
+    # Tests pin it (the real port may be up: a pilot's TTL leaves it); "0,1" = down on the first read, up on every later one.
+    if ($env:LQ_SERVER_UP) {
+        $seq = @($env:LQ_SERVER_UP -split ',')
+        $script:UpReads = 1 + [int]$script:UpReads
+        return $seq[[Math]::Min($script:UpReads, $seq.Count) - 1] -eq '1'
+    }
     try { Invoke-RestMethod 'http://127.0.0.1:1234/v1/models' -TimeoutSec 2 | Out-Null; $true } catch { $false }
 }
 
-# After a kill the wrapper's own finally never ran: unload by exact lms.exe path, stop the server if we found it down.
-function Stop-Resident([string]$ModelName, [bool]$ServerWasUp) {
-    if (-not (Test-Path $Lms)) { return }
-    $null = Invoke-Hard $Lms @('unload', $ModelName) 60
-    if (-not $ServerWasUp) { $null = Invoke-Hard $Lms @('server', 'stop') 60 }
+# --- sharing the model server (SD5) ---
+
+# The hub's folder, found as the hub finds it (HIDEOUT_CONFIG_DIR, HIDEOUT_HOME, else %LOCALAPPDATA%\Hideout).
+function Get-HubHome {
+    if ($env:HIDEOUT_CONFIG_DIR) { return $env:HIDEOUT_CONFIG_DIR }
+    if ($env:HIDEOUT_HOME) { return $env:HIDEOUT_HOME }
+    Join-Path $env:LOCALAPPDATA 'Hideout'
+}
+function Get-WorkbenchRecordPath {
+    if ($WorkbenchRecord) { return $WorkbenchRecord }
+    $d = if ($env:FOXGLOVE_CONFIG_DIR) { Join-Path $env:FOXGLOVE_CONFIG_DIR 'workbench' } else { Join-Path (Get-HubHome) 'workbench' }
+    Join-Path $d 'local-loads.json'
+}
+function Get-HubRecordPath { if ($HubRecord) { $HubRecord } else { Join-Path (Get-HubHome) 'local-services.json' } }
+
+# The GPU lock, the way the Workbench takes it (an exclusive lock on byte 0 of the file, holder words beside it
+# in <file>.holder). ONE try, no wait, no loop: held by someone else = @{ Fs = $null; Why }. Dropped by the OS if
+# this process dies.
+function Enter-GpuLock([string]$Path, [string]$Purpose) {
+    try {
+        $dir = Split-Path -Parent $Path
+        if ($dir) { New-Item -ItemType Directory -Force $dir | Out-Null }
+        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+    } catch { return @{ Fs = $null; Why = "couldn't open the GPU lock file ($($_.Exception.Message))" } }
+    try {
+        if ($fs.Length -eq 0) { $fs.WriteByte(0); $fs.Flush() }
+        $fs.Lock(0, 1)
+    } catch {
+        $fs.Dispose()
+        $who = ''
+        try { $h = Get-Content -Raw -LiteralPath ($Path + '.holder') | ConvertFrom-Json; if ($h.purpose) { $who = " ($($h.purpose))" } } catch {}
+        return @{ Fs = $null; Why = "another job has the GPU$who" }
+    }
+    try {
+        $info = @{ pid = $PID; purpose = $Purpose; since = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss') } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($Path + '.holder', $info, (New-Object Text.UTF8Encoding $false))
+    } catch {}   # words only
+    @{ Fs = $fs; Why = $null }
+}
+function Exit-GpuLock($Lock) {
+    if (-not $Lock -or -not $Lock.Fs) { return }
+    try { $Lock.Fs.Unlock(0, 1) } catch {}
+    $Lock.Fs.Dispose()
+}
+
+# What the server lists as loaded, through `lms ps --json`: @{ Ok; Answered; Items = @(@{ Id; Key }) }. The tool's own
+# answer is the evidence: a clean list (even `[]`) is Ok and Answered. The 2 s HTTP probe is never evidence of "nothing
+# loaded" (a busy server misses it): it only explains a tool that fails. Tool fails and the probe says up = no reading
+# (Ok = $false, the batch holds); tool fails and the probe says down = the server is down, nothing is loaded (Ok, not
+# Answered). An entry with no usable id (a renamed field) makes the whole list unreadable, never a shorter one.
+function Get-Loaded {
+    $none = @{ Ok = $false; Answered = $false; Items = @() }
+    if (-not (Test-Path -LiteralPath $Lms)) { return $none }
+    $r = Invoke-Hard $Lms @('ps', '--json') 30
+    if ($r.Code -ne 0 -or $r.Out.Trim() -notmatch '^\[') {
+        if ($r.Code -ne -1 -and -not (Test-ServerUp)) { return @{ Ok = $true; Answered = $false; Items = @() } }
+        return $none
+    }
+    try { $parsed = ConvertFrom-Json $r.Out } catch { return $none }
+    $n = 0
+    $items = @(foreach ($e in $parsed) {
+        $n++
+        $key = [string]$e.modelKey
+        $id = if ($e.identifier) { [string]$e.identifier } else { $key }
+        if ($id) { @{ Id = $id; Key = $key } }
+    })
+    if ($items.Count -ne $n) { return $none }
+    @{ Ok = $true; Answered = $true; Items = $items }
+}
+
+# The identifiers the Workbench's record lists (<data>\local-loads.json). A missing file lists none; a file that
+# can't be read or understood is Ok = $false.
+function Read-WorkbenchIds([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{ Ok = $true; Ids = @() } }
+    try {
+        $j = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+        if ($null -eq $j -or $j.PSObject.Properties.Name -notcontains 'loads') { return @{ Ok = $false; Ids = @() } }
+        @{ Ok = $true; Ids = @(foreach ($l in @($j.loads)) { if ($l.identifier) { [string]$l.identifier } }) }
+    } catch { @{ Ok = $false; Ids = @() } }
+}
+
+# True when the hub's record says it started the model server for an app (or the record can't be read: no proof it
+# isn't). The hub's own stop is the only thing that ends such a server.
+function Test-HubStartedServer([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $j = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+        foreach ($l in @($j.started)) { if ($l.service -eq $ServerServiceId) { return $true } }
+        $false
+    } catch { $true }
+}
+
+# Pure: whose is a loaded model? 'own' (this run's identifier), 'workbench' (hideout-workbench-* or listed in the
+# Workbench's record), else 'foreign' (someone else's: another app, the user's, a dead queue run).
+function Get-LoadOwner($Entry, [string]$OwnPrefix, [string[]]$WorkbenchIds) {
+    $id = [string]$Entry.Id
+    if ($id.StartsWith($OwnPrefix, [StringComparison]::OrdinalIgnoreCase)) { return 'own' }
+    if ($id.StartsWith('hideout-workbench-', [StringComparison]::OrdinalIgnoreCase)) { return 'workbench' }
+    if (@($WorkbenchIds | Where-Object { $_ -ieq $id }).Count) { return 'workbench' }
+    'foreign'
+}
+
+# Pure: may a job start with this on the server? @{ Hold = $null or the plain-words reason; UseLoaded = $null or the
+# identifier of someone else's load of the queue's own model, to use as it is }.
+function Get-JobGate($Loaded, $Record, [string]$ModelName, [bool]$WrapperOk, [string]$OwnPrefix) {
+    if (-not $Loaded.Ok) { return @{ Hold = "Paused: couldn't tell what is loaded in the model server. Run this again later."; UseLoaded = $null } }
+    $mine = @($Loaded.Items | Where-Object { (Get-LoadOwner $_ $OwnPrefix $Record.Ids) -eq 'workbench' })
+    if ($mine.Count) { return @{ Hold = 'Paused: the Workbench is using the local model. Run this again when it is done.'; UseLoaded = $null } }
+    $foreign = @($Loaded.Items | Where-Object { (Get-LoadOwner $_ $OwnPrefix $Record.Ids) -eq 'foreign' })
+    if (-not $foreign.Count) { return @{ Hold = $null; UseLoaded = $null } }
+    if (-not $Record.Ok) { return @{ Hold = "Paused: couldn't read the Workbench's record of its models, and another model is loaded. Run this again later."; UseLoaded = $null } }
+    if (-not $WrapperOk) { return @{ Hold = 'Paused: a model someone else loaded is in use and tools\local-llm.ps1 is not updated to leave it alone (docs/local-compute.md, SD5). Run this again when it is unloaded.'; UseLoaded = $null } }
+    $same = @($foreign | Where-Object { $_.Key -ieq $ModelName -or $_.Id -ieq $ModelName -or ([string]$_.Key).EndsWith("/$ModelName", [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1
+    @{ Hold = $null; UseLoaded = $(if ($same) { $same.Id } else { $null }) }
+}
+
+# The wrapper carries the identifier rule when its text reads the variable and loads with --identifier (read only,
+# never run; both strings must be there, so a mention in a comment alone is not enough).
+function Test-WrapperOwnsIdentifier([string]$Path) {
+    try { $t = [IO.File]::ReadAllText($Path); $t.Contains('$env:FOXGLOVE_LLM_IDENTIFIER') -and $t.Contains('--identifier') } catch { $false }
+}
+
+# Unloads this run's own identifier, and only that (never by the model's name, never everything). Blind = the
+# wrapper was killed or told to stop, so its own unload may not have run: ask regardless of the list.
+function Remove-OwnLoad([string]$OwnId, [bool]$Blind) {
+    if (-not (Test-Path -LiteralPath $Lms)) { return }
+    if (-not $Blind) {
+        $l = Get-Loaded
+        if ($l.Ok -and -not @($l.Items | Where-Object { $_.Id -ieq $OwnId }).Count) { return }
+    }
+    $null = Invoke-Hard $Lms @('unload', $OwnId) 60
+}
+
+# Stops the server only when this run found it down, the list shows nothing at all loaded and the hub's record
+# doesn't say it started the server for an app. Called with the GPU lock held.
+function Stop-ServerIfOurs([bool]$ServerWasUp) {
+    if ($ServerWasUp -or -not (Test-Path -LiteralPath $Lms)) { return }
+    if (Test-HubStartedServer (Get-HubRecordPath)) { return }
+    $l = Get-Loaded
+    if (-not $l.Ok -or $l.Items.Count) { return }
+    $null = Invoke-Hard $Lms @('server', 'stop') 60
 }
 
 # game-check.ps1 says a game runs (exit 3).
@@ -276,26 +434,49 @@ function Invoke-Batch {
             if ($left -le 30) { $res.Notes += 'batch time cap reached'; break }
             $hold = Get-GamingHold $res
             if ($hold) { $res.Held = $true; $res.HeldWhy = $hold; break }
-            if ($null -eq $serverWasUp) { $serverWasUp = Test-ServerUp }
-            $ran++
-            $material = if ($in) { Read-Material $in $s.Type } else { '' }
-            $pf = Join-Path $work "job-$($s.Number).in.txt"; $of = Join-Path $work "job-$($s.Number).out.txt"
-            Remove-Item $of -ErrorAction SilentlyContinue
-            [IO.File]::WriteAllText($pf, (New-JobPrompt $s $material), (New-Object Text.UTF8Encoding $false))
-            $cap = [Math]::Min($JobTimeoutSec, $left)
-            $r = Invoke-Hard (Get-Command powershell).Source @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $llm,
-                '-PromptFile', $pf, '-OutFile', $of, '-Model', $Model, '-TimeoutSec', [string][Math]::Min(300, $cap), '-Task', "local-queue:$($s.Type)") $cap
-            if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; break }
-            if ($r.Code -eq -1) {
-                $killed = $true; $res.Failed++; $res.Notes += "#$($s.Number) killed at the $cap s cap"
-                Stop-Resident $Model ([bool]$serverWasUp)
-                continue
-            }
-            if ($r.Code -ne 0 -or -not (Test-Path $of) -or -not ([IO.File]::ReadAllText($of).Trim())) {
-                $res.Failed++; $res.Notes += "#$($s.Number) model run failed ($($r.Code))"; continue
-            }
-            $cf = Join-Path $work "job-$($s.Number).comment.md"
-            [IO.File]::WriteAllText($cf, (Format-Comment ([IO.File]::ReadAllText($of)) $Model), (New-Object Text.UTF8Encoding $false))
+            # The GPU lock for the whole job, the Workbench's own lock: one try, no wait. Held = the batch holds.
+            $lock = Enter-GpuLock $GpuLock 'local-queue'
+            if (-not $lock.Fs) { $res.Held = $true; $res.HeldWhy = "Paused: $($lock.Why). Run this again when it is done."; break }
+            try {
+                $ownId = "local-queue-$PID-$($ran + 1)"
+                # Read after the lock is ours: what is loaded, and (first job) whether the server was up. A tool that
+                # answered means up, whatever the probe said.
+                $loaded = Get-Loaded
+                if ($null -eq $serverWasUp) { $serverWasUp = ($loaded.Answered -or (Test-ServerUp)) }
+                $gate = Get-JobGate $loaded (Read-WorkbenchIds (Get-WorkbenchRecordPath)) $Model (Test-WrapperOwnsIdentifier $llm) "local-queue-$PID-"
+                if ($gate.Hold) { $res.Held = $true; $res.HeldWhy = $gate.Hold; break }
+                $ran++
+                $material = if ($in) { Read-Material $in $s.Type } else { '' }
+                $pf = Join-Path $work "job-$($s.Number).in.txt"; $of = Join-Path $work "job-$($s.Number).out.txt"
+                Remove-Item $of -ErrorAction SilentlyContinue
+                [IO.File]::WriteAllText($pf, (New-JobPrompt $s $material), (New-Object Text.UTF8Encoding $false))
+                $cap = [Math]::Min($JobTimeoutSec, $left)
+                # The wrapper's own name for its load, the word that the lock is already ours, and (only for someone
+                # else's load of our model) the identifier to use as it is. It unloads nothing it didn't load.
+                $env:FOXGLOVE_LLM_IDENTIFIER = $ownId
+                $env:FOXGLOVE_GPU_LOCK_HELD = [string]$PID
+                if ($gate.UseLoaded) { $env:FOXGLOVE_LLM_USE_LOADED = $gate.UseLoaded } else { Remove-Item Env:FOXGLOVE_LLM_USE_LOADED -ErrorAction SilentlyContinue }
+                try {
+                    $r = Invoke-Hard (Get-Command powershell).Source @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $llm,
+                        '-PromptFile', $pf, '-OutFile', $of, '-Model', $Model, '-TimeoutSec', [string][Math]::Min(300, $cap), '-Task', "local-queue:$($s.Type)") $cap
+                } finally { Remove-Item Env:FOXGLOVE_LLM_IDENTIFIER, Env:FOXGLOVE_GPU_LOCK_HELD, Env:FOXGLOVE_LLM_USE_LOADED -ErrorAction SilentlyContinue }
+                # Whatever happened, only our own load can be left behind; after a kill or a game its own unload may not have run.
+                Remove-OwnLoad $ownId ($r.Code -eq -1 -or $r.Code -eq 3)
+                if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; break }
+                # The wrapper's own holds (4: the GPU lock, 5: a Workbench model loaded) are holds, not failures.
+                if ($r.Code -eq 4) { $res.Held = $true; $res.HeldWhy = 'Paused: another job has the GPU. Run this again when it is done.'; break }
+                if ($r.Code -eq 5) { $res.Held = $true; $res.HeldWhy = 'Paused: the Workbench is using the local model. Run this again when it is done.'; break }
+                if ($r.Code -eq -1) {
+                    $killed = $true; $res.Failed++; $res.Notes += "#$($s.Number) killed at the $cap s cap"
+                    Stop-ServerIfOurs ([bool]$serverWasUp)
+                    continue
+                }
+                if ($r.Code -ne 0 -or -not (Test-Path $of) -or -not ([IO.File]::ReadAllText($of).Trim())) {
+                    $res.Failed++; $res.Notes += "#$($s.Number) model run failed ($($r.Code))"; continue
+                }
+                $cf = Join-Path $work "job-$($s.Number).comment.md"
+                [IO.File]::WriteAllText($cf, (Format-Comment ([IO.File]::ReadAllText($of)) $Model), (New-Object Text.UTF8Encoding $false))
+            } finally { Exit-GpuLock $lock }
             $c = Invoke-Hard $Gh @('issue', 'comment', "$($s.Number)", '-R', $Repo, '-F', $cf) 60
             if ($c.Code -ne 0) { $res.Failed++; $res.Notes += "#$($s.Number) comment failed ($($c.Code))"; continue }
             $l = Invoke-Hard $Gh @('issue', 'edit', "$($s.Number)", '-R', $Repo, '--add-label', 'local-review') 60
