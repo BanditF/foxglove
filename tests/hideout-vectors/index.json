@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.44",
+  "contract": "1.45",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -4509,6 +4509,30 @@
       "id": "ui.prop",
       "note": "button action (v1.4) is an action id (a-z, 0-9, -)."
     },
+    "panels/valid/choice-repick-true.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.45) a choice `repick: true` sends a pick of the shown option."
+    },
+    "panels/valid/choice-repick-false.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.45) a choice `repick: false` is the default."
+    },
+    "panels/valid/label-repick-ignored.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.45) repick on a node that is not a choice is ignored."
+    },
     "panels/valid/label-indent-1.json": {
       "spec": [
         "5.2",
@@ -5594,6 +5618,42 @@
       "result": "invalid",
       "id": "ui.prop",
       "note": "(v1.34) a button has one of opens, action, launch and pick"
+    },
+    "panels/invalid/choice-repick-string.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.45) repick is true or false"
+    },
+    "panels/invalid/choice-repick-number.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.45) repick is true or false"
+    },
+    "panels/invalid/choice-repick-null.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.45) repick is true or false"
+    },
+    "panels/invalid/choice-repick-list.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.45) repick is true or false"
     },
     "panels/invalid/label-indent-zero.json": {
       "spec": [

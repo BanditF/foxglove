@@ -81,7 +81,8 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// Spec v1.43 stays 1.15 too: the `indent` prop of a `label` is ignored by an older hub, which draws
 /// the line unindented. Spec v1.44 is hub 1.16: the `[[local_service]]` key `stop_with_app` is a
 /// manifest key an older hub refuses as unknown, so a manifest that writes it says `hub = "1.16"`
-/// and an older hub reads it as needing a newer one.
+/// and an older hub reads it as needing a newer one. Spec v1.45 stays 1.16: the `repick` prop of a
+/// `choice` is ignored by an older hub, which sends no change for a pick of the option shown.
 pub const HUB_VERSION: Version = Version {
     major: 1,
     minor: 16,
@@ -89,7 +90,7 @@ pub const HUB_VERSION: Version = Version {
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.44";
+pub const SPEC_VERSION: &str = "1.45";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];

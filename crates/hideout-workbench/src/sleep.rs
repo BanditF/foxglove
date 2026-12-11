@@ -201,11 +201,13 @@ pub fn rows(engine: &str, s: &Setting) -> Vec<Value> {
     let opts = s.options();
     let shown: Vec<&str> = opts.iter().map(|(w, _)| w.as_str()).collect();
     let value = words(s.seconds);
-    let mut out = vec![node(
-        "choice",
-        CHOICE,
-        json!({"label": label(engine), "options": shown, "value": value}),
-    )];
+    let mut props = json!({"label": label(engine), "options": shown, "value": value});
+    if s.damaged {
+        // Contract 1.45: the time shown stands in for one that couldn't be read, so picking it
+        // is still a pick that saves it.
+        props["repick"] = json!(true);
+    }
+    let mut out = vec![node("choice", CHOICE, props)];
     if s.damaged {
         out.push(toned(
             DAMAGED,

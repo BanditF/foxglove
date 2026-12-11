@@ -1056,7 +1056,8 @@
                   "30 minutes",
                   "1 hour"
                 ],
-                "value": "10 minutes"
+                "value": "10 minutes",
+                "repick": true
               }
             },
             {
