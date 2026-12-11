@@ -28,6 +28,7 @@ use crate::env::{mask_secrets, ChildEnv};
 use crate::install::VerifiedInstall;
 use crate::model::{Answer, Failure, Modes, TurnEnd, NOT_FOUND};
 use crate::pipes::{read_capped_line, CappedLines, LINE_LIMIT, STDERR_LINE};
+use crate::sink::Sink;
 
 /// Something the engine sent, or the end of it.
 #[derive(Debug, Clone, PartialEq)]
@@ -295,7 +296,7 @@ pub fn open_params(
     base
 }
 
-fn stderr_lines(stderr: std::process::ChildStderr, ev: mpsc::Sender<EngineEvent>) {
+fn stderr_lines(stderr: std::process::ChildStderr, ev: Sink) {
     let mut r = BufReader::new(stderr);
     let mut buf = Vec::new();
     while let Ok(true) = read_capped_line(&mut r, STDERR_LINE, &mut buf) {
@@ -313,6 +314,8 @@ impl Engine {
         start: StartSpec<'_>,
         events: mpsc::Sender<EngineEvent>,
     ) -> Result<Engine, StartError> {
+        // The one choke point: nothing the engine sends reaches `events` but through the sink.
+        let events = Sink::new(events);
         let install = start
             .spec
             .verify(&start.install)

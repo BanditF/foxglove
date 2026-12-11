@@ -2311,3 +2311,227 @@ fn a_short_key_shaped_echo_is_hidden_on_the_page_in_any_case() {
     assert_eq!(text.matches("[hidden]").count(), 3, "{text}");
     assert_no_key(&r, &fake_key(), &[&id]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// (W3-4d) What the engine sends back is masked at one choke point, a key split across stream
+// chunks included, on both routes.
+
+fn update_step(v: Value) -> Step {
+    Step::Update(v)
+}
+
+fn thought(t: &str) -> Step {
+    update_step(
+        json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": t}}),
+    )
+}
+
+/// A scenario whose first turn is `steps`.
+fn streaming(steps: Vec<Step>) -> Scenario {
+    Scenario {
+        turns: vec![steps, vec![chunk("Next.")]],
+        ..quick()
+    }
+}
+
+/// A key conversation whose first turn streams `steps`, ended; nothing of the fake key anywhere
+/// the test can capture (the page, the hub's messages, the logs, every file of the app), in any
+/// case.
+fn streamed(name: &str, steps: Vec<Step>) -> (Rig, String) {
+    let key = fake_key();
+    let mut r = Rig::new(name, &streaming(steps), Some(key.clone()));
+    let id = r.conversation(true, "Hello.");
+    r.ended(&id, 0);
+    r.drain();
+    assert_no_key(&r, &key, &[&id]);
+    let mut hay = vec![r.page().to_string(), r.tree(&id).to_string()];
+    hay.extend(
+        LOG.get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned(),
+    );
+    let mut files = Vec::new();
+    files_under(&r.w.root, &mut files);
+    for f in files {
+        if f.file_name().is_some_and(|n| n == "sc.json" || n == FAKE) {
+            continue;
+        }
+        hay.push(String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into());
+    }
+    for h in &hay {
+        assert_not_in_any_case(h, &key, "something the app kept");
+    }
+    (r, id)
+}
+
+fn tool_of(r: &Rig, id: &str) -> hideout_acp::model::ToolCall {
+    let c = r.app.conversation(id).unwrap();
+    c.thread.turns[0]
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Tool(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("a tool call")
+}
+
+#[test]
+fn a_key_in_the_engines_reply_is_hidden_whole_split_in_two_or_three_and_at_the_end() {
+    let key = fake_key();
+    let (a, b) = key.split_at(5);
+    let (b1, b2) = b.split_at(20);
+    for (name, steps, want) in [
+        (
+            "owhole",
+            vec![
+                chunk("The value is "),
+                chunk(&key),
+                chunk(" and that is all."),
+            ],
+            "The value is [hidden] and that is all.",
+        ),
+        (
+            "otwo",
+            vec![
+                chunk("The value is "),
+                chunk(a),
+                chunk(b),
+                chunk(" and that is all."),
+            ],
+            "The value is [hidden] and that is all.",
+        ),
+        (
+            "othree",
+            vec![
+                chunk("The value is "),
+                chunk(a),
+                chunk(b1),
+                chunk(b2),
+                chunk(" and that is all."),
+            ],
+            "The value is [hidden] and that is all.",
+        ),
+        (
+            "oend",
+            vec![chunk("The value is "), chunk(a), chunk(b)],
+            "The value is [hidden]",
+        ),
+        (
+            "ocase",
+            vec![
+                chunk("The value is "),
+                chunk(&key.to_uppercase()),
+                chunk(" ok."),
+            ],
+            "The value is [hidden] ok.",
+        ),
+    ] {
+        let (r, id) = streamed(name, steps);
+        assert_eq!(reply(&r.app, &id, 0), want, "{name}");
+    }
+}
+
+#[test]
+fn a_key_in_a_thought_a_tool_title_terminal_output_and_raw_input_is_hidden() {
+    let key = fake_key();
+    let (a, b) = key.split_at(9);
+    let (r, id) = streamed(
+        "otool",
+        vec![
+            thought("I should print "),
+            thought(a),
+            thought(b),
+            thought(" now."),
+            update_step(json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+                "title": format!("Run echo {key}"), "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": format!("echo {key}"), "env": {"K": key.clone()}}})),
+            update_step(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                "status": "completed",
+                "content": [{"type": "content",
+                    "content": {"type": "text", "text": format!("out {key}\ndone")}}],
+                "rawOutput": {"stdout": format!("{key}\n")},
+                "_meta": {"terminal_output": {"terminal_id": "x", "data": format!("data {key}")}}}),
+            ),
+            chunk("Finished."),
+        ],
+    );
+    let c = r.app.conversation(&id).unwrap();
+    let items = &c.thread.turns[0].items;
+    assert_eq!(
+        items[0],
+        Item::Thought("I should print [hidden] now.".into())
+    );
+    let t = tool_of(&r, &id);
+    assert_eq!(t.title, "Run echo [hidden]");
+    assert_eq!(t.text, vec!["out [hidden]\ndone".to_string()]);
+    assert_eq!(t.raw_input.unwrap()["env"]["K"], "[hidden]");
+    assert_eq!(reply(&r.app, &id, 0), "Finished.");
+}
+
+#[test]
+fn a_long_reply_with_no_key_arrives_whole_in_order_and_ends_at_once() {
+    let words: Vec<String> = (0..300).map(|i| format!("word{i} ")).collect();
+    let mut steps: Vec<Step> = words.iter().map(|w| chunk(w)).collect();
+    // The last chunk ends mid-word and may look like a stem's start: it still arrives, at the end.
+    steps.push(chunk("and the end sk"));
+    let want = format!("{}and the end sk", words.concat());
+    let (r, id) = streamed("olong", steps);
+    assert_eq!(reply(&r.app, &id, 0), want);
+}
+
+#[test]
+fn a_conversation_on_this_pc_masks_the_engines_text_too() {
+    let key = fake_key();
+    let (a, b) = key.split_at(6);
+    let sc = Scenario {
+        turns: vec![vec![chunk("Say "), chunk(a), chunk(b), chunk(" please.")]],
+        ..local_quick()
+    };
+    let mut r = Rig::new("olocal", &sc, None);
+    let id = r.conversation(false, "Hello.");
+    r.ended(&id, 0);
+    r.drain();
+    assert_eq!(reply(&r.app, &id, 0), "Say [hidden] please.");
+    assert_no_key(&r, &key, &[&id]);
+}
+
+#[test]
+fn words_that_only_look_like_a_key_are_not_mangled_on_the_page() {
+    let said = "Keys start with sk-ant- and the word sk-ant alone, task-ant and a hash 4f9c2a7e1b3d5f6a8c0e2b4d6f8a0c1e3b5d7f9a.";
+    let (r, id) = streamed("oprose", vec![chunk("Keys start "), chunk(&said[11..])]);
+    assert_eq!(reply(&r.app, &id, 0), format!("Keys start {}", &said[11..]));
+}
+
+#[test]
+fn a_log_kept_before_the_mask_is_drawn_masked_too() {
+    use hideout_workbench::conversation::Conversation;
+    use hideout_workbench::transcript;
+    let key = fake_key();
+    let upd = |u: Value| json!({"dir": "in", "kind": "update", "session": "old", "update": u});
+    let lines = vec![
+        transcript::prompt_line(&format!("my key is {key}")),
+        upd(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": format!("Said {key} and {}.", key.to_uppercase())}})),
+        upd(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute",
+            "status": "completed", "title": format!("Run {key}"),
+            "rawInput": {"command": format!("echo {key}")},
+            "content": [{"type": "content", "content": {"type": "text", "text": format!("out {key}")}}]}),
+        ),
+        upd(json!({"sessionUpdate": "plan",
+            "entries": [{"content": format!("use {key}"), "priority": "high", "status": "pending"}]})),
+        transcript::end_line(&TurnEnd::Stopped("end_turn".into())),
+    ];
+    let mut c = Conversation::new(scratch("oldlog"), "Claude", "default");
+    c.session = Some("old".into());
+    transcript::fold(&mut c, &lines);
+    // The old text really is in the thread as it was kept.
+    assert!(format!("{:?}", c.thread).contains(&key));
+    let page = service::conversation_tree(&c).to_string();
+    assert_not_in_any_case(&page, &key, "the page of an old log");
+    assert!(page.matches("[hidden]").count() >= 4, "{page}");
+}

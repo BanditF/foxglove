@@ -39,6 +39,7 @@ pub mod model;
 pub mod notes;
 pub mod pipes;
 pub mod scenario;
+mod sink;
 pub mod visible;
 
 pub use client::{
@@ -49,6 +50,7 @@ pub use env::{check_api_key, Auth, ChildEnv, KeyProblem, Secret};
 pub use install::VerifiedInstall;
 pub use lifecycle::{Activity, Admit, Lifecycle};
 pub use mcp::{McpProblem, McpServer};
+pub use sink::mask_text;
 
 /// The pinned Claude Agent engine's spec, as committed (`engines/claude-agent-acp/engine.toml`).
 pub const CLAUDE_AGENT_SPEC: &str = include_str!("../engines/claude-agent-acp/engine.toml");

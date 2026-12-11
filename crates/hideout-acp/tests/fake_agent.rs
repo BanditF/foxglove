@@ -437,9 +437,10 @@ fn key_canary_the_key_reaches_only_the_child_and_never_a_log_line() {
     // Ending the engine joins its stderr reader, so every line it wrote is in the channel.
     engine.shutdown();
     ev.extend(events.try_iter());
-    // The model's own reply echo is shown (it is the model's text); the real engine never gets
-    // the key in its prompt.
-    assert_eq!(agent_text(&ev), KEY);
+    // The model's own echo of the key (W3-4d: all engine text is masked at the one choke
+    // point); the real engine never gets the key in its prompt.
+    assert_eq!(agent_text(&ev), "[hidden]");
+    assert!(!format!("{ev:?}").contains("CANARY"));
     let stderr: Vec<&String> = ev
         .iter()
         .filter_map(|e| match e {
@@ -898,5 +899,170 @@ fn tool_servers_ride_every_open_with_the_sessions_folder_and_none_by_default() {
     let r = start_opts("mcp-none", &sc, Opts::default());
     let req = received(&r.engine.new_session(&r.dir).unwrap());
     assert_eq!(req["mcpServers"], json!([]), "{req}");
+    r.engine.shutdown();
+}
+
+// ---- W3-4d: everything the engine sends back is masked at one choke point.
+
+const OUT_KEY: &str = "sk-ant-api03-OUTCANARY-0123456789abcdefABCDEF";
+
+fn assert_clean(ev: &[EngineEvent]) {
+    let all = format!("{ev:?}").to_lowercase();
+    for n in [OUT_KEY, &OUT_KEY[..8], "outcanary"] {
+        assert!(!all.contains(&n.to_lowercase()), "{n} in {all}");
+    }
+}
+
+#[test]
+fn a_key_split_across_chunks_never_reaches_the_app_and_the_text_stays_in_order() {
+    let (a, b) = OUT_KEY.split_at(5);
+    let (c, d) = b.split_at(9);
+    let sc = Scenario {
+        turns: vec![vec![
+            chunk("before "),
+            chunk(a),
+            chunk(c),
+            chunk(d),
+            chunk(" after, and at the end: "),
+            chunk(&OUT_KEY[..7]),
+            chunk(&OUT_KEY[7..]),
+        ]],
+        ..Scenario::default()
+    };
+    let r = start("mask-split", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    let (ev, end) = r.until_turn_end();
+    assert_eq!(end, TurnEnd::Stopped("end_turn".into()));
+    assert_eq!(
+        agent_text(&ev),
+        "before [hidden] after, and at the end: [hidden]"
+    );
+    assert_clean(&ev);
+    r.engine.shutdown();
+}
+
+#[test]
+fn held_text_is_let_out_at_the_end_of_a_turn_at_an_error_at_stop_and_at_the_end_of_a_load() {
+    // The end of a turn, an error and Stop: the last word is not held back.
+    let sc = Scenario {
+        turns: vec![
+            vec![chunk("A fox sk")],
+            vec![
+                chunk("A fox sk-an"),
+                Step::Error(RpcError {
+                    code: -32603,
+                    message: "boom".into(),
+                }),
+            ],
+            vec![chunk("A fox s"), Step::Stall],
+        ],
+        ..Scenario::default()
+    };
+    let r = start("mask-flush", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "one").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "A fox sk");
+    r.engine.prompt(&s.session, "two").unwrap();
+    let (ev, end) = r.until_turn_end();
+    assert!(matches!(end, TurnEnd::Failed(_)), "{end:?}");
+    assert_eq!(agent_text(&ev), "A fox sk-an");
+    r.engine.prompt(&s.session, "three").unwrap();
+    // Only what could be a key's start is held while the engine is silent; the rest is out.
+    let ev = r.until(|e| matches!(e, EngineEvent::Update { .. }));
+    assert_eq!(agent_text(&ev), "A fox ");
+    r.engine.cancel(&s.session).unwrap();
+    let (ev, end) = r.until_turn_end();
+    assert_eq!(end, TurnEnd::Stopped("cancelled".into()));
+    assert_eq!(agent_text(&ev), "s");
+    r.engine.shutdown();
+
+    // The end of a load's replay: its held text comes before the answer, and the next reply
+    // does not start with it.
+    let sc = Scenario {
+        load: true,
+        replay: vec![
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "earlier sk-a"}}),
+        ],
+        turns: vec![vec![chunk("Now.")]],
+        ..Scenario::default()
+    };
+    let r = start("mask-load", &sc);
+    let o = r.engine.resume("old-1", &r.dir).unwrap();
+    assert!(o.replayed);
+    let replayed: Vec<EngineEvent> = r.events.try_iter().collect();
+    assert_eq!(agent_text(&replayed), "earlier sk-a");
+    r.engine.prompt("old-1", "go").unwrap();
+    let (ev, _) = r.until_turn_end();
+    assert_eq!(agent_text(&ev), "Now.");
+    r.engine.shutdown();
+}
+
+#[test]
+fn tool_titles_output_raw_input_plans_thoughts_and_cards_are_masked_too() {
+    let k = OUT_KEY;
+    let (t1, t2) = k.split_at(11);
+    let sc = Scenario {
+        turns: vec![vec![
+            Step::Update(json!({"sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": format!("thinking {t1}")}})),
+            Step::Update(json!({"sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": format!("{t2} done")}})),
+            Step::Update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+                "title": format!("Run {k}"), "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": format!("curl -H x-api-key:{k}"), "env": {"K": k}}})),
+            Step::Update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": format!("out: {k}\nok")}}],
+                "rawOutput": {"stdout": k},
+                "_meta": {"terminal_output": {"terminal_id": "x", "data": format!("data {k}")}}}),
+            ),
+            Step::Update(json!({"sessionUpdate": "plan",
+                "entries": [{"content": format!("use {k}"), "priority": "high", "status": "pending"}]})),
+            Step::Update(
+                json!({"sessionUpdate": "session_info_update", "title": format!("About {k}")}),
+            ),
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t2", "title": format!("Show {k}"), "kind": "execute",
+                    "rawInput": {"command": format!("echo {k}")}},
+                "options": four_options()
+            })),
+        ]],
+        ..Scenario::default()
+    };
+    let r = start("mask-fields", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    r.engine.prompt(&s.session, "go").unwrap();
+    let mut ev = r.until(|e| matches!(e, EngineEvent::Permission { .. }));
+    let Some(EngineEvent::Permission { ticket, .. }) = ev.last().cloned() else {
+        unreachable!()
+    };
+    r.engine
+        .answer(ticket, Answer::Selected("a1".into()))
+        .unwrap();
+    let (rest, _) = r.until_turn_end();
+    ev.extend(rest);
+    assert_clean(&ev);
+    // What surrounds the key is intact and in order.
+    let mut th = Thread::default();
+    th.send("go");
+    for e in &ev {
+        if let EngineEvent::Update { update, .. } = e {
+            th.update(&Update::parse(update));
+        }
+    }
+    let items = &th.turns[0].items;
+    assert_eq!(
+        items[0],
+        hideout_acp::model::Item::Thought("thinking [hidden] done".into())
+    );
+    let hideout_acp::model::Item::Tool(t) = &items[1] else {
+        panic!("{items:?}")
+    };
+    assert_eq!(t.title, "Run [hidden]");
+    assert_eq!(t.text, vec!["out: [hidden]\nok".to_string()]);
+    assert_eq!(t.raw_input.as_ref().unwrap()["env"]["K"], "[hidden]");
     r.engine.shutdown();
 }
