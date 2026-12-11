@@ -1828,3 +1828,491 @@ fn an_unload_that_didnt_happen_is_remembered_and_never_left_half_done() {
     assert!(!r.release(&m));
     assert_eq!(r.ours().count(), 0);
 }
+
+// ---- (W3-2) Long: the per-PC model file, the recall pass and the ladder ----
+
+use hideout_workbench::route_local::models;
+use hideout_workbench::route_local::Memory;
+
+const LONG: u64 = 1_048_576;
+
+/// A scratch folder next to the test binary, inside the target folder (never %TEMP%).
+fn scratch(name: &str) -> std::path::PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().join(format!(
+        "hideout-workbench-long-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A model file with one model: its Long size and a recall note.
+fn model_file(
+    id: &str,
+    long: u64,
+    recall_long: u64,
+    file_bytes: Option<u64>,
+    result: &str,
+) -> String {
+    let bytes = file_bytes
+        .map(|b| format!("file_bytes = {b}\n"))
+        .unwrap_or_default();
+    format!(
+        "version = 1\n\n[[model]]\nid = \"{id}\"\nlong_context = {long}\n\n[model.recall]\nlong_context = {recall_long}\n{bytes}result = \"{result}\"\nat = 1765400000\n"
+    )
+}
+
+/// A route that reads its model file from `dir`, with `text` written there (None: no file).
+fn long_route(dir: &std::path::Path, text: Option<&str>) -> LocalRoute {
+    if let Some(t) = text {
+        std::fs::write(dir.join(models::FILE), t).unwrap();
+    }
+    LocalRoute::new(LocalSpec::shipped()).with_models(dir.join(models::FILE))
+}
+
+/// A machine with room for Long and a server that loads what it is asked.
+fn roomy() -> Fake {
+    Fake {
+        free: Some(60_000),
+        echo_context: true,
+        ..Fake::new()
+    }
+}
+
+fn ask(r: &mut LocalRoute, m: &Fake, memory: Memory) -> hideout_workbench::route_local::Prepared {
+    r.prepare_with(m, false, &AtomicBool::new(false), &mut |_| {}, memory)
+        .map_err(|e| format!("{e:?}"))
+        .unwrap()
+}
+
+fn load_context(m: &Fake) -> Option<String> {
+    let runs = m.runs();
+    let load = runs.iter().find(|r| r[0] == "load")?;
+    let i = load.iter().position(|a| a == "--context-length")?;
+    Some(load[i + 1].clone())
+}
+
+#[test]
+fn long_with_a_pass_for_exactly_that_model_and_size_is_the_top_step() {
+    let dir = scratch("pass");
+    let text = model_file(QWEN4, LONG, LONG, Some(21 * GIB), "pass");
+    let m = roomy();
+    let mut r = long_route(&dir, Some(&text));
+    let p = ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("1048576"));
+    assert_eq!(p.context, LONG);
+    assert_eq!(
+        window(&p),
+        Some("1048576".into()),
+        "the window is the read-back"
+    );
+    assert_eq!(p.short, None, "Long was got: nothing to say");
+}
+
+#[test]
+fn the_everyday_ask_never_uses_long_and_never_reads_the_file() {
+    let dir = scratch("everyday");
+    let text = model_file(QWEN4, LONG, LONG, None, "pass");
+    let m = roomy();
+    let mut r = long_route(&dir, Some(&text));
+    ask(&mut r, &m, Memory::Everyday);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    // Not even a damaged file is touched by an everyday start.
+    std::fs::write(dir.join(models::FILE), "nonsense = [").unwrap();
+    let m = roomy();
+    ask(&mut r, &m, Memory::Everyday);
+    assert!(dir.join(models::FILE).exists(), "left where it is");
+    assert!(!dir.join(format!("{}.bad", models::FILE)).exists());
+}
+
+#[test]
+fn long_without_a_pass_is_ignored() {
+    let dir = scratch("nopass");
+    // A Long size but no recall note, a fail, and a note of a pass for no Long size at all.
+    let nothing = format!("version = 1\n\n[[model]]\nid = \"{QWEN4}\"\nlong_context = {LONG}\n");
+    let fail = model_file(QWEN4, LONG, LONG, None, "fail");
+    let no_size = format!(
+        "version = 1\n\n[[model]]\nid = \"{QWEN4}\"\n\n[model.recall]\nlong_context = {LONG}\nresult = \"pass\"\nat = 1\n"
+    );
+    for (what, text) in [("none", nothing), ("fail", fail), ("no Long size", no_size)] {
+        let m = roomy();
+        let mut r = long_route(&dir, Some(&text));
+        let p = ask(&mut r, &m, Memory::Long);
+        assert_eq!(load_context(&m).as_deref(), Some("262144"), "{what}");
+        assert_eq!(p.short, None, "{what}: the everyday size is what was asked");
+    }
+}
+
+#[test]
+fn a_pass_for_another_size_is_ignored() {
+    let dir = scratch("othersize");
+    // Passed at 512K; the model's Long size is now 1M.
+    let m = roomy();
+    let mut r = long_route(&dir, Some(&model_file(QWEN4, LONG, 524_288, None, "pass")));
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    // The Long size changed after the pass (hand edit): the pass is gone with no extra work.
+    let m = roomy();
+    let mut r = long_route(&dir, Some(&model_file(QWEN4, 524_288, LONG, None, "pass")));
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+}
+
+#[test]
+fn a_changed_model_id_or_file_size_clears_the_pass() {
+    let dir = scratch("changed");
+    // The pass is for another model's id.
+    let m = roomy();
+    let mut r = long_route(
+        &dir,
+        Some(&model_file(
+            "qwen/qwen4-35b-a3b-v2",
+            LONG,
+            LONG,
+            None,
+            "pass",
+        )),
+    );
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"), "another id");
+    // The model file the server lists is not the size that passed.
+    let m = roomy();
+    m.models.borrow_mut()[0] = model(QWEN4, 22, false);
+    let mut r = long_route(
+        &dir,
+        Some(&model_file(QWEN4, LONG, LONG, Some(21 * GIB), "pass")),
+    );
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(
+        load_context(&m).as_deref(),
+        Some("262144"),
+        "another file size"
+    );
+    // A pass that noted no file size holds for whatever the server lists.
+    let m = roomy();
+    m.models.borrow_mut()[0] = model(QWEN4, 22, false);
+    let mut r = long_route(&dir, Some(&model_file(QWEN4, LONG, LONG, None, "pass")));
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("1048576"));
+}
+
+#[test]
+fn a_long_size_outside_the_data_bounds_is_ignored() {
+    let dir = scratch("bounds");
+    for long in [262_144, 100_000, LONG + 1, 4 * LONG] {
+        let m = roomy();
+        let mut r = long_route(&dir, Some(&model_file(QWEN4, long, long, None, "pass")));
+        ask(&mut r, &m, Memory::Long);
+        assert_eq!(load_context(&m).as_deref(), Some("262144"), "{long}");
+    }
+    // The fallback model has its own floor (the ladder's top), so 128K is no Long for it either.
+    let m = Fake {
+        models: std::cell::RefCell::new(vec![model(QWEN38, 17, false)]),
+        ..roomy()
+    };
+    let mut r = long_route(
+        &dir,
+        Some(&model_file(QWEN38, 131_072, 131_072, None, "pass")),
+    );
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("32768"));
+    // The data's bound itself must be above the ladder's top.
+    let bad = LOCAL_TOML.replace("long_max = 1048576", "long_max = 200000");
+    assert!(LocalSpec::parse(&bad).is_err());
+    assert_eq!(LocalSpec::shipped().long_max, LONG);
+}
+
+#[test]
+fn a_missing_or_unreadable_file_means_no_long_never_an_error() {
+    let dir = scratch("missing");
+    // No file, and a route that was never given a place for one.
+    let m = roomy();
+    ask(&mut long_route(&dir, None), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    let m = roomy();
+    ask(&mut route(), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    // A folder where the file should be: not a regular file.
+    std::fs::create_dir_all(dir.join(models::FILE)).unwrap();
+    let m = roomy();
+    let p = ask(&mut long_route(&dir, None), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    assert_ne!(p.context, 0);
+}
+
+#[test]
+fn a_damaged_oversized_or_hostile_file_is_set_aside_and_reads_as_no_long() {
+    let good = model_file(QWEN4, LONG, LONG, None, "pass");
+    let huge = format!("{good}# {}\n", "x".repeat(70 * 1024));
+    let hostile: Vec<(&str, String)> = vec![
+        ("not toml", "[[model".into()),
+        ("not text", "\u{0}".into()),
+        ("too big", huge),
+        ("no version", good.replace("version = 1\n", "")),
+        (
+            "another version",
+            good.replace("version = 1", "version = 2"),
+        ),
+        ("an unknown key", format!("{good}extra = 1\n")),
+        (
+            "a negative size",
+            good.replace(
+                &format!("long_context = {LONG}\n\n"),
+                "long_context = -5\n\n",
+            ),
+        ),
+        (
+            "a zero size",
+            good.replace(
+                &format!("long_context = {LONG}\n\n"),
+                "long_context = 0\n\n",
+            ),
+        ),
+        (
+            "a string size",
+            good.replace(
+                &format!("long_context = {LONG}\n\n"),
+                "long_context = \"1M\"\n\n",
+            ),
+        ),
+        (
+            "an id with a line break",
+            good.replace(QWEN4, "qwen/x\\nload --evil"),
+        ),
+        ("an id with a space", good.replace(QWEN4, "qwen/a b")),
+        (
+            "an id with a control character",
+            good.replace(QWEN4, "qwen/a\\u0007b"),
+        ),
+        ("an option as an id", good.replace(QWEN4, "--identifier")),
+        ("an empty id", good.replace(QWEN4, "")),
+        ("another result word", good.replace("pass", "PASS; run it")),
+        (
+            "a repeated model",
+            format!("{good}\n[[model]]\nid = \"{QWEN4}\"\n"),
+        ),
+    ];
+    for (i, (what, text)) in hostile.into_iter().enumerate() {
+        let dir = scratch(&format!("hostile{i}"));
+        let m = roomy();
+        let bytes: Vec<u8> = if what == "not text" {
+            vec![0xff, 0xfe, 0x00, 0x41]
+        } else {
+            text.into_bytes()
+        };
+        std::fs::write(dir.join(models::FILE), &bytes).unwrap();
+        let mut r = long_route(&dir, None);
+        let p = ask(&mut r, &m, Memory::Long);
+        assert_eq!(load_context(&m).as_deref(), Some("262144"), "{what}");
+        assert_eq!(p.short, None, "{what}");
+        assert!(!dir.join(models::FILE).exists(), "{what}: set aside");
+        assert_eq!(
+            std::fs::read(dir.join(format!("{}.bad", models::FILE))).unwrap(),
+            bytes,
+            "{what}: kept whole as .bad, never deleted"
+        );
+        // Nothing hostile ever reached the tool's arguments.
+        assert!(
+            m.runs()
+                .iter()
+                .flatten()
+                .all(|a| !a.contains("evil") && !a.contains("\u{7}")),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_taken_bad_name_is_never_overwritten() {
+    let dir = scratch("badtaken");
+    std::fs::write(dir.join(format!("{}.bad", models::FILE)), "older").unwrap();
+    std::fs::write(dir.join(models::FILE), "[[model").unwrap();
+    let m = roomy();
+    ask(&mut long_route(&dir, None), &m, Memory::Long);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{}.bad", models::FILE))).unwrap(),
+        "older"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{}.bad-1", models::FILE))).unwrap(),
+        "[[model"
+    );
+}
+
+#[test]
+fn long_that_does_not_fit_goes_down_the_everyday_ladder_and_says_what_was_asked() {
+    let dir = scratch("nofit");
+    let text = model_file(QWEN4, LONG, LONG, None, "pass");
+    // 30 GB free: the everyday size fits (28.2 GB), the Long size (about 45 GB by the line) does not.
+    let m = Fake {
+        free: Some(30_000),
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: LONG,
+            got: 262_144,
+            cause: Cause::Memory
+        })
+    );
+    // 25 GB free: down two steps (the 131K line needs about 25.4 GB).
+    let m = Fake {
+        free: Some(25_000),
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("65536"));
+    assert_eq!(p.short.map(|s| (s.asked, s.got)), Some((LONG, 65_536)));
+    assert_eq!(
+        m.count("load"),
+        1,
+        "one load, never a retry at another size"
+    );
+}
+
+#[test]
+fn a_measured_long_need_beats_the_estimate() {
+    let dir = scratch("measured");
+    let mut text = model_file(QWEN4, LONG, LONG, None, "pass");
+    text = text.replace(
+        "long_context = 1048576\n\n[model.recall]",
+        "long_context = 1048576\nvram_mib_long = 29000\n\n[model.recall]",
+    );
+    let m = Fake {
+        free: Some(29_500),
+        echo_context: true,
+        ..Fake::new()
+    };
+    ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("1048576"));
+    let m = Fake {
+        free: Some(28_900),
+        echo_context: true,
+        ..Fake::new()
+    };
+    ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert_eq!(
+        load_context(&m).as_deref(),
+        Some("262144"),
+        "29000 does not fit in 28900"
+    );
+}
+
+#[test]
+fn someone_elses_smaller_load_is_used_as_it_is_when_long_was_allowed() {
+    let dir = scratch("other");
+    let text = model_file(QWEN4, LONG, LONG, None, "pass");
+    let m = roomy();
+    m.set_loaded(QWEN4, Some(32_768));
+    let p = ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert!(m.runs().is_empty(), "no run, no second copy");
+    assert_eq!(p.context, 32_768);
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: LONG,
+            got: 32_768,
+            cause: Cause::Loaded
+        })
+    );
+}
+
+#[test]
+fn gaming_and_the_reservation_win_over_long() {
+    let dir = scratch("gaming");
+    let text = model_file(QWEN4, LONG, LONG, None, "pass");
+    let m = roomy();
+    m.gaming.set(true);
+    let out = long_route(&dir, Some(&text)).prepare_with(
+        &m,
+        false,
+        &AtomicBool::new(false),
+        &mut |_| {},
+        Memory::Long,
+    );
+    assert_eq!(out.unwrap_err(), NotPrepared::Refused(Failure::Gaming));
+    assert!(m.runs().is_empty());
+    let m = roomy();
+    m.reserved_file.set(true);
+    let out = long_route(&dir, Some(&text)).prepare_with(
+        &m,
+        false,
+        &AtomicBool::new(false),
+        &mut |_| {},
+        Memory::Long,
+    );
+    assert!(out.is_err());
+    assert_eq!(m.count("load"), 0);
+}
+
+#[test]
+fn the_shipped_route_has_no_long_and_its_data_bound_is_one_million() {
+    let s = LocalSpec::shipped();
+    assert_eq!(s.long_max, LONG);
+    assert!(s.model.iter().all(|m| m.everyday_context <= s.ladder[0]));
+}
+
+#[test]
+fn an_unknown_reading_or_need_never_lets_long_fit_but_the_everyday_steps_keep_their_rule() {
+    let dir = scratch("unknown");
+    let text = model_file(QWEN4, LONG, LONG, None, "pass");
+    // No free-memory reading: the everyday size is asked (S2's rule), never the 1M window.
+    let m = Fake {
+        free: None,
+        echo_context: true,
+        ..Fake::new()
+    };
+    let p = ask(&mut long_route(&dir, Some(&text)), &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: LONG,
+            got: 262_144,
+            cause: Cause::Memory
+        })
+    );
+    // No need known for Long (no measured peak, no listed size): the same.
+    let mut spec = LocalSpec::shipped();
+    spec.model[0].vram_mib = None;
+    let mut unsized_model = model(QWEN4, 21, false);
+    unsized_model.as_object_mut().unwrap().remove("size_bytes");
+    let m = Fake {
+        models: std::cell::RefCell::new(vec![unsized_model]),
+        echo_context: true,
+        ..roomy()
+    };
+    std::fs::write(dir.join(models::FILE), &text).unwrap();
+    let mut r = LocalRoute::new(spec).with_models(dir.join(models::FILE));
+    ask(&mut r, &m, Memory::Long);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+    // The everyday ask with no reading is unchanged.
+    let m = Fake {
+        free: None,
+        echo_context: true,
+        ..Fake::new()
+    };
+    ask(&mut route(), &m, Memory::Everyday);
+    assert_eq!(load_context(&m).as_deref(), Some("262144"));
+}
+
+#[test]
+fn a_measured_long_need_is_never_below_the_everyday_need() {
+    use hideout_workbench::route_local::models::Long;
+    let s = LocalSpec::shipped();
+    let q = &s.model[0];
+    let long = |v| Long {
+        context: LONG,
+        vram_mib: v,
+    };
+    assert_eq!(s.need_long(q, None, long(Some(1))), Some(28_200));
+    assert_eq!(s.need_long(q, None, long(Some(41_000))), Some(41_000));
+    assert!(s.long_mib_max > 28_200);
+}

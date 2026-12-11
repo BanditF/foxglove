@@ -52,6 +52,12 @@ reserve_mib = 1024
 # then each step below it while the free graphics memory is short. A load that was thought to fit
 # and fails is not tried again at a smaller step: it fails with its own words and Retry.
 ladder = [262144, 131072, 65536, 32768]
+# The largest Long size any model may be given (plan W3-2): a model's Long size is kept in the per-PC
+# model file (<data>\local-models.toml, written by `hideout-workbench recall record`) and is used only
+# with a recall pass for exactly that model and size. It must be above the ladder's top.
+long_max = 1048576
+# The most graphics memory (MiB) a measured Long need may say; the recall command refuses more.
+long_mib_max = 262144
 # The name each load of the Workbench's own is given ({pid} of this app, {n} counting its loads), so
 # only that instance is ever unloaded, never another job's load of the same model.
 identifier = "hideout-workbench-{pid}-{n}"

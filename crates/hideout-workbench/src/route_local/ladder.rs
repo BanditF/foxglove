@@ -10,9 +10,26 @@
 //!   line between the weights alone (size times share, plus the reserve) and the measured
 //!   `vram_mib` at the everyday size, scaled by the step; else what is known. An estimate never
 //!   asks for less than the weights.
+//! - (W3-2) A Long size is one more step above the everyday one, tried first, and only when the
+//!   per-PC model file has a pass for exactly that model and size ([`super::models`]). Its need
+//!   is the measured `vram_mib_long` when the file has one; else the same straight line carried
+//!   up (never below the everyday need); with no measured peak, the everyday need scaled by the
+//!   step, so a guess errs toward the everyday size. Long that doesn't fit goes down the
+//!   everyday steps, and the line says the Long size was asked.
 //! - The line says the size got and the size asked, in plain words, never an error.
 
+use super::models::Long;
 use super::{LocalSpec, ModelSpec};
+
+/// The most graphics memory (MiB) a measured Long need may say when a route file has none.
+pub fn default_long_mib_max() -> u64 {
+    262_144
+}
+
+/// The largest Long size when a hand-edited route file has none (1M).
+pub fn default_long_max() -> u64 {
+    1_048_576
+}
 
 /// The ladder when a hand-edited route file has none.
 pub fn default_ladder() -> Vec<u64> {
@@ -79,6 +96,44 @@ impl LocalSpec {
         v.sort_unstable_by(|a, b| b.cmp(a));
         v.dedup();
         v
+    }
+
+    /// The sizes a model is tried at when Long may be used: the Long size first, then
+    /// [`LocalSpec::rungs`].
+    pub fn rungs_with(&self, m: &ModelSpec, long: Option<Long>) -> Vec<u64> {
+        let mut v = self.rungs(m);
+        if let Some(l) = long {
+            v.insert(0, l.context);
+        }
+        v
+    }
+
+    /// The size a Long size must be above: the ladder's top and the model's everyday size.
+    pub fn long_floor(&self, m: &ModelSpec) -> u64 {
+        self.ladder
+            .first()
+            .copied()
+            .unwrap_or(0)
+            .max(m.everyday_context)
+    }
+
+    /// The graphics memory (MiB) a model needs at a Long size, or None when nothing is known.
+    pub fn need_long(&self, m: &ModelSpec, size_mib: Option<u64>, long: Long) -> Option<u64> {
+        // A measured value never goes below what the everyday size is known to need.
+        if let Some(v) = long.vram_mib {
+            return Some(v.max(self.need_mib(m, size_mib).unwrap_or(0)));
+        }
+        let everyday = self.need_mib(m, size_mib)?;
+        let scale = long.context as f64 / m.everyday_context as f64;
+        let line = match (m.vram_mib, size_mib) {
+            (Some(peak), Some(size)) => {
+                let weights =
+                    ((size as f64 * self.share(m)).ceil() as u64 + self.reserve_mib).min(peak);
+                weights + ((peak - weights) as f64 * scale).ceil() as u64
+            }
+            _ => (everyday as f64 * scale).ceil() as u64,
+        };
+        Some(line.max(everyday))
     }
 
     /// The graphics memory (MiB) a model needs at `rung`, or None when nothing is known.

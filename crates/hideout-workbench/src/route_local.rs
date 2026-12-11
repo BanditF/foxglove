@@ -32,6 +32,7 @@
 pub mod http;
 pub mod ladder;
 pub mod lock;
+pub mod models;
 pub mod proc;
 pub mod real;
 pub mod record;
@@ -120,6 +121,14 @@ pub struct LocalSpec {
     /// graphics memory is short, and stops at the last step at or under its everyday size.
     #[serde(default = "ladder::default_ladder")]
     pub ladder: Vec<u64>,
+    /// The largest Long size any model may be given (plan W3-2), from data: a size in the
+    /// per-PC model file above it is not offered.
+    #[serde(default = "ladder::default_long_max")]
+    pub long_max: u64,
+    /// The most graphics memory (MiB) a measured Long need may say: the recall command refuses
+    /// more (a typing slip, not a measurement).
+    #[serde(default = "ladder::default_long_mib_max")]
+    pub long_mib_max: u64,
     pub default_gpu: String,
     /// The name each load of ours is given (`{pid}`, `{n}` filled in), so only that instance
     /// is ever unloaded.
@@ -213,6 +222,9 @@ impl LocalSpec {
         if s.ladder.is_empty() || s.ladder.contains(&0) || s.ladder.windows(2).any(|w| w[0] <= w[1])
         {
             return bad("the ladder lists context sizes, largest first");
+        }
+        if s.long_max <= s.ladder[0] {
+            return bad("the largest Long size is above the ladder's top");
         }
         for m in &s.model {
             let steps_ok = m.vram_mib_at.iter().all(|(k, v)| {
@@ -404,6 +416,8 @@ pub enum Proc {
 pub struct Listed {
     pub id: String,
     pub size_mib: Option<u64>,
+    /// The model file's size in bytes, as the server lists it (rounded down to a whole number).
+    pub size_bytes: Option<u64>,
     pub loaded: bool,
     /// The context the model is loaded with, for the engine's window: the smallest of its
     /// instances (the server may route to any), and None when there is no instance or any
@@ -434,11 +448,12 @@ pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
             if !ok {
                 return None;
             }
-            let size_mib = e
+            let size = e
                 .get(&spec.size_field)
                 .and_then(Value::as_f64)
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .map(|s| (s / (1024.0 * 1024.0)).ceil() as u64);
+                .filter(|s| s.is_finite() && *s > 0.0);
+            let size_mib = size.map(|s| (s / (1024.0 * 1024.0)).ceil() as u64);
+            let size_bytes = size.map(|s| s as u64);
             let loaded_v = e.get(&spec.loaded_field);
             let loaded = match loaded_v {
                 Some(Value::Array(a)) => !a.is_empty(),
@@ -485,6 +500,7 @@ pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
             Some(Listed {
                 id: id.to_string(),
                 size_mib,
+                size_bytes,
                 loaded,
                 loaded_context,
                 contexts,
@@ -641,6 +657,18 @@ struct Picked<'a> {
     note: Option<String>,
     /// The ladder step to ask for; None for a model already loaded (used as it is).
     rung: Option<u64>,
+    /// The size the start was meant to get: the Long size when one is allowed, else the
+    /// model's everyday size. A smaller one in use is said.
+    top: u64,
+}
+
+/// Which size a start asks for (plan W3-2): the everyday one, or the Long one when a recall
+/// pass allows it. Everything asks for Everyday until the Memory picker (W3-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Memory {
+    #[default]
+    Everyday,
+    Long,
 }
 
 /// The local route, with the models it loaded itself.
@@ -653,6 +681,8 @@ pub struct LocalRoute {
     /// setting says otherwise. The warm-up holds the same cell, so a pick needs no route lock;
     /// a load's `--ttl` is set from it at load time.
     idle: Arc<AtomicU64>,
+    /// (W3-2) The per-PC model file, read when a start asks for Long.
+    models: Option<PathBuf>,
 }
 
 /// What [`LocalRoute::adopt`] did.
@@ -672,7 +702,15 @@ impl LocalRoute {
             spec,
             ours: BTreeSet::new(),
             record: None,
+            models: None,
         }
+    }
+
+    /// (W3-2) Keeps the per-PC model file's place (`local-models.toml` in the app's own data
+    /// folder). It is read only when a start asks for Long.
+    pub fn with_models(mut self, path: PathBuf) -> LocalRoute {
+        self.models = Some(path);
+        self
     }
 
     /// (SD3) The cell of the idle time in effect, shared with the warm-up.
@@ -855,6 +893,7 @@ impl LocalRoute {
         &'a self,
         list: &'a [Listed],
         free: &mut dyn FnMut() -> Option<u64>,
+        notes: Option<&models::Models>,
     ) -> Result<Picked<'a>, Failure> {
         let mut misses = Vec::new();
         let mut free_read: Option<Option<u64>> = None;
@@ -866,12 +905,30 @@ impl LocalRoute {
                 continue;
             };
             let mut rung = None;
+            // A Long size only with a pass for exactly this model and size.
+            let long = notes.and_then(|n| {
+                n.long(
+                    &e.id,
+                    e.size_bytes,
+                    self.spec.long_floor(spec),
+                    self.spec.long_max,
+                )
+            });
+            let top = long.map_or(spec.everyday_context, |l| l.context);
             if !e.loaded {
                 let free = *free_read.get_or_insert_with(&mut *free);
-                let fits = self.spec.rungs(spec).into_iter().find(|r| {
-                    match (self.spec.need_at(spec, e.size_mib, *r), free) {
+                let fits = self.spec.rungs_with(spec, long).into_iter().find(|r| {
+                    let need = match long {
+                        Some(l) if l.context == *r => self.spec.need_long(spec, e.size_mib, l),
+                        _ => self.spec.need_at(spec, e.size_mib, *r),
+                    };
+                    let is_long = long.is_some_and(|l| l.context == *r);
+                    match (need, free) {
                         (Some(need), Some(free)) => need <= free,
-                        _ => true,
+                        // The everyday steps keep the W3-1 rule (unknown counts as fitting). The
+                        // Long step is the one size that can run the card out of memory, so
+                        // with no reading or no need it goes on to the next step.
+                        _ => !is_long,
                     }
                 });
                 match (fits, free) {
@@ -907,6 +964,7 @@ impl LocalRoute {
                 spec,
                 note,
                 rung,
+                top,
             });
         }
         let no_fit = misses.iter().find_map(|m| match m {
@@ -936,6 +994,20 @@ impl LocalRoute {
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
     ) -> Result<Prepared, NotPrepared> {
+        self.prepare_with(m, reserved_fact, stop, on_step, Memory::Everyday)
+    }
+
+    /// [`LocalRoute::prepare`] for a size: with [`Memory::Long`] the per-PC model file is read
+    /// once and a model with a pass for its Long size is tried at that size first, then down
+    /// the everyday ladder. Without a pass, or without a readable file, it is the everyday size.
+    pub fn prepare_with(
+        &mut self,
+        m: &dyn Machine,
+        reserved_fact: bool,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        memory: Memory,
+    ) -> Result<Prepared, NotPrepared> {
         let reserved = || {
             Err(NotPrepared::Refused(Failure::GpuReserved {
                 during_reply: false,
@@ -951,12 +1023,16 @@ impl LocalRoute {
         }
         let body = self.server(m)?;
         let list = listed(&self.spec.list, &body);
-        let (entry, spec, note, rung) = {
-            let p = self.pick(&list, &mut || m.free_vram_mib())?;
-            (p.entry.clone(), p.spec.clone(), p.note, p.rung)
+        let notes = match (memory, &self.models) {
+            (Memory::Long, Some(path)) => Some(models::read(path).0),
+            _ => None,
+        };
+        let (entry, spec, note, rung, top) = {
+            let p = self.pick(&list, &mut || m.free_vram_mib(), notes.as_ref())?;
+            (p.entry.clone(), p.spec.clone(), p.note, p.rung, p.top)
         };
         // What the load is asked for: the step the free memory allows (a loaded model has none).
-        let (id, asked) = (entry.id.clone(), rung.unwrap_or(spec.everyday_context));
+        let (id, asked) = (entry.id.clone(), rung.unwrap_or(top));
         if entry.loaded {
             // Someone else's load: what the server says it has, read again once if it said
             // nothing; never what we would have asked for.
@@ -976,13 +1052,11 @@ impl LocalRoute {
             // after a timed-out load that finished) is our own memory shortage, never another
             // program's.
             let own = entry.instances.iter().any(|i| self.ours.contains(i));
-            let short = context
-                .filter(|c| *c < spec.everyday_context)
-                .map(|got| Short {
-                    asked: spec.everyday_context,
-                    got,
-                    cause: if own { Cause::Memory } else { Cause::Loaded },
-                });
+            let short = context.filter(|c| *c < top).map(|got| Short {
+                asked: top,
+                got,
+                cause: if own { Cause::Memory } else { Cause::Loaded },
+            });
             return Ok(Prepared {
                 context: context.unwrap_or(asked),
                 context_known: context.is_some(),
@@ -1080,8 +1154,8 @@ impl LocalRoute {
             log::warn!("workbench: the server didn't say the loaded context; using the one asked");
             asked
         });
-        let short = (context < spec.everyday_context).then_some(Short {
-            asked: spec.everyday_context,
+        let short = (context < top).then_some(Short {
+            asked: top,
             got: context,
             cause: Cause::Memory,
         });

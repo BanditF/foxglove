@@ -198,11 +198,20 @@ pub fn identifier_pid(spec: &LocalSpec, identifier: &str) -> Option<u32> {
 }
 
 /// Whether `s` is one plain line, as a model id from the server is.
-fn plain_id(s: &str) -> bool {
+pub(crate) fn plain_id(s: &str) -> bool {
     !s.is_empty()
         && s.chars().count() <= MAX_ID
         && !s.starts_with('-')
-        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !s
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || invisible(c))
+}
+
+/// Format characters that show nothing or reorder text (bidi controls, zero-width characters,
+/// the byte-order mark, the soft hyphen): never part of an id.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }
 
 /// One entry of the file, checked: None when anything about it is wrong.
@@ -269,7 +278,7 @@ fn read_file(path: &Path, spec: &LocalSpec) -> Read {
 }
 
 /// `<name>.bad`, or a numbered name when that is taken.
-fn bad_name(path: &Path) -> PathBuf {
+pub(super) fn bad_name(path: &Path) -> PathBuf {
     let base = path.to_string_lossy().into_owned();
     (0u32..)
         .map(|n| {
@@ -315,12 +324,21 @@ fn clear_stale_temporaries(path: &Path) {
 
 /// Writes `bytes` to `to` the way the record is written: a temporary file of this process's
 /// own, flushed, then one replace.
-fn put(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn put(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    put_with(to, bytes, &crate::store::replace_file)
+}
+
+/// [`put`] with the replace step given (tests make it fail).
+pub(super) fn put_with(
+    to: &Path,
+    bytes: &[u8],
+    replace: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = PathBuf::from(format!("{}.{}-{n}.tmp", to.display(), std::process::id()));
     let done = crate::settings::write_synced(&tmp, bytes)
-        .and_then(|()| crate::search::replace_retrying(&crate::store::replace_file, &tmp, to));
+        .and_then(|()| crate::search::replace_retrying(&replace, &tmp, to));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
