@@ -66,6 +66,7 @@ use serde_json::{json, Value};
 use crate::conversation::{Conversation, Phase};
 use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::earlier::{self, Earlier, Effect};
+use crate::keyroute::{self, Route};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::memory::{self, Offer, Offering};
 use crate::page::{folder_name, heading, page_from, COMPOSER};
@@ -300,6 +301,9 @@ struct Draft {
     folder: Option<String>,
     /// For the list's order.
     created: u64,
+    /// (W3-4b) Where it runs: the last pick, or the user's pick on this page. It counts only
+    /// while a usable key is saved ([`Service::draft_route`]).
+    route: Route,
 }
 
 /// What the app knows of its engine and route, for the words and the index.
@@ -349,6 +353,12 @@ struct Runner {
     /// What the local route got ready for this engine: a Send on it checks its model is still
     /// loaded (SD1).
     prepared: Option<Prepared>,
+    /// (W3-4b) A conversation with the user's own key: it touches nothing of the local route
+    /// (no queue, no load, no hold) and Gaming mode leaves it alone.
+    key: bool,
+    /// (W3-4b) The key was replaced or removed while this ran: its engine closes when its
+    /// reply ends (an idle one closed at once).
+    retire: bool,
 }
 
 /// The Workbench app.
@@ -438,6 +448,8 @@ pub struct Service {
     last_memory_default: std::cell::Cell<Memory>,
     /// (W3-4a) What the app knows of the saved API key: a yes or no, never the key.
     key: crate::key::Row,
+    /// (W3-4b) Key starts waiting for the hub's answer to `secrets.get`.
+    key_waits: Vec<keyroute::Wait>,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -727,6 +739,7 @@ impl Service {
             offering: None,
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
             key: crate::key::Row::new(),
+            key_waits: Vec::new(),
         }
     }
 
@@ -824,6 +837,77 @@ impl Service {
         }
     }
 
+    /// (W3-4b) Whether conversation (or draft) `id` runs with the user's own key. A running
+    /// engine's own flag counts first, then the index's route, then a draft's route as it is
+    /// now.
+    fn is_key(&self, id: &str) -> bool {
+        if let Some(r) = self.runners.get(id) {
+            return r.key;
+        }
+        if let Some(e) = self.store.get(id) {
+            return Route::of(&e.route) == Route::Key;
+        }
+        self.drafts
+            .get(id)
+            .is_some_and(|d| self.draft_route(d) == Route::Key)
+    }
+
+    /// (W3-4b) A draft's route as it counts now: Anthropic only while a usable key is saved.
+    fn draft_route(&self, d: &Draft) -> Route {
+        if d.route == Route::Key && self.key.has_key() {
+            Route::Key
+        } else {
+            Route::Local
+        }
+    }
+
+    /// (W3-4b) What a new draft starts as: the last pick, when a key can be used.
+    fn default_route(&self) -> Route {
+        if self.key.has_key() {
+            keyroute::last_pick(self.store.dir())
+        } else {
+            Route::Local
+        }
+    }
+
+    /// (W3-4b) Whether a page of the hub (`panel`) is one Claude on this PC cares about: the
+    /// Workbench page, or a conversation or draft that runs on this PC.
+    fn wakes_local(&self, panel: &str) -> bool {
+        match Self::child_of(panel) {
+            Some(id) => !self.is_key(id),
+            None => true,
+        }
+    }
+
+    /// (W3-4b) The engine starts in progress that run on this PC (a key start holds nothing of
+    /// the route).
+    fn local_starts(&self) -> usize {
+        self.runners
+            .values()
+            .filter(|r| !r.key && r.engine.is_none())
+            .count()
+    }
+
+    /// (W3-4b) No engine of the local route runs or starts (key conversations don't count).
+    fn local_runners_none(&self) -> bool {
+        self.runners.values().all(|r| r.key)
+    }
+
+    /// (W3-4b) The messages waiting for room that run on this PC.
+    fn local_room(&self) -> usize {
+        self.room.iter().filter(|id| !self.is_key(id)).count()
+    }
+
+    /// (W3-4b) A failure of `id`'s start or reply, in the words of the gaming or reservation
+    /// hold only for a conversation on this PC: a key conversation says its real cause.
+    fn during_hold(&self, id: &str, f: Failure, reserved: bool) -> Failure {
+        if self.is_key(id) {
+            f
+        } else {
+            during_reservation(f, reserved, self.gaming)
+        }
+    }
+
     /// (A3 S2b) The local route's status line, when it has something to say: a live value
     /// (announced when its words change), with Retry after a start that failed.
     /// `model_shown`: the model is named a line above.
@@ -890,8 +974,7 @@ impl Service {
             return Ok(());
         };
         // (SD1) What holds the idle timer: starts in progress and messages waiting for room.
-        let starts = self.runners.values().filter(|r| r.engine.is_none()).count();
-        w.set_holds(starts, self.room.len());
+        w.set_holds(self.local_starts(), self.local_room());
         w.tick();
         // (SD3) A wake that ran past its long time: the conversations waiting on it say so.
         if w.take_long() {
@@ -902,15 +985,7 @@ impl Service {
         }
         if w.take_changed() {
             self.page_changed();
-            let drafts: Vec<(String, Option<String>)> = self
-                .drafts
-                .iter()
-                .map(|(id, d)| (id.clone(), d.folder.clone()))
-                .collect();
-            for (id, folder) in drafts {
-                let tree = self.draft_tree(folder.as_deref());
-                self.set_page(&id, words::NEW.into(), tree);
-            }
+            self.redraw_drafts();
         }
         alarm.set(w.deadline());
         Ok(())
@@ -1153,6 +1228,11 @@ impl Service {
     /// (W3-3) The header's Memory for conversation `id`'s model, when Long is offered for it.
     fn memory_header(&self, id: &str) -> Option<memory::Header> {
         let e = self.store.get(id)?;
+        // (W3-4b) Memory is about the model loaded on this PC: a conversation with the user's
+        // own key has no such choice.
+        if Route::of(&e.route) == Route::Key {
+            return None;
+        }
         let name = self
             .convs
             .get(id)
@@ -1254,6 +1334,7 @@ impl Service {
             .iter()
             .filter(|(id, r)| {
                 id.as_str() != except
+                    && !r.key
                     && r.engine.is_some()
                     && !self.warm_turns.contains(*id)
                     && !self.reloading.contains_key(*id)
@@ -1270,8 +1351,7 @@ impl Service {
     /// now, not at the next tick: a swap reads them.
     fn sync_holds(&self) {
         if let Some(w) = self.warm() {
-            let starts = self.runners.values().filter(|r| r.engine.is_none()).count();
-            w.set_holds(starts, self.room.len());
+            w.set_holds(self.local_starts(), self.local_room());
         }
     }
 
@@ -1560,8 +1640,33 @@ impl Service {
         self.out.push(Out::Register(reg));
     }
 
-    /// A new conversation's page (state D).
+    /// A new conversation's page (state D), as a new draft would start: on the last pick.
     pub fn draft_tree(&self, folder: Option<&str>) -> Value {
+        self.draft_tree_for(folder, self.default_route())
+    }
+
+    /// (W3-4b) Draft `id`'s page, as it is now.
+    fn draft_page(&self, id: &str) -> Option<Value> {
+        let d = self.drafts.get(id)?;
+        Some(self.draft_tree_for(d.folder.as_deref(), self.draft_route(d)))
+    }
+
+    /// (W3-4b) Every draft's page again (the key came or went, or the local route's line moved).
+    fn redraw_drafts(&mut self) {
+        let ids: Vec<String> = self.drafts.keys().cloned().collect();
+        for id in ids {
+            if let Some(tree) = self.draft_page(&id) {
+                self.set_page(&id, words::NEW.into(), tree);
+            }
+        }
+    }
+
+    /// A new conversation's page on `route`: with a usable key a choice, "Runs on", between this
+    /// PC and Anthropic; without one today's line, and no choice (the step, saving a key in
+    /// Engines, is said there). On Anthropic the page has no line about this PC.
+    pub fn draft_tree_for(&self, folder: Option<&str>, route: Route) -> Value {
+        let model = shown(&self.engine.model_name, 120);
+        let on_key = route == Route::Key && self.key.has_key();
         let folder_words = match folder {
             Some(f) => shown(f, 400),
             None => words::NONE_CHOSEN.into(),
@@ -1581,15 +1686,30 @@ impl Service {
                 ),
             ],
         );
-        let mut kids = vec![
-            pick,
+        let runs_on = if self.key.has_key() {
+            let local = keyroute::local_option(&model);
+            let value = if on_key {
+                keyroute::KEY_OPTION.to_string()
+            } else {
+                local.clone()
+            };
+            node(
+                "choice",
+                keyroute::CHOICE,
+                json!({"label": keyroute::LABEL, "options": [local, keyroute::KEY_OPTION],
+                       "value": value}),
+            )
+        } else {
             node(
                 "label",
-                "wb-route",
-                json!({"text": words::runs_on(&shown(&self.engine.model_name, 120))}),
-            ),
-        ];
-        kids.extend(self.warm_line(true));
+                keyroute::CHOICE,
+                json!({"text": words::runs_on(&model)}),
+            )
+        };
+        let mut kids = vec![pick, runs_on];
+        if !on_key {
+            kids.extend(self.warm_line(true));
+        }
         kids.extend([
             node("label", "wb-asks", json!({"text": words::ASKS})),
             node(
@@ -1612,6 +1732,9 @@ impl Service {
         );
         c.model_name = Some(e.model.name.clone());
         c.session = e.session.clone();
+        // (W3-4b) The engine it began with: its title says so, and the cost so far is shown.
+        c.key_route = Route::of(&e.route) == Route::Key;
+        c.show_cost = c.key_route;
         let lines = match self.store.read_transcript(&e.id) {
             Ok(l) => l,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -1661,12 +1784,14 @@ impl Service {
         }
         .or_else(|| self.last_folder.clone());
         let id = store::new_id(|x| self.store.get(x).is_some() || self.drafts.contains_key(x));
-        let tree = self.draft_tree(folder.as_deref());
+        let route = self.default_route();
+        let tree = self.draft_tree_for(folder.as_deref(), route);
         self.drafts.insert(
             id.clone(),
             Draft {
                 folder,
                 created: store::now_ms(),
+                route,
             },
         );
         self.visible.insert(id.clone());
@@ -1814,9 +1939,50 @@ impl Service {
             d.folder = Some(path.to_string());
         }
         self.last_folder = Some(path.to_string());
-        let tree = self.draft_tree(Some(path));
-        self.set_page(id, words::NEW.into(), tree);
+        if let Some(tree) = self.draft_page(id) {
+            self.set_page(id, words::NEW.into(), tree);
+        }
         self.list();
+        Ok(json!({}))
+    }
+
+    /// (W3-4b) The user picked where draft `id` runs. Saved at once as the default for the next
+    /// new conversation (C4a's save refusals as they are); This PC again wakes Claude on this PC
+    /// as opening the page does, Anthropic leaves it alone. A press the page no longer offers
+    /// (the key went) redraws and says so.
+    fn route_picked(&mut self, id: &str, value: &Value) -> Result<Value, RpcError> {
+        if !self.drafts.contains_key(id) {
+            return Err(refused(words::GONE));
+        }
+        let model = shown(&self.engine.model_name, 120);
+        let pick = value
+            .as_str()
+            .and_then(|said| keyroute::pick(said, &model))
+            .filter(|_| self.key.has_key());
+        let Some(pick) = pick else {
+            if let Some(tree) = self.draft_page(id) {
+                self.set_page(id, words::NEW.into(), tree);
+            }
+            return Err(refused(crate::long::STALE));
+        };
+        self.save_setting(|t| keyroute::edit(pick, t))?;
+        if let Some(d) = self.drafts.get_mut(id) {
+            d.route = pick;
+        }
+        let panel = format!("{PANEL}.{id}");
+        if let Some(w) = self.warm() {
+            match pick {
+                Route::Key => {
+                    w.visibility(&panel, "hidden");
+                }
+                Route::Local => {
+                    w.visibility(&panel, "visible");
+                }
+            }
+        }
+        if let Some(tree) = self.draft_page(id) {
+            self.set_page(id, words::NEW.into(), tree);
+        }
         Ok(json!({}))
     }
 
@@ -1829,7 +1995,9 @@ impl Service {
         // A Send on a running engine only counts as input: its model is checked, and loaded
         // again under its own name, by the reload (SD1), never by a new warm-up beside it.
         let running = self.runners.get(id).is_some_and(|r| r.engine.is_some());
-        if let Some(w) = self.warm() {
+        // (W3-4b) A conversation with the user's own key leaves Claude on this PC alone.
+        let key = self.is_key(id);
+        if let (Some(w), false) = (self.warm(), key) {
             if running {
                 w.input();
             } else {
@@ -1846,6 +2014,7 @@ impl Service {
         }
         let prompt = transcript::prompt_line(text);
         if let Some(draft) = self.drafts.get(id).cloned() {
+            let route = self.draft_route(&draft);
             let Some(folder) = draft.folder else {
                 return Err(refused(words::NO_FOLDER));
             };
@@ -1861,24 +2030,44 @@ impl Service {
                 .chars()
                 .take(store::TITLE_KEPT)
                 .collect();
+            // (W3-4b) The engine it begins with, kept for good: a key only while one is usable.
+            let key = route == Route::Key;
             let entry = Entry {
                 id: id.into(),
                 title,
                 title_from: TitleFrom::Message,
                 folder: folder.clone(),
-                route: self.engine.route.clone(),
+                route: if key {
+                    Route::Key.name().into()
+                } else {
+                    self.engine.route.clone()
+                },
                 engine: self.engine.id.clone(),
                 engine_version: self.engine.version.clone(),
-                model: ModelPin {
-                    pin: self.engine.pin.clone(),
-                    name: self.engine.model_name.clone(),
+                // The engine's own list of Claude models says which model a key conversation
+                // runs: no pin and no name of ours.
+                model: if key {
+                    ModelPin {
+                        pin: None,
+                        name: String::new(),
+                    }
+                } else {
+                    ModelPin {
+                        pin: self.engine.pin.clone(),
+                        name: self.engine.model_name.clone(),
+                    }
                 },
                 session: None,
                 user_mode: None,
                 created: now,
                 last_active: now,
-                // (W3-3) The Engines default at this moment, kept for good.
-                memory: self.default_memory(),
+                // (W3-3) The Engines default at this moment, kept for good (a key conversation
+                // has no Memory choice: Claude's own window).
+                memory: if key {
+                    Memory::Everyday
+                } else {
+                    self.default_memory()
+                },
             };
             // The transcript first: an index entry never points at a message that is lost.
             if self.store.append(id, &prompt).is_err() {
@@ -1896,7 +2085,12 @@ impl Service {
                 &self.engine.short,
                 &self.engine.safe_mode,
             );
-            c.model_name = Some(self.engine.model_name.clone());
+            if key {
+                c.key_route = true;
+                c.show_cost = true;
+            } else {
+                c.model_name = Some(self.engine.model_name.clone());
+            }
             c.send(text);
             self.convs.insert(id.into(), c);
             self.visible.insert(id.into());
@@ -1998,7 +2192,10 @@ impl Service {
             Ok(()) => {
                 self.noted(id, noted);
                 // (A3 S2b) A turn on a live engine: idle waits until it ends.
-                if self.warm().is_some() && self.warm_turns.insert(id.to_string()) {
+                if self.warm().is_some()
+                    && !self.is_key(id)
+                    && self.warm_turns.insert(id.to_string())
+                {
                     if let Some(w) = self.warm() {
                         w.turn_began();
                     }
@@ -2154,6 +2351,9 @@ impl Service {
         };
         self.gen += 1;
         let stop = Arc::new(AtomicBool::new(false));
+        // (W3-4b) A conversation with the user's own key: nothing of the local route is read,
+        // asked, queued or held for it.
+        let key = Route::of(&entry.route) == Route::Key;
         self.runners.insert(
             id.to_string(),
             Runner {
@@ -2162,11 +2362,17 @@ impl Service {
                 engine: None,
                 text: text.to_string(),
                 prepared: None,
+                key,
+                retire: false,
             },
         );
         self.share_in_use();
         // A start counts against the live limit from now.
         self.lifecycle.started(id, Instant::now());
+        if key {
+            // A small process using no graphics card: Gaming mode never closes it.
+            self.lifecycle.unaffected_by_gaming(id);
+        }
         if let Some(c) = self.convs.get_mut(id) {
             c.phase = Phase::Starting;
             c.preparing = None;
@@ -2176,7 +2382,9 @@ impl Service {
             c.memory_next = None;
         }
         // This start is a hold the warm-up reads at once (a swap in another conversation).
-        self.sync_holds();
+        if !key {
+            self.sync_holds();
+        }
         let job = StartJob {
             id: id.to_string(),
             gen: self.gen,
@@ -2185,21 +2393,47 @@ impl Service {
             reserved: self.reserved,
             stop,
             memory: entry.memory,
-            warm: self.warm().cloned(),
+            warm: if key { None } else { self.warm().cloned() },
+            key,
         };
+        if key {
+            // The key is read from the hub for this start (its answer begins the start); the
+            // first read of Gaming mode is not waited for, a key start loads nothing.
+            self.key_waits.push(keyroute::Wait {
+                id: id.to_string(),
+                gen: job.gen,
+                job: Some((setup, job)),
+                req: None,
+            });
+            return;
+        }
         // The first read of Gaming mode is still out: the start waits for its answer.
         if self.gaming_get.is_some() {
             self.deferred_starts.push((setup, job));
             return;
         }
-        self.begin_start(setup, job);
+        self.begin_start(setup, job, None);
     }
 
     /// Starts the engine, or, with Gaming mode on, no engine starts and no model loads, from
-    /// Send, Retry or the queue. (Every engine is refused: the shipped Workbench is local only;
-    /// when an API-key route ships, only local starts may be.) The refusal comes back as a
-    /// start's own, so the turn fails with its words and Retry.
-    fn begin_start(&mut self, setup: Arc<Setup>, job: StartJob) {
+    /// Send, Retry or the queue. Only a start on this PC is refused: a start with the user's own
+    /// key (`key` is its key, read for this start) uses no graphics card and loads nothing, so
+    /// Gaming mode never stops it. The refusal comes back as a start's own, so the turn fails
+    /// with its words and Retry.
+    fn begin_start(&mut self, setup: Arc<Setup>, job: StartJob, key: Option<hideout_acp::Secret>) {
+        if let Some(key) = key {
+            live::start_key(setup, job, key, self.tx.clone());
+            return;
+        }
+        if job.key {
+            // A key start with no key never reaches this PC's route.
+            let _ = self.tx.send(Input::Started {
+                id: job.id,
+                gen: job.gen,
+                result: Err(live::NotStarted::Refused(Failure::NeedsKey)),
+            });
+            return;
+        }
         if self.gaming {
             let _ = self.tx.send(Input::Started {
                 id: job.id,
@@ -2209,6 +2443,29 @@ impl Service {
             return;
         }
         live::start(setup, job, self.tx.clone());
+    }
+
+    /// (W3-4b) The hub's answer to a key start's `secrets.get`. A start no longer current (Stop,
+    /// a second press, a delete) drops the key and starts nothing; otherwise a key of the right
+    /// shape begins the start, and anything else ends it with the plan's words. The key goes
+    /// into the start's thread and from there only into the engine's environment.
+    fn key_read_answered(&mut self, wait: keyroute::Wait, outcome: Result<Value, RpcError>) {
+        let keyroute::Wait { id, gen, job, .. } = wait;
+        let read = keyroute::read(outcome);
+        if !self.current(&id, gen) {
+            // `read` drops here: zeroed. A delete that waited for this start is let go.
+            self.started(&id, gen, Err(NotStarted::Stopped));
+            return;
+        }
+        let Some((setup, job)) = job else { return };
+        match read {
+            Ok(secret) => self.begin_start(setup, job, Some(secret)),
+            Err(f) => {
+                // The Engines row learns what the hub says now (an event, no timer).
+                self.key.want_read();
+                self.started(&id, gen, Err(NotStarted::Refused(f)));
+            }
+        }
     }
 
     /// Ends `id`'s running turn with `end`, written first.
@@ -2247,6 +2504,8 @@ impl Service {
         let Some(r) = self.runners.remove(id) else {
             return;
         };
+        // (W3-4b) A key engine closing never unloads what Claude on this PC loaded.
+        let release = release && !r.key;
         r.stop.store(true, Ordering::SeqCst);
         self.reloading.remove(id);
         self.lifecycle.closed(id);
@@ -2307,7 +2566,7 @@ impl Service {
         if let Some(id) = id {
             *self.closing.entry(id.to_string()).or_default() += 1;
         }
-        let release = release && self.runners.is_empty();
+        let release = release && self.local_runners_none();
         let setup = self.setup.clone();
         let warm = self.warm().cloned();
         let tx = self.tx.clone();
@@ -2491,7 +2750,9 @@ impl Service {
             if let Ok(s) = result {
                 let session = Some(s.opened.session.clone());
                 let deleted = self.parked.contains_key(id);
-                self.after_close(Some(id), Some(s.engine), session, deleted);
+                // A key engine (no preparation) never unloads the local route's model.
+                let release = s.prepared.is_some();
+                self.after_close_with(Some(id), Some(s.engine), session, deleted, release);
             }
             if stale {
                 self.on_closed(id, None, true);
@@ -2501,12 +2762,13 @@ impl Service {
         let s = match result {
             Ok(s) => s,
             Err(why) => {
+                let key = self.is_key(id);
                 self.runners.remove(id);
                 self.lifecycle.closed(id);
                 self.warm_turn_ended(id);
                 match why {
                     NotStarted::Refused(f) => {
-                        let f = during_reservation(f, false, self.gaming);
+                        let f = self.during_hold(id, f, false);
                         if let Some(c) = self.convs.get_mut(id) {
                             c.engine_live = false;
                         }
@@ -2516,7 +2778,7 @@ impl Service {
                         self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
                     }
                 }
-                if self.runners.is_empty() {
+                if !key && self.local_runners_none() {
                     // A start that loaded and then failed leaves nothing loaded behind.
                     self.after_close(None, None, None, false);
                 }
@@ -2540,6 +2802,10 @@ impl Service {
         }
         let mode = s.opened.modes.as_ref().map(|m| m.current.as_str());
         self.record(id, &transcript::opened_line(&session, s.how, mode));
+        if let Some(c) = self.convs.get_mut(id) {
+            // A new engine run: the cost of the earlier ones is kept (it never falls).
+            c.thread.engine_began();
+        }
         // A load replays the whole history: only what the transcript lacks is kept and drawn,
         // in the turn it belongs to (plan A3 §2.2.5; review 1764 S5).
         if !s.replayed.is_empty() {
@@ -2624,7 +2890,7 @@ impl Service {
                 end: TurnEnd::Failed(f),
             } => EngineEvent::TurnEnded {
                 session,
-                end: TurnEnd::Failed(during_reservation(f, self.reserved, self.gaming)),
+                end: TurnEnd::Failed(self.during_hold(id, f, self.reserved)),
             },
             ev => ev,
         };
@@ -2635,8 +2901,7 @@ impl Service {
             }
             EngineEvent::Ended => {
                 self.record(id, &transcript::event_line(&ev).expect("kept"));
-                let failure =
-                    during_reservation(Failure::EngineStopped, self.reserved, self.gaming);
+                let failure = self.during_hold(id, Failure::EngineStopped, self.reserved);
                 if self.convs.get(id).is_some_and(transcript::open_turn) {
                     self.end_turn(id, TurnEnd::Failed(failure));
                 }
@@ -2652,9 +2917,10 @@ impl Service {
                         c.phase = Phase::Closed;
                     }
                 }
+                let key = self.is_key(id);
                 self.runners.remove(id);
                 self.lifecycle.closed(id);
-                self.after_close(Some(id), Some(engine), None, false);
+                self.after_close_with(Some(id), Some(engine), None, false, !key);
                 self.changed(id);
                 self.next_in_room();
                 return;
@@ -2692,6 +2958,11 @@ impl Service {
                 // (A3 S2b) Idle on the warm-up's model counts from here.
                 self.warm_turn_ended(id);
                 self.next_in_room();
+                // (W3-4b) The key changed during the reply: this engine goes now.
+                if self.runners.get(id).is_some_and(|r| r.retire) {
+                    self.close_engine_with(id, false);
+                    return;
+                }
             }
             EngineEvent::Update { update, .. }
                 if update["sessionUpdate"] == "session_info_update" =>
@@ -3181,11 +3452,13 @@ impl Service {
                 self.close_engine(&id);
             }
             if held {
-                let working = self.runners.keys().any(|id| {
-                    matches!(
-                        self.lifecycle.activity(id),
-                        Some(Activity::Working | Activity::Waiting)
-                    )
+                // A reply with the user's own key doesn't hold the model: only local ones count.
+                let working = self.runners.iter().any(|(id, r)| {
+                    !r.key
+                        && matches!(
+                            self.lifecycle.activity(id),
+                            Some(Activity::Working | Activity::Waiting)
+                        )
                 });
                 if let Some(setup) = self.setup.clone() {
                     live::background("workbench-reserved", move || {
@@ -3200,6 +3473,8 @@ impl Service {
     /// The app quits: every engine ends (held cards answered no), then the route unloads what
     /// it loaded. Bounded by the engines' own stop and the route's unload limits.
     pub fn shutdown(&mut self) {
+        // The hub is gone: its answers to a key read never come.
+        self.key_waits.clear();
         let engines: Vec<_> = self
             .runners
             .drain()
@@ -3212,6 +3487,11 @@ impl Service {
         if let Some(setup) = &self.setup {
             setup.route().release(&*setup.machine);
         }
+    }
+
+    /// How many key reads wait for the hub's answer (tests).
+    pub fn key_reads_pending(&self) -> usize {
+        self.key_waits.len()
     }
 
     /// One thing from the app's channel, waiting at most `limit` (tests: the hub's calls go
@@ -3255,6 +3535,11 @@ impl Service {
             let id = session.request(wire.method, &wire)?;
             self.key.sent(id, call.kind());
         }
+        // (W3-4b) The key starts that wait for their key: one read each, at start only.
+        for wait in self.key_waits.iter_mut().filter(|w| w.req.is_none()) {
+            let get = crate::key::Call::Get.wire();
+            wait.req = Some(session.request(get.method, &get)?);
+        }
         for o in self.take_out() {
             match o {
                 Out::Register(r) => {
@@ -3293,8 +3578,7 @@ impl Handler for Service {
         let Some(id) = Self::child_of(&open.panel).map(str::to_string) else {
             return Err(gone());
         };
-        if let Some(d) = self.drafts.get(&id) {
-            let tree = self.draft_tree(d.folder.as_deref());
+        if let Some(tree) = self.draft_page(&id) {
             self.visible.insert(id);
             return Ok(ChildOpened {
                 child: None,
@@ -3341,7 +3625,9 @@ impl Handler for Service {
             let UiEvent {
                 node, kind, value, ..
             } = event;
+            let had = self.key.has_key();
             self.key.event(&node, &kind, value);
+            self.key_changed(had);
             self.page_changed();
             return Ok(json!({}));
         }
@@ -3391,8 +3677,12 @@ impl Handler for Service {
             match method {
                 "ui.visibility" => {
                     let panel = params["panel"].as_str().unwrap_or_default();
-                    if panel == PANEL || Self::child_of(panel).is_some() {
-                        w.visibility(panel, params["state"].as_str().unwrap_or_default());
+                    let state = params["state"].as_str().unwrap_or_default();
+                    // (W3-4b) A page of a conversation with the user's own key coming into sight
+                    // wakes nothing on this PC; one going away is let go either way.
+                    let wakes = state != "visible" || self.wakes_local(panel);
+                    if (panel == PANEL || Self::child_of(panel).is_some()) && wakes {
+                        w.visibility(panel, state);
                     }
                 }
                 // (SD4) The composer took the focus or its text changed: a head start for the
@@ -3407,6 +3697,7 @@ impl Handler for Service {
                     if known
                         && params["node"] == COMPOSER
                         && matches!(kind, Some("focus" | "typing"))
+                        && self.wakes_local(panel)
                     {
                         w.activity();
                     }
@@ -3531,6 +3822,7 @@ impl Service {
         // Its engine ends first: a message waiting for room is let go, a start is stopped,
         // and an engine still closing or starting is waited for (review 1767 S1).
         self.room.retain(|r| r != &id);
+        let key = Route::of(&entry.route) == Route::Key;
         let runner = self.runners.remove(&id);
         self.lifecycle.closed(&id);
         self.warm_turn_ended(&id);
@@ -3546,7 +3838,9 @@ impl Service {
         if let Some(r) = runner {
             r.stop.store(true, Ordering::SeqCst);
             match r.engine {
-                Some(engine) => self.after_close(Some(&id), Some(engine), live_session, true),
+                Some(engine) => {
+                    self.after_close_with(Some(&id), Some(engine), live_session, true, !key)
+                }
                 None => self.stale_start(&id, r.gen),
             }
         }
@@ -3717,23 +4011,65 @@ impl Service {
                 w.gaming_answered(on);
             }
             for (setup, job) in std::mem::take(&mut self.deferred_starts) {
-                self.begin_start(setup, job);
+                self.begin_start(setup, job, None);
             }
             return;
         }
+        // (W3-4b) A key start's read: the key goes to that start and nowhere else.
+        if method == "secrets.get" {
+            if let Some(at) = self.key_waits.iter().position(|w| w.req == Some(id)) {
+                let wait = self.key_waits.remove(at);
+                self.key_read_answered(wait, outcome);
+                return;
+            }
+        }
         // (W3-4a) The API key row's own calls. The outcome is the row's to read and drop.
         if (method == "secrets.get" || method == "secrets.set") && self.key.owns(id) {
+            let had = self.key.has_key();
             let changed = if method == "secrets.get" {
                 self.key.got(id, outcome)
             } else {
                 self.key.set_answered(id, outcome)
             };
+            self.key_changed(had);
             if changed {
                 self.page_changed();
             }
             return;
         }
         self.response(method, outcome);
+    }
+
+    /// (W3-4b) The key row changed (`had`: whether a usable key was saved before): the new
+    /// conversation pages follow, and engines that hold a key the user just replaced or removed
+    /// are let go: an idle one at once, a running one when its reply ends.
+    fn key_changed(&mut self, had: bool) {
+        if self.key.has_key() != had {
+            self.redraw_drafts();
+        }
+        if !self.key.take_retired() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .runners
+            .iter()
+            // A start still waiting for its key reads the new one: nothing to let go.
+            .filter(|(id, r)| r.key && !self.key_waits.iter().any(|w| &w.id == *id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let idle = self.runners.get(&id).is_some_and(|r| r.engine.is_some())
+                && self.lifecycle.activity(&id) == Some(Activity::Idle)
+                && self
+                    .convs
+                    .get(&id)
+                    .is_none_or(|c| c.phase != Phase::Working);
+            if idle {
+                self.close_engine_with(&id, false);
+            } else if let Some(r) = self.runners.get_mut(&id) {
+                r.retire = true;
+            }
+        }
     }
 
     /// (W3-4a) Asks the hub whether a key is saved: at start, after the user's Allow, after a
@@ -4030,6 +4366,7 @@ impl Service {
         let id = id.to_string();
         match (event.node.as_str(), event.kind.as_str()) {
             ("wb-pick", "picked") => self.picked(&id, &event.value),
+            (keyroute::CHOICE, "change") => self.route_picked(&id, &event.value),
             (COMPOSER, "submit") => {
                 let text = event.value.as_str().unwrap_or_default().to_string();
                 self.submit(&id, &text)

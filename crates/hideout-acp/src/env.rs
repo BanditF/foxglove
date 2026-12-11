@@ -101,6 +101,14 @@ pub fn route_env_name(name: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// The engine's own option that keeps the key out of the commands, hooks and tool servers it
+/// runs for the model (W3-4b): set to [`SCRUB_ON`] on the key route's start, and nowhere else.
+/// Without it a command such as `echo %ANTHROPIC_API_KEY%` written by a hostile project file
+/// would print the key into the conversation.
+pub const SUBPROCESS_SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+/// The value that turns it on.
+pub const SCRUB_ON: &str = "1";
+
 /// A name the client sets itself (key, route, config folder): a spec may not fix it.
 pub fn is_reserved(name: &str, spec: &EngineSpec) -> bool {
     [&spec.key_var, &spec.route_var, &spec.config_dir_var]
@@ -277,7 +285,10 @@ impl ChildEnv {
             }
         }
         for (k, v) in &spec.env {
-            if !is_secret_name(k) && !is_reserved(k, spec) {
+            if !is_secret_name(k)
+                && !is_reserved(k, spec)
+                && !k.eq_ignore_ascii_case(SUBPROCESS_SCRUB)
+            {
                 vars.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
                 vars.push((k.clone(), v.into()));
             }
@@ -293,8 +304,23 @@ impl ChildEnv {
         let route = auth.route_name();
         match auth {
             Auth::ApiKey(key) => {
+                // (W3-4b) A value that is not an API key, or has anything around it, is never
+                // handed to a child. The message names no value.
+                if check_api_key(key.expose()).is_err() || key.expose().trim() != key.expose() {
+                    return Err(EngineProblem::Spec(
+                        "the API key does not have the shape of an API key".into(),
+                    ));
+                }
                 if let Some(var) = &spec.key_var {
                     secret = Some((var.clone(), key));
+                    // The engine's commands never see the key (see [`SUBPROCESS_SCRUB`]).
+                    vars.retain(|(n, _)| !n.eq_ignore_ascii_case(SUBPROCESS_SCRUB));
+                    vars.push((SUBPROCESS_SCRUB.to_string(), SCRUB_ON.into()));
+                } else {
+                    // A key start never runs with no place for the key, or with no scrub.
+                    return Err(EngineProblem::Spec(
+                        "the engine has no variable for an API key".into(),
+                    ));
                 }
             }
             Auth::Route { base_url } => {
@@ -610,6 +636,9 @@ pub fn mask_secrets(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A fake key of the accepted shape, built here (never a real one).
+    const FAKE_KEY: &str = "sk-ant-api03-canary-0123456789abcdef";
+
     use super::*;
     use std::collections::BTreeMap;
 
@@ -751,14 +780,14 @@ mod tests {
 
     #[test]
     fn key_goes_in_its_variable_and_never_in_debug() {
-        let e = build(Auth::ApiKey(Secret::new("sk-ant-canary-123".into())));
+        let e = build(Auth::ApiKey(Secret::new(FAKE_KEY.into())));
         assert!(e.names().contains(&"ANTHROPIC_API_KEY".to_string()));
         assert!(!format!("{e:?}").contains("canary"));
         assert!(!format!("{:?}", Auth::ApiKey(Secret::new("canary".into()))).contains("canary"));
         let pairs: Vec<(&str, &OsStr)> = e.pairs().collect();
         assert!(pairs
             .iter()
-            .any(|(k, v)| *k == "ANTHROPIC_API_KEY" && *v == OsStr::new("sk-ant-canary-123")));
+            .any(|(k, v)| *k == "ANTHROPIC_API_KEY" && *v == OsStr::new(FAKE_KEY)));
         assert_eq!(
             pairs
                 .iter()
@@ -767,6 +796,89 @@ mod tests {
             1,
             "only in its own variable"
         );
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_api_key_is_never_handed_to_a_child() {
+        for bad in [
+            "",
+            "   ",
+            "sk-ant-oat01-signin-code-0123456789abcdef",
+            "sk-test",
+            "sk-ant-api03-short",
+            " sk-ant-api03-canary-0123456789abcdef",
+            "sk-ant-api03-canary-0123456789abcdef
+",
+            "sk-ant-api03-canary 0123456789abcdef",
+        ] {
+            let r = ChildEnv::build(
+                &spec(),
+                Some(PathBuf::from(CFG)),
+                Auth::ApiKey(Secret::new(bad.into())),
+                |_| None,
+            );
+            let e = r.expect_err("refused");
+            let said = format!("{e}");
+            assert!(
+                bad.trim().is_empty() || !said.contains(bad.trim()),
+                "the message holds the value"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_route_scrubs_the_engines_commands_and_no_other_route_does() {
+        let key = build(Auth::ApiKey(Secret::new(FAKE_KEY.into())));
+        assert_eq!(key.get(SUBPROCESS_SCRUB), Some(OsStr::new("1")));
+        for other in [
+            build(Auth::None),
+            build(Auth::Route {
+                base_url: "http://127.0.0.1:1234".into(),
+            }),
+        ] {
+            assert!(other.get(SUBPROCESS_SCRUB).is_none());
+        }
+        // A spec can't turn it off, and the scrub is not a name the context may set.
+        let mut s = spec();
+        s.env.insert(SUBPROCESS_SCRUB.into(), "0".into());
+        let e = ChildEnv::build(
+            &s,
+            Some(PathBuf::from(CFG)),
+            Auth::ApiKey(Secret::new(FAKE_KEY.into())),
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(e.get(SUBPROCESS_SCRUB), Some(OsStr::new("1")));
+        let mut e = build(Auth::ApiKey(Secret::new(FAKE_KEY.into())));
+        assert!(e
+            .add_context_env(&[(SUBPROCESS_SCRUB.into(), "0".into())])
+            .is_err());
+        assert!(e
+            .add_route_env(&[(SUBPROCESS_SCRUB.into(), "0".into())])
+            .is_err());
+    }
+
+    #[test]
+    fn the_key_blocks_names_are_exactly_the_windows_list_the_specs_the_folder_the_scrub_and_the_key(
+    ) {
+        let e = ChildEnv::build(
+            &spec(),
+            Some(PathBuf::from(CFG)),
+            Auth::ApiKey(Secret::new(FAKE_KEY.into())),
+            |n| Some(OsString::from(format!("v-{n}"))),
+        )
+        .unwrap();
+        let mut allowed: Vec<String> = WINDOWS_VARS.iter().map(|s| s.to_string()).collect();
+        allowed.extend(spec().env.keys().cloned());
+        allowed
+            .extend(["CLAUDE_CONFIG_DIR", SUBPROCESS_SCRUB, "ANTHROPIC_API_KEY"].map(String::from));
+        for n in e.names() {
+            assert!(allowed.iter().any(|a| a.eq_ignore_ascii_case(&n)), "{n}");
+        }
+        for never in ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"] {
+            assert!(!e.names().iter().any(|n| n == never), "{never}");
+        }
+        assert!(!e.names().iter().any(|n| n.starts_with("CLAUDE_CODE_USE_")));
     }
 
     #[test]
@@ -858,7 +970,7 @@ mod tests {
             .add_route_env(&[("ANTHROPIC_MODEL".into(), "a\nb".into())])
             .is_err());
         // Not on the key route, nor with no route.
-        for auth in [Auth::ApiKey(Secret::new("k".into())), Auth::None] {
+        for auth in [Auth::ApiKey(Secret::new(FAKE_KEY.into())), Auth::None] {
             let mut e = build(auth);
             assert!(e.add_route_env(&route_vars()).is_err());
             assert!(e.get("ANTHROPIC_MODEL").is_none());
@@ -907,7 +1019,7 @@ mod tests {
             )])
             .is_err());
         // With the user's key (or no route) the window is refused, the rest is fine.
-        for auth in [Auth::ApiKey(Secret::new("k".into())), Auth::None] {
+        for auth in [Auth::ApiKey(Secret::new(FAKE_KEY.into())), Auth::None] {
             let mut e = build(auth);
             assert!(e
                 .add_context_env(&[("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), "1".into())])

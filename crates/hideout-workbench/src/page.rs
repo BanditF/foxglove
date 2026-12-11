@@ -222,18 +222,31 @@ fn notice(c: &Conversation) -> Vec<Value> {
 
 /// A turn's failure, in words that say what to do next (plan §5).
 pub fn failure_words(f: &Failure, engine: &str) -> String {
+    failure_words_for(f, engine, false)
+}
+
+/// The words for a failed turn on the key route (`key_route`) or on this PC.
+pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
     match f {
+        // (W3-4b) A key start's own lines (the plan's three, plus the shape's).
+        Failure::NeedsKey if key_route => format!(
+            "{engine} with your API key needs a key first. Open Engines on the Workbench page, paste your key and press Save, then press Retry here."
+        ),
         Failure::NeedsKey => {
             format!("{engine} needs your API key. Open Engines, paste the key, then press Save.")
         }
-        Failure::KeyRefused => {
-            "Anthropic didn't accept this key. Paste a new key in Engines, then press Test.".into()
-        }
-        Failure::OutOfCredit => "Anthropic says this account is out of credit. Add credit in the \
-                                 Anthropic Console, then press Retry."
+        Failure::KeyNotAllowed => "The app can't use your API key until you allow it in Hideout. Press Allow on the Workbench's card on Hideout's Apps page, then press Retry here. If this still shows after you pressed Allow, restart Hideout."
+            .into(),
+        Failure::KeyUnreadable => "The app couldn't read your API key on this PC. Press Retry. If it happens again, restart Hideout, then press Retry here."
+            .into(),
+        Failure::KeyNotApiKey => "The saved key isn't an API key. Open Engines on the Workbench page, press Replace key and paste an API key from your Claude Console account (platform.claude.com, under API keys), then press Retry here."
+            .into(),
+        Failure::KeyRefused => "Anthropic didn't accept your API key. Open Engines on the Workbench page, press Replace key and paste a new key, then press Retry here."
+            .into(),
+        Failure::OutOfCredit => "Your Anthropic account is out of credit. Add credit in your Claude Console account (platform.claude.com, under Billing), then press Retry."
             .into(),
         Failure::Offline => {
-            "Can't reach Anthropic. Check the internet connection, then press Retry.".into()
+            "Can't reach Anthropic. Check this PC's internet connection, then press Retry.".into()
         }
         Failure::NotInstalled => format!(
             "{engine} isn't installed on this PC, so your message wasn't sent. Press Retry. If \
@@ -681,12 +694,22 @@ pub fn item_tool(item: &Item) -> Option<&str> {
     }
 }
 
+/// (W3-4b) The engine as the title says it, so two kinds of conversation are told apart:
+/// "Claude on this PC" or "Claude with your API key".
+pub fn engine_title(c: &Conversation) -> String {
+    if c.key_route {
+        format!("{} with your API key", c.engine)
+    } else {
+        format!("{} on this PC", c.engine)
+    }
+}
+
 /// The header: the folder, the engine, its Mode and its Model.
 fn header(c: &Conversation) -> Vec<Value> {
     let folder = c.folder.display().to_string();
     let mut out = vec![label(
         "wb-title",
-        visible::one_line(&format!("{} · {}", file_name(&folder), c.engine)),
+        visible::one_line(&format!("{} · {}", file_name(&folder), engine_title(c))),
     )];
     if let Some(m) = &c.modes {
         let options: Vec<String> = m.available.iter().map(|(id, _)| m.name_of(id)).collect();
@@ -793,7 +816,7 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         if let Some(TurnEnd::Failed(f)) = &turn.end {
             let mut lines = vec![toned(
                 format!("{p}-why"),
-                failure_words(f, &c.engine),
+                failure_words_for(f, &c.engine, c.key_route),
                 "attention",
             )];
             // Retry can't pick up a conversation the engine refused to resume: the words say

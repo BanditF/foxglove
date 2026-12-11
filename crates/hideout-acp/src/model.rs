@@ -799,6 +799,15 @@ pub enum Failure {
     NeedsKey,
     /// The key was refused (401).
     KeyRefused,
+    /// (W3-4b) A key start: the hub says the app may not read its API key yet (the user hasn't
+    /// pressed Allow on the app's card on Hideout's Apps page).
+    KeyNotAllowed,
+    /// (W3-4b) A key start: the hub couldn't give the saved key (a failure, an answer the app
+    /// can't read, a hub with no such call).
+    KeyUnreadable,
+    /// (W3-4b) A key start: what is saved is not an API key (a sign-in code, say, saved on
+    /// Hideout's Apps page). Nothing was started.
+    KeyNotApiKey,
     /// Out of credit (402 / credit balance).
     OutOfCredit,
     /// Anthropic could not be reached.
@@ -936,9 +945,23 @@ pub struct Thread {
     /// The engine's latest context use; None until it reports.
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// What the engine runs before the current one reported as their cost, each run's last
+    /// figure added (W3-4b): the cost shown for the conversation never falls when an engine
+    /// closes and a new one picks the conversation up.
+    #[serde(default)]
+    pub cost_before: f64,
+    /// The current engine run's own latest cost figure.
+    #[serde(default)]
+    pub cost_run: f64,
 }
 
 impl Thread {
+    /// A new engine run picks the conversation up: what the last one reported is kept.
+    pub fn engine_began(&mut self) {
+        self.cost_before += self.cost_run;
+        self.cost_run = 0.0;
+    }
+
     fn turn(&mut self) -> &mut Turn {
         if self.turns.last().is_none_or(|t| t.end.is_some()) {
             self.turns.push(Turn::default());
@@ -1011,7 +1034,15 @@ impl Thread {
                 }
             }
             Update::Plan(p) => self.turn().items.push(Item::Plan(p.clone())),
-            Update::Usage(u) => self.usage.get_or_insert_with(Usage::default).merge(u),
+            Update::Usage(u) => {
+                let usage = self.usage.get_or_insert_with(Usage::default);
+                usage.merge(u);
+                if let (Some(new), Some(shown)) = (&u.cost, usage.cost.as_mut()) {
+                    // The figure is the engine run's own; the conversation's is the sum.
+                    self.cost_run = new.amount;
+                    shown.amount = self.cost_before + self.cost_run;
+                }
+            }
             Update::Mode(m) => {
                 self.mode = Some(m.clone());
                 self.turn().items.push(Item::Mode(m.clone()));

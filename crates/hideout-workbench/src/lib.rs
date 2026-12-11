@@ -46,6 +46,7 @@ pub mod earlier;
 pub mod engines;
 pub mod folders;
 pub mod key;
+pub mod keyroute;
 pub mod live;
 pub mod long;
 pub mod memory;

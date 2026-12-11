@@ -15,6 +15,11 @@
 //!    those go with [`Started::replayed`], and the app keeps only the ones its transcript lacks;
 //!    then a thread forwards the rest as it comes.
 //!
+//! A conversation with the user's own API key (W3-4b) starts the same way minus the first step
+//! ([`start_key`]): no route preparation, no Gaming re-read, no model; its environment is built
+//! from the key the app's loop read from the hub for this start ([`ChildEnv::build`] with
+//! [`Auth::ApiKey`]), which goes into the child's environment and nowhere else.
+//!
 //! The app's loop gets [`Input::Started`] and only then sends the message, after it wrote the
 //! session to the index. Nothing here polls: every wait is a blocking receive or a call with a
 //! limit.
@@ -26,7 +31,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
 use hideout_acp::model::Failure;
-use hideout_acp::{ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, StartSpec};
+use hideout_acp::{
+    Auth, ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, Secret, StartSpec,
+};
 
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
@@ -185,6 +192,30 @@ impl Setup {
         Ok(env)
     }
 
+    /// (W3-4b) The environment of a key start: the key only as the engine's key variable (and
+    /// the engine's own option that keeps it from the commands it runs), the context settings
+    /// that apply with a key. The key is moved in and lives only in the returned block, which
+    /// is dropped (zeroed) when the engine has been spawned. A refusal logs no value.
+    fn key_env(&self, key: Secret) -> Result<ChildEnv, Failure> {
+        let config = Some(self.config_dir.clone());
+        let built = match &self.parent {
+            Some(parent) => {
+                let parent = parent.clone();
+                ChildEnv::build(&self.spec, config, Auth::ApiKey(key), move |n| parent(n))
+            }
+            None => ChildEnv::from_process(&self.spec, config, Auth::ApiKey(key)),
+        };
+        let mut env = built.map_err(|e| {
+            log::warn!("workbench: the engine's variables: {e}");
+            Failure::NotInstalled
+        })?;
+        let context = ContextSettings::load(self.settings.as_deref(), &self.spec.id);
+        if let Err(e) = context.apply(&mut env, None) {
+            log::warn!("workbench: the context variables: {e}");
+        }
+        Ok(env)
+    }
+
     /// The route's lock, whoever panicked while holding it.
     pub fn route(&self) -> std::sync::MutexGuard<'_, LocalRoute> {
         self.route.lock().unwrap_or_else(|e| e.into_inner())
@@ -206,11 +237,22 @@ pub struct StartJob {
     /// (A3 S2b) The local route's warm-up: the start waits for it ([`Warm::for_turn`]) instead
     /// of preparing the route itself, so Send uses what the page's warm-up got ready.
     pub warm: Option<Warm>,
+    /// (W3-4b) The conversation runs with the user's own key: [`start_key`], not [`start`].
+    pub key: bool,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
 pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
     let (id, gen) = (job.id.clone(), job.gen);
+    if job.key {
+        // A key job given no key never starts on this PC's route.
+        let _ = tx.send(Input::Started {
+            id,
+            gen,
+            result: Err(NotStarted::Refused(Failure::NeedsKey)),
+        });
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("workbench-start".into())
         .spawn({
@@ -234,6 +276,45 @@ pub fn start(setup: Arc<Setup>, job: StartJob, tx: Sender<Input>) {
             }
         });
     if let Err(e) = spawned {
+        log::warn!("workbench: couldn't start a thread: {e}");
+        let _ = tx.send(Input::Started {
+            id,
+            gen,
+            result: Err(NotStarted::Refused(Failure::StartProblem)),
+        });
+    }
+}
+
+/// (W3-4b) Starts conversation `job.id`'s engine with the user's own API key, on a thread of
+/// its own; everything comes back on `tx`. `key` is moved into the engine's environment and
+/// dropped (zeroed) right after the program is spawned; no copy is kept here, and a start that
+/// ends early (Stop, a refusal, a panic) drops it where it stands. Never touches the local route
+/// (no queue, no load, no GPU lock, no ownership record) and never reads Gaming mode: a key
+/// start uses no graphics card.
+pub fn start_key(setup: Arc<Setup>, job: StartJob, key: Secret, tx: Sender<Input>) {
+    let (id, gen) = (job.id.clone(), job.gen);
+    let spawned = std::thread::Builder::new()
+        .name("workbench-start".into())
+        .spawn({
+            let tx = tx.clone();
+            let id = id.clone();
+            move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_key(&setup, &job, key, &tx)
+                }))
+                .unwrap_or_else(|payload| {
+                    eprintln!(
+                        "hideout.workbench: a key start panicked (conversation {id}): {}",
+                        panic_message(&*payload)
+                    );
+                    Err(NotStarted::Refused(Failure::StartProblem))
+                })
+                .map(Box::new);
+                let _ = tx.send(Input::Started { id, gen, result });
+            }
+        });
+    if let Err(e) = spawned {
+        // The closure, and the key in it, are dropped with the failed spawn.
         log::warn!("workbench: couldn't start a thread: {e}");
         let _ = tx.send(Input::Started {
             id,
@@ -441,6 +522,42 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         search.rewrite_pause(setup.machine.gaming(), job.reserved);
     }
     let env = setup.env(&prepared, &route_spec).map_err(refused)?;
+    open(setup, job, install, env, Some(prepared), tx)
+}
+
+/// (W3-4b) [`run`] for a key start: the install check, the environment, the engine.
+fn run_key(
+    setup: &Setup,
+    job: &StartJob,
+    key: Secret,
+    tx: &Sender<Input>,
+) -> Result<Started, NotStarted> {
+    let refused = NotStarted::Refused;
+    let install = setup
+        .install
+        .clone()
+        .ok_or(refused(Failure::NotInstalled))?;
+    if setup.spec.files.is_empty() || !install.join(&setup.spec.program).is_file() {
+        return Err(refused(Failure::NotInstalled));
+    }
+    stopped(&job.stop)?;
+    let env = setup.key_env(key).map_err(refused)?;
+    // A Stop pressed while the block was built: nothing starts, and the block is dropped.
+    stopped(&job.stop)?;
+    open(setup, job, install, env, None, tx)
+}
+
+/// Starts the engine with `env` and opens the conversation's session (the tail both routes
+/// share). `env` is consumed by [`Engine::start`], which drops it right after the spawn.
+fn open(
+    setup: &Setup,
+    job: &StartJob,
+    install: PathBuf,
+    env: ChildEnv,
+    prepared: Option<Prepared>,
+    tx: &Sender<Input>,
+) -> Result<Started, NotStarted> {
+    let refused = NotStarted::Refused;
     let (ev_tx, ev_rx) = mpsc::channel();
     let engine = Engine::start(
         StartSpec {
@@ -503,7 +620,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
         replayed,
         how,
         show_cost,
-        prepared: Some(prepared),
+        prepared,
     })
 }
 

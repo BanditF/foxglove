@@ -3266,7 +3266,7 @@
               "type": "label",
               "id": "term-r-000000000008-line",
               "props": {
-               "text": "Finished · exit code 0 · 1 s · Claude"
+               "text": "Finished · exit code 0 · 1 s · Claude on this PC"
               }
              },
              {
@@ -3831,7 +3831,7 @@
               "type": "label",
               "id": "term-r-000000000008-line",
               "props": {
-               "text": "Finished · exit code 0 · 1 s · Claude"
+               "text": "Finished · exit code 0 · 1 s · Claude on this PC"
               }
              },
              {
@@ -8334,7 +8334,7 @@
               "type": "label",
               "id": "term-r-000000000019-line",
               "props": {
-               "text": "Stopped by you · 20 s · Claude"
+               "text": "Stopped by you · 20 s · Claude on this PC"
               }
              },
              {
@@ -8377,7 +8377,7 @@
               "type": "label",
               "id": "term-r-000000000018-line",
               "props": {
-               "text": "Ended with exit code 1 · 6 s · Claude"
+               "text": "Ended with exit code 1 · 6 s · Claude on this PC"
               }
              },
              {
@@ -8420,7 +8420,7 @@
               "type": "label",
               "id": "term-r-000000000017-line",
               "props": {
-               "text": "Finished · exit code 0 · 12 s · Claude"
+               "text": "Finished · exit code 0 · 12 s · Claude on this PC"
               }
              },
              {
@@ -8923,7 +8923,7 @@
               "type": "label",
               "id": "term-r-00000000001a-line",
               "props": {
-               "text": "Stopped at the time limit · 2 min · Claude"
+               "text": "Stopped at the time limit · 2 min · Claude on this PC"
               }
              },
              {
@@ -8966,7 +8966,7 @@
               "type": "label",
               "id": "term-r-000000000019-line",
               "props": {
-               "text": "Stopped by you · 20 s · Claude"
+               "text": "Stopped by you · 20 s · Claude on this PC"
               }
              },
              {
@@ -9009,7 +9009,7 @@
               "type": "label",
               "id": "term-r-000000000018-line",
               "props": {
-               "text": "Ended with exit code 1 · 6 s · Claude"
+               "text": "Ended with exit code 1 · 6 s · Claude on this PC"
               }
              },
              {
@@ -9052,7 +9052,7 @@
               "type": "label",
               "id": "term-r-000000000017-line",
               "props": {
-               "text": "Finished · exit code 0 · 12 s · Claude"
+               "text": "Finished · exit code 0 · 12 s · Claude on this PC"
               }
              },
              {
@@ -9526,7 +9526,7 @@
               "type": "label",
               "id": "term-r-00000000001b-line",
               "props": {
-               "text": "Finished · exit code 0 · 2 s · Claude"
+               "text": "Finished · exit code 0 · 2 s · Claude on this PC"
               }
              },
              {
@@ -10893,7 +10893,7 @@
               "type": "label",
               "id": "term-r-00000000001f-line",
               "props": {
-               "text": "Finished · exit code 0 · 12 s · Claude"
+               "text": "Finished · exit code 0 · 12 s · Claude on this PC"
               }
              },
              {
@@ -11686,7 +11686,7 @@
               "type": "label",
               "id": "term-r-00000000001f-line",
               "props": {
-               "text": "Finished · exit code 0 · 12 s · Claude"
+               "text": "Finished · exit code 0 · 12 s · Claude on this PC"
               }
              },
              {
