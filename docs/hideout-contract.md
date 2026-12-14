@@ -66,6 +66,14 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     (`hub = "1.16"` alone does not promise it), so an app that starts work on it MUST also start
     that work on `ui.visibility` `visible` and on the user's own send, and treat `ui.activity` as a
     head start only. An app SHOULD ignore a `ui.activity` for a panel or node it does not know.
+- **1.46, clarification** (#1806, how much a `secret` field sends), hub-side only: a `submit` from
+  a `secret` field is at most **4,096 bytes** (UTF-8). A longer paste is refused where it is typed:
+  the hub sends no `ui.event`, empties the field and says why in the line under the panel (the
+  same line a refused event uses, §5.3). It is a bound on a limit the wire already had (a line is
+  at most 256 KiB, §8.1, and a key or password is far shorter); no app that sends a real key or
+  password meets it. The SDK's `Session::request_secret`, and its reads and parses, keep a secret out
+  of buffers that are freed unzeroed (module side, no wire change). No message, no manifest key,
+  no permission, no new error id and no new version.
 - **1.45** (an app that needs a pick of the shown option, `repick`), hub stays 1.16: the `choice`
   prop `repick` (§5.2). Hub-only: no new message, permission or manifest key. An older hub ignores
   it and sends no change for a pick of the option shown, which is how a `choice` always behaved.
@@ -1809,7 +1817,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   dropped when sent, when the panel hides or closes, and when the panel is registered again (a
   patch that removes the node or its `secret` drops it too). Enter or **Save** sends it once as the
   `submit` value of `ui.event`; after that the keyboard goes to the `live` value `focus_after`
-  names, if any. `secret` is read from the tree, never from `bind`. A `secret` node can't have
+  names, if any. A paste over 4,096 bytes is not sent (#1806): the hub refuses it with a line under the
+  panel and empties the field. `secret` is read from the tree, never from `bind`. A `secret` node can't have
   `value`, `multiline: true` or (v1.35) `send`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
   NOT send `secret` to a hub below 1.8 (an older hub ignores the prop and would draw the text in
   clear).

@@ -27,11 +27,13 @@
 //! ```
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use crate::wipe::{read_line_wiped, wipe_string, WipeBuf, Wiped};
 
 /// `module.grants` (H -> M, v1.22): an Allow widened what the module holds while it runs.
 pub use foxglove_plugin_api::hideout::messages::MODULE_GRANTS;
@@ -392,16 +394,17 @@ impl<R: BufRead, W: Write> Session<R, W> {
         &self.pending
     }
 
-    fn write(&mut self, msg: &Value) -> Result<()> {
-        let mut line =
-            serde_json::to_vec(msg).map_err(|e| SessionError::Protocol(e.to_string()))?;
+    /// Serialises `msg` into a buffer that is wiped when it is let go, and sends it as a line.
+    fn write(&mut self, msg: &impl Serialize) -> Result<()> {
+        let mut line = WipeBuf::default();
+        serde_json::to_writer(&mut line, msg).map_err(|e| SessionError::Protocol(e.to_string()))?;
         if line.len() > MAX_MESSAGE {
             return Err(SessionError::Protocol(format!(
                 "a message is at most {MAX_MESSAGE} bytes"
             )));
         }
-        line.push(b'\n');
-        self.writer.write_all(&line)?;
+        line.extend(b"\n");
+        self.writer.write_all(line.as_slice())?;
         self.writer.flush()?;
         Ok(())
     }
@@ -420,6 +423,34 @@ impl<R: BufRead, W: Write> Session<R, W> {
                 self.live_subs.remove(&n);
             }
         }
+        Ok(id)
+    }
+
+    /// Sends a request whose `params` hold a secret (`secrets.set`) and returns its id; the
+    /// answer comes back through [`Session::handle`] as for [`Session::request`].
+    ///
+    /// `params` is serialised straight into the line, with no `Value` made of it on the way, and
+    /// the line is wiped when it has been sent (or refused), so a secret the caller keeps in a
+    /// zeroing buffer and lends here as a borrowed field is never copied into a buffer that is
+    /// freed unzeroed (#1806). For an answer that holds one (`secrets.get`), the caller
+    /// gets it owned, from [`Session::handle`], and wipes it with [`crate::wipe::wipe_value`].
+    pub fn request_secret(&mut self, method: &str, params: &impl Serialize) -> Result<i64> {
+        #[derive(Serialize)]
+        struct Call<'a, P> {
+            jsonrpc: &'static str,
+            id: i64,
+            method: &'a str,
+            params: &'a P,
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write(&Call {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        })?;
+        self.pending.insert(id, method.to_string());
         Ok(id)
     }
 
@@ -562,6 +593,9 @@ impl<R: BufRead, W: Write> Session<R, W> {
     }
 
     /// Handles one line from the hub: an answer to a request, or a hub call for `handler`.
+    ///
+    /// The parsed message is taken apart, not copied, and what is left of it is wiped (#1806):
+    /// the `params` or the answer's `result` go to the handler or the caller once, owned.
     pub fn handle_line(&mut self, line: &str, handler: &mut dyn Handler) -> Result<Incoming> {
         let msg: Value =
             serde_json::from_str(line).map_err(|e| SessionError::Protocol(e.to_string()))?;
@@ -570,6 +604,8 @@ impl<R: BufRead, W: Write> Session<R, W> {
 
     /// Handles one message from the hub.
     pub fn handle(&mut self, msg: Value, handler: &mut dyn Handler) -> Result<Incoming> {
+        let mut msg = Wiped(msg);
+        let msg = &mut msg.0;
         if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err(SessionError::Protocol("jsonrpc must be \"2.0\"".into()));
         }
@@ -583,9 +619,9 @@ impl<R: BufRead, W: Write> Session<R, W> {
                 .remove(&id)
                 .ok_or_else(|| SessionError::Protocol(format!("no request {id} is waiting")))?;
             let subscribed = self.subscribing.remove(&id);
-            let outcome = match (msg.get("result"), msg.get("error")) {
-                (Some(r), None) => Ok(r.clone()),
-                (None, Some(e)) => Err(RpcError::from_value(e)),
+            let outcome = match (msg.get("result").is_some(), msg.get("error").is_some()) {
+                (true, false) => Ok(msg["result"].take()),
+                (false, true) => Err(RpcError::from_value(&msg["error"])),
                 _ => return Err(SessionError::Protocol("one of result and error".into())),
             };
             if let Some(params) = subscribed {
@@ -606,7 +642,10 @@ impl<R: BufRead, W: Write> Session<R, W> {
             });
         };
         let method = method.to_string();
-        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        let params = match msg.get_mut("params") {
+            Some(p) => p.take(),
+            None => json!({}),
+        };
         let Some(id) = msg.get("id").cloned() else {
             match method.as_str() {
                 "module.exit" => handler.exit(),
@@ -646,15 +685,11 @@ impl<R: BufRead, W: Write> Session<R, W> {
     }
 
     /// Reads the next line from the hub; `None` when the pipe closed.
+    ///
+    /// The line grows in a buffer that wipes each smaller one it is copied out of (#1806). The
+    /// caller wipes the line it gets ([`crate::wipe::wipe_string`]) when it has handled it.
     pub fn read_line(&mut self) -> Result<Option<String>> {
-        let mut line = String::new();
-        let n = (&mut self.reader)
-            .take(MAX_MESSAGE as u64 + 2)
-            .read_line(&mut line)?;
-        if n == 0 {
-            return Ok(None);
-        }
-        Ok(Some(line))
+        Ok(read_line_wiped(&mut self.reader, MAX_MESSAGE + 2)?)
     }
 
     /// Sends a request and waits for its answer, handling hub calls that arrive meanwhile.
@@ -666,13 +701,15 @@ impl<R: BufRead, W: Write> Session<R, W> {
     ) -> Result<Value> {
         let id = self.request(method, params)?;
         loop {
-            let line = self.read_line()?.ok_or(SessionError::Closed)?;
+            let mut line = self.read_line()?.ok_or(SessionError::Closed)?;
             if line.trim().is_empty() {
                 continue;
             }
+            let handled = self.handle_line(&line, handler);
+            wipe_string(&mut line);
             if let Incoming::Response {
                 id: got, outcome, ..
-            } = self.handle_line(&line, handler)?
+            } = handled?
             {
                 if got == id {
                     return outcome.map_err(SessionError::Rpc);
@@ -712,11 +749,13 @@ impl<R: BufRead, W: Write> Session<R, W> {
 
     /// Answers hub calls until the pipe closes or `module.exit` arrives.
     pub fn run(&mut self, handler: &mut dyn Handler) -> Result<()> {
-        while let Some(line) = self.read_line()? {
+        while let Some(mut line) = self.read_line()? {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Incoming::Notified { method } = self.handle_line(&line, handler)? {
+            let handled = self.handle_line(&line, handler);
+            wipe_string(&mut line);
+            if let Incoming::Notified { method } = handled? {
                 if method == "module.exit" {
                     return Ok(());
                 }
@@ -810,6 +849,154 @@ mod tests {
         .unwrap();
         let reply: Value = serde_json::from_slice(s.writer_mut()).unwrap();
         assert_eq!(reply["error"]["code"], code::INVALID_PARAMS);
+    }
+
+    // (#1806) Fake secrets only: obvious strings, never a real key.
+    const FAKE: &str = "fake-key-AAAA-1111-BBBB-2222";
+
+    /// Every buffer wiped since the last call, as it was left, and whether all of it is zeros.
+    fn wiped() -> Vec<Vec<u8>> {
+        crate::wipe::seen::take()
+    }
+
+    #[test]
+    fn a_secret_request_goes_out_whole_and_its_line_is_wiped() {
+        let mut s = Session::new(io::empty(), Vec::new());
+        wiped();
+        let params = json!({"name": "k", "value": FAKE});
+        let id = s.request_secret("secrets.set", &params).unwrap();
+        let sent: Value = serde_json::from_slice(s.writer_mut()).unwrap();
+        assert_eq!(sent["id"], id);
+        assert_eq!(sent["method"], "secrets.set");
+        assert_eq!(sent["params"]["value"], FAKE);
+        assert_eq!(
+            s.pending().get(&id).map(String::as_str),
+            Some("secrets.set")
+        );
+        // The line the SDK built (it held the fake key) was overwritten before it was freed.
+        let left = wiped();
+        assert!(
+            left.iter().any(|b| b.len() > FAKE.len()),
+            "the line was wiped: {} buffers",
+            left.len()
+        );
+        assert!(left.iter().all(|b| b.iter().all(|x| *x == 0)));
+    }
+
+    #[test]
+    fn a_secret_request_over_the_message_cap_is_refused_and_still_wiped() {
+        let mut s = Session::new(io::empty(), Vec::new());
+        let big = "x".repeat(MAX_MESSAGE);
+        wiped();
+        let e = s
+            .request_secret("secrets.set", &json!({"value": big}))
+            .unwrap_err();
+        assert!(matches!(e, SessionError::Protocol(_)));
+        assert!(s.writer_mut().is_empty());
+        assert!(s.pending().is_empty());
+        let left = wiped();
+        assert!(left.iter().any(|b| b.len() > MAX_MESSAGE));
+        assert!(left.iter().all(|b| b.iter().all(|x| *x == 0)));
+    }
+
+    /// A handler that keeps what a `ui.event` brings, as the app does (it moves it into a
+    /// zeroing `Secret`).
+    #[derive(Default)]
+    struct Keeps(Vec<Value>);
+    impl Handler for Keeps {
+        fn notification(&mut self, _: &str, params: Value) {
+            self.0.push(params);
+        }
+    }
+
+    #[test]
+    fn a_hub_notification_gives_its_params_once_and_wipes_the_rest() {
+        let line =
+            format!(r#"{{"jsonrpc":"2.0","method":"ui.event","params":{{"value":"{FAKE}"}}}}"#);
+        let mut s = Session::new(io::empty(), Vec::new());
+        let mut keeps = Keeps::default();
+        wiped();
+        s.handle_line(&line, &mut keeps).unwrap();
+        assert_eq!(keeps.0[0]["value"], FAKE, "the handler got it, owned");
+        // The parsed message was taken apart, not copied: no string the length of the key was left to wipe. (A
+        // clone would leave the original behind, and its wipe would show here.)
+        assert!(
+            wiped().iter().all(|b| b.len() != FAKE.len()),
+            "no second copy of the key was made to wipe"
+        );
+    }
+
+    #[test]
+    fn a_message_that_is_refused_wipes_the_secret_it_held() {
+        let mut s = Session::new(io::empty(), Vec::new());
+        wiped();
+        // Not JSON-RPC 2.0: refused before anything reads `params`.
+        let line = format!(r#"{{"jsonrpc":"1.0","method":"x","params":{{"value":"{FAKE}"}}}}"#);
+        assert!(s.handle_line(&line, &mut Keeps::default()).is_err());
+        let left = wiped();
+        assert!(
+            left.iter().any(|b| b.len() == FAKE.len()),
+            "the string was wiped: {} buffers",
+            left.len()
+        );
+        assert!(left.iter().all(|b| b.iter().all(|x| *x == 0)));
+        // An answer with both a result and an error is refused the same way.
+        let line =
+            format!(r#"{{"jsonrpc":"2.0","id":9,"result":{{"value":"{FAKE}"}},"error":{{}}}}"#);
+        s.pending.insert(9, "secrets.get".into());
+        assert!(s.handle_line(&line, &mut Keeps::default()).is_err());
+        let left = wiped();
+        assert!(left.iter().any(|b| b.len() == FAKE.len()));
+        assert!(left.iter().all(|b| b.iter().all(|x| *x == 0)));
+    }
+
+    #[test]
+    fn an_answer_with_a_secret_goes_to_the_caller_whole_and_leaves_no_copy() {
+        let mut s = Session::new(io::empty(), Vec::new());
+        s.pending.insert(4, "secrets.get".into());
+        let line = format!(r#"{{"jsonrpc":"2.0","id":4,"result":{{"value":"{FAKE}"}}}}"#);
+        wiped();
+        let got = s.handle_line(&line, &mut Keeps::default()).unwrap();
+        match got {
+            Incoming::Response { outcome, .. } => assert_eq!(outcome.unwrap()["value"], FAKE),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            wiped().iter().all(|b| b.len() != FAKE.len()),
+            "no second copy of the key was made to wipe"
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_read_whole_and_the_buffers_it_outgrew_are_wiped() {
+        // A reader with a small buffer, so the line arrives in many pieces and the buffer grows.
+        let text = format!("{FAKE}{}", "q".repeat(40_000));
+        let wire = format!("{text}\nsecond\n");
+        let mut s = Session::new(
+            io::BufReader::with_capacity(512, wire.as_bytes()),
+            Vec::new(),
+        );
+        wiped();
+        let line = s.read_line().unwrap().unwrap();
+        assert_eq!(line, format!("{text}\n"));
+        let left = wiped();
+        assert!(left.len() >= 3, "it grew more than twice: {}", left.len());
+        assert!(left.iter().all(|b| b.iter().all(|x| *x == 0)));
+        // The oldest buffer held the start of the line (the fake key), now zeros.
+        assert!(left[0].len() >= 256);
+        assert_eq!(s.read_line().unwrap().as_deref(), Some("second\n"));
+        assert_eq!(s.read_line().unwrap(), None);
+    }
+
+    #[test]
+    fn a_line_over_the_cap_is_cut_as_before_and_not_utf8_is_refused() {
+        let wire = "y".repeat(MAX_MESSAGE + 100) + "\n";
+        let mut s = Session::new(wire.as_bytes(), Vec::new());
+        assert_eq!(s.read_line().unwrap().unwrap().len(), MAX_MESSAGE + 2);
+        let mut s = Session::new(&b"\xff\xfe\n"[..], Vec::new());
+        wiped();
+        assert!(matches!(s.read_line(), Err(SessionError::Io(_))));
+        assert!(wiped().iter().all(|b| b.iter().all(|x| *x == 0)));
     }
 
     #[test]
