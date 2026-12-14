@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.46** (v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.47** (v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,45 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.47** (`stop = "end"`: a local service the hub stops by ending the process it started), hub
+  **1.17**: the `[[local_service]]` key `stop` (§4.12) may be the word `"end"` instead of a list of
+  commands. For a service that has no stop command, the hub then stops it, on `local.service.stop`,
+  for `stop_with_app` at a quit and for an app's own idle stop alike, by ending the one process its
+  own record names (§8.13). No new message, call, permission or error id (any other string, or a
+  value that is neither a string nor a list of commands, is `manifest.local-service`; a file that
+  writes `"end"` without `hub = "1.17"` is `manifest.hub`). What must hold:
+  - nothing changes for a manifest that writes a list of commands, or no `stop`: its commands run
+    as before;
+  - **only the process the hub started and recorded.** The record line the hub wrote when the
+    service came up names the process that answered on the `health` port: its pid, its creation
+    time and the path of the program it runs, in the boot it was written in. A service the hub
+    found already running has no such line, and a stop of it ends nothing (`ours` false), exactly
+    as for stop commands;
+  - **checked again right before, on the open handle.** The hub ends the process only if all of
+    these hold at that moment: the line is the hub's and from this boot; the process listening on
+    the `health` port is the recorded pid with the recorded creation time; the recorded program is
+    not under `%SystemRoot%` nor in a folder an app can write (the rules a start command's program
+    meets, §4.12); and the hub, holding one open handle to the pid, reads the same creation time
+    and the same program path (case ignored) from that handle. Another pid, another creation
+    time, another program, another boot, an unreadable value or a line made before the hub
+    recorded a program: nothing is ended, the answer says it was left as it is, and a stale line
+    goes as for stop commands;
+  - **never by name, never by port alone, never a tree.** Exactly one process is ended
+    (`TerminateProcess`, no graceful step: a process without a stop command has no graceful way
+    in). What it started itself is left to it. The process the record names is the one that
+    answered on the port, which for a program that starts another (a Python virtual environment's
+    launcher starts the interpreter) is the inner one;
+  - **bounded.** After the end the hub waits for the `health` address to stop answering, reading
+    it at growing gaps, for no longer than `stop_s` (the quit's own limits apply as for stop
+    commands); then it answers or logs as a stop does. An end that fails, or a service that still
+    answers, is one log line, and the record line follows the rule of stop commands (kept at a quit until the
+    service is seen down);
+  - a start that never answered has no recorded process, so nothing is ended for it (a `"end"`
+    service has no stop command to run for a failed start);
+  - the Allow dialog's sentence for such a service ends with "Hideout ends it when it's done."
+    (§4.12), and a changed `stop` is a changed program line, so the hub asks again.
+  An older hub reads the manifest's `hub = "1.17"` first and says it needs a newer Hideout, as for
+  1.44. An app that must also run on a 1.16 hub writes stop commands instead.
 - **1.46** (an app that wants to know the user is about to write, `activity` and `ui.activity`), hub
   stays 1.16: the `text_input` prop `activity` (§5.2) and the notification `ui.activity {panel, node,
   kind}` (H → M, §5.3, §5.9), `kind` being `focus` (the field gained the keyboard focus) or `typing`
@@ -1550,7 +1589,8 @@ stop_s = 60
   can keep running after {app} closes. Hideout stops it only if Hideout started it". A grant is
   for these commands: an update that changes a start or stop command, its program or only its
   arguments, asks again.
-- `start`: one to four commands, run in order. `stop`: at most four. Each command is a program
+- `start`: one to four commands, run in order. `stop`: at most four, or (v1.47, hub 1.17) the
+  word `"end"` (below). Each command is a program
   and at most 15 fixed arguments, each word at most 260 bytes with no control character, and no
   argument has a `%` in it. The program is an absolute path to an `.exe`, `C:\...\x.exe`, or one
   that starts with `%USERPROFILE%`, `%LOCALAPPDATA%` or `%PROGRAMFILES%` and a `\`; no `..`, no
@@ -1573,9 +1613,20 @@ stop_s = 60
   Anything but a boolean is `manifest.local-service`, with words that say to write `true` or
   `false` or remove the line. A file that writes it needs `hub = "1.16"` (`manifest.hub`
   otherwise); an older hub reads such a file as needing a newer Hideout.
-- The file needs `hub = "1.15"` (`hub = "1.16"` with `stop_with_app`). A changed
+- (v1.47, hub 1.17) `stop = "end"` instead of a list: the service has no stop command, and the
+  hub stops it by ending the one process it started and recorded (§8.13), for `local.service.stop`
+  and for `stop_with_app` alike. Any other string, and any value that is not a list of commands,
+  is `manifest.local-service`, with words that say to write `stop = "end"` or a list. A file that
+  writes it needs `hub = "1.17"` (`manifest.hub` otherwise); an older hub reads such a file as
+  needing a newer Hideout. Nothing is run to stop it, so no program is named by `stop`: the
+  permission sentence names only the start programs, and adds "Hideout ends it when it's done."
+  after "Hideout stops it only if Hideout started it". Only the program the hub started and
+  recorded is ever ended (§8.13).
+- The file needs `hub = "1.15"` (`hub = "1.16"` with `stop_with_app`, `hub = "1.17"` with
+  `stop = "end"`). A changed
   `[[local_service]]` counts as a changed program line: a dev folder's app with one waits for the
-  user's press (§7.3). That includes `stop_with_app`, which changes what the hub runs.
+  user's press (§7.3). That includes `stop_with_app` and `stop = "end"`, which change what the hub
+  runs.
 
 ## 5. Panels across the process boundary
 
@@ -4387,16 +4438,25 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
     with `ours` true and
     `reason` "stopping", the stop commands run in order as the start commands do, within
     `stop_s` together, and `local.service.state {state: "stopped"}` follows.
+  - (v1.47) with `stop = "end"` (§4.12) no command runs: the hub ends the one process the record
+    names, after the checks of the 1.47 changelog entry (the record is the hub's, from this boot;
+    the pid listening on the `health` port is the recorded one with the recorded creation time;
+    the recorded program is in no folder an app can write nor under `%SystemRoot%`; and the pid,
+    creation time and program path read from one open handle are the recorded ones). If any fails
+    nothing is ended, and the answer is `running` with `ours` false and a `reason`. The hub then
+    waits, within `stop_s`, for `health` to stop answering, and `local.service.state
+    {state: "stopped"}` follows.
 - **The record** is `local-services.json` in the hub's folder: the app and service ids the hub
-  started, the process that answered for each (pid and creation time), and the boot it was
-  written in. A record from another boot is dropped at hub start.
+  started, the process that answered for each (pid and creation time and, v1.47, the path of the
+  program it runs and the boot the line was made in), and the boot it was written in. A record
+  from another boot is dropped at hub start.
   It is the hub's only proof of what it started; the app's word never counts.
 - **No lifetime of its own, unless asked (v1.44).** The hub never stops a service on its own: not
   when the app stops, and not when the hub quits, unless the service's entry says
   `stop_with_app = true` (§4.12). Then, when Hideout quits (Quit in the tray or the window menu,
   a console signal, Windows ending the session), the hub stops it as `local.service.stop` does:
   only if its record says the hub started it and the process the record names is the one
-  answering; the same commands, within the shorter of `stop_s` and the quit's own wait (15 s; 4 s
+  answering; the same commands (or, v1.47, the same end of the recorded process), within the shorter of `stop_s` and the quit's own wait (15 s; 4 s
   on a console signal; 2 s when Windows ends the session, where it is best effort). Services stop
   at once, and only for an app whose manifest asks, whose version isn't withdrawn and whose
   grant of `local.service:<id>` still holds (read from what the hub holds, so an app that isn't

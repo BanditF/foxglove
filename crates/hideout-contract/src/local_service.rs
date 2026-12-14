@@ -77,9 +77,11 @@ pub struct LocalService {
     /// hub runs them apart from every job, hidden, and stops waiting for one when it ends or the
     /// service answers.
     pub start: Vec<Vec<String>>,
-    /// The commands that stop it, run in order; only ever run when the hub started it.
+    /// How the hub stops it, only ever when the hub started it: the commands that stop it, run
+    /// in order, or (spec v1.47, hub 1.17) the word `"end"`, which ends the one process the hub's
+    /// record names.
     #[serde(default)]
-    pub stop: Vec<Vec<String>>,
+    pub stop: Stop,
     /// Where it answers once it is up: `http://127.0.0.1:<port>/<path>` (or `localhost`,
     /// `[::1]`), as a `[[launch]]` `address` is written. Up means a 2xx answer to a GET.
     pub health: String,
@@ -93,6 +95,46 @@ pub struct LocalService {
     /// itself started it (its own record), never one it found already running. Off by default.
     #[serde(default)]
     pub stop_with_app: bool,
+}
+
+/// The one word `stop` may be besides a list of commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum StopWord {
+    /// (spec v1.47, hub 1.17) The hub ends the process it started and recorded.
+    #[serde(rename = "end")]
+    End,
+}
+
+/// A service's `stop` (spec v1.47): a list of commands, as before, or `"end"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum Stop {
+    /// Programs the hub runs, in order, each with its fixed arguments.
+    Commands(Vec<Vec<String>>),
+    /// No command: the hub ends the one process its record names (the process that answered for
+    /// the service when the hub started it), after checking it is still that process.
+    End(StopWord),
+}
+
+impl Default for Stop {
+    fn default() -> Stop {
+        Stop::Commands(Vec::new())
+    }
+}
+
+impl Stop {
+    /// The stop commands (none for `"end"`).
+    pub fn commands(&self) -> &[Vec<String>] {
+        match self {
+            Stop::Commands(c) => c,
+            Stop::End(_) => &[],
+        }
+    }
+
+    /// Whether `stop = "end"`.
+    pub fn ends_process(&self) -> bool {
+        matches!(self, Stop::End(_))
+    }
 }
 
 impl LocalService {
@@ -178,7 +220,7 @@ pub fn program_files(s: &LocalService) -> Vec<&str> {
 pub fn programs(s: &LocalService) -> Vec<&str> {
     s.start
         .iter()
-        .chain(&s.stop)
+        .chain(s.stop.commands())
         .filter_map(|c| c.first().map(String::as_str))
         .collect()
 }
@@ -260,6 +302,26 @@ pub fn check_stop_with_app(entry: &toml::Value) -> Result<(), Error> {
     )
 }
 
+/// `stop` as the file wrote it (spec v1.47): a list of commands, the word `"end"`, or absent.
+/// Any other value is refused here, before the entry is read, with words that say what to write.
+pub fn check_stop(entry: &toml::Value) -> Result<(), Error> {
+    let Some(v) = entry.get("stop") else {
+        return Ok(());
+    };
+    if v.as_array().is_some_and(|a| a.iter().all(|c| c.is_array())) || v.as_str() == Some("end") {
+        return Ok(());
+    }
+    let id = entry.get("id").and_then(|i| i.as_str()).unwrap_or("?");
+    fail(
+        ErrorId::ManifestLocalService,
+        format!(
+            "local_service {id}: stop is a list of commands, or the word \"end\" (the hub ends \
+             the program it started). Write stop = \"end\", or a list of commands such as \
+             stop = [[\"C:\\\\tool\\\\tool.exe\", \"stop\"]]."
+        ),
+    )
+}
+
 /// The `[[local_service]]` rules: unique ids, a name, one to four start commands and at most
 /// four stop commands of absolute `.exe` programs, a `health` address on this PC, and time
 /// limits in range.
@@ -296,7 +358,7 @@ pub fn check(services: &[LocalService]) -> Result<(), Error> {
             return fail(E, format!("local_service {}: start needs a command", s.id));
         }
         check_commands(&s.id, "start", &s.start)?;
-        check_commands(&s.id, "stop", &s.stop)?;
+        check_commands(&s.id, "stop", s.stop.commands())?;
         if s.health_address().is_none() {
             return fail(
                 E,
@@ -476,6 +538,56 @@ health ="
         .is_ok());
     }
 
+    /// Spec v1.47: `stop = "end"` has the hub end the process it started. It needs hub 1.17, is
+    /// the only word `stop` takes, runs no program of its own, and its absence changes nothing.
+    #[test]
+    fn stop_end_is_one_word_that_needs_hub_1_17() {
+        let stop_line = r#"stop = [['%USERPROFILE%\.models\bin\tool.exe', "server", "stop"]]"#;
+        assert!(APP.contains(stop_line));
+        let with = |hub: &str, stop: &str| {
+            read(
+                &APP.replace("\"1.15\"", hub)
+                    .replace(stop_line, &format!("stop = {stop}")),
+            )
+        };
+        // A list of commands reads as before, at any hub that has the section.
+        let m = read(APP).unwrap();
+        assert!(!m.local_services[0].stop.ends_process());
+        assert_eq!(m.local_services[0].stop.commands().len(), 1);
+        // No stop at all is an empty list of commands, not "end".
+        let m = read(&APP.replace(stop_line, "")).unwrap();
+        assert!(!m.local_services[0].stop.ends_process());
+        assert!(m.local_services[0].stop.commands().is_empty());
+        // "end": no command, so it runs no program of its own and no stop program is named.
+        let m = with("\"1.17\"", "\"end\"").unwrap();
+        let s = &m.local_services[0];
+        assert!(s.stop.ends_process());
+        assert!(s.stop.commands().is_empty());
+        assert_eq!(program_files(s), ["tool.exe"]);
+        // Written for hub 1.16 or older it is refused as needing 1.17, with words that say what
+        // to change; an older hub reads the `hub` field first and says it needs a newer one.
+        for old in ["\"1.15\"", "\"1.16\""] {
+            let e = with(old, "\"end\"").unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestHub, "{e}");
+            assert!(e.to_string().contains("hub = \"1.17\""), "{e}");
+        }
+        // Any other value is a data error that says what to write: another word, a different
+        // case, a boolean, a number, a table, a list that holds a string.
+        for bad in [
+            "\"kill\"",
+            "\"End\"",
+            "\"\"",
+            "true",
+            "1",
+            "{ end = true }",
+            "[\"end\"]",
+        ] {
+            let e = with("\"1.17\"", bad).unwrap_err();
+            assert_eq!(e.id, ErrorId::ManifestLocalService, "{bad}: {e}");
+            assert!(e.to_string().contains("stop = \"end\""), "{bad}: {e}");
+        }
+    }
+
     #[test]
     fn programs_are_absolute_exes() {
         assert!(program_ok(r"%USERPROFILE%\.lmstudio\bin\lms.exe"));
@@ -557,10 +669,22 @@ health ="
             .describe_permission(&Permission::LocalService("model-server".into()))
             .starts_with("start Model Server (tool.exe and stopper.exe) on this PC"));
         assert_eq!(
-            crate::permission::local_service_words("S", &["a.exe", "b.exe", "c.exe"], "Bench"),
+            crate::permission::local_service_words(
+                "S",
+                &["a.exe", "b.exe", "c.exe"],
+                "Bench",
+                false
+            ),
             "start S (a.exe, b.exe and c.exe) on this PC when it needs it. It runs outside \
              Bench's limits and can keep running after Bench closes. Hideout stops it only if \
              Hideout started it"
+        );
+        // `stop = "end"` (v1.47) adds the one sentence, and only for it.
+        assert_eq!(
+            crate::permission::local_service_words("S", &["a.exe"], "Bench", true),
+            "start S (a.exe) on this PC when it needs it. It runs outside Bench's limits and can \
+             keep running after Bench closes. Hideout stops it only if Hideout started it. \
+             Hideout ends it when it's done"
         );
     }
 

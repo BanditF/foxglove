@@ -84,15 +84,18 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// and an older hub reads it as needing a newer one. Spec v1.45 stays 1.16: the `repick` prop of a
 /// `choice` is ignored by an older hub, which sends no change for a pick of the option shown.
 /// Spec v1.46 stays 1.16: the `activity` prop of a `text_input` is ignored by an older hub, which
-/// never sends `ui.activity` (a notification an app that does not know it drops).
+/// never sends `ui.activity` (a notification an app that does not know it drops). Spec v1.47 is
+/// hub 1.17: `stop = "end"` on a `[[local_service]]` is a value an older hub refuses as a bad
+/// manifest, so a manifest that writes it says `hub = "1.17"` and an older hub reads it as needing
+/// a newer one.
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 16,
+    minor: 17,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.46";
+pub const SPEC_VERSION: &str = "1.47";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -415,7 +418,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.16"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.17"), Some(HUB_VERSION));
+        assert!(Version::parse("1.16").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.15").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.14").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.13").unwrap().served_by(HUB_VERSION));

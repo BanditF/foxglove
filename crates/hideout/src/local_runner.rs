@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hideout_contract::module::{LaunchAddress, LoopbackHost};
-use hideout_services::local::{http_ok, LocalServices, Owner, Runner, Started, RECORD_FILE};
+use hideout_services::local::{http_ok, End, LocalServices, Owner, Runner, Started, RECORD_FILE};
 use hideout_supervisor::launch_button::spawn_out_of_jobs;
-use hideout_supervisor::win::{booted, started_by_pid, Process};
+use hideout_supervisor::win::{booted, image_of_pid, started_by_pid, Process};
 
 struct Run(Process);
 
@@ -80,6 +80,44 @@ impl Runner for Real {
         let created = started_by_pid(pid).ok()?;
         Some(Owner { pid, created })
     }
+
+    fn image_of(&self, pid: u32) -> Option<String> {
+        image_of_pid(pid)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    fn end(&self, owner: &Owner, image: &str, wait: Duration) -> End {
+        // One handle for the checks and the end: the pid cannot be handed to another program
+        // between them. Ending a process that is gone, or one that is not the one the record
+        // names, is never tried.
+        let p = match Process::open(owner.pid) {
+            Ok(p) => p,
+            // ERROR_INVALID_PARAMETER: no process has this pid.
+            Err(e) if e.raw_os_error() == Some(87) => return End::Gone,
+            Err(e) => return End::Failed(format!("pid {} can't be opened: {e}", owner.pid)),
+        };
+        if !p.running() {
+            return End::Gone;
+        }
+        match p.started() {
+            Ok(created) if created == owner.created => {}
+            Ok(_) => return End::NotThat,
+            Err(e) => return End::Failed(format!("its start time can't be read: {e}")),
+        }
+        match p.image() {
+            Ok(now) if now.to_string_lossy().eq_ignore_ascii_case(image) => {}
+            Ok(_) => return End::NotThat,
+            Err(e) => return End::Failed(format!("its program can't be read: {e}")),
+        }
+        p.kill(1);
+        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
+        if p.ended_within(ms) {
+            End::Ended
+        } else {
+            End::Failed("it didn't end in time".into())
+        }
+    }
 }
 
 /// The pid of the process listening on TCP `port` on this PC (any local address of that
@@ -130,4 +168,35 @@ fn listener_pid(port: u16, v6: bool) -> Option<u32> {
 /// The hub's local services, with their record in the hub folder `home`.
 pub fn local_services(home: &Path) -> LocalServices {
     LocalServices::new(Arc::new(Real), home.join(RECORD_FILE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (v1.47) The real end checks the open handle before it ends anything. Every case here is
+    /// one where it must refuse, so no process is ended: the pid used is this test's own, with a
+    /// creation time or a program that is not its own.
+    #[test]
+    fn the_real_end_refuses_another_start_time_or_program_and_a_free_pid() {
+        let me = std::process::id();
+        let created = started_by_pid(me).unwrap();
+        let image = image_of_pid(me).unwrap().to_string_lossy().into_owned();
+        let wait = Duration::from_millis(50);
+        let other_time = Owner {
+            pid: me,
+            created: created + 1,
+        };
+        assert_eq!(Real.end(&other_time, &image, wait), End::NotThat);
+        let own = Owner { pid: me, created };
+        assert_eq!(Real.end(&own, r"C:\nowhere\other.exe", wait), End::NotThat);
+        // The pids that are not running at all: nothing to end.
+        let free = Owner {
+            pid: 0xFFFF_FFF0,
+            created,
+        };
+        assert_eq!(Real.end(&free, &image, wait), End::Gone);
+        // The real runner reads this process's program the way the record keeps it.
+        assert_eq!(Real.image_of(me).as_deref(), Some(image.as_str()));
+    }
 }

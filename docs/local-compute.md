@@ -123,6 +123,10 @@ quit stop (`stop_with_app`) runs the manifest's stop list (`server stop`, then `
 started; it cannot read the Workbench's identifiers, and it ends every model on that server, so a job that loaded
 beside the Workbench on a hub-started server ends with it when Hideout quits.
 
+A server with no stop command (ComfyUI, llama-server) writes `stop = "end"` (contract 1.47, hub 1.17): the hub then
+ends the one process it started and recorded, the same way for a call, a quit and an idle stop, and never a
+process it found running or one that took the recorded pid over (`docs/hideout-contract.md` §4.12, §8.13).
+
 **Sharing the model server (SD5).** The queue is a guest on the one model server the Workbench also uses
 (`docs/hideout-contract.md` §8.13; the Workbench's models are named `hideout-workbench-{pid}-{n}` and listed
 in `<data>\workbench\local-loads.json`). Per job the queue:
