@@ -41,7 +41,8 @@ if ($prs.Count -eq 0) { throw 'gh returned no PRs (offline or not signed in?)' }
 
 # Command lines of running processes: a worktree named by a build, test or shell is in use.
 $running = (Get-CimInstance Win32_Process | Where-Object CommandLine | ForEach-Object CommandLine) -join "`n"
-$targets = 'target', 'app\target'
+# The ACP client is its own workspace, so cargo also builds inside crates\hideout-acp.
+$targets = 'target', 'app\target', 'crates\hideout-acp\target'
 
 function Size($path) {
     $sum = 0
@@ -116,7 +117,13 @@ foreach ($w in $worktrees) {
         DropTargets $path
         if ($state -eq 'MERGED') {
             git -C $repo worktree remove $path
-            if ($LASTEXITCODE) { Write-Warning "git kept $path" }
+            if ($LASTEXITCODE) {
+                # Paths past 260 characters (a build's scratch folders): git can't delete them. The
+                # worktree is merged and has no changes (checked above), so the \\?\ form clears it.
+                Write-Warning "git kept $path; trying the long-path form"
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath "\\?\$path" -Recurse -Force -ErrorAction Continue }
+                if (Test-Path -LiteralPath $path) { Write-Warning "could not remove $path" }
+            }
         }
     }
 }

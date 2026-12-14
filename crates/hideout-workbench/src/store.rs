@@ -309,7 +309,8 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
         let wide = |p: &Path| -> Vec<u16> {
-            p.as_os_str()
+            long_form(p)
+                .as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect()
@@ -331,6 +332,29 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(not(windows))]
     {
         std::fs::rename(from, to)
+    }
+}
+
+/// `path` for a Win32 call that stops at 260 characters (`MoveFileExW`: no help from Rust's own
+/// file functions, which lift the limit themselves): a plain `C:\...` path of 240 characters or
+/// more gets `\\?\` in front. Shorter paths, and anything with a `/`, `.` or `..` in it (which
+/// `\\?\` would read as a name), stay as they are.
+#[cfg(windows)]
+fn long_form(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    let Some(s) = path.to_str() else {
+        return Cow::Borrowed(path);
+    };
+    let b = s.as_bytes();
+    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\";
+    let plain = s
+        .split('\\')
+        .skip(1)
+        .all(|n| !n.is_empty() && n != "." && n != ".." && !n.contains('/'));
+    if s.len() >= 240 && drive && plain {
+        Cow::Owned(std::path::PathBuf::from(format!(r"\\?\{s}")))
+    } else {
+        Cow::Borrowed(path)
     }
 }
 
@@ -707,6 +731,27 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The index is saved from a folder deeper than the 260 characters `MoveFileExW` stops at.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_works_in_a_folder_past_260_characters() {
+        let root = scratch("deep");
+        let mut deep = root.clone();
+        while deep.to_str().unwrap().len() < 300 {
+            deep = deep.join("a-folder-with-a-long-name");
+        }
+        let mut st = Store::open(&deep).0;
+        st.put(entry(
+            "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "C:/work",
+            "deep",
+            1,
+        ))
+        .unwrap();
+        assert!(deep.join(INDEX).is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     pub(crate) fn entry(id: &str, folder: &str, title: &str, at: u64) -> Entry {
