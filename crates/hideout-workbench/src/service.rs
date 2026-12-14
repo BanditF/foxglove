@@ -46,7 +46,7 @@
 //! [`hideout_acp::visible::one_line`] and cut before it reaches a tree or the list.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -3880,7 +3880,7 @@ impl Service {
         // without another copy of ours, and dropped (zeroed) when the call has gone.
         for call in self.key.take_calls() {
             let wire = call.wire();
-            let id = session.request(wire.method, &wire)?;
+            let id = session.request_secret(wire.method, &wire)?;
             self.key.sent(id, call.kind());
         }
         // (W3-4b) The key starts that wait for their key: one read each, at start only.
@@ -4823,13 +4823,15 @@ fn call_via<W: Write>(
     loop {
         let input = service.rx.recv().map_err(|_| SessionError::Closed)?;
         match input {
-            Input::Hub(Some(line)) => {
+            Input::Hub(Some(mut line)) => {
                 if line.trim().is_empty() {
                     continue;
                 }
+                let handled = session.handle_line(&line, service);
+                zero_line(&mut line);
                 if let Incoming::Response {
                     id: got, outcome, ..
-                } = session.handle_line(&line, service)?
+                } = handled?
                 {
                     if got == id {
                         return outcome.map_err(SessionError::Rpc);
@@ -4843,30 +4845,22 @@ fn call_via<W: Write>(
 }
 
 /// Overwrites a line the hub sent once the app has handled it: an answer to `secrets.get` holds
-/// the saved key in it. (The parsed copies inside the SDK's session are the SDK's to drop.)
+/// the saved key in it. (The SDK's own copies are wiped by the SDK, #1806.)
 fn zero_line(line: &mut String) {
-    // SAFETY: the bytes become zeros, which are valid UTF-8; volatile so the stores stay.
-    for b in unsafe { line.as_bytes_mut() } {
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    line.clear();
+    foxglove_plugin::wipe::wipe_string(line);
 }
 
 /// The hub's lines, read on a thread of their own into the app's channel (one blocking read
 /// each); None when the pipe closes.
 fn read_hub<R: BufRead + Send + 'static>(mut reader: R, tx: Sender<Input>) {
     live::background("workbench-hub", move || loop {
-        let mut line = String::new();
-        let n = (&mut reader)
-            .take(MAX_MESSAGE as u64 + 2)
-            .read_line(&mut line);
-        match n {
-            Ok(0) | Err(_) => {
+        // The line grows in a buffer that wipes the smaller ones (#1806); the loop wipes the line.
+        match foxglove_plugin::wipe::read_line_wiped(&mut reader, MAX_MESSAGE + 2) {
+            Ok(None) | Err(_) => {
                 let _ = tx.send(Input::Hub(None));
                 return;
             }
-            Ok(_) => {
+            Ok(Some(line)) => {
                 if tx.send(Input::Hub(Some(line))).is_err() {
                     return;
                 }

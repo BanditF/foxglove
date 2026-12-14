@@ -13,7 +13,8 @@ use hideout_contract::messages::{
 };
 use hideout_contract::module::{clean_line, Module, Slot};
 use hideout_contract::panel::{
-    self, Limits, Node, Panel, Register, Rejected, LIMITS, PICK_TITLE_CHARS,
+    self, Limits, Node, Panel, Register, Rejected, LIMITS, MAX_SECRET_SUBMIT_BYTES,
+    PICK_TITLE_CHARS,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -30,6 +31,8 @@ pub const PATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// Patches a panel may hold back while it waits for its next slot. Past this the oldest go: a
 /// module that floods is only coalesced harder, it is never answered with an error.
 pub const MAX_QUEUED_PATCHES: usize = 256;
+/// What a refused over-long secret says under the panel. The text is not echoed.
+pub const SECRET_TOO_LONG: &str = "That is too long to be a key or a password. Nothing was sent. Copy only the key or the password, then paste it again.";
 /// `ui.event` calls in flight at once; past this new input is dropped (with a log line).
 pub const MAX_PENDING_EVENTS: usize = 1024;
 
@@ -1954,6 +1957,15 @@ impl PanelHost {
             return;
         };
         if !self.panels[idx].live() {
+            return;
+        }
+        // (#1806) A secret too long to be a key or password is refused here, so the app never has
+        // to read a line it cannot. Nothing is sent; the field was emptied as it was submitted.
+        if i.kind == "submit"
+            && matches!(&i.value, Value::String(s) if s.len() > MAX_SECRET_SUBMIT_BYTES)
+            && tree::find(&self.panels[idx].tree, &i.node).is_some_and(crate::secret::is_secret)
+        {
+            self.panels[idx].notice = Some(SECRET_TOO_LONG.to_string());
             return;
         }
         let send =

@@ -34,6 +34,7 @@ mod net;
 pub mod owner;
 pub use net::{NetEvent, TcpListener, TcpStream};
 pub mod ui;
+pub mod wipe;
 pub mod ws;
 
 #[cfg(test)]

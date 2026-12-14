@@ -435,3 +435,90 @@ fn a_secret_node_with_a_value_multiline_or_a_non_boolean_secret_is_ui_prop() {
         assert!(rejected.is_empty(), "{extra}: {rejected:?}");
     }
 }
+
+/// (#1806) The most a `secret` field sends: 4 KiB, well above the 2,048 bytes an app accepts.
+const CAP: usize = hideout_contract::panel::MAX_SECRET_SUBMIT_BYTES;
+
+fn submit(host: &mut PanelHost, node: &str, value: Value) -> Vec<(String, Value)> {
+    host.emit(hideout_panels::model::Interaction {
+        key: key(),
+        node: node.into(),
+        kind: "submit".into(),
+        value,
+        optimistic: false,
+    });
+    host.take_events()
+        .into_iter()
+        .map(|o| (o.event.node, o.event.value))
+        .collect()
+}
+
+#[test]
+fn the_host_refuses_a_secret_over_the_cap_and_sends_nothing() {
+    let mut host = PanelHost::default();
+    assert!(host
+        .register(M, "An app", None, &params("page", json!({})))
+        .is_empty());
+    // Fake text of the sizes around the cap; nothing real.
+    let at = "k".repeat(CAP);
+    assert_eq!(
+        submit(&mut host, "key", json!(at.clone())),
+        [("key".into(), json!(at))]
+    );
+    assert!(host.panels()[0].notice.is_none());
+    let over = "k".repeat(CAP + 1);
+    assert!(
+        submit(&mut host, "key", json!(over)).is_empty(),
+        "refused at the hub"
+    );
+    let huge = "k".repeat(300 * 1024);
+    assert!(submit(&mut host, "key", json!(huge)).is_empty());
+    let said = host.panels()[0]
+        .notice
+        .clone()
+        .expect("a line under the panel says why");
+    assert_eq!(said, hideout_panels::model::SECRET_TOO_LONG);
+    assert!(said.ends_with("paste it again.") && !said.contains("kkkkkkkk"));
+    // The refusal is not in flight: nothing waits for an answer, and the next input goes.
+    let ok = submit(&mut host, "key", json!(KEY));
+    assert_eq!(ok, [("key".to_string(), json!(KEY))]);
+    assert!(
+        host.panels()[0].notice.is_none(),
+        "the next input clears the line"
+    );
+}
+
+#[test]
+fn only_a_secret_field_has_the_cap() {
+    let mut host = PanelHost::default();
+    let tree: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "page", "slot": "page", "title": "T", "icon": "mic", "tree":
+            {"type": "column", "id": "root", "children": [
+                {"type": "text_input", "id": "plain", "props": {"label": "Plain"}}]}}]}))
+    .unwrap();
+    assert!(host.register(M, "An app", None, &tree).is_empty());
+    let long = "n".repeat(CAP + 1);
+    assert_eq!(
+        submit(&mut host, "plain", json!(long)).len(),
+        1,
+        "a plain field is unchanged"
+    );
+}
+
+#[test]
+fn a_paste_over_the_cap_typed_into_the_field_is_refused_and_the_field_empties() {
+    let Some(mut page) = Page::new("page", json!({})) else {
+        return;
+    };
+    page.click("key#field");
+    page.type_text(&"z".repeat(CAP + 1));
+    assert!(page.host.holds_secret(&key(), "key"));
+    page.key(egui::Key::Enter);
+    page.frame(vec![]);
+    assert!(page.sent().is_empty(), "nothing goes to the app");
+    assert!(
+        !page.host.holds_secret(&key(), "key"),
+        "the paste is let go"
+    );
+    assert!(page.host.panels()[0].notice.is_some());
+}

@@ -104,6 +104,12 @@ pub const SCALINGS: &[&str] = &["smooth", "pixel"];
 /// per-node `text_bytes` cap.
 pub const STREAM_TEXT_BYTES: usize = 1024 * 1024;
 
+/// The most a `secret` field sends as one `submit`, in UTF-8 bytes (§5.2, #1806). A key or
+/// password is far shorter (the longest the apps accept is 2,048 bytes); a longer paste is
+/// refused at the hub with a line under the panel, nothing is sent and the field empties, so a
+/// huge paste never reaches the app as a line it could not read (§8.1, 256 KiB).
+pub const MAX_SECRET_SUBMIT_BYTES: usize = 4096;
+
 /// Seconds the hub waits before each reopen of a stream its provider closed while the panel stays
 /// visible (§5.4, spec v1.5). After the last one fails the node shows "Stopped updating".
 pub const STREAM_REOPEN_S: &[u64] = &[1, 2, 4];
