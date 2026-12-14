@@ -117,7 +117,7 @@ fn over(b: &Bench) -> egui::Pos2 {
     egui::pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32)
 }
 
-fn click(at: egui::Pos2) -> Vec<Event> {
+pub(super) fn click(at: egui::Pos2) -> Vec<Event> {
     let b = |pressed| Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -129,7 +129,7 @@ fn click(at: egui::Pos2) -> Vec<Event> {
 
 /// How many Tab presses bring the keyboard focus to the box from a fresh page, counted on the
 /// page itself (the hub's own controls come first, so the number is not guessed).
-fn tabs_to_the_box(b: &mut Bench, node: egui::accesskit::NodeId) -> usize {
+pub(super) fn tabs_to_the_box(b: &mut Bench, node: egui::accesskit::NodeId) -> usize {
     let (w, h) = (b.size.0 as f32, b.size.1 as f32);
     for n in 1..=60 {
         let events = vec![key(Key::Tab, Modifiers::NONE)];
@@ -150,7 +150,7 @@ fn tabs_to_the_box(b: &mut Bench, node: egui::accesskit::NodeId) -> usize {
 
 /// The event frames of each state of the box, from the frames that settle the page. Focus is
 /// real Tab key presses, `tabs` of them, with the pointer away.
-fn states(at: egui::Pos2, tabs: usize) -> Vec<(&'static str, Vec<Vec<Event>>)> {
+pub(super) fn states(at: egui::Pos2, tabs: usize) -> Vec<(&'static str, Vec<Vec<Event>>)> {
     let away = egui::pos2(880.0, 540.0);
     let settle = |mut v: Vec<Vec<Event>>| {
         v.resize(40, Vec::new());
@@ -185,7 +185,7 @@ fn states(at: egui::Pos2, tabs: usize) -> Vec<(&'static str, Vec<Vec<Event>>)> {
 }
 
 /// The pixel in `rgba` (a `w` wide image) at `(x, y)`.
-fn px(rgba: &[u8], w: u32, x: u32, y: u32) -> crate::theme::Rgb {
+pub(super) fn px(rgba: &[u8], w: u32, x: u32, y: u32) -> crate::theme::Rgb {
     let i = ((y * w + x) * 4) as usize;
     crate::theme::Rgb(rgba[i], rgba[i + 1], rgba[i + 2])
 }

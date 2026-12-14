@@ -551,12 +551,25 @@ pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         let edge = toggle_edge(ui.visuals());
         let text = ui.visuals().text_color();
         let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
-        w.hovered.bg_stroke = Stroke::new(1.5_f32, text);
-        w.active.bg_stroke = Stroke::new(1.5_f32, text);
+        w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
+        w.hovered.bg_stroke = Stroke::new(EDGE_WIDTH, text);
+        w.active.bg_stroke = Stroke::new(EDGE_WIDTH, text);
         add(ui)
     })
     .inner
+}
+
+/// The styles of a choice's list items: the kit's plain 1 px look (the quiet border at rest,
+/// a quarter of the way to the text colour under the pointer), not the 1.5 px edge of a control.
+pub fn list_widgets(v: &egui::Visuals) -> egui::style::Widgets {
+    let mut w = v.widgets.clone();
+    let quiet = w.noninteractive.bg_stroke;
+    let hover = Stroke::new(quiet.width, quiet.color.lerp_to_gamma(v.text_color(), 0.25));
+    for state in [&mut w.inactive, &mut w.active, &mut w.open] {
+        state.bg_stroke = quiet;
+    }
+    w.hovered.bg_stroke = hover;
+    w
 }
 
 /// Draws `add` (a combo box): the button's edge is the [`toggle_edge`] at rest and the full text
@@ -564,18 +577,67 @@ pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// 1797 must-fix 3 for choices). `add` gets the widget styles as they were before, to put back
 /// inside the popup, whose items keep the kit's plain look.
 pub fn choice_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &egui::style::Widgets) -> R) -> R {
-    let plain = ui.visuals().widgets.clone();
+    let plain = list_widgets(ui.visuals());
     ui.scope(|ui| {
         let edge = toggle_edge(ui.visuals());
         let text = ui.visuals().text_color();
         let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
+        w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
         for state in [&mut w.hovered, &mut w.active, &mut w.open] {
-            state.bg_stroke = Stroke::new(1.5_f32, text);
+            state.bg_stroke = Stroke::new(EDGE_WIDTH, text);
         }
         add(ui, &plain)
     })
     .inner
+}
+
+/// The strokes of a bordered control, for every state (1799, after the toggle's 1785 and the
+/// choice's 1798): the [`toggle_edge`] at rest and the full text colour at the same 1.5 px under
+/// the pointer, with a press, with the keyboard focus and while a list is open. The width is the
+/// same in every state and `expansion` stays 0, so a control never changes size between states.
+/// The hub's kit calls this once for every button, text box and list button it draws.
+pub fn edge_widgets(v: &mut egui::Visuals) {
+    let edge = toggle_edge(v);
+    let text = v.text_color();
+    let w = &mut v.widgets;
+    w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
+    for state in [&mut w.hovered, &mut w.active, &mut w.open] {
+        state.bg_stroke = Stroke::new(EDGE_WIDTH, text);
+    }
+}
+
+/// The width of a bordered control's edge in every state.
+pub const EDGE_WIDTH: f32 = 1.5;
+
+/// Draws `add` (a text field): the edge of [`edge_widgets`] at rest, under the pointer and while
+/// pressed, and, while the field has the keyboard focus, the text colour at the same width drawn
+/// over the field (egui's own focus stroke is `selection.stroke`, a colour for text on the accent,
+/// 1 px; it is also the colour of selected text, so it is left as it is and covered here).
+pub fn field_box(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> egui::Response) -> egui::Response {
+    ui.scope(|ui| {
+        let mut v = ui.visuals().clone();
+        edge_widgets(&mut v);
+        *ui.visuals_mut() = v;
+        let r = add(ui);
+        if r.has_focus() {
+            let v = ui.visuals();
+            ui.painter().rect_stroke(
+                r.rect,
+                v.widgets.active.corner_radius,
+                Stroke::new(EDGE_WIDTH, v.text_color()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        r
+    })
+    .inner
+}
+
+/// Gives the rows drawn next in `ui` (a list, a row of tabs, a switch) the plain 1 px look of
+/// [`list_widgets`], so a selected or hovered row is not framed like a button (1799).
+pub fn plain_rows(ui: &mut Ui) {
+    let plain = list_widgets(ui.visuals());
+    ui.visuals_mut().widgets = plain;
 }
 
 /// `top` (premultiplied, maybe translucent) drawn over the opaque `fill`.
@@ -1492,6 +1554,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 .unwrap_or_default();
             let selected = f(&p, "value").map(|v| v as usize);
             d.scrolled(ui, n, 240.0, |ui, d| {
+                plain_rows(ui);
                 for (i, it) in items.iter().enumerate() {
                     if ui.selectable_label(selected == Some(i), it).clicked() {
                         d.emit(&n.id, "select", Value::from(i), true);
@@ -1924,6 +1987,7 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
     }
     let asked = asked.filter(|i| *i < n.children.len() && ui.is_enabled());
     ui.horizontal(|ui| {
+        plain_rows(ui);
         for (i, c) in n.children.iter().enumerate() {
             let name = s(&c.props, "title")
                 .or(s(&c.props, "label"))
@@ -2007,7 +2071,7 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
             if let Some(h) = s(p, "hint") {
                 edit = edit.hint_text(h);
             }
-            let mut r = ui.add(edit);
+            let mut r = field_box(ui, |ui| ui.add(edit));
             if let Some(name) = named {
                 r = r.labelled_by(name);
             }
@@ -2065,7 +2129,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         if let Some(h) = s(p, "hint") {
             edit = edit.hint_text(h);
         }
-        let r = ui.add(edit.id_salt(salt).desired_width(width));
+        let r = field_box(ui, |ui| ui.add(edit.id_salt(salt).desired_width(width)));
         match named {
             Some(name) => r.labelled_by(name),
             None => r,

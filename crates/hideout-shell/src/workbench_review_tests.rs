@@ -475,6 +475,8 @@ mod delete;
 mod earlier;
 #[path = "workbench_engines_tests.rs"]
 mod engines;
+#[path = "workbench_field_tests.rs"]
+mod field;
 #[path = "workbench_folders_tests.rs"]
 mod folders;
 #[path = "workbench_key_tests.rs"]

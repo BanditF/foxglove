@@ -2919,6 +2919,11 @@ impl Hub {
                 let v = ui.visuals_mut();
                 v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                // The rail's icons keep their quiet 1 px outline under the pointer.
+                let quiet = v.widgets.noninteractive.bg_stroke;
+                v.widgets.hovered.bg_stroke =
+                    egui::Stroke::new(quiet.width, quiet.color.lerp_to_gamma(v.text_color(), 0.25));
+                v.widgets.active.bg_stroke = quiet;
                 v.selection.bg_fill = c(crate::kit::raised(t));
                 // The bottom pages keep their place at the foot of the rail, in reading order.
                 let foot = (bottom.len() + 1) as f32 * (crate::kit::RAIL_ITEM + 4.0);
@@ -3707,11 +3712,13 @@ impl Hub {
         }
         let modal = egui::Modal::new(egui::Id::new("hideout.palette")).show(ctx, |ui| {
             ui.set_width(480.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.palette.query)
-                    .hint_text("Type a command")
-                    .desired_width(f32::INFINITY),
-            );
+            let edit = hideout_panels::render::field_box(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.palette.query)
+                        .hint_text("Type a command")
+                        .desired_width(f32::INFINITY),
+                )
+            });
             edit.request_focus();
             if edit.changed() {
                 self.palette.selected = 0;
@@ -3731,6 +3738,7 @@ impl Hub {
                 .max_height(tall)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    hideout_panels::render::plain_rows(ui);
                     for (i, e) in matches.iter().enumerate() {
                         let selected = i == self.palette.selected;
                         let shown = match &e.unavailable {
