@@ -42,6 +42,7 @@
 pub mod context;
 pub mod conversation;
 pub mod delete;
+pub mod diag;
 pub mod earlier;
 pub mod engines;
 pub mod folders;

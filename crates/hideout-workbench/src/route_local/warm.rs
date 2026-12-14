@@ -74,6 +74,7 @@ use super::{
     listed, LocalRoute, LocalSpec, Machine, Memory, NotPrepared, Prepared, Reload, Step, Swap,
     Upgrade,
 };
+use crate::diag::{Decisions, NoStart, Sink};
 use crate::page::shown_name;
 use std::collections::BTreeMap;
 
@@ -374,6 +375,8 @@ pub struct Warm {
     /// (W3-3) Closes the idle engines of other conversations before a swap (the app's loop does
     /// it). None: nothing can be closed, so nothing is swapped.
     closer: Arc<Mutex<Option<Closer>>>,
+    /// (wake diagnosis) Why the hub's start was or wasn't asked, said when it changes.
+    diag: Arc<Decisions>,
 }
 
 /// (W3-3) Asks the app to close the idle engines of every conversation but `who`'s; true when
@@ -416,6 +419,7 @@ impl Warm {
             idle,
             roles,
             closer: Arc::default(),
+            diag: Arc::new(Decisions::new(crate::diag::stderr())),
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
@@ -465,6 +469,16 @@ impl Warm {
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         locked(&self.shared.inner)
+    }
+
+    /// (wake diagnosis) Where the diagnostic lines go (stderr unless a test sets another).
+    pub fn set_diag(&self, sink: Sink) {
+        self.diag.set_sink(sink);
+    }
+
+    /// (wake diagnosis) One diagnostic line, now (already bounded by [`crate::diag`]).
+    pub fn say(&self, line: &str) {
+        self.diag.say(line);
     }
 
     /// Any input: the timer counts from now and a spindown that hasn't unloaded yet is
@@ -749,7 +763,18 @@ impl Warm {
         {
             let mut g = self.inner();
             self.touch(&mut g);
-            if g.turns > 0 || g.idling || matches!(g.warmth, Warmth::Failed(_)) {
+            let why = if g.turns > 0 {
+                Some(NoStart::Turn)
+            } else if g.idling {
+                Some(NoStart::Idling)
+            } else if matches!(g.warmth, Warmth::Failed(_)) {
+                Some(NoStart::Failed)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                drop(g);
+                self.diag.no_start(why);
                 return false;
             }
         }
@@ -772,6 +797,8 @@ impl Warm {
         match &g.warmth {
             Warmth::Starting => {
                 self.touch(&mut g);
+                drop(g);
+                self.diag.no_start(NoStart::InFlight);
                 return false;
             }
             Warmth::Ready { .. }
@@ -782,6 +809,8 @@ impl Warm {
                 // A Send or Retry on a ready model: a spindown that hasn't unloaded yet is
                 // cancelled.
                 self.touch(&mut g);
+                drop(g);
+                self.diag.no_start(NoStart::Ready);
                 return false;
             }
             _ => {}
@@ -790,13 +819,21 @@ impl Warm {
             // The first read of the Gaming mode fact is out: begin when it is answered.
             g.begin_waiting = true;
             g.begin_role = want;
+            drop(g);
+            self.diag.no_start(NoStart::GamingRead);
             return false;
         }
         if let Some(held) = self.held(&g) {
+            let why = match held {
+                Warmth::Gaming => NoStart::Gaming,
+                _ => NoStart::Reserved,
+            };
             if g.warmth != held {
                 g.warmth = held;
                 g.changed = true;
             }
+            drop(g);
+            self.diag.no_start(why);
             return false;
         }
         // (G2a) Ready on another role's model: put back if the swap is refused for a working reply.
@@ -919,14 +956,20 @@ impl Warm {
             }))
         };
         if m.gaming() || self.inner().gaming {
+            self.diag.no_start(NoStart::Gaming);
             return Err(NotPrepared::Refused(Failure::Gaming));
         }
         if self.inner().reserved || m.reserved_file() {
+            self.diag.no_start(NoStart::Reserved);
             return reserved();
         }
         // The hub's start only when nothing answers and the server is installed: without its
         // tool, S2's words say to install it, and the hub's start would fail the same way.
-        if m.list(LocalSpec::secs(self.spec.check_s)).is_none() && m.tool_present() {
+        if m.list(LocalSpec::secs(self.spec.check_s)).is_some() {
+            self.diag.no_start(NoStart::Answers);
+        } else if !m.tool_present() {
+            self.diag.no_start(NoStart::NoTool);
+        } else {
             self.start_server();
         }
         let (fact, memory) = {
@@ -988,6 +1031,7 @@ impl Warm {
         g.server = None;
         g.asks.push(Ask::Start);
         drop(g);
+        self.diag.start_asked();
         (self.wake)();
         let limit = LocalSpec::secs(self.spec.service.start_s) + HUB_SLACK;
         let g = self.inner();
@@ -1058,6 +1102,7 @@ impl Warm {
             ask
         };
         if ask {
+            self.diag.start_asked();
             (self.wake)();
         }
         let (waiting, role) = {

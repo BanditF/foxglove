@@ -1756,3 +1756,128 @@ fn activity_before_the_first_gaming_answer_waits_for_it() {
     r.until("ready", |_| r.ready());
     assert_eq!(loads(&r), 1);
 }
+
+/// (wake diagnosis) A recorder for the app's diagnostic lines.
+fn diag_recorder() -> (hideout_workbench::diag::Sink, Arc<Mutex<Vec<String>>>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    (
+        Arc::new(move |l: &str| g.lock().unwrap().push(l.to_string())),
+        got,
+    )
+}
+
+/// (wake diagnosis) Why the warm-up didn't ask the hub to start the server is one line when the
+/// reason changes, never repeated while it stays; an ask is said too, so the same reason after
+/// it is said again.
+#[test]
+fn the_warm_up_says_once_why_it_did_not_ask_the_hub_to_start() {
+    // A server that answers already, then a ready model.
+    let r = rig(true);
+    let (sink, got) = diag_recorder();
+    r.warm.set_diag(sink);
+    assert!(r.warm.visibility("workbench", "visible"));
+    r.until("ready", |_| r.ready());
+    assert!(!r.warm.visibility("workbench.c1", "visible"));
+    assert!(!r.warm.visibility("workbench.c2", "visible"));
+    assert_eq!(
+        *got.lock().unwrap(),
+        vec![
+            "workbench: local start not asked: the server answers already",
+            "workbench: local start not asked: the model is ready",
+        ]
+    );
+
+    // The graphics card set aside: said once for two pages; free again, the start is asked.
+    let r = rig(false);
+    let (sink, got) = diag_recorder();
+    r.warm.set_diag(sink);
+    r.warm.on_reserved(true);
+    assert!(!r.warm.visibility("workbench", "visible"));
+    assert!(!r.warm.visibility("workbench.c1", "visible"));
+    r.warm.on_reserved(false);
+    r.asks_until(&[Ask::Start]);
+    assert_eq!(
+        *got.lock().unwrap(),
+        vec![
+            "workbench: local start not asked: the graphics card is set aside",
+            "workbench: local start asked",
+        ]
+    );
+    r.warm.on_server(Server::Failed, false);
+    r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
+
+    // Gaming mode, and a wake already running.
+    let r = rig(false);
+    let (sink, got) = diag_recorder();
+    r.warm.set_diag(sink);
+    r.warm.on_gaming(true);
+    assert!(!r.warm.visibility("workbench", "visible"));
+    r.warm.on_gaming(false);
+    r.asks_until(&[Ask::Start]);
+    assert!(!r.warm.begin());
+    assert!(!r.warm.begin());
+    assert_eq!(
+        *got.lock().unwrap(),
+        vec![
+            "workbench: local start not asked: Gaming mode is on",
+            "workbench: local start asked",
+            "workbench: local start not asked: a wake already runs",
+        ]
+    );
+    r.warm.on_server(Server::Failed, false);
+    r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
+}
+
+/// (wake diagnosis) A hub call that fails, and the hub's failed word on the server, are one
+/// bounded line each in the app's log: the method, code, id, and for the local service the
+/// hub's own words; never another call's message.
+#[test]
+fn a_failed_hub_call_and_a_failed_server_are_logged_without_content() {
+    use foxglove_plugin::hideout::{Handler, RpcError};
+    use hideout_workbench::service::{Engine, Service};
+    use hideout_workbench::store::Store;
+    let dir = scratch("diag");
+    let r = rig(false);
+    let (sink, got) = diag_recorder();
+    let mut app = Service::new(Store::open(&dir).0, Engine::claude_local(QWEN4), "i1")
+        .with_local(r.warm.clone(), warm::Alarm::default())
+        .with_diag(sink);
+    app.notification(
+        "ui.visibility",
+        json!({"panel": "workbench", "state": "visible"}),
+    );
+    r.asks_until(&[Ask::Start]);
+    app.notification(
+        warm::STATE,
+        json!({"service": "lm-studio", "state": "failed", "ours": false,
+               "reason": "C:/t/lms.exe didn't start: it would stay in a job"}),
+    );
+    r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
+    let refusal = RpcError {
+        data: Some(json!({"id": "local.denied", "reason": "Workbench needs permission"})),
+        ..RpcError::new(5, "refused")
+    };
+    app.answered(7, warm::START, Err(refusal));
+    let private = RpcError {
+        data: Some(json!({"id": "files.denied", "reason": "C:/secret plan.txt"})),
+        ..RpcError::new(5, "the words of a file")
+    };
+    app.answered(8, "files.read", Err(private));
+    let lines = got.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        vec![
+            "workbench: local start asked",
+            "workbench: local service lm-studio failed: C:/t/lms.exe didn't start: it would \
+             stay in a job",
+            "workbench: hub call local.service.start failed: code 5 id local.denied: Workbench \
+             needs permission",
+            "workbench: hub call files.read failed: code 5 id files.denied",
+        ]
+    );
+    assert!(lines
+        .iter()
+        .all(|l| l.chars().count() <= hideout_workbench::diag::MAX_LINE));
+    let _ = std::fs::remove_dir_all(&dir);
+}

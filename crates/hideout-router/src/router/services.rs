@@ -281,10 +281,24 @@ impl Router {
         let shown = self.shown_name(who);
         let tool = |cap: &Capability, does: &str| self.tool_service_words(conn, who, cap, does);
         let revoked = self.conns.get(&conn).is_some_and(|c| c.revoked);
-        let params = if LOCAL_SERVICE_METHODS.contains(&method) {
+        let local = LOCAL_SERVICE_METHODS.contains(&method);
+        // (wake diagnosis) A local service refused before it reaches the hub's service is one
+        // log line with its why (the refusal's own words: app and service names, no content).
+        let refused_local = |e: &ServiceError| {
+            if local {
+                log::info!(
+                    "router: {caller} {method} refused: {} {}: {}",
+                    e.code,
+                    e.id,
+                    e.reason
+                );
+            }
+        };
+        let params = if local {
             match self.local_check(who, caps, revoked, &shown, &params) {
                 Ok(p) => p,
                 Err(e) => {
+                    refused_local(&e);
                     out.push(Out::Send(conn, refusal(&id, &e)));
                     return;
                 }
@@ -293,6 +307,7 @@ impl Router {
             params
         };
         if let Err(e) = check(caps, revoked, &shown, &tool, method, &params) {
+            refused_local(&e);
             out.push(Out::Send(conn, refusal(&id, &e)));
             return;
         }

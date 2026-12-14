@@ -79,6 +79,8 @@ struct Pc {
     stop_blocks: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
     /// A start command (`server start`) blocks the caller for real until the sender is dropped.
     start_blocks: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    /// A command whose last word is this doesn't start (the hub can't get it out of a job).
+    refuse: Option<&'static str>,
     /// The second service (port 41235): up, and its process.
     up_b: bool,
     owner_b: Option<Owner>,
@@ -145,6 +147,12 @@ impl Runner for Fake {
     }
     fn spawn(&self, program: &Path, args: &[String]) -> std::io::Result<Box<dyn Started>> {
         let mut pc = self.0.lock().unwrap();
+        if pc.refuse.is_some() && args.last().map(String::as_str) == pc.refuse {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "it would stay in a job",
+            ));
+        }
         pc.ran
             .push(format!("{} {}", program.display(), args.join(" ")));
         if let Some(rx) = pc.stop_blocks.clone() {
@@ -510,6 +518,56 @@ fn a_start_that_never_answers_ends_at_its_limit_and_leaves_no_record() {
     let n = b.pc.lock().unwrap().ran.len();
     assert_eq!(app.stop(2, SERVICE)["result"]["ours"], false);
     assert_eq!(b.pc.lock().unwrap().ran.len(), n);
+}
+
+/// (wake diagnosis) A first command that doesn't start (the hub runs inside a job it can't
+/// let programs out of) fails at once with that cause, never "didn't answer within", and
+/// runs no stop command: nothing of the hub's runs.
+#[test]
+fn a_command_that_doesnt_start_says_so_and_stops_nothing() {
+    let dir = scratch::temp_dir();
+    let record = dir.join(RECORD_FILE);
+    let pc = pc(false, true);
+    pc.lock().unwrap().refuse = Some("up");
+    let b = bench(ALLOWED, pc, &record);
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["state"], "starting");
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert_eq!(
+        told["params"]["reason"],
+        r"C:\Users\someone\tool\tool.exe didn't start: it would stay in a job"
+    );
+    assert!(b.pc.lock().unwrap().ran.is_empty(), "no stop runs");
+    assert_eq!(b.pc.lock().unwrap().elapsed, Duration::ZERO, "no wait");
+    assert!(!b.local.ours(APP, SERVICE));
+}
+
+/// (wake diagnosis) A later command that doesn't start: the earlier one ran, so the stop
+/// commands run, and the cause is still the command that didn't start.
+#[test]
+fn a_later_command_that_doesnt_start_stops_what_the_first_started() {
+    let dir = scratch::temp_dir();
+    let record = dir.join(RECORD_FILE);
+    let pc = pc(false, true);
+    pc.lock().unwrap().refuse = Some("start");
+    let b = bench(ALLOWED, pc, &record);
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["state"], "starting");
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    let reason = told["params"]["reason"].as_str().unwrap();
+    assert!(
+        reason.ends_with("didn't start: it would stay in a job"),
+        "{reason}"
+    );
+    assert_eq!(
+        b.pc.lock().unwrap().ran,
+        vec![
+            r"C:\Users\someone\tool\tool.exe daemon up".to_string(),
+            r"C:\Users\someone\tool\tool.exe server stop".to_string(),
+        ]
+    );
 }
 
 #[test]
