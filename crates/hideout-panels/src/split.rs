@@ -310,6 +310,7 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
         let shown = state.shown.min(1);
         let mut switch = region(ui, strip(page), "switch");
         switch.horizontal(|ui| {
+            crate::render::plain_rows(ui);
             for (i, (id, title)) in split.panes.iter().enumerate() {
                 let r = ui.selectable_label(i == shown, title);
                 report.rects.insert(format!("{}#{id}", split.id), r.rect);

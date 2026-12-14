@@ -113,6 +113,10 @@ fn renders_the_field_and_button_edges_for_review_and_they_reach_three_to_one() {
                         .map(|x| px(&rgba, w, x, y))
                         .map(|c| (c, crate::theme::contrast(c, bg)))
                         .fold((bg, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+                    // Hover, focus and press are the same text-colour edge by design (the 1785 and
+                    // 1798 rule), so their edge pixels are identical; only the caret tells a
+                    // focused field from a hovered one. The shell test proves each state's stroke
+                    // and the focus overlay separately.
                     let need = if state == "rest" { 3.0 } else { 7.0 };
                     assert!(
                         best >= need,

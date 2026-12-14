@@ -3738,6 +3738,7 @@ impl Hub {
                 .max_height(tall)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    hideout_panels::render::plain_rows(ui);
                     for (i, e) in matches.iter().enumerate() {
                         let selected = i == self.palette.selected;
                         let shown = match &e.unavailable {

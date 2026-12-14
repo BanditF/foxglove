@@ -551,9 +551,9 @@ pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         let edge = toggle_edge(ui.visuals());
         let text = ui.visuals().text_color();
         let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
-        w.hovered.bg_stroke = Stroke::new(1.5_f32, text);
-        w.active.bg_stroke = Stroke::new(1.5_f32, text);
+        w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
+        w.hovered.bg_stroke = Stroke::new(EDGE_WIDTH, text);
+        w.active.bg_stroke = Stroke::new(EDGE_WIDTH, text);
         add(ui)
     })
     .inner
@@ -582,9 +582,9 @@ pub fn choice_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &egui::style::Widget
         let edge = toggle_edge(ui.visuals());
         let text = ui.visuals().text_color();
         let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = Stroke::new(1.5_f32, edge);
+        w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
         for state in [&mut w.hovered, &mut w.active, &mut w.open] {
-            state.bg_stroke = Stroke::new(1.5_f32, text);
+            state.bg_stroke = Stroke::new(EDGE_WIDTH, text);
         }
         add(ui, &plain)
     })
@@ -609,19 +609,35 @@ pub fn edge_widgets(v: &mut egui::Visuals) {
 /// The width of a bordered control's edge in every state.
 pub const EDGE_WIDTH: f32 = 1.5;
 
-/// Draws `add` (a text field, and the buttons beside it): the edge of [`edge_widgets`] at rest,
-/// under the pointer and while pressed, and, for the keyboard focus, the text colour at the same
-/// width in place of egui's own focus stroke (`selection.stroke`, a colour for text on the accent,
-/// which is not drawn as an edge). The caret and the selection are untouched.
-pub fn field_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// Draws `add` (a text field): the edge of [`edge_widgets`] at rest, under the pointer and while
+/// pressed, and, while the field has the keyboard focus, the text colour at the same width drawn
+/// over the field (egui's own focus stroke is `selection.stroke`, a colour for text on the accent,
+/// 1 px; it is also the colour of selected text, so it is left as it is and covered here).
+pub fn field_box(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> egui::Response) -> egui::Response {
     ui.scope(|ui| {
         let mut v = ui.visuals().clone();
         edge_widgets(&mut v);
-        v.selection.stroke = Stroke::new(EDGE_WIDTH, v.text_color());
         *ui.visuals_mut() = v;
-        add(ui)
+        let r = add(ui);
+        if r.has_focus() {
+            let v = ui.visuals();
+            ui.painter().rect_stroke(
+                r.rect,
+                v.widgets.active.corner_radius,
+                Stroke::new(EDGE_WIDTH, v.text_color()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        r
     })
     .inner
+}
+
+/// Gives the rows drawn next in `ui` (a list, a row of tabs, a switch) the plain 1 px look of
+/// [`list_widgets`], so a selected or hovered row is not framed like a button (1799).
+pub fn plain_rows(ui: &mut Ui) {
+    let plain = list_widgets(ui.visuals());
+    ui.visuals_mut().widgets = plain;
 }
 
 /// `top` (premultiplied, maybe translucent) drawn over the opaque `fill`.
@@ -1538,6 +1554,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 .unwrap_or_default();
             let selected = f(&p, "value").map(|v| v as usize);
             d.scrolled(ui, n, 240.0, |ui, d| {
+                plain_rows(ui);
                 for (i, it) in items.iter().enumerate() {
                     if ui.selectable_label(selected == Some(i), it).clicked() {
                         d.emit(&n.id, "select", Value::from(i), true);
@@ -1970,6 +1987,7 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
     }
     let asked = asked.filter(|i| *i < n.children.len() && ui.is_enabled());
     ui.horizontal(|ui| {
+        plain_rows(ui);
         for (i, c) in n.children.iter().enumerate() {
             let name = s(&c.props, "title")
                 .or(s(&c.props, "label"))

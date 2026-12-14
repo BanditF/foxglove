@@ -4782,17 +4782,18 @@ fn a_text_fields_and_buttons_edge_reaches_three_to_one_in_every_state() {
                         w.inactive.bg_stroke,
                         w.hovered.bg_stroke,
                         w.active.bg_stroke,
-                        ui.visuals().selection.stroke,
                         egui::Stroke::new(w.inactive.expansion, text),
                     ]);
-                    ui.add(egui::TextEdit::singleline(&mut text_buf));
+                    // The selection stroke is the colour of selected text: left alone.
+                    assert_eq!(ui.visuals().selection.stroke, v.selection.stroke);
                     ui.add(egui::Button::new("Save"));
+                    ui.add(egui::TextEdit::singleline(&mut text_buf))
                 });
             });
         });
         let field = field.unwrap();
-        assert_eq!(field[4].width, 0.0, "dark={dark}: expansion");
-        for (name, s) in ["field rest", "field hover", "field press", "field focus"]
+        assert_eq!(field[3].width, 0.0, "dark={dark}: expansion");
+        for (name, s) in ["field rest", "field hover", "field press"]
             .into_iter()
             .zip(field)
         {
@@ -4838,6 +4839,245 @@ fn a_text_fields_and_buttons_edge_reaches_three_to_one_in_every_state() {
             rgb(edge),
             crate::theme::contrast(t.border, t.bg)
         );
+    }
+}
+
+/// 1799 review B1 (WCAG 1.4.3): selecting the text of a field leaves the selected glyphs the
+/// colour for text on the accent (egui takes it from `selection.stroke`, so the field must not
+/// override it), and a focused field draws the text colour at 1.5 px over its edge.
+#[test]
+fn selected_text_in_a_field_keeps_its_colour_and_focus_draws_the_edge() {
+    let rgb = |c: egui::Color32| crate::theme::Rgb(c.r(), c.g(), c.b());
+    for dark in [true, false] {
+        let t = crate::theme::tokens(dark);
+        let v = visuals(&t);
+        let on_accent = c(t.on_accent);
+        if hideout_panels::render::test_fonts().is_none() {
+            eprintln!("no system font; selection test skipped");
+            return;
+        }
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.set_visuals(v.clone());
+        let mut text_buf = String::from("api key text");
+        let id = egui::Id::new("1799.field");
+        let mut out = None;
+        for events in [
+            Vec::new(),
+            Vec::new(),
+            vec![key(Key::A, Modifiers::COMMAND)],
+            Vec::new(),
+        ] {
+            out = Some(ctx.run(input(400.0, 200.0, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = hideout_panels::render::field_box(ui, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut text_buf).id(id))
+                    });
+                    if !ui.memory(|m| m.has_focus(id)) {
+                        r.request_focus();
+                    }
+                });
+            }));
+        }
+        let out = out.unwrap();
+        let mut glyphs = Vec::new();
+        let mut edges = 0;
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::epaint::Shape::Text(t) => {
+                    for row in &t.galley.rows {
+                        let range = row.row.visuals.glyph_vertex_range.clone();
+                        glyphs.extend(row.row.visuals.mesh.vertices[range].iter().map(|v| v.color));
+                    }
+                }
+                egui::epaint::Shape::Rect(r)
+                    if r.stroke.width == 1.5 && r.stroke.color == v.text_color() =>
+                {
+                    edges += 1
+                }
+                _ => {}
+            }
+        }
+        assert!(!glyphs.is_empty(), "dark={dark}: no glyphs drawn");
+        assert!(
+            glyphs.iter().all(|g| *g == on_accent),
+            "dark={dark}: selected glyphs are {:?}, wanted {on_accent:?}",
+            glyphs.iter().take(4).collect::<Vec<_>>()
+        );
+        let ratio = crate::theme::contrast(rgb(on_accent), t.accent);
+        assert!(ratio >= 4.5, "dark={dark}: selected text is {ratio:.2}:1");
+        assert_eq!(edges, 1, "dark={dark}: the focus edge is drawn once");
+    }
+}
+
+/// 1799 review S1: the rows of a list, the tabs, the palette and the split's switch keep the
+/// plain 1 px look (a selected or hovered row is not framed like a button): `plain_rows` gives
+/// the quiet border, and a quarter of the way to the text under the pointer.
+#[test]
+fn plain_rows_keep_the_quiet_one_pixel_border_not_the_control_edge() {
+    for dark in [true, false] {
+        let t = crate::theme::tokens(dark);
+        let v = visuals(&t);
+        let ctx = egui::Context::default();
+        ctx.set_visuals(v.clone());
+        let mut got = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hideout_panels::render::plain_rows(ui);
+                let w = &ui.visuals().widgets;
+                got = Some([
+                    w.inactive.bg_stroke,
+                    w.hovered.bg_stroke,
+                    w.active.bg_stroke,
+                    w.open.bg_stroke,
+                ]);
+            });
+        });
+        let border = c(t.border);
+        for (i, s) in got.unwrap().iter().enumerate() {
+            assert_eq!(s.width, 1.0, "dark={dark} state {i}");
+            if i != 1 {
+                assert_eq!(s.color, border, "dark={dark} state {i}");
+            }
+            assert!(
+                crate::theme::contrast(
+                    crate::theme::Rgb(s.color.r(), s.color.g(), s.color.b()),
+                    t.surface
+                ) < 3.0,
+                "dark={dark} state {i} is a control edge"
+            );
+        }
+    }
+}
+
+/// 1799 review S2: the dense surfaces, for the UX review (`dense-*.png`): the command palette with
+/// its selected row and a hovered row (light and dark, 100% and 150%), the modules page, the
+/// settings form with its text, file and key rows, the Settings page and a permission dialog
+/// (light and dark, 100%).
+#[test]
+fn renders_the_dense_surfaces_for_review() {
+    use crate::modules_list::{page_ui_with, row, Installed, Row, Top};
+    use hideout_panels::{page_sections_ui, panel_ui};
+    struct ModulesPage(Vec<Row>);
+    impl Page for ModulesPage {
+        fn id(&self) -> &str {
+            "hub.modules"
+        }
+        fn title(&self) -> &str {
+            "Modules"
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+            let top = Top {
+                banner: None,
+                locked: false,
+                remove: None,
+                stored: None,
+                leftovers: None,
+                can_remove: true,
+            };
+            page_ui_with(ui, t, &self.0, top);
+        }
+    }
+    let on = |k: &str| (k == "hub.safe_mode").then_some(serde_json::Value::Bool(false));
+    for (choice, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let dark = tag == "dark";
+        let t = theme::tokens(dark);
+        let dir = temp_dir(&format!("dense-{tag}"));
+        // The palette, at both scales: the first row selected, the second under the pointer.
+        for (ppp, percent) in [(1.0_f32, 100), (1.5, 150)] {
+            let (w, h) = ((960.0 * ppp) as u32, (640.0 * ppp) as u32);
+            let mut hub = hub_in(&dir, None);
+            hub.palette.toggle();
+            let over = egui::pos2(300.0, 361.0);
+            let frames = vec![Vec::new(), Vec::new(), vec![Event::PointerMoved(over)]];
+            let Some(rgba) = rasterise_scaled(choice, ppp, (w, h), frames, |c| hub.frame(c)) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(&format!("dense-palette-{percent}-{tag}.png"), w, h, rgba);
+        }
+        // The modules page.
+        let rows: Vec<Row> = ["Art", "Beat", "Chat", "Dock", "Echo", "Fern", "Notes"]
+            .iter()
+            .map(|n| {
+                let m = Installed {
+                    adopted: false,
+                    dev: false,
+                    dev_folder: None,
+                    id: format!("m.{}", n.to_lowercase()),
+                    name: n.to_string(),
+                    version: "1.0.0".into(),
+                    enabled: *n != "Notes",
+                };
+                row(&m, &on, None)
+            })
+            .collect();
+        let mut hub = hub_in(&dir, None);
+        hub.pages = vec![Box::new(ModulesPage(rows))];
+        hub.tabs = Tabs::default();
+        hub.tabs.open(TabId::page("hub.modules"));
+        let (w, h) = (1000u32, 640u32);
+        if let Some(rgba) = rasterise_scaled(choice, 1.0, (w, h), Vec::new(), |c| hub.frame(c)) {
+            save_png(&format!("dense-modules-100-{tag}.png"), w, h, rgba);
+        }
+        // The settings form (text, file and key rows) and the Settings page.
+        let (mut host, ids) = review_modules();
+        host.picker = Some(hideout_panels::model::Picker(Box::new(|_| None)));
+        let mut pages = Vec::new();
+        for id in &ids {
+            let wanted = host.manifest(id).is_some_and(|m| {
+                !m.secrets.is_empty()
+                    || m.settings
+                        .iter()
+                        .any(|s| s.kind == hideout_contract::module::ModuleSettingKind::File)
+            });
+            if wanted && pages.len() < 2 {
+                if !host.manifest(id).unwrap().secrets.is_empty() {
+                    host.secrets_result(id, Default::default());
+                }
+                host.set_fact(&format!("module.{id}.state"), serde_json::json!("running"));
+                if let Some(page) = host.navigate(id, "page") {
+                    pages.push(page);
+                }
+            }
+        }
+        let (w, h) = (1300u32, 560u32);
+        let mut fill = egui::Frame::new()
+            .fill(c(t.bg))
+            .inner_margin(egui::Margin::same(16));
+        fill.stroke = egui::Stroke::NONE;
+        if let Some(rgba) = rasterise_scaled(choice, 1.0, (w, h), Vec::new(), |ctx| {
+            egui::CentralPanel::default().frame(fill).show(ctx, |ui| {
+                ui.columns(pages.len().max(1), |cols| {
+                    for (ui, page) in cols.iter_mut().zip(&pages) {
+                        ui.push_id(&page.module, |ui| {
+                            panel_ui(&mut host, ui, page);
+                            page_sections_ui(&mut host, ui, page);
+                        });
+                    }
+                });
+            });
+        }) {
+            save_png(&format!("dense-settings-form-100-{tag}.png"), w, h, rgba);
+        }
+        let (w, h) = (720u32, 300u32);
+        if let Some(rgba) = rasterise_scaled(choice, 1.0, (w, h), Vec::new(), |ctx| {
+            egui::CentralPanel::default().frame(fill).show(ctx, |ui| {
+                crate::settings_view::settings_ui(ui, &t, "0.3.0", true)
+            });
+        }) {
+            save_png(&format!("dense-settings-page-100-{tag}.png"), w, h, rgba);
+        }
+        // A permission dialog.
+        let mut d = keep_test_dialog(6, None);
+        let (w, h) = (760u32, 620u32);
+        if let Some(rgba) = rasterise_scaled(choice, 1.0, (w, h), Vec::new(), |ctx| {
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            crate::permission_dialog_ui::perm_dialog_ui(ctx, &t, &mut d, true);
+        }) {
+            save_png(&format!("dense-permission-100-{tag}.png"), w, h, rgba);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
