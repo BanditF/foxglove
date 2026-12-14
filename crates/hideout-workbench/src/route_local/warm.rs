@@ -143,11 +143,12 @@ pub mod words {
         format!("Claude on this PC is awake: {}.", shown_name(model))
     }
 
-    /// The hub refused to start the server for want of the app's permission.
-    pub fn denied(server: &str, app: &str) -> String {
+    /// The hub refused to start the server for want of the app's permission: nothing failed, it
+    /// was never allowed. No server name (the user says "Claude on this PC").
+    pub fn denied(app: &str) -> String {
         format!(
-            "The local model didn't start: Hideout needs your permission to start {server} for \
-             the {app}. Allow it in the {app}'s settings in Hideout, then press Retry."
+            "Claude on this PC isn't allowed to start yet. Allow it in the {app}'s settings in \
+             Hideout, then press Retry."
         )
     }
 }
@@ -239,14 +240,9 @@ pub struct Line {
 impl Warmth {
     /// The status line; None when there is nothing to say. `model_shown`: the model is named
     /// a line above, so ready doesn't name it again. `denied`: the words for a start the hub
-    /// refused for want of permission (`server` and `app` named). `long`: the wake has taken
+    /// refused for want of permission (`app` named). `long`: the wake has taken
     /// more than [`LONG_WAKE`].
-    pub fn line(
-        &self,
-        model_shown: bool,
-        denied: Option<(&str, &str)>,
-        long: bool,
-    ) -> Option<Line> {
+    pub fn line(&self, model_shown: bool, denied: Option<&str>, long: bool) -> Option<Line> {
         let line = |text: String, tone, retry| Some(Line { text, tone, retry });
         match self {
             Warmth::Cold => None,
@@ -261,7 +257,7 @@ impl Warmth {
                 line(words::busy(busy, wanted), "off", false)
             }
             Warmth::Failed(_) => match denied {
-                Some((server, app)) => line(words::denied(server, app), "attention", true),
+                Some(app) => line(words::denied(app), "attention", true),
                 None => line(words::FAILED.into(), "attention", true),
             },
         }
@@ -568,7 +564,7 @@ impl Warm {
                 });
             }
         }
-        let denied = g.denied.then_some((self.spec.name.as_str(), "Workbench"));
+        let denied = g.denied.then_some("Workbench");
         // Gaming mode (or the reservation) wins at once: a wake whose load is still finishing
         // isn't said (SD3).
         let warmth = match (&g.warmth, g.gaming, g.reserved) {

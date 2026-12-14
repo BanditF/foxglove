@@ -831,10 +831,7 @@ fn a_failed_start_says_retry_and_a_refused_permission_says_where_to_allow_it() {
     app.response(warm::START, Err(refusal));
     r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
     let page = app.page_tree();
-    assert_eq!(
-        local_line(&page),
-        Some(words::denied("LM Studio", "Workbench"))
-    );
+    assert_eq!(local_line(&page), Some(words::denied("Workbench")));
     assert_eq!(
         find(&page, warm::RETRY).unwrap()["props"]["label"],
         words::RETRY

@@ -964,7 +964,7 @@
           "type": "value",
           "id": "wb-local",
           "props": {
-            "value": "The local model didn't start: Hideout needs your permission to start LM Studio for the Workbench. Allow it in the Workbench's settings in Hideout, then press Retry.",
+            "value": "Claude on this PC isn't allowed to start yet. Allow it in the Workbench's settings in Hideout, then press Retry.",
             "tone": "attention",
             "live": true
           }
@@ -1759,7 +1759,7 @@
             "type": "value",
             "id": "wb-local",
             "props": {
-              "value": "The local model didn't start: Hideout needs your permission to start LM Studio for the Workbench. Allow it in the Workbench's settings in Hideout, then press Retry.",
+              "value": "Claude on this PC isn't allowed to start yet. Allow it in the Workbench's settings in Hideout, then press Retry.",
               "tone": "attention",
               "live": true
             }
