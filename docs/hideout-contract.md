@@ -1817,9 +1817,10 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   dropped when sent, when the panel hides or closes, and when the panel is registered again (a
   patch that removes the node or its `secret` drops it too). Enter or **Save** sends it once as the
   `submit` value of `ui.event`; after that the keyboard goes to the `live` value `focus_after`
-  names, if any. A paste over 4,096 bytes is not sent (#1806): the hub refuses it with a line under the
-  panel and empties the field. `secret` is read from the tree, never from `bind`. A `secret` node can't have
-  `value`, `multiline: true` or (v1.35) `send`, and `secret` must be a boolean: otherwise `ui.prop`. A module MUST
+  names, if any. A paste over 4,096 bytes is not sent (#1806): the hub refuses it with a line under
+  the panel and empties the field. `secret` is read from the tree, never from `bind`. A `secret`
+  node can't have `value`, `multiline: true` or (v1.35) `send`, and `secret` must be a boolean:
+  otherwise `ui.prop`. A module MUST
   NOT send `secret` to a hub below 1.8 (an older hub ignores the prop and would draw the text in
   clear).
 - **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its

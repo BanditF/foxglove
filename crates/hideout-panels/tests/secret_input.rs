@@ -477,7 +477,8 @@ fn the_host_refuses_a_secret_over_the_cap_and_sends_nothing() {
         .notice
         .clone()
         .expect("a line under the panel says why");
-    assert!(said.contains("too long") && !said.contains("kkkkkkkk"));
+    assert_eq!(said, hideout_panels::model::SECRET_TOO_LONG);
+    assert!(said.ends_with("paste it again.") && !said.contains("kkkkkkkk"));
     // The refusal is not in flight: nothing waits for an answer, and the next input goes.
     let ok = submit(&mut host, "key", json!(KEY));
     assert_eq!(ok, [("key".to_string(), json!(KEY))]);

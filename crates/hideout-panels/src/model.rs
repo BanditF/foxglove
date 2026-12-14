@@ -32,7 +32,7 @@ pub const PATCH_INTERVAL: Duration = Duration::from_millis(50);
 /// module that floods is only coalesced harder, it is never answered with an error.
 pub const MAX_QUEUED_PATCHES: usize = 256;
 /// What a refused over-long secret says under the panel. The text is not echoed.
-pub const SECRET_TOO_LONG: &str = "That is too long to be a key or a password. Nothing was sent.";
+pub const SECRET_TOO_LONG: &str = "That is too long to be a key or a password. Nothing was sent. Copy only the key or the password, then paste it again.";
 /// `ui.event` calls in flight at once; past this new input is dropped (with a log line).
 pub const MAX_PENDING_EVENTS: usize = 1024;
 
