@@ -74,10 +74,20 @@ struct Slot {
     pressed: Option<Instant>,
     /// A stop asked of the running (or starting) program, and why.
     stop: Option<Why>,
+    /// Ended, but its end is not yet said and published: [`Supervisor::host_wait_stopped`]
+    /// does not return before both, so what it returns to reads the new state.
+    ending: bool,
     output: Arc<Mutex<Output>>,
     /// The row's name and the app's.
     label: String,
     app: String,
+}
+
+impl Slot {
+    /// Something of it still runs, or its end is not yet said and published.
+    fn runs(&self) -> bool {
+        self.ending || !matches!(self.phase, Phase::Idle)
+    }
 }
 
 /// The supervisor's hosted programs ([`Inner`]).
@@ -269,6 +279,7 @@ impl Supervisor {
                 refusal: None,
                 pressed: None,
                 stop: None,
+                ending: false,
                 output: Arc::new(Mutex::new(Output::new(host::log_path(
                     &self.0.home,
                     id,
@@ -298,6 +309,7 @@ impl Supervisor {
             let s = slots.get_mut(&k).expect("made above");
             s.gen = gen;
             s.phase = Phase::Starting;
+            s.ending = false;
             s.by = by;
             s.since = local_clock();
             s.stop = None;
@@ -502,6 +514,7 @@ impl Supervisor {
             let why = s.stop.take().unwrap_or(exited);
             let was_running = matches!(s.phase, Phase::Running(_));
             s.phase = Phase::Idle;
+            s.ending = true;
             s.end = Some((local_clock(), why));
             log::info!("supervisor: {}: {} ended: {why:?}", k.0, k.1);
             was_running.then(|| {
@@ -514,11 +527,17 @@ impl Supervisor {
                 )
             })
         };
-        self.0.host.changed.notify_all();
         if let Some(line) = said {
             self.host_say(line);
         }
         self.host_publish(&k.0, &k.1);
+        // Told to a waiter only now: the state it wakes to is already published.
+        if let Some(s) = self.slots().get_mut(k) {
+            if s.gen == gen {
+                s.ending = false;
+            }
+        }
+        self.0.host.changed.notify_all();
         self.host_wake();
     }
 
@@ -561,13 +580,9 @@ impl Supervisor {
             .0
             .host
             .changed
-            .wait_timeout_while(slots, within, |s| {
-                s.get(&k).is_some_and(|s| !matches!(s.phase, Phase::Idle))
-            })
+            .wait_timeout_while(slots, within, |s| s.get(&k).is_some_and(Slot::runs))
             .unwrap_or_else(|e| e.into_inner());
-        !slots
-            .get(&k)
-            .is_some_and(|s| !matches!(s.phase, Phase::Idle))
+        !slots.get(&k).is_some_and(Slot::runs)
     }
 
     /// **Restart** on the entry's row: stops it, waits for it to end, then starts it through

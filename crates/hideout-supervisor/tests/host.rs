@@ -158,6 +158,8 @@ fn a_start_runs_with_nothing_of_the_hubs_and_its_output_is_kept() {
         sup.host_log(ID, "web"),
         std::fs::read_to_string(&a.report)
     );
+    // The row's state is published after the program runs: wait for the published value.
+    assert!(until(&woken, || fact(&h, "web")["state"] == "running"));
     let view = sup.host_view(ID, "web");
     assert_eq!(view.state, LaunchState::Running);
     assert!(view.words.starts_with("Running since "), "{}", view.words);
@@ -218,6 +220,43 @@ fn a_start_runs_with_nothing_of_the_hubs_and_its_output_is_kept() {
     );
     // Nothing is left running for it.
     assert_eq!(sup.host_threads(), 0);
+}
+
+/// A stop is not done until its end is published: while the hub cannot take the fact, the
+/// wait for the end does not return, and when it does the fact and the said line are there.
+#[test]
+fn a_wait_for_the_end_returns_after_the_state_is_published() {
+    let a = app("ordering", "web.exe");
+    let h = hub(false);
+    let (sup, woken) = supervisor(&a, &h);
+    assert_eq!(sup.host_start(ID, "web", LaunchBy::You), Ok(()));
+    assert!(until(&woken, || fact(&h, "web")["state"] == "running"));
+    // Hold the hub, so that the end cannot be published yet.
+    let (held_tx, held_rx) = mpsc::channel();
+    let (free_tx, free_rx) = mpsc::channel::<()>();
+    let hold = {
+        let h = h.clone();
+        std::thread::spawn(move || {
+            h.read(|_| {
+                held_tx.send(()).unwrap();
+                let _ = free_rx.recv_timeout(WAIT);
+            })
+        })
+    };
+    held_rx.recv_timeout(WAIT).unwrap();
+    sup.host_stop(ID, "web");
+    assert!(
+        !sup.host_wait_stopped(ID, "web", Duration::from_millis(1500)),
+        "the wait ended before the end was published"
+    );
+    free_tx.send(()).unwrap();
+    hold.join().unwrap();
+    assert!(sup.host_wait_stopped(ID, "web", WAIT));
+    assert_eq!(fact(&h, "web")["state"], "stopped");
+    assert_eq!(
+        sup.take_host_said().last().map(String::as_str),
+        Some("Web page stopped")
+    );
 }
 
 #[test]
