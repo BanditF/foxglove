@@ -251,6 +251,39 @@ fn final_path(f: &std::fs::File) -> Option<std::path::PathBuf> {
     }
 }
 
+/// `path` with every 8.3 short name in it written as its long name, as `final_path` reports it.
+/// A link or junction on the way is not followed (this only renames); a path it can't read is
+/// returned as it is, and the caller's comparison then refuses it.
+#[cfg(windows)]
+fn long_names(path: &Path) -> std::path::PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    // `\\?\` lifts the 260 limit of the call; the path is plain (`C:\...`), so it is added here.
+    let wide: Vec<u16> = std::ffi::OsStr::new(r"\\?\")
+        .encode_wide()
+        .chain(path.as_os_str().encode_wide())
+        .chain([0])
+        .collect();
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: `wide` is NUL-terminated and lives for the call; the buffer is as long as said.
+        let n =
+            unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 || n > 32_768 {
+            return path.to_path_buf();
+        }
+        if n < buf.len() {
+            // The answer keeps the `\\?\` it was asked with.
+            let long = OsString::from_wide(&buf[..n])
+                .to_string_lossy()
+                .into_owned();
+            return std::path::PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long));
+        }
+        buf.resize(n + 1, 0);
+    }
+}
+
 /// How many names the file `f` has (more than one: a hard link).
 #[cfg(windows)]
 fn names(f: &std::fs::File) -> Option<u32> {
@@ -308,9 +341,15 @@ fn open(path: &Path, conv: &str) -> Result<std::fs::File, Refused> {
     }
     // The path Windows opened is the path checked: no folder on the way led elsewhere.
     let at = final_path(&f).ok_or(Refused::Unreadable)?;
-    if key(&at) != key(path) {
+    // 8.3 short names (`PROGRA~1`, which a long folder name or a user name with a space gets,
+    // and which Windows gives a program started from a path over 260 characters) are the same
+    // names as the long ones, not a link: read them as the long names Windows reports.
+    let long = long_names(path);
+    if key(&at) != key(&long) {
         return Err(Refused::Outside);
     }
+    // The shape again on the long names: an alias `X~1.PNG` can stand for `x.pngz`.
+    shaped(&long, conv)?;
     Ok(f)
 }
 
@@ -568,6 +607,63 @@ mod tests {
         for p in &outside {
             assert_eq!(shaped(Path::new(p), CONV), Err(Refused::Outside), "{p}");
         }
+    }
+
+    /// A path written with 8.3 short names is the same file, not a link (a program started from
+    /// a path over 260 characters, or a user name with a space, gets them).
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_under_short_names_is_read() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let dir = scratch("short-names").join("a folder with a long name");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fox.png"), png(8, 8)).unwrap();
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `wide` is NUL-terminated and lives for the call; the buffer is as long as said.
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+        // A volume without 8.3 names has none to test: said, not passed in silence.
+        if n > 0 && key(&short) != key(&dir) {
+            assert!(short.to_str().unwrap().contains('~'), "{short:?}");
+            assert_eq!(check(&short.join("fox.png"), CONV), Ok(()));
+            assert!(open_checked(&short.join("fox.png"), CONV).is_ok());
+        } else {
+            eprintln!("SKIPPED: this volume makes no 8.3 names, so none were tested");
+        }
+        assert_eq!(check(&dir.join("fox.png"), CONV), Ok(()));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An alias `LONGNA~1.PNG` stands for `longname.pngz`: its shape is read on the long name.
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_for_a_file_that_is_not_a_picture_shape_is_refused() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let dir = scratch("short-ext");
+        let file = dir.join("a name that is long.pngz");
+        std::fs::write(&file, png(8, 8)).unwrap();
+        let wide: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `wide` is NUL-terminated and lives for the call; the buffer is as long as said.
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+        if n > 0 && key(&short) != key(&file) {
+            let ext = short
+                .extension()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_ascii_lowercase();
+            assert_eq!(ext, "png", "{short:?}");
+            assert_eq!(check(&short, CONV), Err(Refused::Outside));
+            assert_eq!(check(&file, CONV), Err(Refused::Outside));
+        } else {
+            eprintln!("SKIPPED: this volume makes no 8.3 names, so none were tested");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

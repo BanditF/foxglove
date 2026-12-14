@@ -31,6 +31,7 @@ param(
     [string[]]$Skip = @(Get-Content (Join-Path $PSScriptRoot 'protected-worktrees.txt') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notlike '#*' })
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\remove-tree.ps1"
 
 $repo = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $main = [IO.Path]::GetFullPath(((git -C $repo rev-parse --path-format=absolute --git-common-dir) -replace '[\\/]\.git$', ''))
@@ -41,7 +42,8 @@ if ($prs.Count -eq 0) { throw 'gh returned no PRs (offline or not signed in?)' }
 
 # Command lines of running processes: a worktree named by a build, test or shell is in use.
 $running = (Get-CimInstance Win32_Process | Where-Object CommandLine | ForEach-Object CommandLine) -join "`n"
-$targets = 'target', 'app\target'
+# The ACP client is its own workspace, so cargo also builds inside crates\hideout-acp.
+$targets = 'target', 'app\target', 'crates\hideout-acp\target'
 
 function Size($path) {
     $sum = 0
@@ -54,8 +56,8 @@ function Size($path) {
 function DropTargets($path) {
     foreach ($t in $targets) {
         $dir = Join-Path $path $t
-        # The \\?\ form: deep build paths pass MAX_PATH ("Filename too long").
-        if (Test-Path $dir) { Remove-Item -LiteralPath "\\?\$dir" -Recurse -Force }
+        # Never follows a link inside, and works past MAX_PATH (deep build paths).
+        if (Test-Path -LiteralPath $dir) { [void](Remove-TreeNoFollow $dir $path) }
     }
 }
 # Hours since the worktree was last committed to, checked out or built.
@@ -115,8 +117,21 @@ foreach ($w in $worktrees) {
     if ($Apply) {
         DropTargets $path
         if ($state -eq 'MERGED') {
-            git -C $repo worktree remove $path
-            if ($LASTEXITCODE) { Write-Warning "git kept $path" }
+            # git's stderr must not stop the script (Stop turns it into an error record).
+            $was = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            $out = git -C $repo worktree remove $path 2>&1 | Out-String
+            $failed = $LASTEXITCODE
+            $ErrorActionPreference = $was
+            if ($failed) {
+                # Only a path too long for git to delete gets the fallback (a locked worktree, a
+                # submodule or files in use stay with git's refusal), and only a worktree under the
+                # worktrees folder; links inside it are unlinked, never followed. Retried next run.
+                $root = Join-Path (Split-Path $main -Parent) 'worktrees'
+                if ($out -match 'Filename too long|File name too long' -and $path -ne $main -and $path -ne $repo -and (Test-StrictlyUnder $path $root)) {
+                    Write-Warning "git could not delete $path (path too long); removing it without following links"
+                    if (-not (Remove-TreeNoFollow $path $root)) { Write-Warning "could not remove $path; retried next run" }
+                } else { Write-Warning "git kept ${path}: $($out.Trim())" }
+            }
         }
     }
 }
@@ -129,7 +144,7 @@ if ($running -notmatch [regex]::Escape($main)) {
     if ($size -gt $MainLimitGB * 1GB) {
         $freed += $size
         Write-Host ('clean   main checkout debug builds ({0:N1} GB > {1} GB)' -f ($size / 1GB), $MainLimitGB)
-        if ($Apply) { $debug | ForEach-Object { Remove-Item $_ -Recurse -Force } }
+        if ($Apply) { $debug | ForEach-Object { [void](Remove-TreeNoFollow $_ $main) } }
     }
 }
 
