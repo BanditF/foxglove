@@ -10,6 +10,8 @@ zmk/
 !/tools/gen_hideout_models.py
 # The local-compute queue feeder (#1128) is versioned; the model wrapper stays local.
 !/tools/local-queue.ps1
+# On-call's ComfyUI install script (G4a) is versioned.
+!/tools/comfyui-install.ps1
 .west/
 __pycache__/
 

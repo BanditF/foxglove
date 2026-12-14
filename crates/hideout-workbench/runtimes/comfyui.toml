@@ -1,0 +1,147 @@
+# The Workbench's picture and video maker, runtime half (plan G4a): the PIN, as data. Nothing here
+# runs anything. Read by `route_comfy::pin::Pin` (strict: an unknown key, a bad hash, a path under
+# AppData or a host that is not a plain DNS name refuses the whole file) and by On-call's install
+# script, tools\comfyui-install.ps1, which also refuses any host this file does not name.
+# The service entry, the job client and the UI come in later PRs; nothing here is a manifest change.
+#
+# The id of this runtime and the kinds of model it can run.
+id = "comfyui"
+kinds = ["image", "video"]
+# The hub's id of its local service (the manifest entry is G4c's).
+service = "comfyui"
+# Where it will answer: this PC only, and not Thicket's 8188, LM Studio's 1234 or llama-server's 8091.
+address = "http://127.0.0.1:8189"
+# Where the pinned copy lives: a Hideout-owned folder in the shared AI root. The hub refuses a
+# program under the app's own data (contract 4.12), and that folder is versioned. Never under AppData.
+root = 'C:\AI\runtimes\hideout\comfyui'
+# Image and video model files stay in the shared folder, so files downloaded for Thicket count.
+image_models = 'C:\AI\image-models'
+# Seconds with nothing queued before the maker is stopped (G3's value); 10 to 3600.
+generator_idle_s = 60
+# Free the graphics card after every job.
+free_after_job = true
+# A job running longer than this is interrupted; 60 to 86400.
+job_max_s = 3600
+# No event this long while a job runs: one queue read; 30 to 3600.
+quiet_s = 600
+
+# Where a download may come from, and where it may be sent on (Hugging Face's own storage hosts;
+# `us.aws.cdn.hf.co` seen on 2026-12-14, others settled only by a real run). `*.` = one or more labels under it.
+download_hosts = ["huggingface.co", "*.huggingface.co", "*.hf.co"]
+
+[pin]
+# The commit Thicket already runs on this PC (installed 2026-10-08, version 0.37.0 in its
+# pyproject; it is 29 commits after the v0.37.0 tag, so "0.37.0" names the family, the commit is the pin).
+commit = "ca3c529cfa8ae81da014258fe34287a02d5279c1"
+# The first 12 characters of the commit: the folder of this pin under `root`. A new pin is a new folder.
+folder = "ca3c529cfa8a"
+version = "0.37.0"
+# GitHub's archive of exactly that commit (the repo moved from comfyanonymous/ComfyUI to
+# Comfy-Org/ComfyUI; the old address redirects to it, same bytes). Must end with {commit}.zip.
+archive = "https://github.com/Comfy-Org/ComfyUI/archive/ca3c529cfa8ae81da014258fe34287a02d5279c1.zip"
+archive_file = "ca3c529cfa8ae81da014258fe34287a02d5279c1.zip"
+# The SHA-256 Thicket pinned for this archive (components.py ComfyUI.sha256, e12dc38) and recorded
+# when it installed it (components.json, 2026-10-08). The script checks it before it extracts a byte.
+archive_sha256 = "a4ec16ad86118ad1609e93d421b0f23230193c57edeb16dfedb327db790c87f1"
+# 0 = unknown: GitHub sends no length for an archive. On-call's download records it (a later PR).
+archive_bytes = 0
+# Where the archive and its redirects may come from: exact names.
+archive_hosts = ["github.com", "codeload.github.com"]
+# The hash-locked Python environment (Thicket's lock, unchanged but for one comment line on top) and
+# the SHA-256 of everything after that first line.
+lock = "comfyui-lock.txt"
+lock_sha256 = "4cf28b94278543d9acb5c1bb11cf7f0415ca987d8e314b4571bdf2b87eb63b37"
+# Where the locked wheels may come from, and the extra index the torch wheels (CUDA 13.0) are on.
+wheel_hosts = ["pypi.org", "files.pythonhosted.org", "download.pytorch.org"]
+torch_index = "https://download.pytorch.org/whl/cu130"
+# Found on this PC, never downloaded.
+python = "3.12"
+licence = "GPL-3.0"
+
+[install]
+# What the install was proven with on this PC (the user's own Python and uv; recorded in install.json).
+python_found = "3.12.10"
+uv_built_with = "0.12.15"
+uv_min = "0.12"
+# Folders ComfyUI writes while it runs (any path part with one of these names): kept across a
+# reinstall, never recorded, and a record entry under one is ignored. Thicket's runtime_dirs.
+runtime_dirs = [".venv", "__pycache__", "user", "input", "output", "temp"]
+# The files that run first: their SHA-256 is checked at every start check (the rest by size and time).
+# Relative to the pin's folder.
+start_files = [
+  "app/.venv/Scripts/python.exe",
+  "app/main.py",
+  "app/server.py",
+  "app/execution.py",
+  "app/nodes.py",
+  "app/folder_paths.py",
+]
+# The model folders extra_model_paths.yaml names under `image_models`.
+model_folders = ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "embeddings"]
+
+# ---- The files of the standard MiniMax H3 text-to-video set (plan G4 5.6, O6). One user's yes each. ----
+# ---- The files of the standard MiniMax H3 text-to-video set (plan G4 5.6, O6). One user's yes each. ----
+# Each entry: where (repo, revision, path in the repo), what it is checked against (bytes, sha256 =
+# the host's own file id read at that revision), the licence line shown with the yes, and the folder
+# under image_models. The URL is made from repo + revision + path; nothing is "main".
+# The licence line is the user's to read before the yes; its territory clause is from the licence
+# file itself (MiniMax H3 Community License Agreement, dated 2026-08-02, section on the Applicable Territory).
+[[download]]
+id = "minimax-h3-video-model"
+title = "MiniMax H3 video model"
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
+path = "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+file = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+folder = "diffusion_models"
+bytes = 20970379616
+sha256 = "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"
+licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+
+[[download]]
+id = "minimax-h3-text-reader"
+title = "MiniMax H3 text reader"
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
+path = "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+file = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+folder = "text_encoders"
+bytes = 15687142551
+sha256 = "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+
+[[download]]
+id = "minimax-h3-picture-decoder"
+title = "MiniMax H3 picture decoder"
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
+path = "vae/minimax_h3_video_vae_int8_convrot.safetensors"
+file = "minimax_h3_video_vae_int8_convrot.safetensors"
+folder = "vae"
+bytes = 2811065184
+sha256 = "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"
+licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+
+[[download]]
+id = "minimax-h3-sound-decoder"
+title = "MiniMax H3 sound decoder"
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
+path = "vae/minimax_h3_audio_vae_fp32.safetensors"
+file = "minimax_h3_audio_vae_fp32.safetensors"
+folder = "vae"
+bytes = 605254808
+sha256 = "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
+licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+
+[[download]]
+id = "minimax-h3-turbo-8step"
+title = "MiniMax H3 fast (Turbo, 8-step) add-in"
+repo = "lightx2v/Minimax-h3-Turbo"
+revision = "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e"
+path = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
+file = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
+folder = "loras"
+bytes = 1956193000
+sha256 = "2339acdf19bfe123f46b971ea35d367a84adb85de43627e1eceafa5a5b2b111e"
+licence = "MiniMax H3 Community License (2 August 2026), the same terms as the model: not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3"
