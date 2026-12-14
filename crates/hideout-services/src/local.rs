@@ -113,6 +113,17 @@ pub const SYSTEM_FOLDER: &str = "the program is in Windows' own folder";
 /// Why a program is refused: its real path, links resolved, can't be read.
 pub const UNRESOLVED: &str = "the program's real path can't be read";
 
+/// How a start's commands ran.
+#[derive(Debug, PartialEq, Eq)]
+enum StartRan {
+    /// The service answered by the deadline.
+    Up,
+    /// Every command started, and the service didn't answer by the deadline.
+    Down,
+    /// A command didn't start (`why`); `any`: an earlier one did.
+    NotStarted { why: String, any: bool },
+}
+
 #[derive(Deserialize)]
 struct Params {
     module: String,
@@ -454,11 +465,14 @@ impl LocalServices {
         }
         answer(state(&s.id, LocalServiceStatus::Starting, true, None));
         let deadline = r.now() + Duration::from_secs(u64::from(s.start_s));
-        let up = self.run_start(s, &address, &programs, deadline);
+        let ran = self.run_start(s, &address, &programs, deadline);
+        let up = ran == StartRan::Up;
         // What answers now is what the hub started (nothing answered before it began).
         let owner = if up { r.port_owner(&address) } else { None };
-        if !up {
-            // Its commands may have left programs running: the hub's, so it stops them.
+        // Its commands may have left programs running: the hub's, so it stops them. When not
+        // even the first command started, nothing of the hub's runs and nothing is stopped.
+        let started_any = !matches!(ran, StartRan::NotStarted { any: false, .. });
+        if !up && started_any {
             self.run_stop(s);
         }
         let mut st = self.0.state.lock().unwrap();
@@ -486,8 +500,13 @@ impl LocalServices {
             (false, _) => {
                 st.ours.remove(&key);
                 self.save(&st);
-                let why = format!("{} didn't answer within {} s", s.name, s.start_s);
-                log::warn!("local services: {why}");
+                // The real cause: a command that didn't start is said as such, never as a
+                // service that didn't answer in time.
+                let why = match ran {
+                    StartRan::NotStarted { why, .. } => why,
+                    _ => format!("{} didn't answer within {} s", s.name, s.start_s),
+                };
+                log::warn!("local services: {} not started: {why}", s.name);
                 state(&s.id, LocalServiceStatus::Failed, false, Some(why))
             }
         };
@@ -532,32 +551,30 @@ impl LocalServices {
     }
 
     /// Runs the start commands in order, each until it ends or the service answers, then
-    /// waits for the service; whether it answered by `deadline`.
+    /// waits for the service: whether it answered by `deadline`, or which command didn't start.
     fn run_start(
         &self,
         s: &LocalService,
         address: &LaunchAddress,
         programs: &[(PathBuf, Vec<String>)],
         deadline: Instant,
-    ) -> bool {
+    ) -> StartRan {
         let r = &self.0.runner;
         let left = || deadline.saturating_duration_since(r.now());
+        let answered = |up: bool| if up { StartRan::Up } else { StartRan::Down };
         let mut gap = FIRST_GAP;
-        for (program, args) in programs {
+        for (n, (program, args)) in programs.iter().enumerate() {
             let mut child = match r.spawn(program, args) {
                 Ok(c) => c,
                 Err(e) => {
-                    log::warn!(
-                        "local services: {}: {} didn't start: {e}",
-                        s.name,
-                        program.display()
-                    );
-                    return false;
+                    let why = format!("{} didn't start: {e}", program.display());
+                    log::warn!("local services: {}: {why}", s.name);
+                    return StartRan::NotStarted { why, any: n > 0 };
                 }
             };
             loop {
                 if left().is_zero() {
-                    return r.healthy(address, HEALTH_READ);
+                    return answered(r.healthy(address, HEALTH_READ));
                 }
                 if let Some(code) = child.wait(gap.min(left())) {
                     log::info!(
@@ -571,7 +588,7 @@ impl LocalServices {
                     address,
                     HEALTH_READ.min(left().max(Duration::from_millis(1))),
                 ) {
-                    return true;
+                    return StartRan::Up;
                 }
                 gap = (gap * 2).min(LONGEST_GAP);
             }
@@ -581,10 +598,10 @@ impl LocalServices {
                 address,
                 HEALTH_READ.min(left().max(Duration::from_millis(1))),
             ) {
-                return true;
+                return StartRan::Up;
             }
             if left().is_zero() {
-                return false;
+                return StartRan::Down;
             }
             r.pause(gap.min(left()));
             gap = (gap * 2).min(LONGEST_GAP);

@@ -39,7 +39,17 @@ impl Runner for Real {
 
     fn spawn(&self, program: &Path, args: &[String]) -> io::Result<Box<dyn Started>> {
         // The new process must not stay in any job: the hub's own included.
-        let p = spawn_out_of_jobs(program, args)?;
+        let p = spawn_out_of_jobs(program, args).inspect_err(|e| {
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                // (wake diagnosis) The usual cause: this hub was started from inside another
+                // program's job that keeps its children in (an agent's or a terminal's shell).
+                log::warn!(
+                    "local services: Hideout itself runs inside a job its programs can't leave; \
+                     start Hideout from the Start menu or Explorer, not from another program's \
+                     shell"
+                );
+            }
+        })?;
         log::info!(
             "local services: started {} (pid {})",
             program.display(),

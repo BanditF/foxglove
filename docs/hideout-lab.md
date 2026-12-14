@@ -502,3 +502,20 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
 9. A look at the `lab-shots` PNGs (the designer's taste check) when a step's drawing changed.
 10. With the flyout open, the Menu key (the key with a menu on it) opens the focused tile's ···
     menu, as Shift+F10 does (the lab's `key` can't send it: egui has no Menu key).
+
+## Where the logs live (local services, the Workbench's wake)
+
+- The hub that owns the router writes `%LOCALAPPDATA%\Hideout\logs\hideout.log` (1 MiB, one old
+  file `hideout.1.log`); a second launch only adds its "another hub runs" lines. Local-service
+  lines: `local services: module:<app> asks local.service.start <id>`, `... started <program>`,
+  `... <name> not started: <why>` (a command that didn't start says so, e.g. `it would stay in a
+  job`; only a service that never answered says `didn't answer within <start_s> s`), and
+  `router: <app> local.service.start refused: <code> <id>: <why>` for a refusal before the hub's
+  service (no permission, not in the manifest).
+- An app's stderr is `logs\<app id>.log`: the Workbench's is `hideout.workbench.log`, one
+  bounded line (`workbench: ...`, at most 240 characters) per failed hub call (method, code, id;
+  the hub's words only for `local.service.*`), per failed server word, and per change in why the
+  warm-up did or didn't ask the hub to start the server. Never chat text, file contents or keys.
+- Read these from an agent session through `\localhost\C$\Users\<user>\AppData\Local\Hideout\
+  logs\`: a packaged app's own view of `%LOCALAPPDATA%` can be a virtualized copy that holds
+  only what was written from inside it.

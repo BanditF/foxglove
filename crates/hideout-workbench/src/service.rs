@@ -417,6 +417,8 @@ pub struct Service {
     sent_at: HashMap<String, Instant>,
     /// (A3 S2b) The local route's warm-up and idle end, and the loop's one deadline.
     local: Option<(Warm, Alarm)>,
+    /// (wake diagnosis) Where the app's diagnostic lines go: stderr, kept by the hub.
+    diag: crate::diag::Sink,
     /// (A3 S2b) Conversations with a turn counted on the warm-up's model, until it ends.
     /// (G2a) Each with the role it was counted under, so the count is released by what was
     /// recorded, even when the entry is gone by then (a delete during the turn).
@@ -740,6 +742,7 @@ impl Service {
             held: HashMap::new(),
             sent_at: HashMap::new(),
             local: None,
+            diag: crate::diag::stderr(),
             warm_turns: HashMap::new(),
             start_roles: HashMap::new(),
             reloading: HashMap::new(),
@@ -761,6 +764,15 @@ impl Service {
             key: crate::key::Row::new(),
             key_waits: Vec::new(),
         }
+    }
+
+    /// (wake diagnosis) Where the app's diagnostic lines go (tests: a recorder).
+    pub fn with_diag(mut self, sink: crate::diag::Sink) -> Service {
+        if let Some(w) = self.warm() {
+            w.set_diag(sink.clone());
+        }
+        self.diag = sink;
+        self
     }
 
     /// (A3 S5) What Show folder does (tests record it).
@@ -817,6 +829,7 @@ impl Service {
                 .is_ok()
                     && done.recv_timeout(CLOSE_IDLE_WAIT).is_ok()
             }));
+            warm.set_diag(self.diag.clone());
             self.local = Some((warm, alarm));
             // (SD3) The user's sleep time, from the file, counts from the start (no restart is
             // ever needed for a pick; this is the app's own start and a hand-edited file).
@@ -1089,6 +1102,7 @@ impl Service {
             warm::START | warm::STOP => match outcome {
                 Ok(v) => {
                     if let Some((state, ours)) = Server::read(&v, w.service()) {
+                        Self::say_server(w, state, &v);
                         w.on_server(state, ours);
                     }
                 }
@@ -1108,6 +1122,15 @@ impl Service {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// (wake diagnosis) The hub's word on the local server, when it is a failure: one line with
+    /// its reason (the hub's own words).
+    fn say_server(w: &Warm, state: Server, v: &Value) {
+        if state == Server::Failed {
+            let reason = v.get("reason").and_then(Value::as_str);
+            w.say(&crate::diag::server_failed(w.service(), "failed", reason));
         }
     }
 
@@ -4054,6 +4077,7 @@ impl Handler for Service {
                 }
                 warm::STATE => {
                     if let Some((state, ours)) = Server::read(&params, w.service()) {
+                        Self::say_server(w, state, &params);
                         w.on_server(state, ours);
                     }
                 }
@@ -4328,6 +4352,10 @@ impl Service {
 
     /// An answer to one of the app's own calls (request `id`).
     pub fn answered(&mut self, id: i64, method: &str, outcome: Result<Value, RpcError>) {
+        // (wake diagnosis) Any call the hub refused or failed: one bounded line, no content.
+        if let Err(e) = &outcome {
+            (self.diag)(&crate::diag::call_failed(method, e));
+        }
         if method == "ui.asset.put" {
             if let Err(e) = outcome {
                 log::warn!("workbench: a picture was refused: {} {}", e.code, e.message);
