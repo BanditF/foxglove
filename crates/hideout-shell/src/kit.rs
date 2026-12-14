@@ -101,6 +101,10 @@ pub fn controls(v: &mut egui::Visuals, t: &Tokens) {
     w.noninteractive.corner_radius = r;
     v.window_corner_radius = egui::CornerRadius::same(CARD_RADIUS + 4);
     v.menu_corner_radius = egui::CornerRadius::same(CARD_RADIUS);
+    // One edge for every bordered control (1799, after the toggle 1785 and the choice 1798): 3:1
+    // at rest, the text colour under the pointer, 1.5 px in every state. The plain border stays
+    // for cards, plates and separators.
+    hideout_panels::render::edge_widgets(v);
 }
 
 /// The frame of every dialog the hub draws: the popup's fill, border and shadow, with room

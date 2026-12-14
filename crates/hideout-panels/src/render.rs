@@ -559,12 +559,25 @@ pub fn toggle_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// The styles of a choice's list items: the kit's plain 1 px look (the quiet border at rest,
+/// a quarter of the way to the text colour under the pointer), not the 1.5 px edge of a control.
+pub fn list_widgets(v: &egui::Visuals) -> egui::style::Widgets {
+    let mut w = v.widgets.clone();
+    let quiet = w.noninteractive.bg_stroke;
+    let hover = Stroke::new(quiet.width, quiet.color.lerp_to_gamma(v.text_color(), 0.25));
+    for state in [&mut w.inactive, &mut w.active, &mut w.open] {
+        state.bg_stroke = quiet;
+    }
+    w.hovered.bg_stroke = hover;
+    w
+}
+
 /// Draws `add` (a combo box): the button's edge is the [`toggle_edge`] at rest and the full text
 /// colour under the pointer, with the keyboard focus, a press or the open list (1784 for toggles,
 /// 1797 must-fix 3 for choices). `add` gets the widget styles as they were before, to put back
 /// inside the popup, whose items keep the kit's plain look.
 pub fn choice_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &egui::style::Widgets) -> R) -> R {
-    let plain = ui.visuals().widgets.clone();
+    let plain = list_widgets(ui.visuals());
     ui.scope(|ui| {
         let edge = toggle_edge(ui.visuals());
         let text = ui.visuals().text_color();
@@ -574,6 +587,39 @@ pub fn choice_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &egui::style::Widget
             state.bg_stroke = Stroke::new(1.5_f32, text);
         }
         add(ui, &plain)
+    })
+    .inner
+}
+
+/// The strokes of a bordered control, for every state (1799, after the toggle's 1785 and the
+/// choice's 1798): the [`toggle_edge`] at rest and the full text colour at the same 1.5 px under
+/// the pointer, with a press, with the keyboard focus and while a list is open. The width is the
+/// same in every state and `expansion` stays 0, so a control never changes size between states.
+/// The hub's kit calls this once for every button, text box and list button it draws.
+pub fn edge_widgets(v: &mut egui::Visuals) {
+    let edge = toggle_edge(v);
+    let text = v.text_color();
+    let w = &mut v.widgets;
+    w.inactive.bg_stroke = Stroke::new(EDGE_WIDTH, edge);
+    for state in [&mut w.hovered, &mut w.active, &mut w.open] {
+        state.bg_stroke = Stroke::new(EDGE_WIDTH, text);
+    }
+}
+
+/// The width of a bordered control's edge in every state.
+pub const EDGE_WIDTH: f32 = 1.5;
+
+/// Draws `add` (a text field, and the buttons beside it): the edge of [`edge_widgets`] at rest,
+/// under the pointer and while pressed, and, for the keyboard focus, the text colour at the same
+/// width in place of egui's own focus stroke (`selection.stroke`, a colour for text on the accent,
+/// which is not drawn as an edge). The caret and the selection are untouched.
+pub fn field_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let mut v = ui.visuals().clone();
+        edge_widgets(&mut v);
+        v.selection.stroke = Stroke::new(EDGE_WIDTH, v.text_color());
+        *ui.visuals_mut() = v;
+        add(ui)
     })
     .inner
 }
@@ -2007,7 +2053,7 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
             if let Some(h) = s(p, "hint") {
                 edit = edit.hint_text(h);
             }
-            let mut r = ui.add(edit);
+            let mut r = field_box(ui, |ui| ui.add(edit));
             if let Some(name) = named {
                 r = r.labelled_by(name);
             }
@@ -2065,7 +2111,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         if let Some(h) = s(p, "hint") {
             edit = edit.hint_text(h);
         }
-        let r = ui.add(edit.id_salt(salt).desired_width(width));
+        let r = field_box(ui, |ui| ui.add(edit.id_salt(salt).desired_width(width)));
         match named {
             Some(name) => r.labelled_by(name),
             None => r,

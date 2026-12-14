@@ -4708,18 +4708,22 @@ fn a_choices_edge_reaches_three_to_one_at_rest_hover_focus_press_and_open() {
             });
         });
         let strokes = got.unwrap();
-        // The popup's items get back exactly the kit's styles.
-        let w = &v.widgets;
-        assert_eq!(
-            plain_inside.unwrap(),
-            [
-                w.inactive.bg_stroke,
-                w.hovered.bg_stroke,
-                w.active.bg_stroke,
-                w.open.bg_stroke
-            ],
-            "dark={dark}"
-        );
+        // The popup's items keep the kit's plain 1 px look from before 1799 (the quiet border,
+        // a quarter of the way to the text under the pointer), not the control edge.
+        let border = egui::Stroke::new(1.0_f32, c(t.border));
+        let hover = c(crate::kit::mix(t.border, t.text, 0.25));
+        let items = plain_inside.unwrap();
+        for i in [0, 2, 3] {
+            assert_eq!(items[i], border, "dark={dark} list state {i}");
+        }
+        assert_eq!(items[1].width, 1.0, "dark={dark}");
+        for (a, b) in items[1].color.to_array().into_iter().zip(hover.to_array()) {
+            assert!(
+                a.abs_diff(b) <= 1,
+                "dark={dark}: hover {:?} vs {hover:?}",
+                items[1]
+            );
+        }
         let plain = crate::theme::contrast(t.border, t.surface);
         assert!(plain < 3.0, "dark={dark}: the plain border is {plain:.2}");
         for (what, bg) in [
@@ -4741,6 +4745,99 @@ fn a_choices_edge_reaches_three_to_one_at_rest_hover_focus_press_and_open() {
         for stroke in &strokes[1..] {
             assert_eq!(stroke.color, text, "dark={dark}");
         }
+    }
+}
+
+/// 1799 (WCAG 1.4.11): the edge of a text field and of a button (the API-key row's field and its
+/// Save), from the real tokens and the panel renderer's own pick, reaches 3:1 on the page, the
+/// card, the strip and the control's own fill in every state (rest, hover, press, focus, open),
+/// in both themes. The width is 1.5 px in every state and `expansion` is 0, so nothing shifts.
+/// What a field and a button really paint at rest is read back from the shapes.
+#[test]
+fn a_text_fields_and_buttons_edge_reaches_three_to_one_in_every_state() {
+    use crate::kit::raised;
+    let rgb = |c: egui::Color32| crate::theme::Rgb(c.r(), c.g(), c.b());
+    for dark in [true, false] {
+        let t = crate::theme::tokens(dark);
+        let v = visuals(&t);
+        let text = v.text_color();
+        // What the kit gives every button and field, and what a field's focus draws.
+        let w = &v.widgets;
+        let mut states = vec![
+            ("button rest", w.inactive.bg_stroke),
+            ("button hover", w.hovered.bg_stroke),
+            ("button press or focus", w.active.bg_stroke),
+            ("button open", w.open.bg_stroke),
+        ];
+        let ctx = egui::Context::default();
+        ctx.set_visuals(v.clone());
+        let mut field = None;
+        let mut painted = Vec::new();
+        let mut text_buf = String::from("key");
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                hideout_panels::render::field_box(ui, |ui| {
+                    let w = &ui.visuals().widgets;
+                    field = Some([
+                        w.inactive.bg_stroke,
+                        w.hovered.bg_stroke,
+                        w.active.bg_stroke,
+                        ui.visuals().selection.stroke,
+                        egui::Stroke::new(w.inactive.expansion, text),
+                    ]);
+                    ui.add(egui::TextEdit::singleline(&mut text_buf));
+                    ui.add(egui::Button::new("Save"));
+                });
+            });
+        });
+        let field = field.unwrap();
+        assert_eq!(field[4].width, 0.0, "dark={dark}: expansion");
+        for (name, s) in ["field rest", "field hover", "field press", "field focus"]
+            .into_iter()
+            .zip(field)
+        {
+            states.push((name, s));
+        }
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Rect(r) = &clipped.shape {
+                painted.push((r.fill, r.stroke));
+            }
+        }
+        // The field and the button drew the edge, 1.5 px, in the 3:1 colour.
+        let edge = hideout_panels::render::toggle_edge(&v);
+        let drawn = painted
+            .iter()
+            .filter(|(_, s)| s.width == 1.5 && s.color == w.inactive.bg_stroke.color)
+            .count();
+        assert!(
+            drawn >= 2,
+            "dark={dark}: {drawn} edges painted of {painted:?}"
+        );
+        assert_eq!(w.inactive.bg_stroke.color, edge, "dark={dark}");
+        let plain = crate::theme::contrast(t.border, t.surface);
+        assert!(plain < 3.0, "dark={dark}: the plain border is {plain:.2}");
+        let mut worst = f64::MAX;
+        for (what, bg) in [
+            ("page", t.bg),
+            ("card", t.surface),
+            ("strip", t.chrome),
+            ("own fill", raised(&t)),
+        ] {
+            for (state, stroke) in &states {
+                assert_eq!(stroke.width, 1.5, "dark={dark} {state}");
+                let r = crate::theme::contrast(rgb(stroke.color), bg);
+                worst = worst.min(r);
+                assert!(r >= 3.0, "dark={dark} {state} edge on {what}: {r:.2}");
+            }
+        }
+        for (name, s) in states.iter().filter(|(n, _)| !n.ends_with("rest")) {
+            assert_eq!(s.color, text, "dark={dark} {name}");
+        }
+        eprintln!(
+            "field and button edge dark={dark}: rest {:?} (min {worst:.2}:1; border was {:.2}:1 on the page)",
+            rgb(edge),
+            crate::theme::contrast(t.border, t.bg)
+        );
     }
 }
 
