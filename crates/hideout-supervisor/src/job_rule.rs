@@ -1,27 +1,41 @@
 // SPDX-License-Identifier: MIT
 //! The rule for a program the hub starts apart from itself (a local service, §8.13; a
-//! `[[launch]]` button, §4.11): it must not end just because the hub ends.
+//! `[[launch]]` button, §4.11): it should not end just because the hub ends.
 //!
 //! The question is not "is the new program in a job" (on Windows 11 every start context is:
-//! Explorer's shortcut job, Task Scheduler's job, an agent's shell job). It is: *can a job it
-//! stays in end it together with the hub?* A job ends its processes when its last handle closes
-//! only if it has `KILL_ON_JOB_CLOSE`, and it closes with the hub only if nothing else keeps the
-//! job open: that is, only if every process in it is the hub, a program the hub started
-//! (directly or through its children), or the new program itself.
+//! Explorer's shortcut job, Task Scheduler's job, an agent's shell job). It is: *would the hub's
+//! own job end it together with the hub?* A job ends its processes when its last handle closes
+//! only if it has `KILL_ON_JOB_CLOSE`; the handle closes with the hub only if nothing else
+//! keeps the job open. The hub cannot see the handles, so it judges by who is in the job: only
+//! if every process in it is the hub, a program the hub started (directly or through its
+//! children) or the new program itself.
 //!
-//! So the hub refuses a start only when the job the new program stays in
+//! So the hub refuses a start only when the hub's own job (the one the new program stays in)
 //! - has `KILL_ON_JOB_CLOSE`, and
 //! - holds no process outside the hub's own process tree.
 //!
-//! Everything else is allowed: no job; a job with no kill-on-close (it can't end the program);
-//! a kill-on-close job that another program's process also holds (it outlives the hub). A job
-//! that can't be read is refused, as before. [`judge`] is the rule over plain facts, so a test
-//! gives it a fake job table; [`real_judge`] reads the facts from Windows.
+//! Everything else is allowed: no job; a job with no kill-on-close (closing it can't end the
+//! program, though whoever holds its handle can still end it with `TerminateJobObject`); a
+//! kill-on-close job that another program's process also holds (it outlives the hub). A job
+//! that can't be read is refused. This is a heuristic about the hub's own job, not a guarantee:
+//! - Jobs above the hub's own (an outer job after a breakaway, an agent's job chain) are not
+//!   read (the decision line says "outer jobs not read").
+//! - A program the hub started whose parent has since ended is not in the tree by parent pid,
+//!   so it counts as an outsider and the job may be allowed when it would end with the hub.
+//!   This was left as a documented limit: tracking every program the hub starts by pid and
+//!   creation time is a larger change for an availability-only gain.
+//! - The holder of the job handle need not be in the job (its creator); a job that is all ours
+//!   may then outlive the hub and is refused anyway (the safe direction).
+//!
+//! [`judge`] is the rule over plain facts, so a test gives it a fake job table;
+//! [`real_judge`] reads the facts from Windows.
 
 use std::collections::HashSet;
 use std::io;
 
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -35,11 +49,29 @@ use windows_sys::Win32::System::Threading::GetProcessId;
 use crate::win::Handle;
 
 /// The words of a refused start that would end with Hideout (they follow "<program> didn't
-/// start: " in the hub's reason, which the app shows). They name the limit that was found.
-pub const ENDS_WITH_HUB: &str = "This would end with Hideout: its job closes all its programs when it ends (kill-on-close), and only Hideout's own programs are in it. Start Hideout from its own shortcut, then try again.";
+/// start: " in the hub's reason, which the user sees: no "job" or "kill-on-close" in them; the
+/// limit found is named in the hub log's decision line).
+pub const ENDS_WITH_HUB: &str = "Windows would end it when Hideout ends: Hideout was started inside a group that closes all its programs together. Start Hideout from its Start menu shortcut, then try again.";
 
-/// The words of a refused start when Windows would not say what limits the job has.
-pub const UNREADABLE_JOB: &str = "Windows would not say what limits its job has, so this might end with Hideout. Start Hideout from its own shortcut, then try again.";
+/// The words of a refused start when Windows would not say what limits the group has.
+pub const UNREADABLE_JOB: &str = "Windows would not say whether it would end when Hideout ends, because it would not say how Hideout was started. Start Hideout from its Start menu shortcut, then try again.";
+
+/// The error of a start the rule refused (kind `PermissionDenied`, the words as its text).
+#[derive(Debug)]
+pub struct JobRefusal(pub &'static str);
+
+impl std::fmt::Display for JobRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for JobRefusal {}
+
+/// Whether `e` is a refusal by the rule (and not, say, access denied on the program's file).
+pub fn is_job_refusal(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<JobRefusal>())
+}
 
 /// What a job is: its limit flags and the pids of its processes (nested jobs included).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,34 +125,37 @@ pub fn judge(placement: &Placement, in_tree: &dyn Fn(u32) -> bool, broke_away: b
         Placement::Free => (Verdict::Run, "in no job: allowed".to_string()),
         Placement::HubJob(job) => {
             let kill = job.flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0;
-            // An empty list is not a proof of anything: not "all ours".
-            let ours = !job.pids.is_empty() && job.pids.iter().all(|&p| in_tree(p));
-            let head = format!(
-                "job limits {:#x} ({}), {} processes, all in Hideout's own tree: {}",
-                job.flags,
-                if kill {
-                    "kill-on-close: closes all its programs when it ends"
-                } else {
-                    "no kill-on-close: can't end its programs"
-                },
-                job.pids.len(),
-                yes(ours)
-            );
-            if kill && ours {
-                (
-                    Verdict::Refuse(ENDS_WITH_HUB),
-                    format!("{head}: refused, it would end with Hideout"),
-                )
-            } else if !kill {
+            if !kill {
                 (
                     Verdict::Run,
-                    format!("{head}: allowed, the job can't end it"),
+                    format!(
+                        "job limits {:#x} (no kill-on-close: closing it can't end its \
+                         programs), {} processes, outer jobs not read: allowed",
+                        job.flags,
+                        job.pids.len()
+                    ),
                 )
             } else {
-                (
-                    Verdict::Run,
-                    format!("{head}: allowed, other programs keep the job open past Hideout"),
-                )
+                // An empty list is not a proof of anything: not "all ours".
+                let ours = !job.pids.is_empty() && job.pids.iter().all(|&p| in_tree(p));
+                let head = format!(
+                    "job limits {:#x} (kill-on-close: closes all its programs when it ends), \
+                     {} processes, all in Hideout's own tree: {}, outer jobs not read",
+                    job.flags,
+                    job.pids.len(),
+                    yes(ours)
+                );
+                if ours {
+                    (
+                        Verdict::Refuse(ENDS_WITH_HUB),
+                        format!("{head}: refused, it would end with Hideout"),
+                    )
+                } else {
+                    (
+                        Verdict::Run,
+                        format!("{head}: allowed, other programs keep the job open past Hideout"),
+                    )
+                }
             }
         }
         Placement::OtherJob if broke_away => (
@@ -141,42 +176,64 @@ pub fn judge(placement: &Placement, in_tree: &dyn Fn(u32) -> bool, broke_away: b
     Decision { verdict, said }
 }
 
+/// What one look at the process list says: the hub's tree, and every pid it listed.
+#[derive(Default)]
+struct Tree {
+    tree: HashSet<u32>,
+    listed: HashSet<u32>,
+}
+
+impl Tree {
+    /// Whether a job member counts as the hub's own. A pid the list never had (a process that
+    /// ended, or began, between the list and the job's pids) is not an outsider: only a listed
+    /// process outside the tree is.
+    fn counts_as_ours(&self, pid: u32) -> bool {
+        self.tree.contains(&pid) || !self.listed.contains(&pid)
+    }
+}
+
 /// [`judge`] over what Windows says of the made (suspended) `child` of this process.
 pub(crate) fn real_judge(child: HANDLE, broke_away: bool) -> Decision {
     // SAFETY: a process handle the caller holds.
     let child_pid = unsafe { GetProcessId(child) };
     let (placement, tree) = real_placement(child, child_pid);
-    judge(&placement, &|p| tree.contains(&p), broke_away)
+    judge(&placement, &|p| tree.counts_as_ours(p), broke_away)
 }
 
-/// The placement of `child`, and the hub's process tree (empty unless a kill-on-close job
-/// made the question matter).
-fn real_placement(child: HANDLE, child_pid: u32) -> (Placement, HashSet<u32>) {
+/// The placement of `child`, and the hub's process tree (empty unless a kill-on-close job made
+/// the question matter). The process list is taken before the job's pids, so a process that
+/// ends in between is unlisted, never counted as an outsider.
+fn real_placement(child: HANDLE, child_pid: u32) -> (Placement, Tree) {
     let mut inside = 0;
     // SAFETY: a process handle with query rights; null asks for any job.
     if unsafe { IsProcessInJob(child, std::ptr::null_mut(), &mut inside) } == 0 {
-        return (Placement::Unreadable, HashSet::new());
+        return (Placement::Unreadable, Tree::default());
     }
     if inside == 0 {
-        return (Placement::Free, HashSet::new());
+        return (Placement::Free, Tree::default());
     }
-    let Some(job) = own_job() else {
-        return (Placement::Unreadable, HashSet::new());
+    let Some(flags) = own_flags() else {
+        return (Placement::Unreadable, Tree::default());
     };
-    if !job.pids.contains(&child_pid) {
-        return (Placement::OtherJob, HashSet::new());
+    let tree = if flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0 {
+        match own_tree(child_pid) {
+            Some(t) => t,
+            None => return (Placement::Unreadable, Tree::default()),
+        }
+    } else {
+        Tree::default()
+    };
+    let Some(pids) = own_job_pids() else {
+        return (Placement::Unreadable, Tree::default());
+    };
+    if !pids.contains(&child_pid) {
+        return (Placement::OtherJob, Tree::default());
     }
-    if job.flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 {
-        return (Placement::HubJob(job), HashSet::new());
-    }
-    match own_tree(child_pid) {
-        Some(tree) => (Placement::HubJob(job), tree),
-        None => (Placement::Unreadable, HashSet::new()),
-    }
+    (Placement::HubJob(JobFacts { flags, pids }), tree)
 }
 
-/// The limit flags and processes of the job this process is in (the null handle names it).
-fn own_job() -> Option<JobFacts> {
+/// The limit flags of the job this process is in (the null handle names it).
+fn own_flags() -> Option<u32> {
     // SAFETY: plain data; zero is a valid value.
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: the struct and its size match the info class; null is this process's job.
@@ -189,22 +246,11 @@ fn own_job() -> Option<JobFacts> {
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        return None;
-    }
-    Some(JobFacts {
-        flags: info.BasicLimitInformation.LimitFlags,
-        pids: own_job_pids()?,
-    })
+    (ok != 0).then_some(info.BasicLimitInformation.LimitFlags)
 }
 
 fn own_job_pids() -> Option<Vec<u32>> {
-    // The two counts before the list, in words.
-    const HEAD: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
-        / std::mem::size_of::<usize>();
-    let mut room = 256;
-    loop {
-        let mut buf = vec![0usize; HEAD + room];
+    pid_list(256, &|buf| {
         // SAFETY: an aligned buffer of the size given, for the info class; null is this
         // process's job.
         let ok = unsafe {
@@ -212,31 +258,48 @@ fn own_job_pids() -> Option<Vec<u32>> {
                 std::ptr::null_mut(),
                 JobObjectBasicProcessIdList,
                 buf.as_mut_ptr().cast(),
-                std::mem::size_of_val(buf.as_slice()) as u32,
+                std::mem::size_of_val(&*buf) as u32,
                 std::ptr::null_mut(),
             )
         };
-        if ok != 0 {
-            // SAFETY: Windows filled the head of the buffer.
-            let list = unsafe { &*buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
-            let n = list.NumberOfProcessIdsInList as usize;
-            if n > room {
-                return None;
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// The pids a job's list gives, asking with room for `room` of them and growing it (x4, up to
+/// 65,536) while `ask` says there is more data. `ask` fills a buffer with a
+/// `JOBOBJECT_BASIC_PROCESS_ID_LIST`. `None` when it can't be read or doesn't fit.
+fn pid_list(mut room: usize, ask: &dyn Fn(&mut [usize]) -> io::Result<()>) -> Option<Vec<u32>> {
+    // The two counts before the list, in words.
+    const HEAD: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+        / std::mem::size_of::<usize>();
+    loop {
+        let mut buf = vec![0usize; HEAD + room];
+        match ask(&mut buf) {
+            Ok(()) => {
+                // SAFETY: Windows filled the head of the buffer.
+                let list = unsafe { &*buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+                let n = list.NumberOfProcessIdsInList as usize;
+                if n > room {
+                    return None;
+                }
+                return Some(buf[HEAD..HEAD + n].iter().map(|&p| p as u32).collect());
             }
-            return Some(buf[HEAD..HEAD + n].iter().map(|&p| p as u32).collect());
+            Err(e) if e.raw_os_error() == Some(ERROR_MORE_DATA as i32) && room < 1 << 16 => {
+                room *= 4;
+            }
+            Err(_) => return None,
         }
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(ERROR_MORE_DATA as i32) || room >= 1 << 16 {
-            return None;
-        }
-        room *= 4;
     }
 }
 
 /// This process, every process below it (by parent pid, at one look at the process list) and
-/// `child_pid`. `None` when the list can't be read. A pid reused since its parent ended can
-/// only add a process to the tree, which makes a refusal likelier, never an allowance.
-fn own_tree(child_pid: u32) -> Option<HashSet<u32>> {
+/// `child_pid`, and every pid listed. `None` when the list can't be read to its end.
+fn own_tree(child_pid: u32) -> Option<Tree> {
     // SAFETY: a snapshot handle checked and closed by `Handle`.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap.is_null() || snap == INVALID_HANDLE_VALUE {
@@ -251,15 +314,28 @@ fn own_tree(child_pid: u32) -> Option<HashSet<u32>> {
     let mut parents = Vec::new();
     // SAFETY: `e` is sized; the snapshot is valid.
     let mut more = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+    let mut last = if more { 0 } else { unsafe { GetLastError() } };
     while more {
         parents.push((e.th32ProcessID, e.th32ParentProcessID));
         // SAFETY: as above.
         more = unsafe { Process32NextW(snap.0, &mut e) } != 0;
+        if !more {
+            // SAFETY: the error of the call just made.
+            last = unsafe { GetLastError() };
+        }
     }
-    if parents.is_empty() {
-        return None;
-    }
-    Some(tree_of(std::process::id(), child_pid, &parents))
+    let parents = whole_list(parents, last)?;
+    let listed = parents.iter().map(|&(pid, _)| pid).collect();
+    Some(Tree {
+        tree: tree_of(std::process::id(), child_pid, &parents),
+        listed,
+    })
+}
+
+/// `rows` if the walk ended where a complete one does (`ERROR_NO_MORE_FILES`) and listed
+/// something; any other end (an error cut it short) can't be trusted, and is `None`.
+fn whole_list(rows: Vec<(u32, u32)>, ended_with: u32) -> Option<Vec<(u32, u32)>> {
+    (ended_with == ERROR_NO_MORE_FILES && !rows.is_empty()).then_some(rows)
 }
 
 /// `root`, `extra` and every pid below `root` in `parents` (pid, parent pid).
@@ -299,7 +375,7 @@ mod tests {
     fn no_job_runs() {
         let d = judge(&Placement::Free, &ours, true);
         assert_eq!(d.verdict, Verdict::Run);
-        assert!(d.said.contains("no job"), "{}", d.said);
+        assert_eq!(d.said, "in no job: allowed");
     }
 
     #[test]
@@ -308,7 +384,9 @@ mod tests {
         assert_eq!(d.verdict, Verdict::Refuse(ENDS_WITH_HUB));
         assert_eq!(
             d.said,
-            "job limits 0x2000 (kill-on-close: closes all its programs when it ends), 3 processes, all in Hideout's own tree: yes: refused, it would end with Hideout"
+            "job limits 0x2000 (kill-on-close: closes all its programs when it ends), 3 \
+             processes, all in Hideout's own tree: yes, outer jobs not read: refused, it would \
+             end with Hideout"
         );
     }
 
@@ -318,10 +396,12 @@ mod tests {
         for flags in [KILL, 0x1800 | KILL, 0x800 | KILL] {
             let d = judge(&job(flags, &[10, 12, 50]), &ours, false);
             assert_eq!(d.verdict, Verdict::Run, "{flags:#x}");
-            assert!(d.said.contains("kill-on-close: closes all"), "{}", d.said);
+            assert!(d.said.contains("(kill-on-close: closes all"), "{}", d.said);
             assert!(
-                d.said
-                    .ends_with("tree: no: allowed, other programs keep the job open past Hideout"),
+                d.said.ends_with(
+                    "tree: no, outer jobs not read: allowed, other programs keep the job open \
+                     past Hideout"
+                ),
                 "{}",
                 d.said
             );
@@ -334,15 +414,12 @@ mod tests {
         for flags in [0, 0x800, 0x1800] {
             let d = judge(&job(flags, &[10, 11, 12]), &ours, false);
             assert_eq!(d.verdict, Verdict::Run, "{flags:#x}");
-            assert!(
-                d.said.contains("no kill-on-close: can't end its programs"),
-                "{}",
-                d.said
-            );
-            assert!(
-                d.said.ends_with("tree: yes: allowed, the job can't end it"),
-                "{}",
-                d.said
+            assert_eq!(
+                d.said,
+                format!(
+                    "job limits {flags:#x} (no kill-on-close: closing it can't end its \
+                     programs), 3 processes, outer jobs not read: allowed"
+                )
             );
         }
     }
@@ -391,15 +468,126 @@ mod tests {
         assert_eq!(got, [2, 3, 4, 6, 7]);
     }
 
+    /// The user's words name no job and no limit; both say what to do next.
     #[test]
-    fn the_words_say_what_to_do_next() {
+    fn the_words_are_plain_and_say_what_to_do_next() {
         for w in [ENDS_WITH_HUB, UNREADABLE_JOB] {
-            assert!(w.contains("Start Hideout from its own shortcut"), "{w}");
+            assert!(
+                w.contains("Start Hideout from its Start menu shortcut"),
+                "{w}"
+            );
             assert!(w.ends_with("try again."), "{w}");
+            let low = w.to_lowercase();
+            for word in ["job", "kill-on-close", "terminate"] {
+                assert!(!low.contains(word), "{w}: {word}");
+            }
         }
-        assert!(ENDS_WITH_HUB.contains("(kill-on-close)"));
-        assert!(ENDS_WITH_HUB.contains("only Hideout's own programs are in it"));
-        assert!(UNREADABLE_JOB.starts_with("Windows would not say what limits its job has"));
+        assert!(ENDS_WITH_HUB.starts_with("Windows would end it when Hideout ends"));
+        assert!(UNREADABLE_JOB.starts_with("Windows would not say whether it would end"));
+    }
+
+    #[test]
+    fn a_refusal_is_told_from_an_access_denied_on_the_program() {
+        let refusal = io::Error::new(io::ErrorKind::PermissionDenied, JobRefusal(ENDS_WITH_HUB));
+        assert!(is_job_refusal(&refusal));
+        assert_eq!(refusal.to_string(), ENDS_WITH_HUB);
+        let denied = io::Error::from_raw_os_error(5);
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!is_job_refusal(&denied));
+        assert!(!is_job_refusal(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "make refused"
+        )));
+    }
+
+    /// S1: a job member the process list never had (it ended or began in between) is not an
+    /// outsider; a listed process outside the tree is.
+    #[test]
+    fn a_member_the_list_never_had_is_not_an_outsider_and_a_listed_stranger_is() {
+        let t = Tree {
+            tree: [10, 11, 12].into_iter().collect(),
+            listed: [1, 10, 11, 12, 50].into_iter().collect(),
+        };
+        let gone = judge(
+            &job(KILL, &[10, 11, 12, 99]),
+            &|p| t.counts_as_ours(p),
+            false,
+        );
+        assert_eq!(
+            gone.verdict,
+            Verdict::Refuse(ENDS_WITH_HUB),
+            "{}",
+            gone.said
+        );
+        let stranger = judge(
+            &job(KILL, &[10, 11, 12, 50]),
+            &|p| t.counts_as_ours(p),
+            false,
+        );
+        assert_eq!(stranger.verdict, Verdict::Run, "{}", stranger.said);
+    }
+
+    /// S2, the documented limit: a program of the hub whose parent has ended is listed and not
+    /// in the tree by parent pid, so it counts as an outsider and the job is allowed.
+    #[test]
+    fn an_orphan_of_the_hub_counts_as_an_outsider_the_documented_limit() {
+        // 20's parent (19) ended, so no row names 19; 20 is in the job.
+        let t = Tree {
+            tree: tree_of(10, 12, &[(11, 10), (12, 10), (20, 19)]),
+            listed: [10, 11, 12, 20].into_iter().collect(),
+        };
+        let d = judge(
+            &job(KILL, &[10, 11, 12, 20]),
+            &|p| t.counts_as_ours(p),
+            false,
+        );
+        assert_eq!(d.verdict, Verdict::Run, "{}", d.said);
+    }
+
+    /// S1: a process list cut short by any error other than the end of the list is not used.
+    #[test]
+    fn a_process_list_that_ended_on_an_error_is_unreadable() {
+        let rows = vec![(1, 0), (2, 1)];
+        assert_eq!(
+            whole_list(rows.clone(), ERROR_NO_MORE_FILES),
+            Some(rows.clone())
+        );
+        assert_eq!(whole_list(rows.clone(), 5), None);
+        assert_eq!(whole_list(rows, 0), None);
+        assert_eq!(whole_list(Vec::new(), ERROR_NO_MORE_FILES), None);
+    }
+
+    /// The fake of a job's pid list: `pids` as Windows gives them, `ERROR_MORE_DATA` when the
+    /// buffer is too small.
+    fn fake_list(pids: &[u32]) -> impl Fn(&mut [usize]) -> io::Result<()> + '_ {
+        const HEAD: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+            / std::mem::size_of::<usize>();
+        move |buf| {
+            if buf.len() - HEAD < pids.len() {
+                return Err(io::Error::from_raw_os_error(ERROR_MORE_DATA as i32));
+            }
+            // SAFETY: an aligned buffer at least as big as the head.
+            let list = unsafe { &mut *buf.as_mut_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            list.NumberOfAssignedProcesses = pids.len() as u32;
+            list.NumberOfProcessIdsInList = pids.len() as u32;
+            for (i, p) in pids.iter().enumerate() {
+                buf[HEAD + i] = *p as usize;
+            }
+            Ok(())
+        }
+    }
+
+    /// The list grows until it fits, however many processes the job holds.
+    #[test]
+    fn the_pid_list_grows_until_it_fits_and_gives_up_past_its_cap() {
+        let few: Vec<u32> = (1..=3).collect();
+        assert_eq!(pid_list(1, &fake_list(&few)), Some(few.clone()));
+        let many: Vec<u32> = (1..=1000).collect();
+        assert_eq!(pid_list(1, &fake_list(&many)), Some(many.clone()));
+        assert_eq!(pid_list(256, &fake_list(&many)), Some(many.clone()));
+        let huge: Vec<u32> = (1..=70_000).collect();
+        assert_eq!(pid_list(1, &fake_list(&huge)), None);
+        assert_eq!(pid_list(1, &|_| Err(io::Error::from_raw_os_error(5))), None);
     }
 
     #[test]

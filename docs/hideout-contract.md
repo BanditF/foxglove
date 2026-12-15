@@ -112,11 +112,12 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   said a program the hub starts is started "apart from every job" and checked to have left; on
   Windows 11 every start context (an Explorer shortcut, Task Scheduler, an agent's shell) sits in
   a job and the program the hub makes stays in one, so every start was refused. What holds is the
-  rule in §8.13: refused only when the job it stays in has kill-on-close and holds no process
-  outside the hub's tree; a breakaway Windows refuses (error 5) is made again without. A
-  `launch` button (§4.11) starts the same way. That was always the purpose (a program the hub
-  starts must not end just because the hub ends). No message, manifest key, permission, error id
-  or version changes.
+  heuristic in §8.13 about the hub's own job: refused only when that job has kill-on-close and
+  holds no process outside the hub's tree; a breakaway Windows refuses (error 5) is made again
+  without. It does not read jobs above the hub's own, and it does not stop the owner of a job
+  from ending it. A `launch` button (§4.11) starts the same way, and may stay inside the hub's
+  job with that job's other limits (which the rule does not read). No message, manifest key,
+  permission, error id or version changes.
 - **1.46, clarification** (#1806, how much a `secret` field sends), hub-side only: a `submit` from
   a `secret` field is at most **4,096 bytes** (UTF-8). A longer paste is refused where it is typed:
   the hub sends no `ui.event`, empties the field and says why in the line under the panel (the
@@ -4433,18 +4434,22 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
     with the hub's environment minus every `HIDEOUT_` variable (as a `[[launch]]` button's start,
     §4.11). It is made suspended and out of the hub's job when Windows allows
     (`CREATE_BREAKAWAY_FROM_JOB`; when Windows refuses that with error 5 the hub makes it again
-    without), then judged once and run only if no job it stays in can end it together with the
-    hub. **The rule:** a start is refused only when the job the program stays in has
-    `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` **and** every process in that job is the hub, a program
-    the hub started (at any depth) or the new program itself; such a job ends with the hub. It
-    is allowed in no job, in a job without kill-on-close (it can't end the program), and in a
-    kill-on-close job that a process outside the hub's tree also holds (the job outlives the
-    hub). A job Windows won't read is refused. A refused start's `data.reason` names the limit it
-    found ("its job closes all its programs when it ends (kill-on-close), and only Hideout's own
-    programs are in it", or "Windows would not say what limits its job has") and says what to do
-    next (start Hideout from its own shortcut, then try again), and the hub log keeps one line
-    of the decision (the job's limit flags, its process count, whether all are in the hub's
-    tree, and the result). The
+    without), then judged once, and run only if the hub's own job would not end it together
+    with the hub. **The rule is a heuristic about the hub's own job, not a guarantee:** a start
+    is refused only when the job the program stays in has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+    **and** every process in it is the hub, a program the hub started (by parent pid, at any
+    depth) or the new program itself, since such a job closes with the hub. It is allowed in no
+    job, in a job without kill-on-close, and in a kill-on-close job that a process outside the
+    hub's tree also holds (the job outlives the hub). A job Windows won't read is refused (also
+    a process list that ended on any error but the end of the list). Limits of the rule:
+    jobs above the hub's own (an outer job after a breakaway, an agent's job chain) are not
+    read, and the decision line says "outer jobs not read"; the owner of a job without
+    kill-on-close can still end it with `TerminateJobObject`; a program the hub started whose
+    parent has since ended counts as an outsider, so such a job may be allowed and end with the
+    hub. A refused start's `data.reason` is plain words that say what to do next (start
+    Hideout from its Start menu shortcut, then try again) and do not name the job or its
+    limit; the hub log keeps one line of the decision (the job's limit flags, its process
+    count, whether all are in the hub's tree, "outer jobs not read", and the result). The
     hub waits for each to end or for `health` to answer, reading `health` at growing gaps of
     250 ms up to 2 s, and stops waiting at `start_s`. It never ends a command it started.
   - Then the record's line names the process listening on the `health` port, and

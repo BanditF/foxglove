@@ -3,7 +3,7 @@
 //! with that file held open ([`hold_declared`]), then one of two ways to run it, neither with
 //! any of the values the hub hands its modules.
 //!
-//! - Apart from the hub ([`spawn_apart`], a `launch` button): out of the hub's job where
+//! - Apart from the hub ([`spawn_out_of_jobs`], a `launch` button): out of the hub's job where
 //!   Windows allows it, never in a job that would end it with the hub ([`crate::job_rule`]),
 //!   no inherited handle. The hub neither stops nor restarts what starts this way.
 //! - Kept by the hub ([`spawn_hosted`], a `hosted` entry, v1.37): in a job of its own that ends
@@ -214,8 +214,9 @@ pub fn spawn_out_of_jobs(exe: &Path, args: &[String]) -> io::Result<Process> {
     spawn_judged(exe, args, &Seams::real(), &crate::job_rule::real_judge)
 }
 
-/// Starts `exe` apart from this process: no inherited handle, no window, the folder of `exe` as
-/// its working folder, and [`apart_env`] as its environment. It is made suspended, out of this
+/// Starts `exe` apart from this process (product code starts through [`spawn_out_of_jobs`]; this
+/// one, with its own `held`, is what the integration tests use): no inherited handle, no
+/// window, the folder of `exe` as its working folder, and [`apart_env`] as its environment. It is made suspended, out of this
 /// process's job if that is allowed, and runs only if `held` (asked of the new process) says
 /// nothing still holds it; otherwise it is ended and the error is `PermissionDenied`.
 pub fn spawn_apart(
@@ -247,6 +248,9 @@ const HELD_BY_A_JOB: &str = "Windows would keep it tied to another program. Star
 struct Seams<'a> {
     hub_in_job: &'a dyn Fn() -> bool,
     refuse_make: &'a dyn Fn(u32) -> bool,
+    /// Makes without the breakaway flag even when one is asked for, so a test reaches the
+    /// verdicts that follow a breakaway in any start context.
+    strip_breakaway: bool,
 }
 
 impl Seams<'_> {
@@ -255,6 +259,7 @@ impl Seams<'_> {
             // SAFETY: the current process.
             hub_in_job: &|| in_a_job(unsafe { GetCurrentProcess() }),
             refuse_make: &|_| false,
+            strip_breakaway: false,
         }
     }
 }
@@ -287,7 +292,15 @@ fn spawn_judged(
         if breakaway {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
         }
-        let pi = match make(&app, &mut line, &env, &dir, flags, seams.refuse_make) {
+        let made_with = if seams.strip_breakaway {
+            flags & !CREATE_BREAKAWAY_FROM_JOB
+        } else {
+            flags
+        };
+        let pi = match make(&app, &mut line, &env, &dir, made_with, &|_| {
+            // The seam sees the flags the hub asked for.
+            (seams.refuse_make)(flags)
+        }) {
             Ok(pi) => pi,
             Err(e) if breakaway && e.kind() == io::ErrorKind::PermissionDenied => {
                 // This process's job doesn't allow a breakaway: stay in it, and let the rule
@@ -321,15 +334,19 @@ fn spawn_judged(
             }
             Verdict::Refuse(words) => {
                 log::warn!("supervisor: start of {name}: {said}");
+                // (a failed end is logged by `kill`; the child never ran: it is suspended)
                 process.kill(1);
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, words));
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    crate::job_rule::JobRefusal(words),
+                ));
             }
             Verdict::RetryPlain => {
                 log::warn!("supervisor: start of {name}: {said}");
                 process.kill(1);
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    crate::job_rule::UNREADABLE_JOB,
+                    crate::job_rule::JobRefusal(crate::job_rule::UNREADABLE_JOB),
                 ));
             }
         }
@@ -683,33 +700,56 @@ mod tests {
         )
     }
 
+    /// A harmless program that would keep running for 30 s if it were let run: loopback pings.
+    fn ping() -> (std::path::PathBuf, Vec<String>) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        (
+            Path::new(&root).join("System32").join("ping.exe"),
+            vec!["-n".into(), "30".into(), "127.0.0.1".into()],
+        )
+    }
+
     fn end(p: Process) {
         p.kill(0);
         let _ = p.wait();
     }
 
-    use crate::job_rule::{judge, JobFacts, Placement, UNREADABLE_JOB};
+    use crate::job_rule::{is_job_refusal, judge, JobFacts, Placement, UNREADABLE_JOB};
     use std::cell::{Cell, RefCell};
 
     const KILL: u32 = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
-    /// One start through the real rule over a fake job table: the hub (pid 10) and what it
-    /// started (11) are its tree; the new program is the one made (its real pid).
-    fn start_in(placement: impl Fn(u32) -> Placement, in_job: bool) -> io::Result<Process> {
-        let (exe, args) = cmd();
+    fn pid_of(child: HANDLE) -> u32 {
+        // SAFETY: the new process's handle.
+        unsafe { windows_sys::Win32::System::Threading::GetProcessId(child) }
+    }
+
+    /// One start of `program` through the real rule over a fake job table: the hub (pid 10) and
+    /// what it started (11) are its tree; the new program is the one made (its real pid).
+    /// `made` is told its pid.
+    fn start_prog(
+        (exe, args): (std::path::PathBuf, Vec<String>),
+        placement: impl Fn(u32) -> Placement,
+        in_job: bool,
+        made: &Cell<u32>,
+    ) -> io::Result<Process> {
         spawn_judged(
             &exe,
             &args,
             &Seams {
                 hub_in_job: &|| in_job,
-                refuse_make: &|_| false,
+                ..Seams::real()
             },
             &|child, broke| {
-                // SAFETY: the new process's handle.
-                let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(child) };
+                let pid = pid_of(child);
+                made.set(pid);
                 judge(&placement(pid), &|p| p == 10 || p == 11 || p == pid, broke)
             },
         )
+    }
+
+    fn start_in(placement: impl Fn(u32) -> Placement, in_job: bool) -> io::Result<Process> {
+        start_prog(cmd(), placement, in_job, &Cell::new(0))
     }
 
     fn job(flags: u32, others: &[u32]) -> impl Fn(u32) -> Placement + '_ {
@@ -725,11 +765,33 @@ mod tests {
         end(start_in(|_| Placement::Free, false).expect("runs"));
     }
 
+    /// G1: the refused program is really ended (killed with code 1), not left to end by itself.
     #[test]
     fn a_kill_on_close_job_of_only_our_tree_refuses_and_ends_the_program() {
-        let e = start_in(job(KILL, &[]), false).err().expect("refused");
+        let pid = Cell::new(0);
+        let e = start_prog(ping(), job(KILL, &[]), false, &pid)
+            .err()
+            .expect("refused");
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(is_job_refusal(&e));
         assert_eq!(e.to_string(), crate::job_rule::ENDS_WITH_HUB);
+        let gone = Process::open_to_check(pid.get()).expect("the process still has a handle open");
+        // A ping that was let run ends with code 0 after 30 s; one the hub ended, with 1.
+        assert_eq!(gone.wait().unwrap(), 1, "ended by the hub, at once");
+    }
+
+    /// The same for a start whose job can't be read.
+    #[test]
+    fn a_job_that_cannot_be_read_refuses_ends_the_program_and_says_so_in_plain_words() {
+        let pid = Cell::new(0);
+        let e = start_prog(ping(), |_| Placement::Unreadable, false, &pid)
+            .err()
+            .expect("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(is_job_refusal(&e));
+        assert_eq!(e.to_string(), UNREADABLE_JOB);
+        let gone = Process::open_to_check(pid.get()).expect("a handle");
+        assert_eq!(gone.wait().unwrap(), 1);
     }
 
     #[test]
@@ -744,15 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_cannot_be_read_refuses_in_plain_words() {
-        let e = start_in(|_| Placement::Unreadable, false)
-            .err()
-            .expect("refused");
-        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(e.to_string(), UNREADABLE_JOB);
-    }
-
-    #[test]
     fn a_breakaway_windows_refuses_is_made_again_without_it_and_judged_by_the_rule() {
         let (exe, args) = cmd();
         let seen = RefCell::new(Vec::new());
@@ -764,13 +817,12 @@ mod tests {
                     .push(flags & CREATE_BREAKAWAY_FROM_JOB != 0);
                 flags & CREATE_BREAKAWAY_FROM_JOB != 0
             },
+            strip_breakaway: false,
         };
         // Task Scheduler's job: no limits at all. The plain child stays in it, and it runs.
         let ran = spawn_judged(&exe, &args, &seams, &|child, broke| {
             broke_seen.borrow_mut().push(broke);
-            // SAFETY: the new process's handle.
-            let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(child) };
-            judge(&job(0, &[])(pid), &|_| false, broke)
+            judge(&job(0, &[])(pid_of(child)), &|_| false, broke)
         })
         .expect("runs without breakaway");
         end(ran);
@@ -783,8 +835,7 @@ mod tests {
 
         // The same refusal, and a job that would end it with the hub: still refused.
         let refused = spawn_judged(&exe, &args, &seams, &|child, broke| {
-            // SAFETY: the new process's handle.
-            let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(child) };
+            let pid = pid_of(child);
             judge(
                 &job(KILL, &[])(pid),
                 &|p| p == 10 || p == 11 || p == pid,
@@ -809,30 +860,41 @@ mod tests {
                     tries.set(tries.get() + 1);
                     true
                 },
+                strip_breakaway: false,
             },
             &|_, _| unreachable!("nothing was made"),
         )
         .err()
         .expect("fails");
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        // An access denied of the make itself is not the rule's refusal.
+        assert!(!is_job_refusal(&e));
         assert_eq!(tries.get(), 1);
     }
 
+    /// G2, deterministic in any start context: the make never carries the breakaway flag
+    /// (`strip_breakaway`), the judgement says the breakaway landed in an outer job, and the
+    /// hub makes it plain once and judges it in its own job.
     #[test]
     fn a_breakaway_into_an_outer_job_is_made_again_plain_and_judged_in_the_hubs_own_job() {
         let (exe, args) = cmd();
         let judged = RefCell::new(Vec::new());
+        let made = RefCell::new(Vec::new());
         let ran = spawn_judged(
             &exe,
             &args,
             &Seams {
                 hub_in_job: &|| true,
-                refuse_make: &|_| false,
+                refuse_make: &|flags| {
+                    made.borrow_mut()
+                        .push(flags & CREATE_BREAKAWAY_FROM_JOB != 0);
+                    false
+                },
+                strip_breakaway: true,
             },
             &|child, broke| {
                 judged.borrow_mut().push(broke);
-                // SAFETY: the new process's handle.
-                let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(child) };
+                let pid = pid_of(child);
                 // The agent shell: the breakaway child lands in an outer job nobody can read;
                 // the plain one stays in the hub's own small job, which has other programs.
                 let placement = if broke {
@@ -845,10 +907,39 @@ mod tests {
         )
         .expect("runs after one plain try");
         end(ran);
-        // Where Windows itself refuses the breakaway (a job without BREAKAWAY_OK) the first
-        // judgement never happens: only the last one, plain, is certain.
-        let judged = judged.borrow();
-        assert_eq!(judged.last(), Some(&false));
-        assert!(judged.len() <= 2 && judged.iter().rev().skip(1).all(|b| *b));
+        assert_eq!(
+            *judged.borrow(),
+            [true, false],
+            "judged twice, breakaway then plain"
+        );
+        // `refuse_make` sees the flags the hub asked for: breakaway first, then without.
+        assert_eq!(*made.borrow(), [true, false]);
+    }
+
+    /// The plain try after an outer job is judged by the rule too: our own job alone refuses.
+    #[test]
+    fn the_plain_try_after_an_outer_job_is_refused_when_the_hubs_own_job_would_end_it() {
+        let (exe, args) = cmd();
+        let e = spawn_judged(
+            &exe,
+            &args,
+            &Seams {
+                hub_in_job: &|| true,
+                strip_breakaway: true,
+                ..Seams::real()
+            },
+            &|child, broke| {
+                let pid = pid_of(child);
+                let placement = if broke {
+                    Placement::OtherJob
+                } else {
+                    job(KILL, &[])(pid)
+                };
+                judge(&placement, &|p| p == 10 || p == 11 || p == pid, broke)
+            },
+        )
+        .err()
+        .expect("refused");
+        assert_eq!(e.to_string(), crate::job_rule::ENDS_WITH_HUB);
     }
 }
