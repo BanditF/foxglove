@@ -217,11 +217,15 @@ fn each_control_is_followed_by_its_note_and_the_keyboard_order_is_the_plans() {
 
 const FOLDER_VECTORS: &str = "../hideout-panels/tests/vectors/workbench-folders.json";
 
-/// A scratch folder next to the test binary, inside the target folder (never %TEMP%).
+/// A scratch folder next to the test binary, inside the target folder (never %TEMP%). Unique per
+/// call (name, process id and a counter): tests run in parallel threads, and two sharing a folder
+/// deleted and rewrote each other's status files (#1801).
 fn scratch(name: &str) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap().join(format!(
-        "hideout-workbench-folders-{name}-{}",
+        "hideout-workbench-folders-{name}-{}-{n}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
