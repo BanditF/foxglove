@@ -92,9 +92,11 @@ pub fn local_service_words(name: &str, files: &[&str], app: &str, ends: bool) ->
         [rest @ .., last] => format!("{name} ({} and {last})", rest.join(", ")),
     };
     let ends = if ends {
-        ". When it is no longer needed, Hideout stops it by ending its process, without asking it to close"
+        format!(
+            ". When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         "start {what} on this PC when it needs it. It runs outside {app}'s limits and can keep \

@@ -81,7 +81,7 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     service is seen down);
   - a start that never answered has no recorded process, so nothing is ended for it (a `"end"`
     service has no stop command to run for a failed start);
-  - the Allow dialog's sentence for such a service ends with "When it is no longer needed, Hideout stops it by ending its process, without asking it to close."
+  - the Allow dialog's sentence for such a service ends with "When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
     (§4.12), and a changed `stop` is a changed program line, so the hub asks again.
   An older hub reads the manifest's `hub = "1.17"` first and says it needs a newer Hideout, as for
   1.44. An app that must also run on a 1.16 hub writes stop commands instead.
@@ -1622,7 +1622,7 @@ stop_s = 60
   is `manifest.local-service`, with words that say to write `stop = "end"` or a list. A file that
   writes it needs `hub = "1.17"` (`manifest.hub` otherwise); an older hub reads such a file as
   needing a newer Hideout. Nothing is run to stop it, so no program is named by `stop`: the
-  permission sentence names only the start programs, and adds "When it is no longer needed, Hideout stops it by ending its process, without asking it to close."
+  permission sentence names only the start programs, and adds "When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
   after "Hideout stops it only if Hideout started it". Only the program the hub started and
   recorded is ever ended (§8.13).
 - The file needs `hub = "1.15"` (`hub = "1.16"` with `stop_with_app`, `hub = "1.17"` with
