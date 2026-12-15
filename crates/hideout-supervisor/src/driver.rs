@@ -4304,7 +4304,8 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The module's log: stderr appended to `logs\<id>.log` (§7.7).
+    /// The module's log: stderr appended to `logs\<id>.log` (§7.7), rotated to `.log.1` at each
+    /// start once it holds `MODULE_LOG_CAP` (#1830).
     fn log(&self, id: &str) -> Stdio {
         self.log_file(id)
             .map(Stdio::from)
@@ -4314,11 +4315,7 @@ impl Supervisor {
     fn log_file(&self, id: &str) -> Option<std::fs::File> {
         let dir = self.0.home.join("logs");
         let _ = std::fs::create_dir_all(&dir);
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("{id}.log")))
-            .ok()
+        crate::host::open_module_log(&dir.join(format!("{id}.log")), crate::host::MODULE_LOG_CAP)
     }
 
     /// Module `id`'s AppContainer (§7.7), set up: its version folder readable, `settings\`
