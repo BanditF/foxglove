@@ -50,6 +50,16 @@ param(
     [string]$OpsScripts             # default: scripts\ops of this repo
 )
 $ErrorActionPreference = 'Stop'
+# Default deny (#1855): the parameters that exist only for tests are refused unless test mode is on (any non-empty FOXGLOVE_TEST_MODE),
+# before anything is read, dot-sourced or written. A test that forgets the variable gets this refusal, not a real folder or a real host.
+if ([string]::IsNullOrEmpty($env:FOXGLOVE_TEST_MODE)) {
+    $testOnly = @($PSBoundParameters.Keys | Where-Object { $_ -in 'RootOverride', 'ModelsOverride', 'Uv', 'ArchiveFile', 'OpsScripts', 'PinFile', 'LockFile' })
+    if ($PSBoundParameters.ContainsKey('ModelRecord') -and $ModelRecord -ine 'C:\AI\config\model-downloads.json') { $testOnly += 'ModelRecord' }
+    if ($testOnly.Count -gt 0) {
+        Write-Output ("refused: -{0} exist only for tests and work only when FOXGLOVE_TEST_MODE is set (scripts\ops\test-guard.ps1); nothing was read or written. Next step: run it again without them" -f ($testOnly -join ', -'))
+        exit 2
+    }
+}
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $PinFile) { $PinFile = Join-Path $here '..\crates\hideout-workbench\runtimes\comfyui.toml' }
 if (-not $LockFile) { $LockFile = Join-Path $here '..\crates\hideout-workbench\runtimes\comfyui-lock.txt' }
@@ -59,7 +69,7 @@ if (-not $OpsScripts) { $OpsScripts = Join-Path $here '..\scripts\ops' }
 
 # The hosts this script will ever talk to, in code. A host must be here AND in the pin data. `*.` = one or more labels under it.
 $HardAllow = @('github.com', 'codeload.github.com', 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'huggingface.co', '*.huggingface.co', '*.hf.co')
-if (Test-NetworkTestMode) { $HardAllow += 'fake.test' }   # test mode only: the fake host a test's pin names (the guard still serves it from the test's own downloader)
+if (Test-NetworkTestMode) { $HardAllow += @('fake.test', '*.fake.test') }   # test mode only: the fake host a test's pin names (the guard still serves it from the test's own downloader)
 $script:LogFile = $null
 $script:Dry = (-not $Apply) -or $Plan   # -Plan wins over -Apply
 

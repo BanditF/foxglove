@@ -186,10 +186,51 @@ exit 1
     Check 'guard: a fake host with a fake downloader: it delivered the file (no connection) and the hash check still ran' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch' -and (Test-Path $env:FAKE_DL_LOG) -and (Get-Content -Raw $env:FAKE_DL_LOG) -match 'https://fake\.test/')
     $r = Invoke-Mutant $m0 @('-Yes', 'archive', '-Apply') (Join-Path $tmp 'mut-plain\target\test-scratch\root-fake2')
     Check 'guard: a real host is refused even with a fake downloader set' ($r.Code -eq 2 -and $r.Out -match 'not a fake' -and $r.Out -notmatch 'BLOCKED-BY-TEST' -and -not (Test-Path (Join-Path $tmp 'mut-plain\target\test-scratch\root-fake2\_download\ca3c529cfa8ae81da014258fe34287a02d5279c1.zip.part')))
-    $env:FOXGLOVE_TEST_DOWNLOADER = 'C:\Windows\Temp\evil-downloader.ps1'
-    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp 'root-fake3')
-    Check 'guard: a downloader outside the scratch folder is refused' ($r.Code -eq 2 -and $r.Out -match 'no fake downloader under the test')
+    # a downloader that is not a rooted .ps1 file under scratch with no link on the way is refused: outside scratch, a bare command name, a relative path, another extension, a junction
+    $outDl = Join-Path $repo 'target\evil-downloader.ps1'   # outside target\test-scratch; never created
+    $txtDl = Join-Path $tmp 'dl.txt'; Set-Content $txtDl 'x'
+    $realDir = Join-Path $tmp 'dl-real'; New-Item -ItemType Directory $realDir | Out-Null; Copy-Item $fakeDl (Join-Path $realDir 'dl.ps1')
+    $null = New-Item -ItemType Junction -Path (Join-Path $tmp 'dl-link') -Target $realDir
+    $n = 0
+    foreach ($bad in $outDl, 'powershell', 'fake-downloader.ps1', '.\fake-downloader.ps1', $txtDl, (Join-Path $tmp 'dl-link\dl.ps1'), (Join-Path $tmp 'nope.ps1'), (Join-Path $tmp 'dl-real\..\..\evil.ps1')) {
+        $env:FOXGLOVE_TEST_DOWNLOADER = $bad; $n++
+        $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp "root-fake3-$n")
+        Check "guard: downloader '$([IO.Path]::GetFileName($bad))' is refused ($n)" ($r.Code -eq 2 -and $r.Out -match 'no fake downloader under the test')
+    }
+    [IO.Directory]::Delete((Join-Path $tmp 'dl-link'))
     Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    $env:FOXGLOVE_TEST_DOWNLOADER = (Join-Path $realDir 'dl.ps1')
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp 'root-fake4')
+    Check 'guard: the same file straight under scratch (no link) is served' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch')
+    Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    # a pin that names a.fake.test is accepted by the script's own list and the guard alike
+    $subPin = New-Pin 'pin-sub-fake.toml' { param($t) $t.Replace('"https://github.com/Comfy-Org', '"https://a.fake.test/Comfy-Org').Replace('archive_hosts = ["github.com", "codeload.github.com"]', 'archive_hosts = ["a.fake.test"]').Replace($zipHash, ('0' * 64)) }
+    $env:FOXGLOVE_TEST_DOWNLOADER = $fakeDl
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $subPin (Join-Path $tmp 'root-fake5')
+    Check 'guard: a.fake.test is on both lists (served, then the hash check runs)' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch')
+    Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    Check 'guard: [::1] through [Uri] is loopback, 2130706433 and 127.1 too, ::ffff:8.8.8.8 and 8.8.8.8 are not' ((Test-FakeHost ([Uri]'https://[::1]/').Host) -and (Test-FakeHost ([Uri]'http://2130706433/').Host) -and (Test-FakeHost ([Uri]'http://127.1/').Host) -and -not (Test-FakeHost ([Uri]'http://[::ffff:8.8.8.8]/').Host) -and -not (Test-FakeHost '8.8.8.8'))
+    Check 'guard: any non-empty FOXGLOVE_TEST_MODE is test mode (fail closed); empty is not' (((@('1', 'true', 'yes', ' 1', '0') | ForEach-Object { $env:FOXGLOVE_TEST_MODE = $_; Test-NetworkTestMode }) -notcontains $false) -and (& { $env:FOXGLOVE_TEST_MODE = ''; -not (Test-NetworkTestMode) }))
+    $env:FOXGLOVE_TEST_MODE = '1'
+
+    # ---- 2c. default deny: the test-only parameters are refused when test mode is off (nothing read, written or sent) ----
+    function Invoke-NoMode([string[]]$More) {
+        $saved = $env:FOXGLOVE_TEST_MODE; Remove-Item Env:FOXGLOVE_TEST_MODE
+        try { $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) + $More; $o = Invoke-HiddenText $ps $a; @{ Out = $o; Code = $LASTEXITCODE } }
+        finally { $env:FOXGLOVE_TEST_MODE = $saved }
+    }
+    $dd = Join-Path $tmp 'deny-root'
+    $r = Invoke-NoMode @()
+    Check 'default deny: without overrides and without test mode the script still runs (a dry run, nothing sent)' ($r.Code -eq 0 -and $r.Out -match 'DRY RUN')
+    foreach ($case in @(@('-RootOverride', $dd), @('-ModelsOverride', (Join-Path $tmp 'deny-models')), @('-Uv', $uv), @('-ArchiveFile', $zip), @('-OpsScripts', $here), @('-PinFile', $pin), @('-LockFile', $lock), @('-ModelRecord', (Join-Path $tmp 'deny-record.json')))) {
+        $r = Invoke-NoMode $case
+        Check "default deny: $($case[0]) without test mode is refused (exit 2, one plain line, nothing created)" ($r.Code -eq 2 -and $r.Out -match 'exist only for tests' -and $r.Out -match [regex]::Escape($case[0].TrimStart('-')) -and -not (Test-Path $dd) -and -not (Test-Path (Join-Path $tmp 'deny-models')) -and -not (Test-Path (Join-Path $tmp 'deny-record.json')))
+    }
+    $r = Invoke-NoMode @('-RootOverride', 'C:\Windows\Temp\comfyui-elsewhere', '-Yes', 'archive')
+    Check 'default deny: the incident shape (an outside root, no test mode) is refused by the parameter rule and made nothing' ($r.Code -eq 2 -and $r.Out -match 'exist only for tests' -and -not (Test-Path 'C:\Windows\Temp\comfyui-elsewhere'))
+    $r = Invoke-NoMode @('-ModelRecord', 'C:\AI\config\model-downloads.json')
+    Check 'default deny: the default model record, named, is not a test-only use' ($r.Code -eq 0)
+
     $r = Invoke-Mutant $m0 @('-Yes', 'archive', '-Apply', '-ArchiveFile', $zip) (Join-Path $tmp 'mut-plain\target\test-scratch\root-uv')
     Check 'guard: a uv outside the mutant''s scratch folder is refused in test mode (a real uv could reach pypi)' ($r.Code -eq 2 -and $r.Out -match 'only a fake uv')
 

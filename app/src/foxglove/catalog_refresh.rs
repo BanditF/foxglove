@@ -536,7 +536,8 @@ mod tests {
     #[test]
     fn a_lab_run_asks_only_this_pc() {
         for base in [
-            BASE,
+            // Not the published address: a test names no real host, so removing the lab-run guard still reaches nothing.
+            "https://catalog.example.invalid/plugins/v2/",
             "https://127.0.0.1.example.invalid/",
             "http://127.0.0.1.example.invalid/",
             "http://localhost.example.invalid/",
