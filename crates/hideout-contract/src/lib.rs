@@ -405,6 +405,55 @@ mod tests {
         assert_eq!(schema()["spec"], SPEC_VERSION);
     }
 
+    /// #1826: three statements of the spec that once disagreed with the hub, kept in step.
+    #[test]
+    fn spec_text_agrees_with_the_hub() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec = std::fs::read_to_string(root.join("docs/hideout-contract.md"))
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        // (1) A failed start runs the stop commands only when a start command started (#1820).
+        assert!(
+            !spec.contains("A failed start runs the stop commands (what"),
+            "§8.13: a failed start runs no stop command when not even the first command started"
+        );
+        assert!(
+            spec.contains("runs none when not even the first one started"),
+            "§8.13 must say what a failed start with nothing started does"
+        );
+        // (2) The per-user hub install is in use, not planned.
+        assert!(
+            !spec.contains("is planned to install per user"),
+            "§2.3: the per-user Hideout install is not planned any more"
+        );
+        // (3) The panel cache is spec only until some crate writes it.
+        let needle = ["cache", "panels"].join("\\");
+        let mut written = Vec::new();
+        let mut dirs = vec![root.join("crates"), root.join("app/src")];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && p.components().any(|c| c.as_os_str() == "src")
+                    && std::fs::read_to_string(&p).is_ok_and(|t| {
+                        t.contains(&needle) || t.contains(&needle.replace('\\', "/"))
+                    })
+                {
+                    written.push(p);
+                }
+            }
+        }
+        assert_eq!(
+            !written.is_empty(),
+            !spec.contains("(Not yet implemented; spec only.)"),
+            "§2.4 says the panel cache is spec only exactly while no crate names its folder \n             (found in {written:?}); change the text and this test together"
+        );
+    }
+
     #[test]
     fn scopes() {
         assert!(scope_covers("foxglove.*", "foxglove.art"));
