@@ -44,13 +44,13 @@ pub fn picture_caption(w: u32, h: u32) -> String {
     format!("Picture \u{b7} {w} \u{d7} {h}")
 }
 
-/// "Video · {m:ss} · with sound", or "Video · {m:ss}" without.
-pub fn video_caption(seconds: u32, sound: bool) -> String {
-    let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-    if sound {
-        format!("Video \u{b7} {time} \u{b7} with sound")
-    } else {
-        format!("Video \u{b7} {time}")
+/// "Video · {m:ss} · with sound" or "Video · {m:ss} · no sound". A length nobody knows is left
+/// out, never shown as 0:00.
+pub fn video_caption(seconds: Option<u32>, sound: bool) -> String {
+    let sound = if sound { "with sound" } else { "no sound" };
+    match seconds {
+        Some(s) => format!("Video \u{b7} {}:{:02} \u{b7} {sound}", s / 60, s % 60),
+        None => format!("Video \u{b7} {sound}"),
     }
 }
 
@@ -181,9 +181,12 @@ pub const SHOW_FILE: &str = crate::earlier::words::SHOW_FILE;
 pub const PICTURE: &str = "Picture";
 pub const VIDEO: &str = "Video";
 
-/// "Done. Took {d}."
-pub fn done(took_s: u64) -> String {
-    format!("Done. Took {}.", duration_words(took_s.max(1)))
+/// "Done. Took {d}.", or "Done." when the time taken isn't known.
+pub fn done(took_s: Option<u64>) -> String {
+    match took_s {
+        Some(s) => format!("Done. Took {}.", duration_words(s.max(1))),
+        None => "Done.".to_string(),
+    }
 }
 
 pub const STOPPED: &str = "Stopped. Nothing was saved.";
@@ -220,6 +223,11 @@ pub enum Cause {
 impl Cause {
     /// The failed job's line.
     pub fn words(&self) -> String {
+        self.words_in(true)
+    }
+
+    /// The failed job's line; `paths` false names no drive or folder (a surface that shows none).
+    pub fn words_in(&self, paths: bool) -> String {
         match self {
             Cause::Memory { faster: true } => "There wasn't enough graphics memory to finish it. Press Make the faster one, or press Retry to try the same again.".into(),
             Cause::Memory { faster: false } => "There wasn't enough graphics memory to finish it. Close what else uses the graphics card, then press Retry.".into(),
@@ -228,8 +236,14 @@ impl Cause {
             }
             Cause::Crashed => "Making it stopped unexpectedly. Press Retry. If it happens again, restart Hideout.".into(),
             Cause::Closed => "Hideout closed while this was being made, so it wasn't finished. Press Retry.".into(),
-            Cause::DriveFull { drive } => format!("There isn't enough free space on {drive} to save it. Free some space, then press Retry."),
-            Cause::NotSaved { folder } => format!("It was made, but it couldn't be saved in {folder}. Check that the drive has space and the folder can be written to, then press Retry."),
+            Cause::DriveFull { drive } => {
+                let drive = if paths { drive.as_str() } else { "the drive" };
+                format!("There isn't enough free space on {drive} to save it. Free some space, then press Retry.")
+            }
+            Cause::NotSaved { folder } => {
+                let folder = if paths { folder.as_str() } else { "the outputs folder" };
+                format!("It was made, but it couldn't be saved in {folder}. Check that the drive has space and the folder can be written to, then press Retry.")
+            }
             Cause::ModelGone { model } => format!("{model} isn't on this PC any more. Get it under Models on the Workbench page, then press Retry."),
             Cause::NotSetUp => NOT_SET_UP.into(),
             Cause::Age => "This can't be made: the description reads as sexual content with someone under 18. Change the description, then press Make it.".into(),
@@ -237,8 +251,9 @@ impl Cause {
     }
 }
 
-/// S43: a finished job whose file isn't there.
-pub fn file_missing(folder: &str) -> String {
+/// S43: a finished job whose file isn't there. `folder` None: a surface that shows no path.
+pub fn file_missing(folder: Option<&str>) -> String {
+    let folder = folder.unwrap_or("the outputs folder");
     format!("Its file isn't in {folder} any more. It may have been moved or deleted outside Hideout. Press Delete to take it off the list.")
 }
 

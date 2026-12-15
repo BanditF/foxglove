@@ -127,7 +127,7 @@ pub fn title_of(surface: &Surface, jobs: &[Job], job: &Job) -> String {
 pub fn caption(job: &Job) -> String {
     match job.kind {
         Kind::Picture => words::picture_caption(job.width, job.height),
-        Kind::Video => words::video_caption(job.seconds.unwrap_or(0), job.sound),
+        Kind::Video => words::video_caption(job.seconds, job.sound),
     }
 }
 
@@ -343,21 +343,24 @@ pub struct JobView<'a> {
     /// Delete was pressed: the question is open.
     pub confirming: bool,
     /// The last answer to a press: words and tone.
-    pub said: Option<(&'a str, &'a str)>,
+    pub said: Option<(&'a str, &'a str, &'a str)>,
     /// The outputs folder and the file's path, for the lines that name them.
     pub folder: &'a str,
     pub path: &'a str,
 }
 
 /// The state line's words and tone (§4.2, the G5a states).
-fn state_line(v: &JobView) -> (String, &'static str) {
+fn state_line(surface: &Surface, v: &JobView) -> (String, &'static str) {
     match &v.job.state {
         State::Waiting => (words::WAITING.into(), "active"),
         State::Making => (words::MAKING.into(), "active"),
         State::NeedsGo => (words::NEEDS_GO.into(), "attention"),
-        State::Failed(cause) => (cause.words(), "attention"),
-        State::Done if !v.file_there => (words::file_missing(v.folder), "attention"),
-        State::Done => (words::done(v.job.took.unwrap_or(0)), "ok"),
+        State::Failed(cause) => (cause.words_in(surface.paths), "attention"),
+        State::Done if !v.file_there => (
+            words::file_missing(surface.paths.then_some(v.folder)),
+            "attention",
+        ),
+        State::Done => (words::done(v.job.took), "ok"),
         State::Stopped => (words::STOPPED.into(), "off"),
         State::Cancelled => (words::CANCELLED.into(), "off"),
     }
@@ -368,7 +371,7 @@ fn state_line(v: &JobView) -> (String, &'static str) {
 pub fn job_page(surface: &Surface, v: &JobView) -> Value {
     let job = v.job;
     let mut kids = vec![heading(JOB_H, 1, &v.title)];
-    let (line, tone) = state_line(v);
+    let (line, tone) = state_line(surface, v);
     let label = match job.kind {
         Kind::Picture => words::PICTURE,
         Kind::Video => words::VIDEO,
@@ -402,11 +405,11 @@ pub fn job_page(surface: &Surface, v: &JobView) -> Value {
         json!({"label": words::DELETE, "focus_after": JOB_CONFIRM_LINE}),
     ));
     kids.push(with_children(node("row", JOB_BUTTONS, json!({})), buttons));
-    if let Some((text, tone)) = v.said {
+    if let Some((text, tone, button)) = v.said {
         kids.push(node(
             "value",
             JOB_SAID,
-            json!({"label": words::DELETE, "value": text, "tone": tone, "live": true}),
+            json!({"label": button, "value": text, "tone": tone, "live": true}),
         ));
     }
     if v.confirming {
@@ -416,7 +419,7 @@ pub fn job_page(surface: &Surface, v: &JobView) -> Value {
                 node(
                     "value",
                     JOB_CONFIRM_LINE,
-                    json!({"label": words::DELETE, "value": words::ask(&v.title, removes(job)),
+                    json!({"label": label, "value": words::ask(&v.title, removes(job)),
                            "tone": "attention", "live": true}),
                 ),
                 with_children(

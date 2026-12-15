@@ -281,7 +281,13 @@ fn draw_narrow(name: &str, b: &mut Bench) -> bool {
 #[test]
 fn renders_pictures_and_videos_for_review() {
     for (file, own, list) in PAGES {
-        let mut b = shown(&format!("png-{file}"), own, list, REVIEW);
+        // 30 results are tall: the window shows the Show 6 more button too.
+        let size = if file == "g5-wb-gallery-more" {
+            (REVIEW.0, 2600)
+        } else {
+            REVIEW
+        };
+        let mut b = shown(&format!("png-{file}"), own, list, size);
         if !draw_for_review(file, &mut b) {
             return;
         }
@@ -303,6 +309,53 @@ fn renders_pictures_and_videos_for_review() {
         if !draw_for_review(file, &mut b) {
             return;
         }
+    }
+    // A focused tile, for the focus ring's contrast (100%, light and dark): Tab until the tile
+    // has the focus, found on a first run, then drawn on each theme.
+    let mut b = shown("png-focus", "page_gallery", "list_gallery", REVIEW);
+    let tile = b.gen_role_node(Role::Image, "A red fox at dawn");
+    let tab = || Event::Key {
+        key: egui::Key::Tab,
+        physical_key: Some(egui::Key::Tab),
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    let (w, h) = (scaled(b.size.0, 1.0), scaled(b.size.1, 1.0));
+    let frame = std::cell::Cell::new(0usize);
+    let hit = std::cell::Cell::new(None);
+    let mut settled = vec![Vec::new(); 4];
+    settled.extend((0..70).map(|_| vec![tab()]));
+    let draw = |c: &egui::Context| {
+        c.enable_accesskit();
+        b.hub.frame(c);
+        let n = frame.get();
+        frame.set(n + 1);
+        if hit.get().is_none()
+            && c.memory(|m| m.focused())
+                .is_some_and(|f| f.value() == tile.0)
+        {
+            hit.set(Some(n));
+        }
+    };
+    if rasterise_scaled(ThemeChoice::Dark, 1.0, (w, h), settled, draw).is_none() {
+        return;
+    }
+    let Some(at) = hit.get() else {
+        panic!("Tab never reached the tile");
+    };
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        let mut settled = vec![Vec::new(); 4];
+        settled.extend((4..=at).map(|_| vec![tab()]));
+        settled.resize(at + 10, Vec::new());
+        let draw = |c: &egui::Context| {
+            c.enable_accesskit();
+            b.hub.frame(c)
+        };
+        let Some(rgba) = rasterise_scaled(theme, 1.0, (w, h), settled, draw) else {
+            return;
+        };
+        save_png(&format!("g5-wb-gallery-focus-100-{tag}.png"), w, h, rgba);
     }
     let mut b = shown("png-narrow-gallery", "page_gallery", "list_gallery", NARROW);
     if !draw_narrow("g5-narrow-wb-gallery", &mut b) {

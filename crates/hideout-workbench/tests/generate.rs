@@ -141,9 +141,14 @@ fn detail(job: &Job, description: &str) -> Detail {
         description: description.into(),
         kind: match job.kind {
             Kind::Picture => "Picture".into(),
-            Kind::Video => "Video with sound".into(),
+            Kind::Video => "Video".into(),
         },
-        shape: "Wide".into(),
+        shape: match job.width.cmp(&job.height) {
+            std::cmp::Ordering::Greater => "Wide",
+            std::cmp::Ordering::Less => "Tall",
+            std::cmp::Ordering::Equal => "Square",
+        }
+        .into(),
         length: (job.kind == Kind::Video).then(|| "Medium, about 5 seconds".into()),
         quality: "Best, slower".into(),
         style: Some("Cinematic".into()),
@@ -945,7 +950,7 @@ fn show_and_order_are_choices_and_a_kind_with_none_says_so() {
             find(&page, &format!("wb-gen-t-{}-cap", jid(4))).unwrap(),
             "text"
         ),
-        "Video \u{b7} 0:03"
+        "Video \u{b7} 0:03 \u{b7} no sound"
     );
     // Captions of a picture.
     r.page_event(3, "wb-gen-show", "change", json!("Pictures"));
@@ -1141,7 +1146,7 @@ fn a_finished_videos_page_has_play_first_the_poster_and_its_caption() {
     );
     assert_eq!(
         text_of(find(&tree, "wb-job-recap-settings").unwrap(), "text"),
-        "Video with sound \u{b7} Wide \u{b7} Medium, about 5 seconds \u{b7} Best, slower \u{b7} Cinematic"
+        "Video \u{b7} Wide \u{b7} Medium, about 5 seconds \u{b7} Best, slower \u{b7} Cinematic"
     );
     // The poster is the page's picture.
     assert!(find(&r.last_tree(&id), "wb-job-result").is_some());
@@ -1948,6 +1953,135 @@ fn a_thumbnail_made_after_the_page_went_out_of_sight_waits_to_be_sent() {
 }
 
 #[test]
+fn an_unknown_length_or_time_is_left_out_never_shown_as_a_number() {
+    assert_eq!(words::video_caption(None, true), "Video \u{b7} with sound");
+    assert_eq!(words::video_caption(None, false), "Video \u{b7} no sound");
+    assert_eq!(
+        words::video_caption(Some(0), false),
+        "Video \u{b7} 0:00 \u{b7} no sound"
+    );
+    assert_eq!(words::done(None), "Done.");
+    assert_eq!(words::done(Some(1)), "Done. Took 1 second.");
+    let mut r = rig("unknown", Some(Setup::Installed), |w, jobs| {
+        let mut v = video(1, "No length", 5, true, true);
+        v.seconds = None;
+        v.took = None;
+        put(w, jobs, v);
+    });
+    let t = r.open(10, &jid(1))["result"]["tree"].clone();
+    assert_eq!(
+        text_of(find(&t, "wb-job-cap").unwrap(), "text"),
+        "Video \u{b7} with sound"
+    );
+    assert_eq!(find(&t, "wb-job-state").unwrap()["props"]["value"], "Done.");
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+#[test]
+fn the_question_and_the_answer_are_labelled_by_what_they_belong_to() {
+    let mut r = done_rig("labels");
+    let id = jid(2);
+    r.open(10, &id);
+    r.job_event(11, &id, "wb-job-delete");
+    let q = find(&r.last_tree(&id), "wb-job-confirm-line")
+        .unwrap()
+        .clone();
+    assert_eq!(q["props"]["label"], "Video", "not Delete twice");
+    r.job_event(12, &id, "wb-job-keep");
+    *r.rec.fail.lock().unwrap() = true;
+    for (node, label) in [("wb-job-play", "Play"), ("wb-job-show", "Show file")] {
+        r.job_event(13, &id, node);
+        let said = find(&r.last_tree(&id), "wb-job-said").unwrap().clone();
+        assert_eq!(said["props"]["label"], label);
+    }
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+#[test]
+fn a_surface_that_shows_no_path_names_no_folder_or_drive_in_a_failure() {
+    let private = Surface {
+        files: false,
+        paths: false,
+        text_titles: false,
+        records: false,
+        thumb_cache: false,
+    };
+    let w = world("nopath");
+    let mut jobs = w.jobs();
+    put(
+        &w,
+        &mut jobs,
+        job(
+            1,
+            Kind::Picture,
+            State::Failed(Cause::DriveFull { drive: "D:".into() }),
+            "A",
+        ),
+    );
+    put(
+        &w,
+        &mut jobs,
+        job(
+            2,
+            Kind::Picture,
+            State::Failed(Cause::NotSaved {
+                folder: "D:\\Pics".into(),
+            }),
+            "B",
+        ),
+    );
+    put(&w, &mut jobs, picture(3, "C", 640, 640));
+    std::fs::remove_file(w.outputs.join(picture(3, "", 1, 1).file.unwrap())).unwrap();
+    let folder = w.outputs.display().to_string();
+    let mut r = rig_with(w, Some(Setup::Installed), private);
+    for n in 1..=3 {
+        let t = r.open(10 + n, &jid(n))["result"]["tree"].clone();
+        let v = find(&t, "wb-job-state").unwrap()["props"]["value"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            !v.contains("D:") && !v.contains("Pics") && !v.contains(&folder),
+            "{v}"
+        );
+    }
+    assert_eq!(
+        Cause::DriveFull { drive: "D:".into() }.words_in(false),
+        "There isn't enough free space on the drive to save it. Free some space, then press Retry."
+    );
+    assert!(Cause::NotSaved { folder: "X".into() }
+        .words_in(false)
+        .contains("the outputs folder"));
+    // The app's own surface still names them.
+    assert!(Cause::DriveFull { drive: "D:".into() }
+        .words()
+        .contains("D:"));
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+#[test]
+fn nothing_is_resent_when_a_page_with_nothing_of_this_comes_into_sight() {
+    let w = world("quiet");
+    let mut app = Service::new(Store::open(&w.data).0, Engine::claude_local(MODEL), "i1");
+    let mut hub = Hub::new();
+    hub.send(
+        &mut app,
+        note("ui.visibility", json!({"panel": PANEL, "state": "hidden"})),
+    );
+    hub.out(&mut app);
+    hub.send(
+        &mut app,
+        note("ui.visibility", json!({"panel": PANEL, "state": "visible"})),
+    );
+    let out = hub.out(&mut app);
+    assert!(
+        of(&out, "ui.set").is_empty() && of(&out, "ui.register").is_empty(),
+        "{out:?}"
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
 fn a_job_pages_picture_is_made_when_it_opens_and_let_go_when_it_closes() {
     let mut r = done_rig("page-assets");
     let id = jid(1);
@@ -2022,8 +2156,8 @@ fn every_new_string_is_in_the_apps_words() {
         words::count(24, 30),
         words::more(6),
         words::picture_caption(1024, 1024),
-        words::video_caption(125, true),
-        words::video_caption(5, false),
+        words::video_caption(Some(125), true),
+        words::video_caption(Some(5), false),
         words::making("A fox", 0),
         words::making("A fox", 2),
         words::paused(3),
@@ -2035,8 +2169,8 @@ fn every_new_string_is_in_the_apps_words() {
         words::ask("A fox", words::Removes::Nothing),
         words::no_explorer_file("C:\\AI\\a.png"),
         words::no_player("C:\\AI\\a.mp4"),
-        words::done(12),
-        words::file_missing("C:\\AI"),
+        words::done(Some(12)),
+        words::file_missing(Some("C:\\AI")),
         words::made_with("MiniMax H3", 1, "2026-12-14 14:02"),
         words::file_line("C:\\AI\\a.png"),
     ]);
@@ -2406,7 +2540,7 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
         put(w, j, picture(3, "A tall lighthouse", 450, 800));
         put(w, j, video(4, "Fox in snow", 5, true, true));
         put(w, j, picture(5, "Harbour at night", 800, 450));
-        put(w, j, video(6, "Waves on rocks", 3, false, true));
+        put(w, j, video(6, "Waves on rocks", 3, false, false));
         put(w, j, picture(7, "Teacups on a shelf", 640, 640));
         put(w, j, video(8, "A kite over the dunes", 10, true, true));
     };

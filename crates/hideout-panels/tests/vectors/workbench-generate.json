@@ -661,20 +661,10 @@
                       "props": {},
                       "children": [
                         {
-                          "type": "image",
-                          "id": "wb-gen-t-g-0000000000000006-img",
-                          "props": {
-                            "hash": "bfeb77120d7c69935a9efe0fe1251d6c37c9312e8ac16ccf8aca99253fd71d48",
-                            "aspect": 1.7778,
-                            "width": 160,
-                            "label": "Waves on rocks"
-                          }
-                        },
-                        {
                           "type": "label",
                           "id": "wb-gen-t-g-0000000000000006-cap",
                           "props": {
-                            "text": "Video · 0:03",
+                            "text": "Video · 0:03 · no sound",
                             "tone": "off"
                           }
                         }
@@ -1142,20 +1132,10 @@
                       "props": {},
                       "children": [
                         {
-                          "type": "image",
-                          "id": "wb-gen-t-g-0000000000000006-img",
-                          "props": {
-                            "hash": "bfeb77120d7c69935a9efe0fe1251d6c37c9312e8ac16ccf8aca99253fd71d48",
-                            "aspect": 1.7778,
-                            "width": 160,
-                            "label": "Waves on rocks"
-                          }
-                        },
-                        {
                           "type": "label",
                           "id": "wb-gen-t-g-0000000000000006-cap",
                           "props": {
-                            "text": "Video · 0:03",
+                            "text": "Video · 0:03 · no sound",
                             "tone": "off"
                           }
                         }
@@ -4534,7 +4514,7 @@
                 "type": "label",
                 "id": "wb-job-recap-settings",
                 "props": {
-                  "text": "Video with sound · Wide · Medium, about 5 seconds · Best, slower · Cinematic",
+                  "text": "Video · Wide · Medium, about 5 seconds · Best, slower · Cinematic",
                   "tone": "off"
                 }
               },
@@ -4653,7 +4633,7 @@
                 "type": "label",
                 "id": "wb-job-recap-settings",
                 "props": {
-                  "text": "Picture · Wide · Best, slower · Cinematic",
+                  "text": "Picture · Tall · Best, slower · Cinematic",
                   "tone": "off"
                 }
               },
@@ -4822,7 +4802,7 @@
                 "type": "value",
                 "id": "wb-job-confirm-line",
                 "props": {
-                  "label": "Delete",
+                  "label": "Picture",
                   "value": "Delete “A red fox at dawn” forever? Its picture file is removed from this PC.",
                   "tone": "attention",
                   "live": true
@@ -4934,10 +4914,6 @@
     "b12a762e411d1ad86a3cc4438e71ee8a2e09d74b7383cb8b0dbc877b8c3ec85a": {
       "mime": "image/png",
       "data": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAAHiUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/CTCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCARAABAABQAAQAAQAAUAAEAAEAAFAABAABAABQAAQAAQAAUAAEAAEAAFAABAACAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgaAirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysq4qqr/r+iIq666v8rKuKqq/6/oiKuuur/Kyriqqv+v6Iirrrq/ysqV131/xeV4Kqr/r+ictVV/39RCa666v8rKldd9f8XleCqq/6/onLVVf9/UQmuuur/KypXXfX/F5Xgqqv+v6Jy1VX/f1EJrrrq/ysqV131/xeV4Kqr/r+ictVV/39RCa666v8rKldd9f8XleCqq/6/onLVVf9/UQmuuur/KypXXfX/F5Xgqqv+v6Jy1VX/f1EJrrrq/ysqV131/xeV4Kqr/r+ictVV/39RCa666v8rKldd9f8XleCqq/6/onLVVf9/UQmuuur/KypXXfX/F5Xgqqv+v6Jy1VX/f1EJrrrq/ysqV131/xeV4Kqr/r+ictVV/39RCa666v8rKldd9f8XleCqq/6/onLVVf9/UQmuuur/KypXXfX/F5Xgqqv+v6Jy1VX/f1EJrrrq/ysqV131/xeV4Kqr/r+ictVV/39REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xUVcdVV/19REVdd9f8VFXHVVf9fURFXXfX/FRVx1VX/X1ERV131/xX/CKjOBgR6LLPMAAAAAElFTkSuQmCC"
-    },
-    "bfeb77120d7c69935a9efe0fe1251d6c37c9312e8ac16ccf8aca99253fd71d48": {
-      "mime": "image/png",
-      "data": "iVBORw0KGgoAAAANSUhEUgAAAQAAAACQCAIAAABoASLGAAAEzElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a9CLxAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBAAgAAoAAIAAIAAKAACAACAACgAAgAAgAAoAAIAAIAAKAACAACAACgAAgAAgABAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQCAQCAQCgUAgEAgEAoFAIBAIBAKBQFAJrrrq/ysqwVVX/X9FJbjqqv+vqIirrvr/ikpw1VX/X1EJrrrq/ysqwVVX/X9FRVx11f9XVApXXfX/FRVx1VX/X1EJrrrq/ysq4qqr/r+iUrjqqv+vqIirrvr/ikpw1VX/X1EJrrrq/ysqwVVX/X9FRVx11f9XVIKrrvr/ikpw1VX/X1EJrrrq/ysq4qqr/r+iElx11f9XVIKrrvr/ikpw1VX/X1ERV131/xWV4Kqr/r+iElx11f9XVIKrrvr/ioq46qr/r6gEV131/xWV4Kqr/r+iElx11f9XVMRVV/1/RaVw1VX/X1ERV131/xWV4Kqr/r+iElx11f9XVIKrrvr/ioq46qr/r6gEV131/xWV4Kqr/r+iElx11f9XVMRVV/1/RSW46qr/r6gEV131/xWV4Kqr/r+iIq666v8rKsFVV/1/RSW46qr/r6gEV131/xUVcdVV/19RCa666v8rKsFVV/1/RSW46qr/r6iIq676/4pK4aqr/r+iIq666v8rKsFVV/1/RUVcddX/V1QKV131/xUVcdVV/19RCa666v8rKsFVV/1/RSW46qr/r6iIq676/4pKcNVV/19RCa666v8rKsFVV/1/RUVcddX/V1SCq676/4pKcNVV/19RCa666v8rKuKqq/6/ohJcddX/V1SCq676/4pKcNVV/19REVdd9f8VleCqq/6/ohJcddX/V1SCq676/4qKuOqq/6+oFK666v8rKuKqq/6/ohJcddX/V1SCq676/4pKcNVV/19REVdd9f8VleCqq/6/ohJcddX/V1SCq676/4qKuOqq/6+oBFdd9f8VleCqq/6/ohJcddX/V1TEVVf9f0UluOqq/6+oBFdd9f8VleCqq/6/oiKuuur/KyrBVVf9f0UluOqq/6+oBFdd9f8VFXHVVf9fUSlcddX/V1TEVVf9f0UluOqq/6+oiKuu+v+KSuGqq/6/oiKuuur/KyrBVVf9f0UluOqq/6+oBFdd9f8VFXHVVf9fUQmuuur/KyrBVVf9f0UluOqq/6+oiKuu+v+KSnDVVf9fUQmuuur/KyrBVVf9f0VFXHXV/1dUgquu+v+KSnDVVf9fUQmuuur/Kyriqqv+v6ISXHXV/1dUgquu+v+KSnDVVf9fURFXXfX/FZXCVVf9f0VFXHXV/1dUgquu+v+KSnDVVf9fUQmuuur/Kyriqqv+v6ISXHXV/1dUgquu+v+KSnDVVf9fURFXXfX/FZXgqqv+v6ISXHXV/1dUgquu+v+KfwRpYgRDqm0DywAAAABJRU5ErkJggg=="
     },
     "78a7b658724dd2ca782c28e8f1f7589f69dd161e88d5e3a64161d6430f356709": {
       "mime": "image/png",

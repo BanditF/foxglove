@@ -195,7 +195,8 @@ enum Thumbed {
 struct JobPage {
     visible: bool,
     confirming: bool,
-    said: Option<(String, &'static str)>,
+    /// The last answer: words, tone, and the button it answers (its label on the page).
+    said: Option<(String, &'static str, &'static str)>,
 }
 
 /// Pictures and videos in the Workbench.
@@ -479,7 +480,7 @@ impl Generate {
             confirming: page.is_some_and(|p| p.confirming),
             said: page
                 .and_then(|p| p.said.as_ref())
-                .map(|(w, t)| (w.as_str(), *t)),
+                .map(|(w, t, l)| (w.as_str(), *t, *l)),
             folder,
             path,
         }
@@ -563,7 +564,8 @@ impl Generate {
     pub fn set_in_sight(&mut self, state: &str) {
         let now = state == "visible";
         let was = std::mem::replace(&mut self.in_sight, now);
-        if now && !was {
+        // A PC that shows nothing of this is sent nothing.
+        if now && !was && self.shown() {
             self.want_tiles();
             self.sync_assets();
             self.push(Fx::Page);
@@ -697,10 +699,10 @@ impl Generate {
                     return;
                 }
                 let path = self.path_for(what, job.as_deref());
-                let words = match what {
-                    Open::Folder => words::no_explorer_folder(&path),
-                    Open::ShowFile => words::no_explorer_file(&path),
-                    Open::Play => words::no_player(&path),
+                let (words, button) = match what {
+                    Open::Folder => (words::no_explorer_folder(&path), words::OPEN_FOLDER),
+                    Open::ShowFile => (words::no_explorer_file(&path), words::SHOW_FILE),
+                    Open::Play => (words::no_player(&path), words::PLAY),
                 };
                 match job {
                     None => {
@@ -709,7 +711,7 @@ impl Generate {
                     }
                     Some(id) => {
                         if let Some(p) = self.pages.get_mut(&id) {
-                            p.said = Some((words, "attention"));
+                            p.said = Some((words, "attention", button));
                             self.push(Fx::Set(id));
                         }
                     }
@@ -852,13 +854,13 @@ impl Generate {
                 Err(Kept::InUse) => {
                     if let Some(p) = self.pages.get_mut(id) {
                         p.confirming = false;
-                        p.said = Some((words::IN_USE_PAGE.into(), "attention"));
+                        p.said = Some((words::IN_USE_PAGE.into(), "attention", words::DELETE));
                     }
                 }
                 Err(Kept::Other) => {
                     if let Some(p) = self.pages.get_mut(id) {
                         p.confirming = false;
-                        p.said = Some((words::DELETE_FAILED.into(), "attention"));
+                        p.said = Some((words::DELETE_FAILED.into(), "attention", words::DELETE));
                     }
                 }
             },
