@@ -101,6 +101,8 @@ try {
     }
     # The recurring ops scripts (#949) on fake inputs; window-free, no network.
     Step 'scripts: ops tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-ops.ps1 }
+    # On-call's ComfyUI install script (G4a) on a fake zip and a fake uv: dry run, refusals, hash check, extract guard, kept folders; no network.
+    Step 'scripts: comfyui-install tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-comfyui-install.ps1 }
     # The UIA tree dump's pure parts (#1376): JSON shape, expectation matching; never reads a window.
     Step 'scripts: uia_tree self-test' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lab/uia_tree.ps1 -SelfTest }
     # The UIA event counter's pure parts (#1376, #1050): parsing and counting; subscribes to nothing.

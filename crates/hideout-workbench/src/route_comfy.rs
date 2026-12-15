@@ -1,0 +1,22 @@
+//! The picture and video maker (plan G4, `review\workbench\g4-plan.md`), first slice (G4a): the PIN
+//! as data and the check that the pinned copy is on this PC and intact. Nothing here starts, runs,
+//! downloads or installs anything: the install is On-call's script (`tools\comfyui-install.ps1`),
+//! run only after the user's own yes for each download, and the service, the job client and the
+//! page come in later slices.
+//!
+//! - [`pin`]: `runtimes/comfyui.toml` + the locked Python parts (`runtimes/comfyui-lock.txt`), read
+//!   strictly: an odd key, a bad hash, a path under AppData or a host that is not a plain name
+//!   refuses the whole file.
+//! - [`install`]: the start check of the pinned copy (`install.json` against the files on disk),
+//!   shallow (size, time, the files that run first) or full (every file's hash), through a small
+//!   file-system trait so tests use fakes and scratch folders.
+
+pub mod install;
+pub mod pin;
+
+/// The shipped pin: the version, the archive and its SHA-256, the hosts, the model files.
+pub const PIN_TOML: &str = include_str!("../runtimes/comfyui.toml");
+/// The shipped lock: Thicket's hash-locked Python environment for that version.
+pub const LOCK_TXT: &str = include_str!("../runtimes/comfyui-lock.txt");
+/// The built-in node classes of the pinned version (empty until On-call records them).
+pub const NODES_TXT: &str = include_str!("../runtimes/comfyui-nodes.txt");
