@@ -51,3 +51,25 @@ roles = ["reasoner"]
 match = "*qwen3.8-27b*"
 name = "qwen/qwen3.8-27b"
 everyday_context = 32768
+
+# (G2b) Inkling 2 Mini, the quick helper: a swap-in. Measured by On-call on this PC (M-G2,
+# 2026-12-14): its own use of the graphics card is 20.2 / 21.3 / 23.6 / 28.0 GB at 32768 / 65536 /
+# 131072 / 262144 (total less the desktop's), it loads in about 15 s (24 s the first time), reads its
+# context back right at every size and unloads in under 4 s. Beside Qwen 4 it does not work (about
+# 29.7 GB, so it spills: first words after 14 to 17 s, 42 to 45 GB of RAM), so it never runs beside
+# another model of ours: its sizes are swapped in, and 262144 only ever that way (`swap_only`).
+# `mib_measured` says every size has a reading; the data is refused if one is missing. switch_s is
+# Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s), rounded up to 5 s.
+[[model]]
+runtime = "lm-studio"
+kind = "chat"
+roles = ["catcher"]
+match = "*inkling-2-mini*"
+name = "inkling-2-mini"
+everyday_context = 262144
+gpu_offload = 1.0
+vram_mib = 28033
+vram_mib_at = { 32768 = 20193, 65536 = 21311, 131072 = 23550 }
+mib_measured = true
+swap_only = [262144]
+switch_s = 30
