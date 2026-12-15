@@ -69,14 +69,9 @@ pub fn real_path(path: &Path) -> PathBuf {
     let Ok(real) = std::fs::canonicalize(path) else {
         return path.to_path_buf();
     };
-    let s = real.to_string_lossy();
-    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(local) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(local)
-    } else {
-        real
-    }
+    PathBuf::from(hideout_contract::path::strip_verbatim(
+        &real.to_string_lossy(),
+    ))
 }
 
 /// Whether folder `name` under `projects` holds the sessions of `path`: its exact key, or for

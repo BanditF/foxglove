@@ -1884,7 +1884,7 @@ pub(crate) mod tests {
         }
         fn canonical(&self, p: &Path) -> Option<PathBuf> {
             let full = std::fs::canonicalize(p).ok()?.display().to_string();
-            Some(PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full)))
+            Some(PathBuf::from(hideout_contract::path::strip_verbatim(&full)))
         }
         fn is_local_fixed(&self, _: &Path) -> bool {
             true

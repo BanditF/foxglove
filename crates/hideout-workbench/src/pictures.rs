@@ -207,8 +207,7 @@ fn shaped_as(path: &Path, shape: Shape) -> Result<(), Refused> {
 
 /// A path as compared: no `\\?\`, lower case, `\` separators, no trailing `\`.
 fn key(p: &Path) -> String {
-    let s = p.display().to_string();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let s = hideout_contract::path::strip_verbatim(&p.display().to_string());
     s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
@@ -311,7 +310,7 @@ fn long_names(path: &Path) -> std::path::PathBuf {
             let long = OsString::from_wide(&buf[..n])
                 .to_string_lossy()
                 .into_owned();
-            return std::path::PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long));
+            return std::path::PathBuf::from(hideout_contract::path::strip_verbatim(&long));
         }
         buf.resize(n + 1, 0);
     }

@@ -99,7 +99,7 @@ impl PeerPaths for NoRecords {
 /// other shape: those never qualify.
 fn path_key(p: &std::path::Path) -> Option<String> {
     let s = p.to_str()?;
-    let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+    let s = &hideout_contract::path::strip_verbatim(s);
     let b = s.as_bytes();
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
         Some(s.to_ascii_lowercase())

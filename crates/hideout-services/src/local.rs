@@ -379,8 +379,7 @@ impl LocalServices {
     fn real_path_ok(&self, program: &Path) -> Result<(), String> {
         let r = &self.0.runner;
         let plain = |p: &Path| {
-            let s = p.to_string_lossy().to_lowercase();
-            let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+            let s = hideout_contract::path::strip_verbatim(&p.to_string_lossy()).to_lowercase();
             s.trim_end_matches('\\').to_string()
         };
         // A path that can't be resolved is never run as written: a link could lead anywhere.

@@ -62,7 +62,7 @@ fn text_of(m: &dyn Machine, c: &Candidate) -> Option<String> {
 
 /// A path as compared here: forward slashes, no `\\?\`, ASCII lower case.
 fn norm(p: &str) -> String {
-    p.trim_start_matches(r"\\?\")
+    hideout_contract::path::strip_verbatim(p)
         .replace('\\', "/")
         .to_ascii_lowercase()
 }

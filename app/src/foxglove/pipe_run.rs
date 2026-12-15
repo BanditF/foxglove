@@ -99,11 +99,7 @@ fn comparable(path: &Path) -> Option<Vec<String>> {
             Some(found.join(absolute.strip_prefix(part).ok()?))
         })
         .unwrap_or(absolute);
-    let text = resolved.to_string_lossy().to_lowercase();
-    let plain = match text.strip_prefix(r"\\?\unc\") {
-        Some(share) => format!(r"\\{share}"),
-        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
-    };
+    let plain = hideout_contract::path::strip_verbatim(&resolved.to_string_lossy()).to_lowercase();
     Path::new(&plain)
         .components()
         .map(|c| match c {

@@ -38,11 +38,9 @@ pub struct Redirect {
 /// Foxglove's own package gives `None`.
 pub fn redirected(requested: &Path, real: &str) -> Option<Redirect> {
     let plain = |p: &str| {
-        let p = p.strip_prefix(r"\\?\UNC\").map_or_else(
-            || p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
-            |rest| format!(r"\\{rest}"),
-        );
-        p.replace('/', "\\").to_ascii_lowercase()
+        hideout_contract::path::strip_verbatim(p)
+            .replace('/', "\\")
+            .to_ascii_lowercase()
     };
     let (asked, got) = (plain(&requested.to_string_lossy()), plain(real));
     if asked == got {
@@ -55,10 +53,7 @@ pub fn redirected(requested: &Path, real: &str) -> Option<Redirect> {
         return None;
     }
     // The family name as Windows spells it (the lower-cased copy has the same length).
-    let real_plain = real
-        .strip_prefix(r"\\?\")
-        .unwrap_or(real)
-        .replace('/', "\\");
+    let real_plain = hideout_contract::path::strip_verbatim(real).replace('/', "\\");
     let offset = real_plain.len() - got.len();
     let package = real_plain[offset + at..offset + at + end].to_string();
     if package

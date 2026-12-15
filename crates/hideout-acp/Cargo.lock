@@ -413,6 +413,7 @@ dependencies = [
  "base64 0.22.1",
  "foxglove-plugin-api",
  "hideout-acl",
+ "hideout-contract",
  "serde",
  "serde_json",
  "windows-sys",
