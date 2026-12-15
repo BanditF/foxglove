@@ -6,7 +6,7 @@
 #   powershell -File tools\comfyui-install.ps1 -Probe -Apply        # offline probe: which locked parts uv's cache lacks (no network; a scratch folder under the root)
 #   powershell -File tools\comfyui-install.ps1 -Yes archive -Apply  # after Q-D1's yes: fetch the archive, check it, unpack it, set up the environment OFFLINE
 #   powershell -File tools\comfyui-install.ps1 -Yes wheels -Apply   # after Q-D2's yes: the same environment step with the network, for the parts the cache lacks
-#   powershell -File tools\comfyui-install.ps1 -Yes minimax-h3-video-model -Apply   # after Q-D3's yes: one model file (ids: comfyui.toml [[download]])
+#   powershell -File tools\comfyui-install.ps1 -Yes <download id> -Apply   # after Q-D3's yes: one model file (ids: comfyui.toml [[download]]; Q-D3 to Q-D12 are the files in the pin's order)
 #
 # What it does and never does:
 # - Dry run by default: nothing is written, downloaded or run until -Apply (it only locates uv, it does not run it). -Plan always
@@ -101,7 +101,7 @@ function ConvertFrom-TomlValue([string]$v) {
     throw "pin: can't read value: $v"
 }
 function Read-Pin([string]$Path) {
-    $pin = @{ Pin = @{}; Install = @{}; Downloads = @() }
+    $pin = @{ Pin = @{}; Install = @{}; Downloads = @(); VideoModels = @() }
     $cur = $pin; $section = ''; $pending = ''
     foreach ($raw in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
         $line = $raw.Trim()
@@ -110,6 +110,7 @@ function Read-Pin([string]$Path) {
         if ($line -eq '[pin]') { $cur = $pin.Pin; $section = 'pin'; continue }
         if ($line -eq '[install]') { $cur = $pin.Install; $section = 'install'; continue }
         if ($line -eq '[[download]]') { $d = @{}; $pin.Downloads += , $d; $cur = $d; $section = 'download'; continue }
+        if ($line -eq '[[video_model]]') { $m = @{}; $pin.VideoModels += , $m; $cur = $m; $section = 'video_model'; continue }
         if ($line -match '^\[') { throw "pin: unknown section $line" }
         if ($line -notmatch '^([A-Za-z0-9_]+)\s*=\s*(.*)$') { throw "pin: can't read line: $line" }
         $key = $Matches[1]; $val = $Matches[2]
@@ -185,8 +186,13 @@ foreach ($d in $cfg.Downloads) {
         Refuse "download entry $($d.id) is odd"
     }
     if (@($inst.model_folders) -notcontains $d.folder) { Refuse "download $($d.id) is not in a model folder" }
+    if ($d.gated -eq $true) { Refuse "download $($d.id) wants a sign-in: not supported, nothing is fetched" }
     $d.url = "https://huggingface.co/$($d.repo)/resolve/$($d.revision)/$($d.path)"
     Assert-HostOk (Get-UrlHost $d.url) @($downloadHosts)
+}
+# a video model names only files this pin lists; the script itself never names a model or a file
+foreach ($m in $cfg.VideoModels) {
+    foreach ($f in @($m.files)) { if (-not ($cfg.Downloads | Where-Object { $_.id -ceq $f })) { Refuse "video model $($m.id) names $f, which is not a download in the pin" } }
 }
 if (-not (Test-Path -LiteralPath $LockFile)) { Refuse 'the lock file is missing' }
 function Get-LockHash([string]$Path) {
@@ -265,15 +271,13 @@ function Get-Questions {
     $q = @()
     $archiveSize = if ($p.archive_bytes -gt 0) { Format-Size $p.archive_bytes } else { 'not known before it starts (GitHub does not say; an archive like this is tens of MB)' }
     $q += @{ Id = 'Q-D1'; Yes = 'archive'; Text = "May On-call download the picture and video maker, ComfyUI version $($p.version) plus 29 later changes (commit $($p.commit.Substring(0, 7)), the exact copy Thicket already runs on this PC)? File: $($p.archive_file), from github.com (it may be passed on to codeload.github.com). Size: $archiveSize. It's checked against the fingerprint Thicket recorded in October before anything is unpacked, and goes to $dl, then $dir. Set up, it takes about 4.3 GB." }
-    $letters = 'D3', 'D4', 'D5', 'D6', 'D7'
-    $words = @{ 'minimax-h3-video-model' = "MiniMax H3's video model"; 'minimax-h3-text-reader' = "MiniMax H3's text reader"; 'minimax-h3-picture-decoder' = "MiniMax H3's picture decoder"; 'minimax-h3-sound-decoder' = "MiniMax H3's sound decoder"; 'minimax-h3-turbo-8step' = "MiniMax H3's fast (Turbo, 8-step) add-in for text-to-video" }
-    $n = 0
+    $n = 3   # Q-D1 is the archive, Q-D2 the wheels: the model files are Q-D3, Q-D4, ... in the pin's order
     foreach ($d in $cfg.Downloads) {
         $lead = 'May On-call download'
-        $what = if ($words.ContainsKey($d.id)) { $words[$d.id] } else { $d.title }
+        $what = if ($d.ask) { $d.ask } else { $d.title }   # the noun comes from the pin's data, never from this script
         $free = Get-Free $models
         $freeText = if ($free -ge 0) { ", leaving {0:N1} GB free on {1}" -f (($free - $d.bytes) / 1e9), ([IO.Path]::GetPathRoot($models).TrimEnd('\')) } else { '' }
-        $q += @{ Id = "Q-$($letters[$n])"; Yes = $d.id; Text = "$lead ${what}? File: $($d.file), from huggingface.co ($($d.repo), version $($d.revision.Substring(0, 7))). Size: $(Format-Size $d.bytes). Goes to $(Join-Path $models $d.folder)$freeText. $($d.licence)" }
+        $q += @{ Id = "Q-D$n"; Yes = $d.id; Text = "$lead ${what}? File: $($d.file), from huggingface.co ($($d.repo), version $($d.revision.Substring(0, 7))). Size: $(Format-Size $d.bytes). Goes to $(Join-Path $models $d.folder)$freeText. $($d.licence)$(if ($d.note) { ' ' + $d.note })" }
         $n++
     }
     $q

@@ -21,6 +21,8 @@ use crate::route_local::http::loopback;
 
 /// The most model files one pin may list.
 pub const MAX_DOWNLOADS: usize = 32;
+/// The most video models one pin may list.
+pub const MAX_VIDEO_MODELS: usize = 8;
 
 /// The pin, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub struct Pin {
     pub model_folders: Vec<String>,
     pub download_hosts: Vec<String>,
     pub downloads: Vec<Download>,
+    /// The video models the video lane can use (at least one), by `rank`.
+    pub video_models: Vec<VideoModel>,
 }
 
 /// One model file the pin may fetch, with what it is checked against.
@@ -76,6 +80,74 @@ pub struct Download {
     pub bytes: u64,
     pub sha256: String,
     pub licence: String,
+    /// The words the install question uses for the file; empty = the title.
+    #[serde(default)]
+    pub ask: String,
+    /// An optional last sentence of the install question.
+    #[serde(default)]
+    pub note: String,
+    /// A file that wants a sign-in. Refused in this version.
+    #[serde(default)]
+    pub gated: bool,
+}
+
+/// One row of a video model's time table (measured on this PC; empty until then).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Estimate {
+    /// `WIDTHxHEIGHTxFRAMESxSTEPS`.
+    pub size: String,
+    pub seconds: u64,
+    pub cold_seconds: u64,
+}
+
+/// One video model the lane can use: data only, nothing in code names one. See
+/// `review\workbench\video-model-swap.md` section 2.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoModel {
+    pub id: String,
+    pub title: String,
+    /// Unique, 1 to 1000; lower is preferred when nothing is picked.
+    pub rank: u32,
+    pub sound: bool,
+    /// The shipped template data's id (a later slice reads it).
+    pub template: String,
+    /// Provenance only: the package template the graph was derived from.
+    pub comfy_template: String,
+    /// `[[download]]` ids; all are needed for the model to count as on this PC.
+    pub files: Vec<String>,
+    /// Whether Download... may be offered for it.
+    pub download: bool,
+    /// The one line shown with the model.
+    pub licence: String,
+    /// Never shown.
+    #[serde(default)]
+    pub licence_note: String,
+    /// Card memory at the measured peak in MiB; 0 = unknown.
+    pub mib: u64,
+    pub mib_measured: bool,
+    #[serde(default)]
+    pub estimate: Vec<Estimate>,
+}
+
+impl VideoModel {
+    /// The bytes of this model's own files (a file shared with another model counts here too).
+    pub fn total_bytes(&self, pin: &Pin) -> u64 {
+        pin.downloads
+            .iter()
+            .filter(|d| self.files.contains(&d.id))
+            .map(|d| d.bytes)
+            .sum()
+    }
+
+    /// The files of this model, in the order the entry lists them.
+    pub fn download_files<'a>(&self, pin: &'a Pin) -> Vec<&'a Download> {
+        self.files
+            .iter()
+            .filter_map(|id| pin.downloads.iter().find(|d| &d.id == id))
+            .collect()
+    }
 }
 
 impl Download {
@@ -112,6 +184,23 @@ impl Pin {
         v
     }
 
+    /// The video model with this id.
+    pub fn video_model(&self, id: &str) -> Option<&VideoModel> {
+        self.video_models.iter().find(|m| m.id == id)
+    }
+
+    /// The model used when nothing is picked: the lowest `rank` among those whose files are all on
+    /// this PC (`on_pc` says so for one file); when none is, the lowest rank overall, so the form
+    /// can name what to get. A pure function, shared by the UI and the tests.
+    pub fn default_video_model(&self, on_pc: &dyn Fn(&Download) -> bool) -> Option<&VideoModel> {
+        let all_here = |m: &&VideoModel| m.download_files(self).iter().all(|d| on_pc(d));
+        self.video_models
+            .iter()
+            .filter(all_here)
+            .min_by_key(|m| m.rank)
+            .or_else(|| self.video_models.iter().min_by_key(|m| m.rank))
+    }
+
     /// Reads and checks the pin and its lock.
     pub fn parse(toml_text: &str, lock_text: &str) -> Result<Pin, String> {
         let raw: Raw = toml::from_str(toml_text).map_err(|e| format!("comfyui.toml: {e}"))?;
@@ -142,6 +231,8 @@ struct Raw {
     download_hosts: Vec<String>,
     #[serde(default)]
     download: Vec<Download>,
+    #[serde(default)]
+    video_model: Vec<VideoModel>,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +356,7 @@ impl Raw {
             }
             check_download(d, &i.model_folders, &self.download_hosts)?;
         }
+        check_video_models(&self.video_model, &self.download)?;
         Ok(Pin {
             id: self.id,
             kinds: self.kinds,
@@ -298,8 +390,82 @@ impl Raw {
             model_folders: i.model_folders,
             download_hosts: self.download_hosts,
             downloads: self.download,
+            video_models: self.video_model,
         })
     }
+}
+
+fn check_video_models(models: &[VideoModel], downloads: &[Download]) -> Result<(), String> {
+    if models.is_empty() {
+        return Err("comfyui.toml: no video model".into());
+    }
+    if models.len() > MAX_VIDEO_MODELS {
+        return Err("comfyui.toml: too many video models".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut ranks = BTreeSet::new();
+    for m in models {
+        let at = |what: &str| format!("comfyui.toml: video model {} {what}", m.id);
+        let id_ok = plain_name(&m.id, 40);
+        if !id_ok || !ids.insert(m.id.clone()) {
+            return Err(format!(
+                "comfyui.toml: video model id {} is odd or twice",
+                m.id
+            ));
+        }
+        if !(1..=40).contains(&m.title.len()) || m.title.trim() != m.title {
+            return Err(at("title is 1 to 40 bytes"));
+        }
+        if !(1..=1000).contains(&m.rank) || !ranks.insert(m.rank) {
+            return Err(at("rank is not unique 1 to 1000"));
+        }
+        if !plain_name(&m.template, 48) || !(1..=64).contains(&m.comfy_template.len()) {
+            return Err(at("template"));
+        }
+        if !m
+            .comfy_template
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(at("comfy_template"));
+        }
+        if !(1..=200).contains(&m.licence.len()) || m.licence_note.len() > 400 {
+            return Err(at("licence is 1 to 200 bytes"));
+        }
+        if m.files.is_empty() || m.files.len() > 8 {
+            return Err(at("files is 1 to 8 ids"));
+        }
+        let mut seen = BTreeSet::new();
+        for f in &m.files {
+            if !seen.insert(f) {
+                return Err(at(&format!("lists {f} twice")));
+            }
+            let Some(d) = downloads.iter().find(|d| &d.id == f) else {
+                return Err(at(&format!("names {f}, which is not a download")));
+            };
+            // a pinned file always has both; stated here so the rule survives a looser Download
+            if m.download && (d.bytes == 0 || d.sha256.len() != 64) {
+                return Err(at(&format!("is downloadable but {f} has no size or hash")));
+            }
+        }
+        if m.mib != 0 && !(1024..=262_144).contains(&m.mib) {
+            return Err(at("mib is 0 or 1024 to 262144"));
+        }
+        if m.mib == 0 && m.mib_measured {
+            return Err(at("is measured with no mib"));
+        }
+        for e in &m.estimate {
+            let parts: Vec<&str> = e.size.split('x').collect();
+            let ok = parts.len() == 4
+                && parts.iter().all(|p| {
+                    !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())
+                });
+            if !ok || e.seconds == 0 {
+                return Err(at("estimate row"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_download(d: &Download, folders: &[String], hosts: &[String]) -> Result<(), String> {
@@ -333,6 +499,16 @@ fn check_download(d: &Download, folders: &[String], hosts: &[String]) -> Result<
     }
     if !folders.contains(&d.folder) {
         return Err(format!("comfyui.toml: download {} folder", d.id));
+    }
+    if d.gated {
+        return Err(format!(
+            "comfyui.toml: download {} wants a sign-in, which is not supported",
+            d.id
+        ));
+    }
+    if d.ask.len() > 120 || d.note.len() > 120 || d.ask.bytes().any(|b| !(0x20..0x7f).contains(&b))
+    {
+        return Err(format!("comfyui.toml: download {} ask or note", d.id));
     }
     if d.title.is_empty() || d.title.len() > 80 || d.licence.is_empty() || d.licence.len() > 600 {
         return Err(format!("comfyui.toml: download {} title or licence", d.id));
