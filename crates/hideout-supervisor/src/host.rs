@@ -23,6 +23,9 @@ pub const RING_LINES: usize = 400;
 pub const LINE_BYTES: usize = 2000;
 /// The log file's cap. One earlier file (`.1`) is kept beside it.
 pub const FILE_CAP: u64 = 1 << 20;
+/// An installed app's own log (`logs\<id>.log`) is rotated at each start once it holds this
+/// much; one earlier file (`.1`) is kept.
+pub const MODULE_LOG_CAP: u64 = FILE_CAP;
 
 /// How much of a log file is read back for an entry nothing started in this run.
 const TAIL_BYTES: u64 = 512 * 1024;
@@ -93,6 +96,30 @@ pub(crate) fn log_path(home: &Path, id: &str, entry: &str) -> PathBuf {
         "@.log".to_string()
     };
     home.join("logs").join(name)
+}
+
+/// Opens an app's own log (`logs\<id>.log`) for append, first moving it to `<name>.1` (the one
+/// earlier file kept, an older one replaced) when it already holds `cap` bytes or more (#1830).
+/// The child writes to the handle itself, so the cap is applied at each start: a log is at most
+/// `cap` plus what one run writes. Where the full file can't be moved aside it is emptied, so
+/// the newest run's lines are never lost to an old one. `None` only when the file can't be
+/// opened at all (the caller then discards stderr); no state of the file panics.
+pub(crate) fn open_module_log(path: &Path, cap: u64) -> Option<File> {
+    let full = std::fs::metadata(path)
+        .map(|m| m.len() >= cap)
+        .unwrap_or(false);
+    let mut o = OpenOptions::new();
+    o.create(true);
+    if full {
+        if std::fs::rename(path, earlier(path)).is_err() {
+            o.write(true).truncate(true);
+        } else {
+            o.append(true);
+        }
+    } else {
+        o.append(true);
+    }
+    o.open(path).ok()
 }
 
 fn earlier(path: &Path) -> PathBuf {
@@ -319,6 +346,59 @@ mod tests {
         assert_eq!(lines[3], "last");
         assert_eq!(o.serial(), 4);
         assert_eq!(tail(&dir.join("logs").join("a@web.log")), lines);
+    }
+
+    #[test]
+    fn a_module_log_rotates_at_the_cap_and_keeps_the_newest() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "modlog");
+        let path = dir.join("m.log");
+        let cap = 100u64;
+        // Missing file: created, empty, no rotation.
+        let mut f = open_module_log(&path, cap).unwrap();
+        f.write_all(b"run1 ").unwrap();
+        f.write_all(&[b'a'; 95]).unwrap();
+        drop(f);
+        // Exactly at the cap: moved aside, new run starts empty.
+        let mut f = open_module_log(&path, cap).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        f.write_all(b"run2 newest").unwrap();
+        drop(f);
+        assert!(std::fs::read_to_string(earlier(&path))
+            .unwrap()
+            .starts_with("run1"));
+        // Under the cap: appended, nothing moved.
+        let mut f = open_module_log(&path, cap).unwrap();
+        f.write_all(b"+more").unwrap();
+        drop(f);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "run2 newest+more");
+        // A third full run replaces the older file; the previous one is the one kept.
+        std::fs::write(&path, vec![b'b'; 150]).unwrap();
+        drop(open_module_log(&path, cap).unwrap());
+        assert_eq!(std::fs::metadata(earlier(&path)).unwrap().len(), 150);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_module_log_in_an_odd_state_does_not_panic() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "modlog-odd");
+        // The path is a folder: no handle, no panic.
+        let as_dir = dir.join("d.log");
+        std::fs::create_dir_all(&as_dir).unwrap();
+        assert!(open_module_log(&as_dir, 10).is_none());
+        // The parent is missing: no handle, no panic.
+        assert!(open_module_log(&dir.join("nope").join("x.log"), 10).is_none());
+        // The earlier slot is a folder (rename fails): the full file is emptied instead.
+        let path = dir.join("e.log");
+        std::fs::write(&path, vec![b'z'; 50]).unwrap();
+        std::fs::create_dir_all(earlier(&path)).unwrap();
+        let f = open_module_log(&path, 10);
+        assert!(f.is_some());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_module_log_cap_is_one_mib() {
+        assert_eq!(MODULE_LOG_CAP, 1 << 20);
     }
 
     #[test]
