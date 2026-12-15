@@ -21,6 +21,15 @@
 //! - **Stop only what the hub started.** `local.service.stop` runs only while the record's
 //!   process is the one answering. Without the record, with the service down, or with another
 //!   process answering, nothing runs, a stale line goes, and the answer says `ours: false`.
+//! - **Ending the process (v1.47, `stop = "end"`).** A service with no stop command is stopped
+//!   by ending the one process the record names, by [`LocalServices::claim_stop`]'s rules (the
+//!   hub's line, from this boot, the recorded process still the one answering) and four more
+//!   checks right before: the line holds a pid, a creation time and the program path it ran
+//!   (a line without them ends nothing); that program is outside `%SystemRoot%` and the folders
+//!   an app can write; the port's listener is the recorded one once more; and
+//!   [`Runner::end`] ends it only after reading the same creation time and program from the open
+//!   handle. Never by name, port or tree. Then it waits, within `stop_s`, for the port to close;
+//!   a service still answering is told as `failed` and its line comes back.
 //! - **No program an app can write.** At start and stop each program's real path must be
 //!   outside the hub's folder (every app's `settings\` and `data\`) and
 //!   `%LOCALAPPDATA%\Packages` (app containers); the manifest already refuses shells.
@@ -70,6 +79,11 @@ pub const RECORD_FILE: &str = "local-services.json";
 pub trait Started: Send {
     /// Waits at most `limit` for it to end; its exit code once it has.
     fn wait(&mut self, limit: Duration) -> Option<i64>;
+    /// (v1.47) The process the runner started, as its pid and creation time, read when it was
+    /// started; None when the runner can't say.
+    fn identity(&self) -> Option<Owner> {
+        None
+    }
 }
 
 /// Everything a local service does outside the hub: the hub's real one, a recorder in tests.
@@ -94,6 +108,54 @@ pub trait Runner: Send + Sync + 'static {
     fn canonical(&self, path: &Path) -> Option<PathBuf> {
         std::fs::canonicalize(path).ok()
     }
+    /// (v1.47) The full path of the program process `pid` runs, as Windows names it; None when it
+    /// can't be read. The record keeps it beside the pid and creation time, so a process that
+    /// took a pid over is told apart by what it runs too.
+    fn image_of(&self, _pid: u32) -> Option<String> {
+        None
+    }
+    /// (v1.47) Whether process `pid` is `root` itself or one of its descendants: walking parent
+    /// pids up from `pid`, `root.pid` is reached, and the process with that pid was started at
+    /// `root.created` (a pid used again by another program is not the root). A parent that has
+    /// ended breaks the chain: false.
+    /// Used so that `stop = "end"` records only a listener the hub's own start brought up.
+    fn descends_from(&self, _pid: u32, _root: &Owner) -> bool {
+        false
+    }
+    /// (v1.47) Ends the one process `owner` names, and only that one: the runner opens the pid,
+    /// reads the creation time and the program path from the open handle (so the pid cannot be
+    /// handed to another program between the reads and the end), and ends it only if both are
+    /// what the record says (the path compared without regard to case). It waits at most `wait`
+    /// for the process to be gone. A runner that cannot do this refuses; it never ends by name,
+    /// by port or by tree.
+    fn end(&self, _owner: &Owner, _image: &str, _wait: Duration) -> End {
+        End::Failed("this runner cannot end a process".into())
+    }
+}
+
+/// What [`Runner::end`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// The process was the one named and it is gone.
+    Ended,
+    /// There is no such process any more (it ended by itself, or the pid is free): nothing was
+    /// ended.
+    Gone,
+    /// The pid belongs to a process that is not the one named (another creation time or
+    /// program): nothing was ended.
+    NotThat,
+    /// It could not be opened, read or ended (the words are for the log): nothing more was done.
+    Failed(String),
+}
+
+/// What the record keeps for a service the hub started: the process that answered for it (None
+/// while its start runs), the program it runs (v1.47, read when the line was written) and the
+/// boot the line was made in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Held {
+    owner: Option<Owner>,
+    image: Option<String>,
+    boot: u64,
 }
 
 /// The process that answered for a service the hub started: its pid and creation time (a
@@ -136,7 +198,7 @@ type Key = (String, String);
 struct State {
     /// What the hub started, as the record file says, with the process that answered for it
     /// (None while its start runs).
-    ours: BTreeMap<Key, Option<Owner>>,
+    ours: BTreeMap<Key, Held>,
     /// Starts and stops under way, with the connections to tell when they end.
     busy: HashMap<Key, (Busy, Vec<ConnId>)>,
 }
@@ -166,6 +228,12 @@ struct Line {
     service: String,
     #[serde(default)]
     owner: Option<Owner>,
+    /// (v1.47) The program the owner runs; with `owner` and `boot`, what `stop = "end"` checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    /// (v1.47) The boot this line was made in (0 in a line from before: the file's).
+    #[serde(default)]
+    boot: u64,
 }
 
 /// What the record file holds.
@@ -177,7 +245,7 @@ struct Record {
     started: Vec<Line>,
 }
 
-fn read_record(path: &Path, boot: u64) -> BTreeMap<Key, Option<Owner>> {
+fn read_record(path: &Path, boot: u64) -> BTreeMap<Key, Held> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
     };
@@ -187,7 +255,14 @@ fn read_record(path: &Path, boot: u64) -> BTreeMap<Key, Option<Owner>> {
         Ok(r) if r.boot.abs_diff(boot) < SAME_BOOT => r
             .started
             .into_iter()
-            .map(|l| ((l.module, l.service), l.owner))
+            .map(|l| {
+                let held = Held {
+                    owner: l.owner,
+                    image: l.image,
+                    boot: if l.boot == 0 { r.boot } else { l.boot },
+                };
+                ((l.module, l.service), held)
+            })
             .collect(),
         Ok(_) => {
             log::info!("local services: the record is from an earlier boot; nothing is ours");
@@ -203,15 +278,17 @@ fn read_record(path: &Path, boot: u64) -> BTreeMap<Key, Option<Owner>> {
     }
 }
 
-fn write_record(path: &Path, boot: u64, ours: &BTreeMap<Key, Option<Owner>>) {
+fn write_record(path: &Path, boot: u64, ours: &BTreeMap<Key, Held>) {
     let r = Record {
         boot,
         started: ours
             .iter()
-            .map(|((module, service), owner)| Line {
+            .map(|((module, service), held)| Line {
                 module: module.clone(),
                 service: service.clone(),
-                owner: *owner,
+                owner: held.owner,
+                image: held.image.clone(),
+                boot: held.boot,
             })
             .collect(),
     };
@@ -267,7 +344,7 @@ impl LocalServices {
     /// answers there now.
     fn still_ours(&self, key: &Key, address: &LaunchAddress, name: &str) -> bool {
         let mut st = self.0.state.lock().unwrap();
-        let Some(recorded) = st.ours.get(key).copied() else {
+        let Some(recorded) = st.ours.get(key).map(|h| h.owner) else {
             return false;
         };
         let now = self.0.runner.port_owner(address);
@@ -292,6 +369,15 @@ impl LocalServices {
             .map(PathBuf::from)
             .filter(|pth| r.exists(pth))
             .ok_or_else(|| format!("{written} isn't on this PC"))?;
+        self.real_path_ok(&program)?;
+        Ok(program)
+    }
+
+    /// The folder rules of [`Self::program`] for `program`'s real path: readable, not under
+    /// `%SystemRoot%`, not in a folder an app can write. The same rules hold for the program a
+    /// `stop = "end"` is about to end.
+    fn real_path_ok(&self, program: &Path) -> Result<(), String> {
+        let r = &self.0.runner;
         let plain = |p: &Path| {
             let s = p.to_string_lossy().to_lowercase();
             let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
@@ -299,7 +385,7 @@ impl LocalServices {
         };
         // A path that can't be resolved is never run as written: a link could lead anywhere.
         let real = plain(
-            &r.canonical(&program)
+            &r.canonical(program)
                 .ok_or_else(|| format!("{UNRESOLVED} ({})", program.display()))?,
         );
         let system = r.var("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -324,7 +410,7 @@ impl LocalServices {
         {
             return Err(format!("{APP_WRITABLE} ({})", program.display()));
         }
-        Ok(program)
+        Ok(())
     }
 
     fn save(&self, st: &State) {
@@ -460,28 +546,60 @@ impl LocalServices {
                 return self.start(p, conn, answer, tell);
             }
             st.busy.insert(key.clone(), (Busy::Starting, vec![conn]));
-            st.ours.insert(key.clone(), None);
+            st.ours.insert(
+                key.clone(),
+                Held {
+                    boot: r.boot(),
+                    ..Held::default()
+                },
+            );
             self.save(&st);
         }
         answer(state(&s.id, LocalServiceStatus::Starting, true, None));
         let deadline = r.now() + Duration::from_secs(u64::from(s.start_s));
-        let ran = self.run_start(s, &address, &programs, deadline);
+        let mut roots: Vec<Owner> = Vec::new();
+        let ran = self.run_start(s, &address, &programs, deadline, &mut roots);
         let up = ran == StartRan::Up;
         // What answers now is what the hub started (nothing answered before it began).
-        let owner = if up { r.port_owner(&address) } else { None };
+        let mut owner = if up { r.port_owner(&address) } else { None };
+        // (v1.47) For `stop = "end"`, whose only way to stop it is to end this process: what
+        // listens must be a program the hub started or one that program started (a Python
+        // virtual environment's launcher starts the interpreter that listens). Anything else
+        // is not recorded, so nothing is ended for it later.
+        if let (true, Some(o)) = (s.stop.ends_process(), owner) {
+            if !roots.iter().any(|root| r.descends_from(o.pid, root)) {
+                log::warn!(
+                    "local services: {}: what answers (pid {}) is not a program Hideout started or \
+                     one that program started; it is not recorded",
+                    s.name,
+                    o.pid
+                );
+                owner = None;
+            }
+        }
         // Its commands may have left programs running: the hub's, so it stops them. When not
         // even the first command started, nothing of the hub's runs and nothing is stopped.
         let started_any = !matches!(ran, StartRan::NotStarted { any: false, .. });
         if !up && started_any {
-            self.run_stop(s);
+            // No process is recorded yet, so a `stop = "end"` has nothing it may end here.
+            let _ = self.run_stop(s, None);
         }
         let mut st = self.0.state.lock().unwrap();
         let conns = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
         self.0.idle.notify_all();
+        // (v1.47) The program that answers, kept with its pid and creation time.
+        let image = owner.and_then(|o| r.image_of(o.pid));
         let told = match (up, owner) {
             (true, Some(owner)) => {
                 log::info!("local services: {} is up (pid {})", s.name, owner.pid);
-                st.ours.insert(key.clone(), Some(owner));
+                st.ours.insert(
+                    key.clone(),
+                    Held {
+                        owner: Some(owner),
+                        image,
+                        boot: r.boot(),
+                    },
+                );
                 self.save(&st);
                 state(&s.id, LocalServiceStatus::Running, true, None)
             }
@@ -514,17 +632,33 @@ impl LocalServices {
         tell(conns, told);
     }
 
-    /// Runs the stop commands in order, within `stop_s` together. A program that isn't there,
-    /// or is in a folder an app can write, is skipped.
-    fn run_stop(&self, s: &LocalService) {
-        self.run_stop_within(s, Duration::from_secs(u64::from(s.stop_s)));
+    /// Stops the service within `stop_s`: its stop commands in order, or (`stop = "end"`) the one
+    /// process the claim names. `claim` is None where no process was recorded (a start that never
+    /// answered): a `stop = "end"` then ends nothing.
+    fn run_stop(&self, s: &LocalService, claim: Option<&Claim>) -> bool {
+        self.run_stop_within(s, Duration::from_secs(u64::from(s.stop_s)), claim)
     }
 
-    /// [`Self::run_stop`] within `limit` together (a quit's, never past `stop_s`).
-    fn run_stop_within(&self, s: &LocalService, limit: Duration) {
+    /// [`Self::run_stop`] within `limit` together (a quit's, never past `stop_s`). A program that
+    /// isn't there, or is in a folder an app can write, is skipped.
+    /// For `stop = "end"` the answer is whether the service stopped answering; commands give true
+    /// (as they always did: what they did is not judged here).
+    fn run_stop_within(&self, s: &LocalService, limit: Duration, claim: Option<&Claim>) -> bool {
         let r = &self.0.runner;
+        if s.stop.ends_process() {
+            return match claim {
+                Some(claim) => self.end_started(s, claim, limit),
+                None => {
+                    log::info!(
+                        "local services: {}: no process is recorded for it, so none is ended",
+                        s.name
+                    );
+                    false
+                }
+            };
+        }
         let deadline = r.now() + limit;
-        for c in &s.stop {
+        for c in s.stop.commands() {
             let left = deadline.saturating_duration_since(r.now());
             if left.is_zero() {
                 break;
@@ -548,6 +682,7 @@ impl LocalServices {
                 Err(e) => log::warn!("local services: {}: stop didn't start: {e}", s.name),
             }
         }
+        true
     }
 
     /// Runs the start commands in order, each until it ends or the service answers, then
@@ -558,6 +693,7 @@ impl LocalServices {
         address: &LaunchAddress,
         programs: &[(PathBuf, Vec<String>)],
         deadline: Instant,
+        roots: &mut Vec<Owner>,
     ) -> StartRan {
         let r = &self.0.runner;
         let left = || deadline.saturating_duration_since(r.now());
@@ -572,6 +708,7 @@ impl LocalServices {
                     return StartRan::NotStarted { why, any: n > 0 };
                 }
             };
+            roots.extend(child.identity());
             loop {
                 if left().is_zero() {
                     return answered(r.healthy(address, HEALTH_READ));
@@ -643,23 +780,48 @@ impl LocalServices {
                 None => {}
             }
         }
-        if let Err((status, why)) = self.claim_stop(&key, s, conn, false) {
-            log::info!("local services: {} left as it is: {why}", s.name);
-            return answer(state(&s.id, status, false, Some(why.into())));
-        }
+        let claim = match self.claim_stop(&key, s, conn, false) {
+            Ok(claim) => claim,
+            Err((status, why)) => {
+                log::info!("local services: {} left as it is: {why}", s.name);
+                return answer(state(&s.id, status, false, Some(why.into())));
+            }
+        };
         answer(state(
             &s.id,
             LocalServiceStatus::Stopped,
             true,
             Some("stopping".into()),
         ));
-        self.run_stop(s);
+        let settled = self.run_stop(s, Some(&claim));
         let conns = {
             let mut st = self.0.state.lock().unwrap();
             let c = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
+            if !settled {
+                // (v1.47) A `stop = "end"` that left it answering: the line comes back, so the
+                // next stop can try again. It is checked afresh then, as every stop is.
+                st.ours.insert(
+                    key.clone(),
+                    Held {
+                        owner: claim.owner,
+                        image: claim.image.clone(),
+                        boot: claim.boot,
+                    },
+                );
+                self.save(&st);
+            }
             self.0.idle.notify_all();
             c
         };
+        if !settled {
+            log::warn!("local services: {} was not ended; it still answers", s.name);
+            let why = "Hideout couldn't end it, so it is still running".to_string();
+            tell(
+                conns,
+                state(&s.id, LocalServiceStatus::Failed, true, Some(why)),
+            );
+            return;
+        }
         log::info!("local services: {} stopped", s.name);
         tell(conns, state(&s.id, LocalServiceStatus::Stopped, true, None));
     }
@@ -672,13 +834,16 @@ impl LocalServices {
     /// taken out first (`keep_line` false). A quit passes `keep_line` true: the line stays on
     /// disk until the service is seen down, so a quit that runs out of time leaves it for the
     /// next Hideout. On `Err` nothing runs, and the status and words are what the call answers.
+    /// (v1.47) For `stop = "end"` the claim also needs the whole identity of the process the hub
+    /// recorded (pid, creation time, program) and the boot it was recorded in to be this boot's,
+    /// else nothing is ended; the claim hands that identity to the end.
     fn claim_stop(
         &self,
         key: &Key,
         s: &LocalService,
         conn: ConnId,
         keep_line: bool,
-    ) -> Result<(), (LocalServiceStatus, &'static str)> {
+    ) -> Result<Claim, (LocalServiceStatus, &'static str)> {
         let r = &self.0.runner;
         if !self.ours(&key.0, &s.id) {
             return Err((
@@ -705,18 +870,88 @@ impl LocalServices {
         if st.busy.contains_key(key) {
             return Err((LocalServiceStatus::Running, "another call changed it"));
         }
-        if keep_line {
-            if !st.ours.contains_key(key) {
-                return Err((LocalServiceStatus::Running, "another call changed it"));
+        let Some(held) = st.ours.get(key).cloned() else {
+            return Err((LocalServiceStatus::Running, "another call changed it"));
+        };
+        let claim = Claim::of(&held);
+        if s.stop.ends_process() {
+            // Before anything is taken out of the record: a line that can't prove which
+            // process it names ends nothing, and stays for the next start to clear.
+            let boot_ok = held.boot.abs_diff(r.boot()) < SAME_BOOT;
+            if claim.owner.is_none() || claim.image.is_none() || !boot_ok {
+                return Err((
+                    LocalServiceStatus::Running,
+                    "Hideout can't confirm which program it started, so it was left running",
+                ));
             }
-        } else {
-            if st.ours.remove(key).is_none() {
-                return Err((LocalServiceStatus::Running, "another call changed it"));
-            }
+        }
+        if !keep_line {
+            st.ours.remove(key);
             self.save(&st);
         }
         st.busy.insert(key.clone(), (Busy::Stopping, vec![conn]));
-        Ok(())
+        Ok(claim)
+    }
+
+    /// (v1.47) `stop = "end"`: ends the one process `claim` names, then waits within `limit` for
+    /// the service to stop answering. Nothing is ended unless, one more time and right before,
+    /// the process listening on the `health` port is the recorded one and its recorded program
+    /// is in no folder an app can write nor under `%SystemRoot%`; the runner then ends it only
+    /// if its pid, creation time and program path still match (on the open handle). Never by
+    /// name, never a tree: what the process started itself is left to it.
+    /// True once the service no longer answers.
+    fn end_started(&self, s: &LocalService, claim: &Claim, limit: Duration) -> bool {
+        let r = &self.0.runner;
+        let (Some(owner), Some(image), Some(address)) =
+            (claim.owner, claim.image.as_deref(), s.health_address())
+        else {
+            log::warn!("local services: {}: nothing recorded to end", s.name);
+            return false;
+        };
+        if let Err(why) = self.real_path_ok(Path::new(image)) {
+            log::warn!("local services: {}: not ended: {why}", s.name);
+            return false;
+        }
+        if r.port_owner(&address) != Some(owner) {
+            log::info!(
+                "local services: {}: what answers now isn't what Hideout started; not ended",
+                s.name
+            );
+            return false;
+        }
+        let deadline = r.now() + limit;
+        match r.end(&owner, image, limit) {
+            End::Ended => log::info!("local services: {}: ended (pid {})", s.name, owner.pid),
+            End::Gone => log::info!("local services: {}: it had already ended", s.name),
+            End::NotThat => {
+                log::warn!(
+                    "local services: {}: pid {} is another program now; nothing was ended",
+                    s.name,
+                    owner.pid
+                );
+                return false;
+            }
+            End::Failed(why) => {
+                log::warn!("local services: {}: not ended: {why}", s.name);
+                return false;
+            }
+        }
+        // Gone: the port stops answering. Bounded by `limit`, with the quit's own limits inside.
+        let mut gap = Duration::from_millis(100);
+        loop {
+            let left = deadline.saturating_duration_since(r.now());
+            if !r.healthy(
+                &address,
+                HEALTH_READ.min(left.max(Duration::from_millis(1))),
+            ) {
+                return true;
+            }
+            if left.is_zero() {
+                return false;
+            }
+            r.pause(gap.min(left));
+            gap = (gap * 2).min(LONGEST_GAP);
+        }
     }
 
     /// (v1.44) Hideout is quitting: stops each of `services` (module id and declaration, those
@@ -800,8 +1035,8 @@ impl LocalServices {
         }
         let within = within.saturating_sub(waiting.elapsed());
         let began = self.0.runner.now();
-        match self.claim_stop(&key, s, ConnId::MAX, true) {
-            Ok(()) => {}
+        let claim = match self.claim_stop(&key, s, ConnId::MAX, true) {
+            Ok(claim) => claim,
             Err((status, why)) => {
                 log::info!(
                     "local services: {} left as it is at the quit: {why}",
@@ -820,7 +1055,7 @@ impl LocalServices {
             .saturating_sub(used)
             .saturating_sub(QUIT_READ)
             .min(Duration::from_secs(u64::from(s.stop_s)));
-        self.run_stop_within(s, limit);
+        let _ = self.run_stop_within(s, limit, Some(&claim));
         // Down now? A service that still answers (or can't be read) keeps its line.
         let down = s
             .health_address()
@@ -840,6 +1075,24 @@ impl LocalServices {
                 s.name
             );
             QuitStop::Failed
+        }
+    }
+}
+
+/// What a claimed stop may end: the process the record named when the claim was made.
+#[derive(Clone, Debug)]
+struct Claim {
+    owner: Option<Owner>,
+    image: Option<String>,
+    boot: u64,
+}
+
+impl Claim {
+    fn of(h: &Held) -> Claim {
+        Claim {
+            owner: h.owner,
+            image: h.image.clone(),
+            boot: h.boot,
         }
     }
 }

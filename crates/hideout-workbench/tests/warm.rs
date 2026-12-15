@@ -509,7 +509,10 @@ fn the_route_names_the_manifests_service_with_the_same_commands() {
         .expect("the manifest declares the route's server");
     assert_eq!(s.name, spec.name);
     assert_eq!(s.start, spec.service.start);
-    assert_eq!(s.stop, spec.service.stop);
+    assert_eq!(
+        s.stop,
+        hideout_contract::local_service::Stop::Commands(spec.service.stop.clone())
+    );
     assert_eq!(s.health, spec.service.health);
     assert_eq!(u64::from(s.start_s), spec.service.start_s);
     assert_eq!(s.stop_with_app, spec.service.stop_with_app);

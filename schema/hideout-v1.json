@@ -1,5 +1,5 @@
 {
-  "hub": "1.16",
+  "hub": "1.17",
   "icons": [
     "module",
     "battery",
@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.46",
+  "spec": "1.47",
   "streams": {
     "nodes": [
       "canvas",
@@ -551,6 +551,37 @@
       "type": "object"
     },
     "local_service.LocalService": {
+      "$defs": {
+        "Stop": {
+          "anyOf": [
+            {
+              "description": "Programs the hub runs, in order, each with its fixed arguments.",
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/StopWord",
+              "description": "No command: the hub ends the one process its record names (the process that answered for\nthe service when the hub started it), after checking it is still that process."
+            }
+          ],
+          "description": "A service's `stop` (spec v1.47): a list of commands, as before, or `\"end\"`."
+        },
+        "StopWord": {
+          "description": "The one word `stop` may be besides a list of commands.",
+          "oneOf": [
+            {
+              "const": "end",
+              "description": "(spec v1.47, hub 1.17) The hub ends the process it started and recorded.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "additionalProperties": false,
       "description": "One `[[local_service]]`.",
       "properties": {
@@ -584,15 +615,9 @@
           "type": "integer"
         },
         "stop": {
+          "$ref": "#/$defs/Stop",
           "default": [],
-          "description": "The commands that stop it, run in order; only ever run when the hub started it.",
-          "items": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "type": "array"
+          "description": "How the hub stops it, only ever when the hub started it: the commands that stop it, run\nin order, or (spec v1.47, hub 1.17) the word `\"end\"`, which ends the one process the hub's\nrecord names."
         },
         "stop_s": {
           "default": 60,

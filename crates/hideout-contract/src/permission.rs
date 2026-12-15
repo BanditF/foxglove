@@ -83,16 +83,24 @@ pub fn local_service_id_ok(id: &str) -> bool {
 
 /// The permission line for a `[[local_service]]` called `name` whose start and stop commands
 /// run the program `files`, asked by the app `app` (spec v1.39): what runs, every file of it,
-/// and that it runs outside the app's limits and may outlive it.
-pub fn local_service_words(name: &str, files: &[&str], app: &str) -> String {
+/// and that it runs outside the app's limits and may outlive it. With `ends` (`stop = "end"`,
+/// spec v1.47) it adds that Hideout ends the program itself when it is done with it.
+pub fn local_service_words(name: &str, files: &[&str], app: &str, ends: bool) -> String {
     let what = match files {
         [] => name.to_string(),
         [one] => format!("{name} ({one})"),
         [rest @ .., last] => format!("{name} ({} and {last})", rest.join(", ")),
     };
+    let ends = if ends {
+        format!(
+            ". When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "start {what} on this PC when it needs it. It runs outside {app}'s limits and can keep \
-         running after {app} closes. Hideout stops it only if Hideout started it"
+         running after {app} closes. Hideout stops it only if Hideout started it{ends}"
     )
 }
 
@@ -151,7 +159,7 @@ impl Permission {
             Permission::AppWindows => "open and close Foxglove's tray panel and overlay".into(),
             Permission::WallpaperControl => "pause and resume your live wallpaper".into(),
             Permission::LocalService(id) => {
-                local_service_words(&format!("\u{201c}{id}\u{201d}"), &[], "the app")
+                local_service_words(&format!("\u{201c}{id}\u{201d}"), &[], "the app", false)
             }
         }
     }

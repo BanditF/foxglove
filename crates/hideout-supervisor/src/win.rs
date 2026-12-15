@@ -918,6 +918,16 @@ impl Process {
         .map(Process)
     }
 
+    /// Opens `pid` with only the rights to read what it is, wait for it and end it (no job
+    /// quota right): what ending one recorded process needs.
+    pub fn open_to_end(pid: u32) -> io::Result<Process> {
+        open(
+            pid,
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+        )
+        .map(Process)
+    }
+
     /// Like [`Process::open`], with only the rights to ask what it is: it can't be ended.
     pub(crate) fn open_to_check(pid: u32) -> io::Result<Process> {
         open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION).map(Process)
@@ -1064,6 +1074,32 @@ pub fn claim(name: &str) -> io::Result<Option<Handle>> {
 /// The image path of process `pid`.
 pub fn image_of_pid(pid: u32) -> io::Result<PathBuf> {
     Process::open(pid)?.image()
+}
+
+/// The program path of process `pid`, opened with query rights only (it can't be ended).
+pub fn image_of_pid_to_check(pid: u32) -> io::Result<PathBuf> {
+    Process::open_to_check(pid)?.image()
+}
+
+/// Every process's parent, from one look at the process list: pid to parent pid. A parent pid is
+/// only a hint (the parent may have ended and its pid been used again): whoever uses it also
+/// checks the parent's start time.
+pub fn parent_pids() -> io::Result<std::collections::HashMap<u32, u32>> {
+    // SAFETY: a snapshot handle checked and owned below.
+    let snap = check(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut e = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut out = std::collections::HashMap::new();
+    // SAFETY: `e` is sized; the snapshot is valid.
+    let mut more = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+    while more {
+        out.insert(e.th32ProcessID, e.th32ParentProcessID);
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.0, &mut e) } != 0;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

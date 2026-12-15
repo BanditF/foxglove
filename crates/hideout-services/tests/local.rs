@@ -25,7 +25,7 @@ use hideout_contract::module::{Context, LaunchAddress, Module};
 use hideout_router::server::Hub;
 use hideout_router::{ModuleEntry, Origin, Router, Settings};
 use hideout_services::local::{
-    LocalServices, Owner, QuitStop, Runner, Started, APP_WRITABLE, RECORD_FILE, SYSTEM_FOLDER,
+    End, LocalServices, Owner, QuitStop, Runner, Started, APP_WRITABLE, RECORD_FILE, SYSTEM_FOLDER,
     UNRESOLVED,
 };
 use hideout_services::HostServices;
@@ -84,6 +84,37 @@ struct Pc {
     /// The second service (port 41235): up, and its process.
     up_b: bool,
     owner_b: Option<Owner>,
+    /// (v1.47) The fake process table `Runner::end` checks against, as the real runner checks
+    /// the open handle: a process is ended only when pid, creation time and program all match.
+    table: Vec<Proc>,
+    /// The pids `end` really ended, and the pids it was asked about and refused.
+    killed: Vec<u32>,
+    refused: Vec<u32>,
+    /// After an end, the service still answers this many more health reads (a slow close);
+    /// `u32::MAX`: it never stops answering.
+    answers_after_end: u32,
+    /// Counts down after an end.
+    closing: Option<u32>,
+    /// The program path `image_of` reads for the process the hub's start brings up (None: it
+    /// can't be read).
+    hub_image: Option<String>,
+    /// Parent pids of the fake processes; the process the hub's start brings up gets
+    /// `listener_parent` (the program the hub spawned is `SPAWNED`, pid 4000).
+    parent_of: BTreeMap<u32, u32>,
+    listener_parent: u32,
+    /// The program the hub spawned still runs (when it does not, its pid is no root).
+    root_gone: bool,
+    /// After this many reads of the port's listener, another process answers (None: never).
+    switch_after_reads: Option<u32>,
+    owner_reads: u32,
+}
+
+/// One process of the fake PC.
+#[derive(Clone)]
+struct Proc {
+    pid: u32,
+    created: u64,
+    image: String,
 }
 
 /// The process a start of the hub's brings up, and the user's own.
@@ -95,6 +126,21 @@ const USERS: Owner = Owner {
     pid: 4242,
     created: 9,
 };
+/// The program the hub spawns for a start command (the listener is its child by default).
+const SPAWNED: Owner = Owner {
+    pid: 4000,
+    created: 3,
+};
+/// The program the service runs on the fake PC.
+const TOOL: &str = r"C:\Users\someone\tool\tool.exe";
+
+fn proc(o: Owner, image: &str) -> Proc {
+    Proc {
+        pid: o.pid,
+        created: o.created,
+        image: image.into(),
+    }
+}
 
 struct Fake(Arc<Mutex<Pc>>, Instant);
 
@@ -102,6 +148,9 @@ struct Ended;
 impl Started for Ended {
     fn wait(&mut self, _limit: Duration) -> Option<i64> {
         Some(0)
+    }
+    fn identity(&self) -> Option<Owner> {
+        Some(SPAWNED)
     }
 }
 
@@ -111,6 +160,9 @@ impl Started for Hangs {
     fn wait(&mut self, limit: Duration) -> Option<i64> {
         self.0.lock().unwrap().elapsed += limit;
         None
+    }
+    fn identity(&self) -> Option<Owner> {
+        Some(SPAWNED)
     }
 }
 
@@ -139,11 +191,30 @@ impl Runner for Fake {
         program.ends_with(r"tool\tool.exe")
     }
     fn port_owner(&self, address: &LaunchAddress) -> Option<Owner> {
-        let pc = self.0.lock().unwrap();
+        let mut pc = self.0.lock().unwrap();
         if port_b(address) {
             return pc.up_b.then_some(pc.owner_b).flatten();
         }
+        pc.owner_reads += 1;
+        if pc.switch_after_reads.is_some_and(|n| pc.owner_reads > n) {
+            // Another program took the port over between two reads.
+            return Some(USERS);
+        }
         pc.up.then_some(pc.owner).flatten()
+    }
+    fn descends_from(&self, pid: u32, root: &Owner) -> bool {
+        let pc = self.0.lock().unwrap();
+        let mut at = pid;
+        for _ in 0..8 {
+            if at == root.pid {
+                return !pc.root_gone && *root == SPAWNED;
+            }
+            match pc.parent_of.get(&at) {
+                Some(&parent) => at = parent,
+                None => return false,
+            }
+        }
+        false
     }
     fn spawn(&self, program: &Path, args: &[String]) -> std::io::Result<Box<dyn Started>> {
         let mut pc = self.0.lock().unwrap();
@@ -174,6 +245,10 @@ impl Runner for Fake {
             Some("start") if pc.comes_up => {
                 pc.up = true;
                 pc.owner = Some(HUBS);
+                pc.table.retain(|p| p.pid != HUBS.pid);
+                pc.table.push(proc(HUBS, TOOL));
+                let parent = pc.listener_parent;
+                pc.parent_of.insert(HUBS.pid, parent);
             }
             Some("start-b") if pc.comes_up => {
                 pc.up_b = true;
@@ -196,12 +271,52 @@ impl Runner for Fake {
         Ok(Box::new(Ended))
     }
     fn healthy(&self, address: &LaunchAddress, _limit: Duration) -> bool {
-        let pc = self.0.lock().unwrap();
+        let mut pc = self.0.lock().unwrap();
         if port_b(address) {
             return pc.up_b;
         }
         assert_eq!(address.to_string(), "http://127.0.0.1:41234/api/models");
+        // After an end that closes slowly the service answers a few more times.
+        if let Some(n) = pc.closing {
+            if n == 0 {
+                pc.closing = None;
+                pc.up = false;
+                pc.owner = None;
+            } else {
+                if n != u32::MAX {
+                    pc.closing = Some(n - 1);
+                }
+                return true;
+            }
+        }
         pc.up
+    }
+    fn image_of(&self, pid: u32) -> Option<String> {
+        let pc = self.0.lock().unwrap();
+        pc.table
+            .iter()
+            .find(|p| p.pid == pid)
+            .and_then(|_| pc.hub_image.clone())
+    }
+    fn end(&self, owner: &Owner, image: &str, _wait: Duration) -> End {
+        let mut pc = self.0.lock().unwrap();
+        let Some(i) = pc.table.iter().position(|p| p.pid == owner.pid) else {
+            return End::Gone;
+        };
+        let p = pc.table[i].clone();
+        if p.created != owner.created || !p.image.eq_ignore_ascii_case(image) {
+            pc.refused.push(owner.pid);
+            return End::NotThat;
+        }
+        pc.table.remove(i);
+        pc.killed.push(owner.pid);
+        if pc.answers_after_end == 0 {
+            pc.up = false;
+            pc.owner = None;
+        } else {
+            pc.closing = Some(pc.answers_after_end);
+        }
+        End::Ended
     }
     fn pause(&self, d: Duration) {
         self.0.lock().unwrap().elapsed += d;
@@ -272,6 +387,14 @@ fn pc(up: bool, comes_up: bool) -> Arc<Mutex<Pc>> {
         comes_up,
         boot: BOOT,
         owner: up.then_some(USERS),
+        // The user's own server, when it is found running.
+        table: if up {
+            vec![proc(USERS, TOOL)]
+        } else {
+            Vec::new()
+        },
+        hub_image: Some(TOOL.into()),
+        listener_parent: SPAWNED.pid,
         ..Pc::default()
     }))
 }
@@ -441,7 +564,7 @@ fn the_hub_stops_what_it_started_and_its_record_outlives_a_hub_restart() {
         serde_json::from_str(&std::fs::read_to_string(&b.record).unwrap()).unwrap();
     assert_eq!(
         written["started"],
-        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}])
+        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}, "image": TOOL, "boot": BOOT}])
     );
 
     // The hub restarts: the record says it started it, so a stop stops it.
@@ -878,7 +1001,7 @@ fn a_stop_that_never_ends_is_bounded_by_the_quits_limit_and_keeps_the_record() {
     assert!(b.local.ours(APP, SERVICE), "the line is back");
     assert_eq!(
         written(&b)["started"],
-        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}])
+        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}, "image": TOOL, "boot": BOOT}])
     );
 }
 
@@ -903,7 +1026,7 @@ fn a_stop_that_blocks_for_real_does_not_hold_the_quit() {
     // Out of time, the record line is still on disk with its owner: the next Hideout can stop it.
     assert_eq!(
         written(&b)["started"],
-        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}])
+        json!([{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}, "image": TOOL, "boot": BOOT}])
     );
     drop(release);
 }
@@ -1037,4 +1160,487 @@ fn a_quit_waits_for_a_start_under_way_and_then_stops_what_it_brought_up() {
         "what the start brought up was stopped"
     );
     assert_eq!(written(&b)["started"], json!([]));
+}
+
+// ---- (v1.47) stop = "end": the hub ends the one process it started and recorded ----
+
+/// The manifest with `stop = "end"` (hub 1.17), `stop_with_app` on when asked.
+fn end_manifest(with_app: bool) -> String {
+    let base = MANIFEST.replace("hub = \"1.15\"", "hub = \"1.17\"");
+    let stop = r#"stop = [['%USERPROFILE%\tool\tool.exe', "server", "stop"]]"#;
+    assert!(base.contains(stop));
+    let base = base.replace(stop, "stop = \"end\"");
+    if with_app {
+        format!("{base}stop_with_app = true\n")
+    } else {
+        base
+    }
+}
+
+/// A bench where the hub has started the service: its process is in the fake table, the record
+/// names it, and the app has been told it is running.
+fn started_end(dir: &Path, with_app: bool) -> (Bench, Raw) {
+    let b = bench_with(
+        &end_manifest(with_app),
+        ALLOWED,
+        pc(false, true),
+        &dir.join(RECORD_FILE),
+    );
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(app.event("local.service.state")["params"]["ours"], true);
+    assert_eq!(b.pc.lock().unwrap().table.len(), 1);
+    (b, app)
+}
+
+fn never_ended(b: &Bench) {
+    let pc = b.pc.lock().unwrap();
+    assert!(pc.killed.is_empty(), "something was ended: {:?}", pc.killed);
+    assert!(pc.up, "the service still answers");
+}
+
+#[test]
+fn an_end_stop_ends_only_the_recorded_process_and_runs_no_command() {
+    let dir = scratch::temp_dir();
+    let (b, mut app) = started_end(&dir, false);
+    // Other processes on the PC, one of them running the same program (the user's own copy).
+    b.pc.lock().unwrap().table.extend([
+        proc(
+            Owner {
+                pid: 7000,
+                created: 5,
+            },
+            TOOL,
+        ),
+        proc(
+            Owner {
+                pid: 7001,
+                created: 6,
+            },
+            r"C:\Users\someone\other\other.exe",
+        ),
+    ]);
+    let answer = app.stop(2, SERVICE);
+    assert_eq!(answer["result"]["ours"], true, "{answer}");
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "stopped", "{told}");
+    let pc = b.pc.lock().unwrap();
+    assert_eq!(pc.killed, [HUBS.pid]);
+    assert!(pc.refused.is_empty());
+    assert!(!pc.up);
+    assert_eq!(pc.table.len(), 2, "the others are untouched");
+    assert!(
+        !pc.ran.iter().any(|c| c.ends_with("stop")),
+        "no command ran: {:?}",
+        pc.ran
+    );
+    drop(pc);
+    assert!(!b.local.ours(APP, SERVICE));
+    assert_eq!(written(&b)["started"], json!([]));
+}
+
+#[test]
+fn a_pid_taken_over_by_another_program_is_never_ended() {
+    let dir = scratch::temp_dir();
+    // Another creation time under the same pid; the port listener check can't see it (the
+    // listener table still says the recorded pid and time), so only the final check stops it.
+    let (b, mut app) = started_end(&dir, false);
+    b.pc.lock().unwrap().table[0].created = 99;
+    app.stop(2, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    let pc = b.pc.lock().unwrap();
+    assert_eq!((pc.killed.len(), pc.refused.clone()), (0, vec![HUBS.pid]));
+    assert_eq!(pc.table.len(), 1);
+    assert!(pc.up);
+    drop(pc);
+
+    // The same creation time but another program.
+    let dir2 = scratch::temp_dir().join("two");
+    std::fs::create_dir_all(&dir2).unwrap();
+    let (b, mut app) = started_end(&dir2, false);
+    b.pc.lock().unwrap().table[0].image = r"C:\Users\someone\other\other.exe".into();
+    app.stop(2, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert_eq!(b.pc.lock().unwrap().refused, [HUBS.pid]);
+    never_ended(&b);
+    // The line is kept, so the user's own stop can be tried again; it is only ever checked afresh.
+    assert!(b.local.ours(APP, SERVICE));
+}
+
+#[test]
+fn another_listener_on_the_port_is_never_ended() {
+    let dir = scratch::temp_dir();
+    let (b, mut app) = started_end(&dir, false);
+    // The hub's process went away and the user's own server answers there now.
+    {
+        let mut pc = b.pc.lock().unwrap();
+        pc.owner = Some(USERS);
+        pc.table = vec![proc(USERS, TOOL)];
+    }
+    let answer = app.stop(2, SERVICE);
+    assert_eq!(answer["result"]["ours"], false, "{answer}");
+    never_ended(&b);
+    assert!(!b.local.ours(APP, SERVICE), "the stale line went");
+    assert!(b.pc.lock().unwrap().refused.is_empty(), "never even asked");
+}
+
+#[test]
+fn a_record_that_cannot_prove_the_process_ends_nothing() {
+    let dir = scratch::temp_dir();
+    // The program of the answering process can't be read when the hub records it.
+    let pc_ = pc(false, true);
+    pc_.lock().unwrap().hub_image = None;
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    app.event("local.service.state");
+    let answer = app.stop(2, SERVICE);
+    assert_eq!(answer["result"]["ours"], false, "{answer}");
+    assert!(answer["result"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("can't confirm"));
+    never_ended(&b);
+
+    // A line from before v1.47 (no program, no line boot) is not enough either.
+    let record = dir.join("old.json");
+    std::fs::write(
+        &record,
+        json!({"boot": BOOT,
+               "started": [{"module": APP, "service": SERVICE, "owner": {"pid": 4242, "created": 7}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let pc_ = pc(true, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.owner = Some(HUBS);
+        p.table = vec![proc(HUBS, TOOL)];
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &record);
+    assert!(b.local.ours(APP, SERVICE));
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.stop(1, SERVICE)["result"]["ours"], false);
+    never_ended(&b);
+
+    // A program the hub would not run itself (in Windows' own folder, one an app can write, or
+    // that can't be resolved) is never ended, even when the record, the table and the port agree.
+    for (n, image) in [
+        r"C:\Windows\System32\svchost.exe",
+        r"C:\Users\someone\AppData\Local\Hideout\apps\x\bad.exe",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = dir.join(format!("program-{n}.json"));
+        std::fs::write(
+            &record,
+            json!({"boot": BOOT,
+                   "started": [{"module": APP, "service": SERVICE,
+                                "owner": {"pid": 4242, "created": 7}, "image": image,
+                                "boot": BOOT}]})
+            .to_string(),
+        )
+        .unwrap();
+        let pc_ = pc(true, false);
+        {
+            let mut p = pc_.lock().unwrap();
+            p.owner = Some(HUBS);
+            p.table = vec![proc(HUBS, image)];
+        }
+        let b = bench_with(&end_manifest(false), ALLOWED, pc_, &record);
+        let mut app = Raw::app(&b.hub);
+        app.stop(1, SERVICE);
+        app.event("local.service.state");
+        never_ended(&b);
+        assert!(
+            b.pc.lock().unwrap().refused.is_empty(),
+            "{image}: never asked"
+        );
+    }
+}
+
+#[test]
+fn a_different_boot_ends_nothing() {
+    let dir = scratch::temp_dir();
+    // A record file from an earlier boot is nobody's (as for stop commands).
+    let record = dir.join("earlier.json");
+    std::fs::write(
+        &record,
+        json!({"boot": BOOT - 10 * 60 * 10_000_000,
+               "started": [{"module": APP, "service": SERVICE,
+                            "owner": {"pid": 4242, "created": 7}, "image": TOOL,
+                            "boot": BOOT - 10 * 60 * 10_000_000}]})
+        .to_string(),
+    )
+    .unwrap();
+    let pc_ = pc(true, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.owner = Some(HUBS);
+        p.table = vec![proc(HUBS, TOOL)];
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &record);
+    assert!(!b.local.ours(APP, SERVICE));
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.stop(1, SERVICE)["result"]["ours"], false);
+    never_ended(&b);
+
+    // A line whose own boot is not this boot, under a file that says this one, ends nothing.
+    let record = dir.join("mixed.json");
+    std::fs::write(
+        &record,
+        json!({"boot": BOOT,
+               "started": [{"module": APP, "service": SERVICE,
+                            "owner": {"pid": 4242, "created": 7}, "image": TOOL,
+                            "boot": BOOT - 10 * 60 * 10_000_000}]})
+        .to_string(),
+    )
+    .unwrap();
+    let pc_ = pc(true, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.owner = Some(HUBS);
+        p.table = vec![proc(HUBS, TOOL)];
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &record);
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.stop(1, SERVICE)["result"]["ours"], false);
+    never_ended(&b);
+
+    // The PC's boot moves under a running hub (the clock jumps): the line is no longer trusted.
+    let (b, mut app) = started_end(&dir.join("live"), false);
+    b.pc.lock().unwrap().boot += 10 * 60 * 10_000_000;
+    assert_eq!(app.stop(2, SERVICE)["result"]["ours"], false);
+    never_ended(&b);
+}
+
+#[test]
+fn a_service_the_hub_found_running_is_never_ended() {
+    let dir = scratch::temp_dir();
+    let b = bench_with(
+        &end_manifest(true),
+        ALLOWED,
+        pc(true, true),
+        &dir.join(RECORD_FILE),
+    );
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["ours"], false);
+    let answer = app.stop(2, SERVICE);
+    assert_eq!(answer["result"]["ours"], false, "{answer}");
+    never_ended(&b);
+    // A quit does not end it either, though the service asked to stop with the app.
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::LeftAlone)]);
+    never_ended(&b);
+    assert!(b.pc.lock().unwrap().refused.is_empty());
+}
+
+#[test]
+fn a_start_that_never_answers_ends_nothing_for_a_service_with_no_stop_command() {
+    let dir = scratch::temp_dir();
+    let b = bench_with(
+        &end_manifest(false),
+        ALLOWED,
+        pc(false, false),
+        &dir.join(RECORD_FILE),
+    );
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert!(b.pc.lock().unwrap().killed.is_empty());
+    assert!(!b.local.ours(APP, SERVICE));
+}
+
+#[test]
+fn the_end_waits_for_the_port_to_close_and_is_bounded() {
+    let dir = scratch::temp_dir();
+    // A slow close: the service answers three more times, then is gone; the stop waits for it.
+    let (b, mut app) = started_end(&dir, false);
+    b.pc.lock().unwrap().answers_after_end = 3;
+    let before = b.pc.lock().unwrap().elapsed;
+    app.stop(2, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "stopped", "{told}");
+    let waited = b.pc.lock().unwrap().elapsed - before;
+    assert!(
+        waited > Duration::ZERO && waited < Duration::from_secs(5),
+        "waited {waited:?}"
+    );
+    assert!(!b.pc.lock().unwrap().up);
+
+    // It never closes: the wait stops at stop_s (60 s) on the fake clock, the answer is
+    // `failed` (not a false `stopped`), and the line comes back for another try.
+    let (b, mut app) = started_end(&dir.join("never"), false);
+    b.pc.lock().unwrap().answers_after_end = u32::MAX;
+    let before = b.pc.lock().unwrap().elapsed;
+    app.stop(2, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    let waited = b.pc.lock().unwrap().elapsed - before;
+    assert!(
+        waited <= Duration::from_secs(60) + Duration::from_millis(1),
+        "waited {waited:?}"
+    );
+    assert_eq!(b.pc.lock().unwrap().killed, [HUBS.pid]);
+    assert!(b.local.ours(APP, SERVICE), "the line is back");
+}
+
+#[test]
+fn stop_with_app_ends_the_recorded_process_at_a_quit() {
+    let dir = scratch::temp_dir();
+    let (b, _app) = started_end(&dir, true);
+    let services = asked(&b);
+    assert_eq!(services.len(), 1);
+    assert!(services[0].1.stop.ends_process());
+    let done = b.local.stop_with_app(services, Duration::from_secs(10));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    let pc = b.pc.lock().unwrap();
+    assert_eq!(pc.killed, [HUBS.pid]);
+    assert!(!pc.up);
+    assert!(!pc.ran.iter().any(|c| c.ends_with("stop")), "no command");
+    drop(pc);
+    assert_eq!(
+        written(&b)["started"],
+        json!([]),
+        "seen down: the line goes"
+    );
+
+    // A pid taken over before the quit is refused there too, and the line stays.
+    let (b, _app) = started_end(&dir.join("reuse"), true);
+    b.pc.lock().unwrap().table[0].created = 99;
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(10));
+    assert_eq!(done[0].1, QuitStop::Failed);
+    never_ended(&b);
+    assert!(b.local.ours(APP, SERVICE));
+
+    // A close that never comes is bounded by the quit's own time on the fake clock.
+    let (b, _app) = started_end(&dir.join("slow"), true);
+    b.pc.lock().unwrap().answers_after_end = u32::MAX;
+    let before = b.pc.lock().unwrap().elapsed;
+    let done = b.local.stop_with_app(asked(&b), Duration::from_secs(5));
+    assert_eq!(done[0].1, QuitStop::Failed);
+    let waited = b.pc.lock().unwrap().elapsed - before;
+    assert!(waited <= Duration::from_secs(5), "waited {waited:?}");
+    assert!(b.local.ours(APP, SERVICE), "kept for the next start");
+}
+
+#[test]
+fn an_unknown_stop_value_is_a_data_error_in_the_manifest_and_on_the_wire() {
+    use hideout_contract::error::ErrorId;
+    for bad in ["\"kill\"", "\"End\"", "true", "7"] {
+        let m = end_manifest(false).replace("stop = \"end\"", &format!("stop = {bad}"));
+        let e = Module::parse(&m, &Context::default()).unwrap_err();
+        assert_eq!(e.id, ErrorId::ManifestLocalService, "{bad}: {e}");
+    }
+    // The hub's own service takes the declaration as data too: a stop it doesn't know is not
+    // read as "end", and nothing runs.
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, true);
+    let b = bench_with(
+        &end_manifest(false),
+        ALLOWED,
+        pc_.clone(),
+        &dir.join(RECORD_FILE),
+    );
+    let good = Module::parse(&end_manifest(false), &Context::default())
+        .unwrap()
+        .local_services
+        .remove(0);
+    for bad in [json!("kill"), json!(7), json!({"end": true})] {
+        let mut params = hideout_services::local::params(APP, &good);
+        params["service"]["stop"] = bad.clone();
+        let r = b.local.stop_value(params, 1, &|_| {}, &|_, _| {});
+        assert!(r.is_err(), "{bad} was read");
+    }
+    assert!(pc_.lock().unwrap().killed.is_empty());
+    assert!(pc_.lock().unwrap().ran.is_empty());
+}
+
+#[test]
+fn only_a_listener_the_hub_started_is_recorded_for_an_end_stop() {
+    let dir = scratch::temp_dir();
+    // A program the hub's own start launched, one level down (a launcher starts the
+    // interpreter that listens), is recorded and ended.
+    let pc_ = pc(false, true);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.listener_parent = 4100;
+        p.parent_of.insert(4100, SPAWNED.pid);
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(app.event("local.service.state")["params"]["ours"], true);
+    app.stop(2, SERVICE);
+    assert_eq!(
+        app.event("local.service.state")["params"]["state"],
+        "stopped"
+    );
+    assert_eq!(b.pc.lock().unwrap().killed, [HUBS.pid]);
+
+    // Whatever else answers on the port (another program won the bind) is not recorded, so
+    // nothing is ended for it later: the answer says it is running and not the hub's.
+    for (n, why) in ["no parent we know", "a parent that is another program"]
+        .into_iter()
+        .enumerate()
+    {
+        let pc_ = pc(false, true);
+        pc_.lock().unwrap().listener_parent = if n == 0 { 1 } else { 9999 };
+        let rec = dir.join(format!("rogue-{n}.json"));
+        let b = bench_with(&end_manifest(true), ALLOWED, pc_, &rec);
+        let mut app = Raw::app(&b.hub);
+        app.start(1, SERVICE);
+        assert_eq!(
+            app.event("local.service.state")["params"]["ours"],
+            false,
+            "{why}"
+        );
+        assert!(!b.local.ours(APP, SERVICE), "{why}");
+        assert_eq!(app.stop(2, SERVICE)["result"]["ours"], false, "{why}");
+        let done = b.local.stop_with_app(asked(&b), Duration::from_secs(5));
+        assert!(done.iter().all(|d| d.1 != QuitStop::Stopped), "{why}");
+        never_ended(&b);
+    }
+
+    // The program the hub spawned is gone and its pid may be another program's: no root.
+    let pc_ = pc(false, true);
+    pc_.lock().unwrap().root_gone = true;
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join("gone.json"));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(app.event("local.service.state")["params"]["ours"], false);
+    never_ended(&b);
+
+    // A service stopped by commands is as before: the listener need not descend from the
+    // spawned program (a daemon a command left behind), and it is still the hub's.
+    let pc_ = pc(false, true);
+    pc_.lock().unwrap().listener_parent = 1;
+    let b = bench_with(MANIFEST, ALLOWED, pc_, &dir.join("commands.json"));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(app.event("local.service.state")["params"]["ours"], true);
+}
+
+#[test]
+fn another_program_taking_the_port_between_the_claim_and_the_end_is_not_ended() {
+    let dir = scratch::temp_dir();
+    let (b, mut app) = started_end(&dir, false);
+    {
+        // The claim reads the listener once (the recorded one); the next read is another's.
+        let mut pc = b.pc.lock().unwrap();
+        pc.owner_reads = 0;
+        pc.switch_after_reads = Some(1);
+    }
+    app.stop(2, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    never_ended(&b);
+    assert!(
+        b.pc.lock().unwrap().refused.is_empty(),
+        "the runner was never asked"
+    );
 }
