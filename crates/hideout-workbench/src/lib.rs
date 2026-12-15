@@ -28,6 +28,17 @@
 //! - [`earlier`] (A3 S7): the earlier Workbench's conversations, read through its methods:
 //!   listed, opened read-only with their pictures ([`pictures`]: checked on the disk, made
 //!   small, sent once), and deleted forever through it.
+//! - [`generate`] (G5a): pictures and videos as Workbench pages: the job store, the section with
+//!   its gallery, the list's group and a job's page with Show file, Play and Delete. Fake jobs
+//!   only, behind a switch (`generate.toml`, `fake_jobs`) that is off in shipped data: no PC shows
+//!   any of it yet. The job store is `<data>\generate\jobs.json` (an index, written atomically,
+//!   at most 500 jobs, newest first; nothing is created until a job exists) with a record per job
+//!   under `jobs\` (the recap) and a cache of small pictures under `thumbs\`; results live in
+//!   the outputs folder (`C:\AI\outputs\Workbench`), named in the index by file name only. Every
+//!   file the app shows, plays, reveals or deletes is checked first (plain local path, fixed
+//!   drive, inside the outputs folder, no link, one name, an allowed kind) and the shell is never
+//!   asked for one that fails. A [`generate::Surface`] value holds the controls a private app
+//!   would not have.
 //! - [`undo`] (A3 S4): Undo and Redo of Claude's file edits: a copy before each edit, a mark
 //!   after it, a journal per conversation, and the note to Claude after an Undo.
 //! - [`search`] (C5): project search: the tool server the engine is given for a conversation's
@@ -48,6 +59,7 @@ pub mod diag;
 pub mod earlier;
 pub mod engines;
 pub mod folders;
+pub mod generate;
 pub mod key;
 pub mod keyroute;
 pub mod live;

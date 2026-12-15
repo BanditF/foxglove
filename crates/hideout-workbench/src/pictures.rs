@@ -147,11 +147,44 @@ fn name_of(p: &Path) -> Option<&str> {
     p.file_name().and_then(|n| n.to_str())
 }
 
-/// Whether `path` is in one of Thicket's shapes for conversation `conv` (32 hex digits): an
-/// upload of this conversation, or a picture file. An upload of another conversation isn't.
+/// What a path must look like to be read or shown.
+#[derive(Clone, Copy, Debug)]
+enum Shape<'a> {
+    /// One of Thicket's shapes for conversation `conv` (32 hex digits): an upload of this
+    /// conversation, or a picture file.
+    Conversation(&'a str),
+    /// (G5a) A file of one of `exts` straight in `root`, the app's own outputs folder.
+    In { root: &'a Path, exts: &'a [&'a str] },
+}
+
+/// Whether `path` is in the shape asked: for a conversation, one of Thicket's shapes (an upload
+/// of **this** conversation, or a picture file; an upload of another isn't); for an outputs
+/// folder, a file of the wanted kinds straight in it, no folder between.
+#[cfg(test)]
 fn shaped(path: &Path, conv: &str) -> Result<(), Refused> {
+    shaped_as(path, Shape::Conversation(conv))
+}
+
+/// [`shaped`] for any [`Shape`].
+fn shaped_as(path: &Path, shape: Shape) -> Result<(), Refused> {
     let (folder, name) = plain(path)?;
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let conv = match shape {
+        Shape::Conversation(conv) => conv,
+        Shape::In { root, exts } => {
+            if !ext.as_deref().is_some_and(|e| exts.contains(&e)) {
+                return Err(Refused::Outside);
+            }
+            // The root itself is held to the same rules as any path, so a root that is a
+            // network path, a device or relative never matches anything.
+            plain(&root.join("x"))?;
+            return if key(folder) == key(root) {
+                Ok(())
+            } else {
+                Err(Refused::Outside)
+            };
+        }
+    };
     if !ext.as_deref().is_some_and(|e| EXTENSIONS.contains(&e)) {
         return Err(Refused::Outside);
     }
@@ -298,17 +331,16 @@ fn names(f: &std::fs::File) -> Option<u32> {
     (ok != 0).then_some(info.nNumberOfLinks)
 }
 
-/// Opens `path` without following a link at it, after the checks above, for conversation
-/// `conv`.
+/// Opens `path` without following a link at it, after the checks above, in `shape`.
 #[cfg(windows)]
-fn open(path: &Path, conv: &str) -> Result<std::fs::File, Refused> {
+fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_SHARE_READ: u32 = 1;
     // Thicket may delete the file while it is read (a delete forever): the read keeps its
     // handle, and the delete isn't held up by it.
     const FILE_SHARE_DELETE: u32 = 4;
-    shaped(path, conv)?;
+    shaped_as(path, shape)?;
     if !fixed_drive(path) {
         return Err(Refused::Outside);
     }
@@ -349,15 +381,15 @@ fn open(path: &Path, conv: &str) -> Result<std::fs::File, Refused> {
         return Err(Refused::Outside);
     }
     // The shape again on the long names: an alias `X~1.PNG` can stand for `x.pngz`.
-    shaped(&long, conv)?;
+    shaped_as(&long, shape)?;
     Ok(f)
 }
 
 /// Not Windows (the Workbench is Windows-only): kept for the build, not tested. The check and
 /// the open are two steps here.
 #[cfg(not(windows))]
-fn open(path: &Path, conv: &str) -> Result<std::fs::File, Refused> {
-    shaped(path, conv)?;
+fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
+    shaped_as(path, shape)?;
     let meta = std::fs::symlink_metadata(path).map_err(|_| Refused::Missing)?;
     if bad(&meta) {
         return Err(Refused::Outside);
@@ -373,13 +405,55 @@ fn open(path: &Path, conv: &str) -> Result<std::fs::File, Refused> {
 /// Whether `path` is a picture of conversation `conv` the app may show or open:
 /// [`open_checked`]'s checks, without reading it (Show file).
 pub fn check(path: &Path, conv: &str) -> Result<(), Refused> {
-    open(path, conv).map(drop)
+    open(path, Shape::Conversation(conv)).map(drop)
 }
 
 /// The bytes of the picture of conversation `conv` at `path`, after the checks above, at most
 /// [`MAX_FILE_BYTES`].
 pub fn open_checked(path: &Path, conv: &str) -> Result<Vec<u8>, Refused> {
-    let f = open(path, conv)?;
+    read(open(path, Shape::Conversation(conv))?)
+}
+
+/// (G5a) Whether `path` is a file of one of `exts` straight in the outputs folder `root` that
+/// the app may show or open: the same checks as [`check`], with the outputs folder as the one
+/// allowed place. Nothing is read.
+pub fn check_in(path: &Path, root: &Path, exts: &[&str]) -> Result<(), Refused> {
+    open(path, Shape::In { root, exts }).map(drop)
+}
+
+/// (G5a) The bytes of the file at `path` in the outputs folder `root`, after [`check_in`]'s
+/// checks, at most [`MAX_FILE_BYTES`].
+pub fn open_checked_in(path: &Path, root: &Path, exts: &[&str]) -> Result<Vec<u8>, Refused> {
+    read(open(path, Shape::In { root, exts })?)
+}
+
+/// (G5a) Whether `path` is a folder the app may open in File Explorer: a plain local path on a
+/// fixed drive (not a drive's root, not a network path), with a folder at the end that is not a
+/// link, a junction or a hidden or system folder. With `create`, a folder that isn't there is
+/// made first, after the lexical and drive checks (nothing is made for a path that fails them).
+pub fn check_folder(path: &Path, create: bool) -> Result<(), Refused> {
+    // Names only, and one more under it: the same lexical rules as a file in it.
+    plain(&path.join("x"))?;
+    if !fixed_drive(path) {
+        return Err(Refused::Outside);
+    }
+    if create {
+        std::fs::create_dir_all(path).map_err(|_| Refused::Unreadable)?;
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Refused::Missing,
+        _ => Refused::Unreadable,
+    })?;
+    if bad(&meta) {
+        return Err(Refused::Outside);
+    }
+    if !meta.is_dir() {
+        return Err(Refused::Missing);
+    }
+    Ok(())
+}
+
+fn read(f: std::fs::File) -> Result<Vec<u8>, Refused> {
     let len = f.metadata().map_err(|_| Refused::Unreadable)?.len();
     if len > MAX_FILE_BYTES {
         return Err(Refused::Unreadable);
@@ -419,6 +493,12 @@ fn sha256(data: &[u8]) -> String {
 /// A thumbnail of the picture `bytes` that fits [`ASSET_BYTES`], or None when it can't be read
 /// or made small enough.
 pub fn thumbnail(bytes: Vec<u8>) -> Option<Thumb> {
+    thumbnail_to(bytes, &SIDES)
+}
+
+/// [`thumbnail`] with its own sides, the first the longest side wanted and each after it a
+/// smaller one tried when the picture doesn't fit [`ASSET_BYTES`] (G5a: a tile is 256).
+pub fn thumbnail_to(bytes: Vec<u8>, sides: &[u32]) -> Option<Thumb> {
     use image::codecs::jpeg::JpegEncoder;
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
     // The reader owns the file's bytes: they go with the decoder, before anything is encoded.
@@ -447,7 +527,7 @@ pub fn thumbnail(bytes: Vec<u8>) -> Option<Thumb> {
     let lossless = matches!(format, ImageFormat::Png | ImageFormat::Gif);
     // Made small first, then turned upright: turning the full picture would take as much
     // memory again. The sides fit a square, so a quarter turn still fits them.
-    let side = SIDES[0];
+    let side = *sides.first()?;
     let mut im = if full.width() > side || full.height() > side {
         let small = full.thumbnail(side, side);
         drop(full);
@@ -458,7 +538,7 @@ pub fn thumbnail(bytes: Vec<u8>) -> Option<Thumb> {
     if let Some(o) = orientation {
         im.apply_orientation(o);
     }
-    for side in SIDES {
+    for &side in sides {
         let small = if im.width() > side || im.height() > side {
             im.thumbnail(side, side)
         } else {

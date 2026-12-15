@@ -1,0 +1,8 @@
+# Pictures and videos in the Workbench (G5, plan review\workbench\g5-ux-plan.md). This file is
+# shipped data, read once at the app's start. In G5a nothing real makes a picture or a video yet
+# (no runtime, no job client), so the one switch is off and the Workbench page and its list are
+# exactly what they were. A test or a render turns it on by building a `Generate` on purpose;
+# nothing on a PC does.
+#
+# fake_jobs: a test double stands in for the job client and the runtime counts as installed.
+fake_jobs = false

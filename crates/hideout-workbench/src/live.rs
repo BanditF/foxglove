@@ -104,6 +104,9 @@ pub enum Input {
     },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
+    /// (G5a) A batch of a picture's or video's thumbnails is made, or a press that opens a file or
+    /// folder ended.
+    Generate(crate::generate::Made),
     /// (W3-3) A swap of the model's load asks the app to close the idle engines of every
     /// conversation but `except`'s, and waits for the answer (one event, with a limit).
     CloseIdle { except: String, ack: Sender<()> },

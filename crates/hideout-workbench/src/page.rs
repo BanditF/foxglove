@@ -333,13 +333,7 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             model,
             need_mib,
             free_mib,
-        } => format!(
-            "{} needs about {} GB of graphics memory and {} GB is free. Close what uses the GPU, \
-             then press Retry.",
-            shown_name(model),
-            gigabytes(*need_mib, true),
-            gigabytes(*free_mib, false)
-        ),
+        } => no_fit_words(model, *need_mib, *free_mib),
         Failure::LoadFailed { model, server } => {
             let server = shown_name(server);
             format!(
@@ -410,6 +404,18 @@ pub(crate) fn gigabytes(mib: u64, up: bool) -> String {
     } else {
         format!("{}.{}", tenths / 10, tenths % 10)
     }
+}
+
+/// The words of a model that needs more graphics memory than is free (also a picture or video
+/// job's, G5a).
+pub(crate) fn no_fit_words(model: &str, need_mib: u64, free_mib: u64) -> String {
+    format!(
+        "{} needs about {} GB of graphics memory and {} GB is free. Close what uses the GPU, \
+         then press Retry.",
+        shown_name(model),
+        gigabytes(need_mib, true),
+        gigabytes(free_mib, false)
+    )
 }
 
 /// A time limit in words: 240 -> "4 minutes", 90 -> "90 seconds".

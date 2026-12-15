@@ -67,6 +67,7 @@ use serde_json::{json, Value};
 use crate::conversation::{Conversation, Phase};
 use crate::delete::{self, Cleanup, EngineCopy, Kept, KeptAction};
 use crate::earlier::{self, Earlier, Effect};
+use crate::generate::{self, Fx, Generate};
 use crate::keyroute::{self, Route};
 use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::memory::{self, Offer, Offering};
@@ -469,6 +470,8 @@ pub struct Service {
     key: crate::key::Row,
     /// (W3-4b) Key starts waiting for the hub's answer to `secrets.get`.
     key_waits: Vec<keyroute::Wait>,
+    /// (G5a) Pictures and videos: the jobs, the section and the job pages. Off in shipped data.
+    generate: Generate,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -712,6 +715,8 @@ impl Service {
             .map(|e| e.folder.clone());
         let (tx, rx) = mpsc::channel();
         let undo_root = store.dir().join(crate::undo::FOLDER);
+        let mut generate = Generate::shipped(store.dir(), store.writable());
+        generate.attach(tx.clone());
         Service {
             key_gen: 0,
             store,
@@ -763,7 +768,21 @@ impl Service {
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
             key: crate::key::Row::new(),
             key_waits: Vec::new(),
+            generate,
         }
+    }
+
+    /// (G5a) Pictures and videos as `generate` has them: the tests' and renders' way in. The
+    /// app's own is [`Generate::shipped`], which draws nothing.
+    pub fn with_generate(mut self, mut generate: Generate) -> Service {
+        generate.attach(self.tx.clone());
+        self.generate = generate;
+        self
+    }
+
+    /// (G5a) Pictures and videos.
+    pub fn generate(&self) -> &Generate {
+        &self.generate
     }
 
     /// (wake diagnosis) Where the app's diagnostic lines go (tests: a recorder).
@@ -1313,6 +1332,9 @@ impl Service {
         // (W3-3) The default memory for new conversations: read now, so a hand edit is seen; the
         // warm-up asks for it too.
         let memory_view = self.memory_view();
+        // (G5a) Pictures and videos: after the conversation lines, before the machinery. Not drawn
+        // while there is no runtime and no job, so a PC without them sees nothing.
+        kids.extend(self.generate.section(self.gaming));
         let mut engines = crate::engines::section_with(
             &self.readiness,
             self.reserved,
@@ -1767,15 +1789,22 @@ impl Service {
         // (A3 S7) Thicket's conversations go last, in a group of their own; the
         // app's own take the rest of the caps.
         let earlier = self.earlier.group();
-        let mut left = ROWS - earlier.as_ref().map_or(0, |g| g.rows.len());
+        // (G5a) Pictures and videos stand among the folders by their newest row's activity, and
+        // are sent even with no rows (so that their New works on a PC that made nothing yet).
+        let made = self.generate.group();
+        let mut left = ROWS
+            .saturating_sub(earlier.as_ref().map_or(0, |g| g.rows.len()))
+            .saturating_sub(made.as_ref().map_or(0, |(g, _)| g.rows.len()));
         let mut out = Vec::new();
-        for (folder, _, mut rows) in groups
+        let mut activity = Vec::new();
+        for (folder, newest, mut rows) in groups
             .into_iter()
-            .take(GROUPS - usize::from(earlier.is_some()))
+            .take(GROUPS - usize::from(earlier.is_some()) - usize::from(made.is_some()))
         {
             if left == 0 {
                 break;
             }
+            activity.push(newest);
             rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
             let rows: Vec<ChildRow> = rows.into_iter().take(left).map(|(_, r)| r).collect();
             left -= rows.len();
@@ -1791,6 +1820,13 @@ impl Service {
                 rows,
                 new: Some(words::NEW_HERE.into()),
             });
+        }
+        if let Some((group, newest)) = made {
+            let at = activity
+                .iter()
+                .position(|a| *a < newest)
+                .unwrap_or(out.len());
+            out.insert(at, group);
         }
         out.extend(earlier);
         UiChildren {
@@ -3097,6 +3133,10 @@ impl Service {
                 self.earlier.made(made);
                 self.earlier_effects();
             }
+            Input::Generate(made) => {
+                self.generate.made(made);
+                self.generate_effects();
+            }
         }
     }
 
@@ -3895,6 +3935,17 @@ impl Service {
                 }
             }
         }
+        // (G5a) Pictures and videos: their thumbnails, only for pages in sight.
+        for asset in self.generate.take_assets() {
+            match session.asset_put(&asset) {
+                Err(SessionError::Protocol(e)) => {
+                    log::warn!("workbench: a picture wasn't sent: {e}")
+                }
+                r => {
+                    r?;
+                }
+            }
+        }
         for ask in self.earlier.take_asks() {
             let id = session.request(ask.method(), ask.params())?;
             self.earlier.sent(id, ask, Instant::now());
@@ -3938,7 +3989,26 @@ impl Handler for Service {
             if open.panel != PANEL {
                 return Err(RpcError::new(code::INVALID_PARAMS, "no such page"));
             }
+            // (G5a) The Generate page comes with G5b: until then New of the pictures group is a
+            // press the app can't answer, and the hub says so in its own words.
+            if open.group.as_deref() == Some(generate::GROUP) {
+                return Err(RpcError::new(code::UNSUPPORTED, "no Generate page yet"));
+            }
             return self.new_draft(open.group.as_deref());
+        }
+        // (G5a) A job's page: its state now, its picture as it is made.
+        if let Some(id) = Generate::job_of(&open.panel, PANEL) {
+            let opened = self.generate.open(&id);
+            if opened.is_err() {
+                // A job that is no more: its tabs close.
+                self.out.push(Out::Gone(UiChildGone {
+                    panel: open.panel.clone(),
+                }));
+                self.generate_effects();
+                return Err(gone());
+            }
+            self.generate_effects();
+            return opened;
         }
         // (A3 S7) An earlier conversation: its frame now, its messages as they are read.
         if let Some(id) = Self::earlier_of(&open.panel).map(str::to_string) {
@@ -4002,6 +4072,17 @@ impl Handler for Service {
             self.key_changed(had);
             self.page_changed();
             return Ok(json!({}));
+        }
+        // (G5a) The pictures section of the Workbench page, and a job's page.
+        if event.panel == PANEL && event.node.starts_with("wb-gen-") {
+            let answered = self.generate.event(&event.node, &event.kind, &event.value);
+            self.generate_effects();
+            return answered;
+        }
+        if let Some(id) = Generate::job_of(&event.panel, PANEL) {
+            let answered = self.generate.job_event(&id, &event.node, &event.kind);
+            self.generate_effects();
+            return answered;
         }
         if event.panel == PANEL {
             return match (event.node.as_str(), event.kind.as_str()) {
@@ -4087,6 +4168,18 @@ impl Handler for Service {
                 _ => {}
             }
         }
+        // (G5a) What is in sight is sent thumbnails; a page closed lets go of its own.
+        if method == "ui.visibility" {
+            let panel = params["panel"].as_str().unwrap_or_default();
+            let state = params["state"].as_str().unwrap_or_default();
+            if panel == PANEL {
+                self.generate.set_in_sight(state);
+                self.generate_effects();
+            } else if let Some(id) = Generate::job_of(panel, PANEL) {
+                self.generate.job_visibility(&id, state);
+                self.generate_effects();
+            }
+        }
         // (A3 S7) The Workbench page in sight: the earlier Workbench is asked for its list
         // (at most once per earlier::ASK_EVERY). An earlier conversation's page closed: what it
         // held goes.
@@ -4145,6 +4238,12 @@ impl Handler for Service {
                 // answered (`hub_line`); one reaching here can't wait for that.
                 if Self::earlier_of(&a.panel).is_some() {
                     return Err(refused(earlier::words::DELETE_BROKEN));
+                }
+                // (G5a) A picture's or video's row.
+                if let Some(id) = Generate::job_of(&a.panel, PANEL) {
+                    let answered = self.generate.delete_row(&id);
+                    self.generate_effects();
+                    return answered;
                 }
                 self.delete(&a.panel)
             }
@@ -4235,6 +4334,31 @@ impl Service {
     /// (A3 S7) The earlier conversations as the list and the Workbench page show them.
     pub fn earlier(&self) -> &Earlier {
         &self.earlier
+    }
+
+    /// (G5a) Sends what pictures and videos changed: the Workbench page, the list, a job's page,
+    /// a job gone; and starts the next thumbnails.
+    fn generate_effects(&mut self) {
+        self.generate.pump();
+        for fx in self.generate.take_fx() {
+            match fx {
+                Fx::Page => self.page_changed(),
+                Fx::List => self.list(),
+                Fx::Set(id) => {
+                    if let Some((title, tree)) = self.generate.job_tree(&id) {
+                        let panel = format!("{PANEL}.{id}");
+                        self.out
+                            .retain(|o| !matches!(o, Out::Set(s) if s.panel == panel));
+                        self.out.push(Out::Set(UiChildSet {
+                            panel,
+                            title: Some(title),
+                            tree,
+                        }));
+                    }
+                }
+                Fx::Gone(id) => self.gone(&id),
+            }
+        }
     }
 
     /// (A3 S7) Does what the earlier conversations asked for: lists, pages, gone tabs,

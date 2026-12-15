@@ -1,0 +1,611 @@
+//! The job store of pictures and videos (G5a, plan H4): `<data>\generate\jobs.json`, the index
+//! the list and the gallery read, and `<data>\generate\jobs\<id>.json`, one record per job with
+//! what its page recaps (what was asked for and what it was made with). Only the read side and
+//! the removal of a job are used by the app in G5a: nothing writes a job yet but the tests and
+//! renders, which write fixtures.
+//!
+//! Read like the conversation store ([`crate::store`]): a size cap before anything is parsed, a
+//! version, one bad entry dropped alone (its record is left alone), a file that isn't an index at
+//! all set aside as `.bad` (our own file only, never one we didn't write), and every write a
+//! temporary file moved over the real one with [`crate::store::replace_file`]. Every text in a
+//! record is untrusted: it is written out as one line and cut when read.
+//!
+//! A job's files are named by the index (`file`, `poster`: names, never paths) and live in the
+//! outputs folder; the app reaches them only through [`crate::pictures`]'s checks.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use hideout_acp::visible;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::words::Cause;
+
+/// The index's file name.
+pub const INDEX: &str = "jobs.json";
+/// The folder of per-job records, beside the index.
+pub const RECORDS: &str = "jobs";
+/// The folder of thumbnails, beside the index.
+pub const THUMBS: &str = "thumbs";
+/// The index's version.
+pub const VERSION: u32 = 1;
+/// A file larger than this is not read: the index of 500 jobs is about 150 KiB.
+pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// The most jobs the app keeps in view.
+pub const MAX_JOBS: usize = 500;
+/// The longest title, in characters (a list row's, and a page's heading).
+pub const TITLE: usize = 60;
+/// The longest description, in characters.
+pub const DESCRIPTION: usize = 2_000;
+/// The longest word of a setting or a name.
+const WORD: usize = 80;
+
+/// Whether `id` names a job: `g-` and 16 lowercase hex digits (also a valid child row id).
+pub fn id_ok(id: &str) -> bool {
+    id.strip_prefix("g-")
+        .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// A file name the index may carry: one name, no folder, no stream, no device, not hidden.
+pub fn file_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
+}
+
+/// What a job makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Picture,
+    Video,
+}
+
+/// Where a job is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// In line, or paused for gaming or a game reservation.
+    Waiting,
+    /// Being made.
+    Making,
+    /// Needs the user's choice (G5b's time-rule card).
+    NeedsGo,
+    Failed(Cause),
+    Done,
+    /// Stopped while it was being made.
+    Stopped,
+    /// Cancelled while it waited.
+    Cancelled,
+}
+
+/// A job's index entry: what the list and the gallery need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    pub id: String,
+    pub kind: Kind,
+    pub state: State,
+    /// The description's first line, cut to [`TITLE`] characters.
+    pub title: String,
+    /// When it was made (milliseconds since 1970), for the order.
+    pub at: u64,
+    /// A finished job whose page was opened since.
+    pub opened: bool,
+    pub width: u32,
+    pub height: u32,
+    /// A video's length in seconds.
+    pub seconds: Option<u32>,
+    pub sound: bool,
+    /// The result's file name in the outputs folder.
+    pub file: Option<String>,
+    /// A video's poster frame: a still beside it.
+    pub poster: Option<String>,
+    /// How long it took, in seconds.
+    pub took: Option<u64>,
+}
+
+/// A job's record: what its page recaps (plan §4.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detail {
+    pub description: String,
+    /// The settings as the user read them: each a kind's own title ("Square", "Best, slower").
+    pub kind: String,
+    pub shape: String,
+    pub length: Option<String>,
+    pub quality: String,
+    pub style: Option<String>,
+    pub model: String,
+    pub seed: u64,
+    /// When it was made, as a line of words ("2026-12-14 14:02").
+    pub made: String,
+}
+
+impl Job {
+    /// Whether the job is a finished result with a file.
+    pub fn is_result(&self) -> bool {
+        self.state == State::Done && self.file.is_some()
+    }
+
+    /// Whether the job still waits or is being made: Delete stops it.
+    pub fn is_live(&self) -> bool {
+        matches!(self.state, State::Waiting | State::Making | State::NeedsGo)
+    }
+}
+
+// ---- the wire shape (private): what the files say ----
+
+#[derive(Serialize, Deserialize)]
+struct Wire {
+    id: String,
+    kind: Kind,
+    state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cause: Option<WireCause>,
+    title: String,
+    #[serde(default)]
+    at: u64,
+    #[serde(default)]
+    opened: bool,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
+    #[serde(default)]
+    sound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    took: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireCause {
+    why: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    need_mib: u64,
+    #[serde(default)]
+    free_mib: u64,
+    #[serde(default)]
+    faster: bool,
+    /// A drive or a folder.
+    #[serde(default)]
+    place: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDetail {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    shape: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<String>,
+    #[serde(default)]
+    quality: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<String>,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    seed: u64,
+    #[serde(default)]
+    made: String,
+}
+
+/// A text from a file: one line of plain text, cut to `max` characters.
+fn line(s: &str, max: usize) -> String {
+    crate::service::shown(s, max)
+}
+
+fn state_of(w: &Wire) -> Option<State> {
+    Some(match w.state.as_str() {
+        "waiting" => State::Waiting,
+        "making" => State::Making,
+        "needs_go" => State::NeedsGo,
+        "done" => State::Done,
+        "stopped" => State::Stopped,
+        "cancelled" => State::Cancelled,
+        "failed" => {
+            let c = w.cause.as_ref()?;
+            let (model, place) = (line(&c.model, WORD), line(&c.place, 200));
+            State::Failed(match c.why.as_str() {
+                "memory" => Cause::Memory { faster: c.faster },
+                "no_room" => Cause::NoRoom {
+                    model,
+                    need_mib: c.need_mib,
+                    free_mib: c.free_mib,
+                },
+                "crashed" => Cause::Crashed,
+                "closed" => Cause::Closed,
+                "drive_full" => Cause::DriveFull { drive: place },
+                "not_saved" => Cause::NotSaved { folder: place },
+                "model_gone" => Cause::ModelGone { model },
+                "not_set_up" => Cause::NotSetUp,
+                "age" => Cause::Age,
+                _ => return None,
+            })
+        }
+        _ => return None,
+    })
+}
+
+fn cause_wire(c: &Cause) -> WireCause {
+    let blank = WireCause {
+        why: String::new(),
+        model: String::new(),
+        need_mib: 0,
+        free_mib: 0,
+        faster: false,
+        place: String::new(),
+    };
+    match c {
+        Cause::Memory { faster } => WireCause {
+            why: "memory".into(),
+            faster: *faster,
+            ..blank
+        },
+        Cause::NoRoom {
+            model,
+            need_mib,
+            free_mib,
+        } => WireCause {
+            why: "no_room".into(),
+            model: model.clone(),
+            need_mib: *need_mib,
+            free_mib: *free_mib,
+            ..blank
+        },
+        Cause::Crashed => WireCause {
+            why: "crashed".into(),
+            ..blank
+        },
+        Cause::Closed => WireCause {
+            why: "closed".into(),
+            ..blank
+        },
+        Cause::DriveFull { drive } => WireCause {
+            why: "drive_full".into(),
+            place: drive.clone(),
+            ..blank
+        },
+        Cause::NotSaved { folder } => WireCause {
+            why: "not_saved".into(),
+            place: folder.clone(),
+            ..blank
+        },
+        Cause::ModelGone { model } => WireCause {
+            why: "model_gone".into(),
+            model: model.clone(),
+            ..blank
+        },
+        Cause::NotSetUp => WireCause {
+            why: "not_set_up".into(),
+            ..blank
+        },
+        Cause::Age => WireCause {
+            why: "age".into(),
+            ..blank
+        },
+    }
+}
+
+fn state_word(s: &State) -> &'static str {
+    match s {
+        State::Waiting => "waiting",
+        State::Making => "making",
+        State::NeedsGo => "needs_go",
+        State::Failed(_) => "failed",
+        State::Done => "done",
+        State::Stopped => "stopped",
+        State::Cancelled => "cancelled",
+    }
+}
+
+fn to_wire(j: &Job) -> Wire {
+    Wire {
+        id: j.id.clone(),
+        kind: j.kind,
+        state: state_word(&j.state).into(),
+        cause: match &j.state {
+            State::Failed(c) => Some(cause_wire(c)),
+            _ => None,
+        },
+        title: j.title.clone(),
+        at: j.at,
+        opened: j.opened,
+        width: j.width,
+        height: j.height,
+        seconds: j.seconds,
+        sound: j.sound,
+        file: j.file.clone(),
+        poster: j.poster.clone(),
+        took: j.took,
+    }
+}
+
+fn from_wire(w: Wire) -> Option<Job> {
+    if !id_ok(&w.id) {
+        return None;
+    }
+    let state = state_of(&w)?;
+    let title = line(&w.title, TITLE);
+    let name = |n: Option<String>| n.filter(|n| file_name_ok(n));
+    Some(Job {
+        id: w.id,
+        kind: w.kind,
+        state,
+        title,
+        at: w.at,
+        opened: w.opened,
+        width: w.width,
+        height: w.height,
+        seconds: w.seconds,
+        sound: w.sound,
+        file: name(w.file),
+        poster: name(w.poster),
+        took: w.took,
+    })
+}
+
+/// What reading the index found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// Entries that couldn't be used and were left out.
+    pub dropped: usize,
+    /// Where an index that is no index was set aside.
+    pub set_aside: Option<PathBuf>,
+    /// An index of a newer version: left alone, never written.
+    pub newer: bool,
+}
+
+/// The job store: the index in memory, and where it lives.
+#[derive(Debug)]
+pub struct Store {
+    dir: PathBuf,
+    jobs: Vec<Job>,
+    opened: Opened,
+    writable: bool,
+}
+
+impl Store {
+    /// Reads `<dir>\jobs.json` (`dir` is `<data>\generate`). A missing file is no jobs; nothing
+    /// is created. `writable`: whether the app may write (the conversation store's word).
+    pub fn open(dir: &Path, writable: bool) -> Store {
+        let mut store = Store {
+            dir: dir.to_path_buf(),
+            jobs: Vec::new(),
+            opened: Opened::default(),
+            writable,
+        };
+        let path = dir.join(INDEX);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => return store,
+        };
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            store.set_aside(&path);
+            return store;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return store;
+        };
+        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+            store.set_aside(&path);
+            return store;
+        };
+        let Some(version) = v.get("version").and_then(Value::as_u64) else {
+            store.set_aside(&path);
+            return store;
+        };
+        if version > u64::from(VERSION) {
+            store.opened.newer = true;
+            store.writable = false;
+            return store;
+        }
+        let Some(list) = v.get("jobs").and_then(Value::as_array) else {
+            store.set_aside(&path);
+            return store;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for raw in list {
+            match serde_json::from_value::<Wire>(raw.clone())
+                .ok()
+                .and_then(from_wire)
+            {
+                Some(job) if seen.insert(job.id.clone()) && store.jobs.len() < MAX_JOBS => {
+                    store.jobs.push(job)
+                }
+                _ => store.opened.dropped += 1,
+            }
+        }
+        // Newest first; the id breaks a tie so that the order never wobbles.
+        store
+            .jobs
+            .sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+        store
+    }
+
+    /// An index that isn't one is moved aside as `jobs.json.bad` (ours, and only ours).
+    fn set_aside(&mut self, path: &Path) {
+        if !self.writable {
+            return;
+        }
+        let bad = self.dir.join(format!("{INDEX}.bad"));
+        match std::fs::rename(path, &bad) {
+            Ok(()) => self.opened.set_aside = Some(bad),
+            Err(e) => log::warn!("workbench: couldn't set {} aside: {e}", path.display()),
+        }
+    }
+
+    pub fn jobs(&self) -> &[Job] {
+        &self.jobs
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    pub fn opened(&self) -> &Opened {
+        &self.opened
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
+    /// The record of job `id`: what the page recaps. Missing or unreadable: the default, empty.
+    pub fn detail(&self, id: &str) -> Detail {
+        if !id_ok(id) {
+            return Detail::default();
+        }
+        let path = self.dir.join(RECORDS).join(format!("{id}.json"));
+        let read = || -> Option<WireDetail> {
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if !meta.is_file() || meta.len() > MAX_BYTES {
+                return None;
+            }
+            serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
+        };
+        let Some(w) = read() else {
+            return Detail::default();
+        };
+        let some = |s: Option<String>| s.map(|s| line(&s, WORD)).filter(|s| !s.is_empty());
+        Detail {
+            // The description is plain text: its newlines are kept (it is shown as text), its
+            // control and direction characters are not.
+            description: visible::block(
+                &w.description,
+                visible::Block {
+                    lines: 60,
+                    line: 400,
+                    chars: DESCRIPTION,
+                },
+            ),
+            kind: line(&w.kind, WORD),
+            shape: line(&w.shape, WORD),
+            length: some(w.length),
+            quality: line(&w.quality, WORD),
+            style: some(w.style),
+            model: line(&w.model, WORD),
+            seed: w.seed,
+            made: line(&w.made, WORD),
+        }
+    }
+
+    /// Writes the index (`.tmp`, flushed, moved over the real one). Never on a store that is
+    /// read only or newer than this app.
+    pub fn save(&self) -> io::Result<()> {
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this store is read only",
+            ));
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let doc = serde_json::json!({
+            "version": VERSION,
+            "jobs": self.jobs.iter().map(to_wire).collect::<Vec<_>>(),
+        });
+        let mut bytes = serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        let tmp = self.dir.join(format!("{INDEX}.tmp"));
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        crate::store::replace_file(&tmp, &self.dir.join(INDEX))
+    }
+
+    /// Marks a finished job as opened. True when something changed.
+    pub fn mark_opened(&mut self, id: &str) -> bool {
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) if !j.opened => {
+                j.opened = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds `job` (fixtures, and G5b's job client): newest first. Not written until [`save`].
+    ///
+    /// [`save`]: Store::save
+    pub fn put(&mut self, job: Job, detail: Option<&Detail>) -> io::Result<()> {
+        if let Some(d) = detail {
+            self.write_detail(&job.id, d)?;
+        }
+        self.jobs.retain(|j| j.id != job.id);
+        self.jobs.push(job);
+        self.jobs
+            .sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+        self.save()
+    }
+
+    fn write_detail(&self, id: &str, d: &Detail) -> io::Result<()> {
+        if !id_ok(id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a job id"));
+        }
+        let folder = self.dir.join(RECORDS);
+        std::fs::create_dir_all(&folder)?;
+        let wire = WireDetail {
+            description: d.description.clone(),
+            kind: d.kind.clone(),
+            shape: d.shape.clone(),
+            length: d.length.clone(),
+            quality: d.quality.clone(),
+            style: d.style.clone(),
+            model: d.model.clone(),
+            seed: d.seed,
+            made: d.made.clone(),
+        };
+        let tmp = folder.join(format!("{id}.json.tmp"));
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(&wire).map_err(io::Error::other)?,
+        )?;
+        crate::store::replace_file(&tmp, &folder.join(format!("{id}.json")))
+    }
+
+    /// Takes job `id` off the index and writes it (the record and the thumbnails are the
+    /// caller's to remove, after this holds). Err: nothing changed.
+    pub fn remove(&mut self, id: &str) -> io::Result<()> {
+        let Some(at) = self.jobs.iter().position(|j| j.id == id) else {
+            return Ok(());
+        };
+        let job = self.jobs.remove(at);
+        match self.save() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.jobs.insert(at, job);
+                Err(e)
+            }
+        }
+    }
+
+    /// The per-job record's path (to remove it).
+    pub fn record_path(&self, id: &str) -> PathBuf {
+        self.dir.join(RECORDS).join(format!("{id}.json"))
+    }
+
+    /// The folder of thumbnails.
+    pub fn thumbs_dir(&self) -> PathBuf {
+        self.dir.join(THUMBS)
+    }
+}
