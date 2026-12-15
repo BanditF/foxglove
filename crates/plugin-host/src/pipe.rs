@@ -510,7 +510,7 @@ mod tests {
         let own = own.to_string_lossy();
         assert!(
             id.image_path
-                .eq_ignore_ascii_case(own.trim_start_matches(r"\\?\")),
+                .eq_ignore_ascii_case(&hideout_contract::path::strip_verbatim(&own)),
             "{} is not {own}",
             id.image_path
         );

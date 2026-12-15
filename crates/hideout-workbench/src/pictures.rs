@@ -207,8 +207,7 @@ fn shaped_as(path: &Path, shape: Shape) -> Result<(), Refused> {
 
 /// A path as compared: no `\\?\`, lower case, `\` separators, no trailing `\`.
 fn key(p: &Path) -> String {
-    let s = p.display().to_string();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let s = hideout_contract::path::strip_verbatim(&p.display().to_string());
     s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
@@ -311,7 +310,7 @@ fn long_names(path: &Path) -> std::path::PathBuf {
             let long = OsString::from_wide(&buf[..n])
                 .to_string_lossy()
                 .into_owned();
-            return std::path::PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long));
+            return std::path::PathBuf::from(hideout_contract::path::strip_verbatim(&long));
         }
         buf.resize(n + 1, 0);
     }
@@ -630,6 +629,13 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    /// The comparison key drops `\\?\UNC\` to the plain share, lower case.
+    #[test]
+    fn a_unc_key_is_the_plain_share() {
+        assert_eq!(key(Path::new(r"\\?\UNC\H\S\Pics\")), r"\\h\s\pics");
+        assert_eq!(key(Path::new(r"\\?\C:\Pics")), r"c:\pics");
     }
 
     #[test]

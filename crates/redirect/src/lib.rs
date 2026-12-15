@@ -38,11 +38,9 @@ pub struct Redirect {
 /// Foxglove's own package gives `None`.
 pub fn redirected(requested: &Path, real: &str) -> Option<Redirect> {
     let plain = |p: &str| {
-        let p = p.strip_prefix(r"\\?\UNC\").map_or_else(
-            || p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
-            |rest| format!(r"\\{rest}"),
-        );
-        p.replace('/', "\\").to_ascii_lowercase()
+        hideout_contract::path::strip_verbatim(p)
+            .replace('/', "\\")
+            .to_ascii_lowercase()
     };
     let (asked, got) = (plain(&requested.to_string_lossy()), plain(real));
     if asked == got {
@@ -55,10 +53,7 @@ pub fn redirected(requested: &Path, real: &str) -> Option<Redirect> {
         return None;
     }
     // The family name as Windows spells it (the lower-cased copy has the same length).
-    let real_plain = real
-        .strip_prefix(r"\\?\")
-        .unwrap_or(real)
-        .replace('/', "\\");
+    let real_plain = hideout_contract::path::strip_verbatim(real).replace('/', "\\");
     let offset = real_plain.len() - got.len();
     let package = real_plain[offset + at..offset + at + end].to_string();
     if package
@@ -145,6 +140,22 @@ mod tests {
             r.path,
             r"C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log"
         );
+    }
+
+    /// A `\\?\UNC\` answer is cleaned the same way on both sides, so the package is cut from the
+    /// right place.
+    #[test]
+    fn a_unc_answer_is_cleaned_like_the_asked_path() {
+        let asked = PathBuf::from(r"\\srv\share\Users\x\AppData\Roaming\Foxglove\f.log");
+        let real = r"\\?\UNC\srv\share\Users\x\AppData\Local\Packages\Fam_1\LocalCache\Roaming\Foxglove\f.log";
+        let r = redirected(&asked, real).expect("redirected");
+        assert_eq!(r.package, "Fam_1");
+        assert!(r.path.starts_with(r"\\srv\share\"), "{}", r.path);
+        assert!(redirected(
+            &asked,
+            r"\\?\UNC\srv\share\Users\x\AppData\Roaming\Foxglove\f.log"
+        )
+        .is_none());
     }
 
     /// #894: the flasher's history and the lab's injection log, under %LOCALAPPDATA%.

@@ -76,7 +76,7 @@ impl PeerHold for SystemHold {
         // answer, the path and the hash; the process is asked again for its image while it is
         // open.
         let mut file = proc.program_file(&named)?;
-        let held = plain_local(&final_path(&file)?.to_string_lossy())?.to_string();
+        let held = plain_local(&final_path(&file)?.to_string_lossy())?;
         if !held.eq_ignore_ascii_case(&named.to_string_lossy()) {
             return None;
         }
@@ -110,14 +110,13 @@ fn canonical(p: &Path) -> Option<PathBuf> {
 
 /// A canonical path as plain text: the `\\?\` prefix dropped. `None` for a network path, in
 /// either spelling (`\\?\UNC\server\share` or `\\server\share`).
-fn plain_local(s: &str) -> Option<&str> {
-    if s.starts_with(r"\\?\UNC\") {
-        return None;
-    }
-    let plain = s.strip_prefix(r"\\?\").unwrap_or(s);
+fn plain_local(s: &str) -> Option<String> {
+    // `\\?\UNC\h\s` comes out as `\\h\s`, which is no drive path, so a share is refused below.
+    let plain = hideout_contract::path::strip_verbatim(s);
     // Only `<letter>:\`: a device path, a volume GUID or a share is no program the hub names.
     let b = plain.as_bytes();
-    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then_some(plain)
+    let local = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    local.then_some(plain)
 }
 
 /// The path the open handle names (the file itself, not what was asked for).
@@ -204,13 +203,15 @@ mod tests {
         assert_eq!(plain_local(r"\\?\UNC\server\share\tool.exe"), None);
         assert_eq!(plain_local(r"\\server\share\tool.exe"), None);
         assert_eq!(
-            plain_local(r"\\?\C:\Tools\tool.exe"),
+            plain_local(r"\\?\C:\Tools\tool.exe").as_deref(),
             Some(r"C:\Tools\tool.exe")
         );
         assert_eq!(
-            plain_local(r"C:\Tools\tool.exe"),
+            plain_local(r"C:\Tools\tool.exe").as_deref(),
             Some(r"C:\Tools\tool.exe")
         );
+        assert_eq!(plain_local(r"\\?\unc\server\share\tool.exe"), None);
+        assert_eq!(plain_local(r"\\?\Unc\server\share\tool.exe"), None);
         // Only `<letter>:\` is a local program file.
         for p in [
             r"\\?\Volume{0000-1111}\tool.exe",

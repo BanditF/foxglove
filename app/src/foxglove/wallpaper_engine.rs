@@ -149,8 +149,9 @@ fn decide(lab: bool, stand_in: Option<PathBuf>, installed: &[PathBuf]) -> Reach 
 fn overlap(a: &Path, b: &Path) -> bool {
     let key = |p: &Path| {
         let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
-        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        let s = hideout_contract::path::strip_verbatim(&p.to_string_lossy())
+            .replace('/', "\\")
+            .to_lowercase();
         s.trim_end_matches('\\').to_string()
     };
     let (a, b) = (key(a), key(b));
@@ -542,6 +543,17 @@ mod tests {
             );
         }
         s + "}\n"
+    }
+
+    /// A `\\?\UNC\` spelling and the plain share compare as the same folder.
+    #[test]
+    fn overlap_sees_a_unc_share_in_either_spelling() {
+        let (a, b) = (
+            Path::new(r"\\?\UNC\H\S\Steam"),
+            Path::new(r"\\h\s\steam\we"),
+        );
+        assert!(overlap(a, b));
+        assert!(!overlap(a, Path::new(r"\\h\s\other")));
     }
 
     #[test]
