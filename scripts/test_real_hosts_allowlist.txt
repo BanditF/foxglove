@@ -1,0 +1,8 @@
+# Justified uses in test scripts: path<TAB>rule<TAB>why (scripts/test_no_real_hosts.py). Empty is best; every line needs its reason.
+scripts/hooks/test_guard.py	network	Text only: command lines handed to the pure hook checker, with gh and git replaced by lambdas; nothing is run
+scripts/hooks/test_guard.py	url	Text only: a PR address inside one of those command lines
+scripts/ops/test-comfyui-install.ps1	network	Text only: the fake uv.cmd logs "pip install" lines, and the checks read them; the script under test runs in test mode (scripts/ops/test-guard.ps1)
+scripts/ops/test-comfyui-install.ps1	url	Pin data edited to a fake or refused host (evil.example, fake.test) and the real host named only to prove test mode refuses it, on a copy of the script whose network call is cut off
+scripts/ops/test-ops.ps1	network	Text only: winget output parsed from a string, and a check that stall-check.ps1 has no web call
+scripts/test_check_hub_deps.py	url	Text only: the crates.io index address in a fake cargo metadata record
+scripts/test_wix_hideout.py	network	Text only: a list of words the installer text must not contain

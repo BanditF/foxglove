@@ -178,3 +178,7 @@ flash outside On-call, a Foxglove launch without On-call's OK, a second listener
 a PR or push to the wrong base, a worktree outside `splitkeeb\worktrees\`, and a cargo build
 outside a build slot (`scripts/build-slot.ps1`; `check.ps1` takes one itself). Each message says
 the one deliberate way past it.
+
+## Tests never touch a real host
+
+A test or mutation script never downloads, fetches, installs or opens a connection to a real host, whatever else it checks: not with a root rule removed, not by mistake (#1855: a mutation check once fetched the real ComfyUI archive). A script that can download runs in test mode (`FOXGLOVE_TEST_MODE=1`, `scripts/ops/test-guard.ps1`): it refuses every host that is not a fake (`fake.test`, `*.fake.test`, loopback) with exit 2 and one plain line, and a fake host is served by a downloader script in the test's own scratch folder (`FOXGLOVE_TEST_DOWNLOADER`), never by a connection. Use `-ArchiveFile`, stub exes, loopback listeners or `.invalid` names; when a test has to prove a refusal of a real host, run it on a copy of the script whose network call is cut off (see `test-comfyui-install.ps1`). `scripts/test_no_real_hosts.py` fails on a real-host URL or a network call in any test script; a justified text-only use goes in `scripts/test_real_hosts_allowlist.txt` with its reason.
