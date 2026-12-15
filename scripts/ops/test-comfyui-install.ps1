@@ -1,11 +1,15 @@
 # MIT. Window-free tests for tools/comfyui-install.ps1 (G4a). Fakes only: a local zip, a fake uv.cmd, scratch
 # folders under the worktree's target folder (never %TEMP%, never C:\AI). No network is touched: the script's
 # online paths are not exercised (a refusal happens before any connection), no real uv, no Python, no ComfyUI.
+# Test mode (FOXGLOVE_TEST_MODE=1, set below; scripts\ops\test-guard.ps1, #1855): the script refuses every host that is
+# not a fake. The guard proofs run copies of the script whose network call is also cut off, so they cannot reach a host even if the guard were broken.
 # Run by check.ps1. Exit 0 if all pass.
 #   powershell -File scripts\ops\test-comfyui-install.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 . (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText: every child below runs with no console window
+. (Join-Path $here 'test-guard.ps1')
+$env:FOXGLOVE_TEST_MODE = '1'   # before anything else: from here on the script under test can name only a fake host
 $repo = [IO.Path]::GetFullPath((Join-Path $here '..\..'))
 $script = Join-Path $repo 'tools\comfyui-install.ps1'
 $pinSrc = Join-Path $repo 'crates\hideout-workbench\runtimes\comfyui.toml'
@@ -132,6 +136,105 @@ exit 1
     $o = Invoke-HiddenText $ps $a
     Check 'a lock that is not the one the pin names is refused' ($LASTEXITCODE -eq 2 -and $o -match 'SHA-256 differs')
 
+    # ---- 2b. the test-harness guard (#1855): a real host is refused in test mode, with or without the root confinement ----
+    Check 'guard: fake hosts are fake.test, *.fake.test and loopback; nothing else' ((Test-FakeHost 'fake.test') -and (Test-FakeHost 'a.fake.test') -and (Test-FakeHost '127.0.0.1') -and (Test-FakeHost 'localhost') -and (Test-FakeHost '[::1]') -and
+        -not (Test-FakeHost 'codeload.github.com') -and -not (Test-FakeHost 'evilfake.test') -and -not (Test-FakeHost 'fake.test.evil.com') -and -not (Test-FakeHost 'huggingface.co'))
+    $scratchTopHere = [IO.Path]::GetFullPath($scratchRoot).TrimEnd('\') + '\'
+    Check 'guard: a real host is refused whatever the downloader (the plain line names the rule)' ((Get-TestNetworkRefusal 'https://codeload.github.com/Comfy-Org/ComfyUI/zip/x' $scratchTopHere) -match 'not a fake; tests never reach a real host')
+    # A copy of the script with its one network call cut off, so these proofs cannot reach a host even if a guard line were broken.
+    function New-Mutant([string]$name, [scriptblock]$edit) {
+        $d = Join-Path $tmp "$name\tools"; New-Item -ItemType Directory -Force $d | Out-Null
+        $t = [IO.File]::ReadAllText($script)
+        if (([regex]::Matches($t, [regex]::Escape('$resp = $req.GetResponse()'))).Count -ne 1) { throw 'the network call is no longer one line: update this test' }
+        $t = $t.Replace('$resp = $req.GetResponse()', "throw 'BLOCKED-BY-TEST: the network call was reached'")
+        if ($edit) { $t = & $edit $t }
+        $f = Join-Path $d 'comfyui-install.ps1'; [IO.File]::WriteAllText($f, $t, $utf8); $f
+    }
+    function Invoke-Mutant([string]$Path, [string[]]$More, [string]$Root) {
+        $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Path, '-PinFile', $pin, '-LockFile', $lock, '-OpsScripts', $here, '-RootOverride', $Root, '-ModelsOverride', (Join-Path $tmp 'mut-plain\target\test-scratch\models-m'),
+               '-Uv', $uv, '-ModelRecord', (Join-Path $tmp 'mut-plain\target\test-scratch\model-downloads-m.json')) + $More
+        $o = Invoke-HiddenText $ps $a
+        @{ Out = $o; Code = $LASTEXITCODE }
+    }
+    $outside = Join-Path $tmp 'outside-root'   # not under the mutant's own scratch folder
+    $m0 = New-Mutant 'mut-plain'
+    $r = Invoke-Mutant $m0 @('-Yes', 'archive', '-Apply') $outside
+    Check 'guard: the plain script with a root outside scratch is refused by the root rule' ($r.Code -eq 2 -and $r.Out -match 'works only in' -and -not (Test-Path $outside))
+    $m1 = New-Mutant 'mut-noconfine' { param($t) $x = 'function Assert-Confined([string]$P, [string]$Allowed, [string]$What, [string]$Flag) {'; if (-not $t.Contains($x)) { throw 'Assert-Confined moved' }; $t.Replace($x, $x + "`r`n    return") }
+    $r = Invoke-Mutant $m1 @() $outside
+    Check 'guard: the mutation is real: with the root confinement removed a dry run no longer refuses the outside root' ($r.Code -eq 0 -and $r.Out -match 'DRY RUN')
+    $r = Invoke-Mutant $m1 @('-Yes', 'archive', '-Apply') $outside
+    Check 'guard: confinement removed + a real host: still refused in test mode, one plain line, exit 2, no request made' ($r.Code -eq 2 -and $r.Out -match 'test mode: host github\.com is not a fake; tests never reach a real host' -and $r.Out -notmatch 'BLOCKED-BY-TEST')
+    Check 'guard: nothing was downloaded or kept' (@(Get-ChildItem -Recurse -Force -File -ErrorAction SilentlyContinue $outside | Where-Object { $_.Name -like '*.zip*' }).Count -eq 0)
+    $m2 = New-Mutant 'mut-noguard' { param($t)
+        $rx = '(?s)if \(Test-NetworkTestMode\) \{(\r?\n\s+# Test mode: a fake host served)'
+        if (-not [regex]::IsMatch($t, $rx)) { throw 'the Save-Download guard moved' }
+        $y = $t.Replace('function Assert-Confined([string]$P, [string]$Allowed, [string]$What, [string]$Flag) {', 'function Assert-Confined([string]$P, [string]$Allowed, [string]$What, [string]$Flag) {' + "`r`n    return")
+        [regex]::Replace($y, $rx, 'if ($false) {$1') }
+    $r = Invoke-Mutant $m2 @('-Yes', 'archive', '-Apply') $outside
+    Check 'guard: confinement AND the download guard removed: the connection wall still refuses (the cut-off network call is not reached)' ($r.Code -eq 2 -and $r.Out -match 'test mode never opens a connection' -and $r.Out -notmatch 'BLOCKED-BY-TEST')
+    # a fake host with a fake downloader: the file arrives without a connection, and is still checked against the pin
+    $fakeDl = Join-Path $tmp 'fake-downloader.ps1'
+    [IO.File]::WriteAllText($fakeDl, "param([string]`$Url, [string]`$Part)`r`nAdd-Content -LiteralPath `$env:FAKE_DL_LOG -Value `$Url`r`nCopy-Item -LiteralPath `$env:FAKE_DL_ZIP -Destination `$Part -Force`r`n", $utf8)
+    $env:FAKE_DL_LOG = Join-Path $tmp 'fake-dl.log'; $env:FAKE_DL_ZIP = $zip
+    $fakePin = New-Pin 'pin-fake-host.toml' { param($t) $t.Replace('"https://github.com/Comfy-Org', '"https://fake.test/Comfy-Org').Replace('archive_hosts = ["github.com", "codeload.github.com"]', 'archive_hosts = ["fake.test"]') }
+    $fakeBad = New-Pin 'pin-fake-badhash.toml' { param($t) $t.Replace('"https://github.com/Comfy-Org', '"https://fake.test/Comfy-Org').Replace('archive_hosts = ["github.com", "codeload.github.com"]', 'archive_hosts = ["fake.test"]').Replace($zipHash, ('0' * 64)) }
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp 'root-fake')
+    Check 'guard: a fake host but no fake downloader: refused, nothing sent' ($r.Code -eq 2 -and $r.Out -match 'no fake downloader')
+    $env:FOXGLOVE_TEST_DOWNLOADER = $fakeDl
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp 'root-fake')
+    Check 'guard: a fake host with a fake downloader: it delivered the file (no connection) and the hash check still ran' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch' -and (Test-Path $env:FAKE_DL_LOG) -and (Get-Content -Raw $env:FAKE_DL_LOG) -match 'https://fake\.test/')
+    $r = Invoke-Mutant $m0 @('-Yes', 'archive', '-Apply') (Join-Path $tmp 'mut-plain\target\test-scratch\root-fake2')
+    Check 'guard: a real host is refused even with a fake downloader set' ($r.Code -eq 2 -and $r.Out -match 'not a fake' -and $r.Out -notmatch 'BLOCKED-BY-TEST' -and -not (Test-Path (Join-Path $tmp 'mut-plain\target\test-scratch\root-fake2\_download\ca3c529cfa8ae81da014258fe34287a02d5279c1.zip.part')))
+    # a downloader that is not a rooted .ps1 file under scratch with no link on the way is refused: outside scratch, a bare command name, a relative path, another extension, a junction
+    $outDl = Join-Path $repo 'target\evil-downloader.ps1'   # outside target\test-scratch; never created
+    $txtDl = Join-Path $tmp 'dl.txt'; Set-Content $txtDl 'x'
+    $realDir = Join-Path $tmp 'dl-real'; New-Item -ItemType Directory $realDir | Out-Null; Copy-Item $fakeDl (Join-Path $realDir 'dl.ps1')
+    $null = New-Item -ItemType Junction -Path (Join-Path $tmp 'dl-link') -Target $realDir
+    $n = 0
+    foreach ($bad in $outDl, 'powershell', 'fake-downloader.ps1', '.\fake-downloader.ps1', $txtDl, (Join-Path $tmp 'dl-link\dl.ps1'), (Join-Path $tmp 'nope.ps1'), (Join-Path $tmp 'dl-real\..\..\evil.ps1')) {
+        $env:FOXGLOVE_TEST_DOWNLOADER = $bad; $n++
+        $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp "root-fake3-$n")
+        Check "guard: downloader '$([IO.Path]::GetFileName($bad))' is refused ($n)" ($r.Code -eq 2 -and $r.Out -match 'no fake downloader under the test')
+    }
+    [IO.Directory]::Delete((Join-Path $tmp 'dl-link'))
+    Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    $env:FOXGLOVE_TEST_DOWNLOADER = (Join-Path $realDir 'dl.ps1')
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $fakeBad (Join-Path $tmp 'root-fake4')
+    Check 'guard: the same file straight under scratch (no link) is served' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch')
+    Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    # a pin that names a.fake.test is accepted by the script's own list and the guard alike
+    $subPin = New-Pin 'pin-sub-fake.toml' { param($t) $t.Replace('"https://github.com/Comfy-Org', '"https://a.fake.test/Comfy-Org').Replace('archive_hosts = ["github.com", "codeload.github.com"]', 'archive_hosts = ["a.fake.test"]').Replace($zipHash, ('0' * 64)) }
+    $env:FOXGLOVE_TEST_DOWNLOADER = $fakeDl
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $subPin (Join-Path $tmp 'root-fake5')
+    Check 'guard: a.fake.test is on both lists (served, then the hash check runs)' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch')
+    Remove-Item Env:FOXGLOVE_TEST_DOWNLOADER
+    Check 'guard: [::1] through [Uri] is loopback, 2130706433 and 127.1 too, ::ffff:8.8.8.8 and 8.8.8.8 are not' ((Test-FakeHost ([Uri]'https://[::1]/').Host) -and (Test-FakeHost ([Uri]'http://2130706433/').Host) -and (Test-FakeHost ([Uri]'http://127.1/').Host) -and -not (Test-FakeHost ([Uri]'http://[::ffff:8.8.8.8]/').Host) -and -not (Test-FakeHost '8.8.8.8'))
+    Check 'guard: any non-empty FOXGLOVE_TEST_MODE is test mode (fail closed); empty is not' (((@('1', 'true', 'yes', ' 1', '0') | ForEach-Object { $env:FOXGLOVE_TEST_MODE = $_; Test-NetworkTestMode }) -notcontains $false) -and (& { $env:FOXGLOVE_TEST_MODE = ''; -not (Test-NetworkTestMode) }))
+    $env:FOXGLOVE_TEST_MODE = '1'
+
+    # ---- 2c. default deny: the test-only parameters are refused when test mode is off (nothing read, written or sent) ----
+    function Invoke-NoMode([string[]]$More) {
+        $saved = $env:FOXGLOVE_TEST_MODE; Remove-Item Env:FOXGLOVE_TEST_MODE
+        try { $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) + $More; $o = Invoke-HiddenText $ps $a; @{ Out = $o; Code = $LASTEXITCODE } }
+        finally { $env:FOXGLOVE_TEST_MODE = $saved }
+    }
+    $dd = Join-Path $tmp 'deny-root'
+    $r = Invoke-NoMode @()
+    Check 'default deny: without overrides and without test mode the script still runs (a dry run, nothing sent)' ($r.Code -eq 0 -and $r.Out -match 'DRY RUN')
+    foreach ($case in @(@('-RootOverride', $dd), @('-ModelsOverride', (Join-Path $tmp 'deny-models')), @('-Uv', $uv), @('-ArchiveFile', $zip), @('-OpsScripts', $here), @('-PinFile', $pin), @('-LockFile', $lock), @('-ModelRecord', (Join-Path $tmp 'deny-record.json')))) {
+        $r = Invoke-NoMode $case
+        Check "default deny: $($case[0]) without test mode is refused (exit 2, one plain line, nothing created)" ($r.Code -eq 2 -and $r.Out -match 'exist only for tests' -and $r.Out -match [regex]::Escape($case[0].TrimStart('-')) -and -not (Test-Path $dd) -and -not (Test-Path (Join-Path $tmp 'deny-models')) -and -not (Test-Path (Join-Path $tmp 'deny-record.json')))
+    }
+    $r = Invoke-NoMode @('-RootOverride', 'C:\Windows\Temp\comfyui-elsewhere', '-Yes', 'archive')
+    Check 'default deny: the incident shape (an outside root, no test mode) is refused by the parameter rule and made nothing' ($r.Code -eq 2 -and $r.Out -match 'exist only for tests' -and -not (Test-Path 'C:\Windows\Temp\comfyui-elsewhere'))
+    $r = Invoke-NoMode @('-ModelRecord', 'C:\AI\config\model-downloads.json')
+    Check 'default deny: the default model record, named, is not a test-only use' ($r.Code -eq 0)
+
+    $r = Invoke-Mutant $m0 @('-Yes', 'archive', '-Apply', '-ArchiveFile', $zip) (Join-Path $tmp 'mut-plain\target\test-scratch\root-uv')
+    Check 'guard: a uv outside the mutant''s scratch folder is refused in test mode (a real uv could reach pypi)' ($r.Code -eq 2 -and $r.Out -match 'only a fake uv')
+
+
     # ---- 3. a wrong archive hash keeps nothing ----
     $r = Invoke-Script @('-Yes', 'archive', '-Apply', '-ArchiveFile', $zip) $badHashPin
     Check 'a wrong archive hash: exit 4, mismatch said' ($r.Code -eq 4 -and $r.Out -match 'SHA-256 mismatch')
@@ -243,7 +346,7 @@ exit 1
     Check 'script: ASCII only (PowerShell 5.1 reads it without a byte-order mark)' (-not ($text -match '[^\x00-\x7F]'))
 } finally {
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-    Remove-Item Env:FAKE_UV_LOG, Env:FAKE_UV_PY, Env:FAKE_UV_PIP_CODE, Env:FOXGLOVE_OPS_DIR, Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL -ErrorAction SilentlyContinue
+    Remove-Item Env:FOXGLOVE_TEST_MODE, Env:FOXGLOVE_TEST_DOWNLOADER, Env:FAKE_DL_LOG, Env:FAKE_DL_ZIP, Env:FAKE_UV_LOG, Env:FAKE_UV_PY, Env:FAKE_UV_PIP_CODE, Env:FOXGLOVE_OPS_DIR, Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails comfyui-install test(s) FAILED"; exit 1 }
 Write-Host 'comfyui-install tests passed'

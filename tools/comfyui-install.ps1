@@ -50,14 +50,26 @@ param(
     [string]$OpsScripts             # default: scripts\ops of this repo
 )
 $ErrorActionPreference = 'Stop'
+# Default deny (#1855): the parameters that exist only for tests are refused unless test mode is on (any non-empty FOXGLOVE_TEST_MODE),
+# before anything is read, dot-sourced or written. A test that forgets the variable gets this refusal, not a real folder or a real host.
+if ([string]::IsNullOrEmpty($env:FOXGLOVE_TEST_MODE)) {
+    $testOnly = @($PSBoundParameters.Keys | Where-Object { $_ -in 'RootOverride', 'ModelsOverride', 'Uv', 'ArchiveFile', 'OpsScripts', 'PinFile', 'LockFile' })
+    if ($PSBoundParameters.ContainsKey('ModelRecord') -and $ModelRecord -ine 'C:\AI\config\model-downloads.json') { $testOnly += 'ModelRecord' }
+    if ($testOnly.Count -gt 0) {
+        Write-Output ("refused: -{0} exist only for tests and work only when FOXGLOVE_TEST_MODE is set (scripts\ops\test-guard.ps1); nothing was read or written. Next step: run it again without them" -f ($testOnly -join ', -'))
+        exit 2
+    }
+}
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $PinFile) { $PinFile = Join-Path $here '..\crates\hideout-workbench\runtimes\comfyui.toml' }
 if (-not $LockFile) { $LockFile = Join-Path $here '..\crates\hideout-workbench\runtimes\comfyui-lock.txt' }
 if (-not $OpsScripts) { $OpsScripts = Join-Path $here '..\scripts\ops' }
 . (Join-Path $OpsScripts 'ops-common.ps1')   # Invoke-Bounded / Start-OpsJob: every child below runs with no console window
+. (Join-Path $OpsScripts 'test-guard.ps1')   # test mode (FOXGLOVE_TEST_MODE=1): only a fake host and a fake downloader, never a connection
 
 # The hosts this script will ever talk to, in code. A host must be here AND in the pin data. `*.` = one or more labels under it.
 $HardAllow = @('github.com', 'codeload.github.com', 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'huggingface.co', '*.huggingface.co', '*.hf.co')
+if (Test-NetworkTestMode) { $HardAllow += @('fake.test', '*.fake.test') }   # test mode only: the fake host a test's pin names (the guard still serves it from the test's own downloader)
 $script:LogFile = $null
 $script:Dry = (-not $Apply) -or $Plan   # -Plan wins over -Apply
 
@@ -212,6 +224,7 @@ function Invoke-Uv([string[]]$UvArgs, [switch]$Quiet) {
     # one uv call: hidden, bounded; the exact line goes to the log (no URLs with queries are ever in it)
     Write-Log ("uv " + ($UvArgs -join ' '))
     $env:UV_NO_CONFIG = '1'; $env:UV_PYTHON_DOWNLOADS = 'never'
+    if ((Test-NetworkTestMode) -and -not (Test-UnderScratch $script:UvExe $ScratchTop)) { Stop-Script 2 'refused: test mode runs only a fake uv under the test scratch folder; tests never reach a real host' }   # a real uv can reach pypi
     try { $r = Invoke-Bounded -File $script:UvExe -Arguments $UvArgs -TimeoutSec $ChildTimeoutSec } finally { Remove-Item Env:UV_NO_CONFIG, Env:UV_PYTHON_DOWNLOADS -ErrorAction SilentlyContinue }
     $r
 }
@@ -303,6 +316,7 @@ $known = @('archive', 'wheels') + @($cfg.Downloads | ForEach-Object { $_.id })
 foreach ($y in $yesList) { if ($known -notcontains $y) { Refuse "-Yes $y is not a question this script asks (archive, wheels, or a download id)" } }
 
 function Open-Checked([string]$Url, [string[]]$PinHosts, [long]$From) {
+    if (Test-NetworkTestMode) { Stop-Script 2 'refused: test mode never opens a connection; tests never reach a real host' }   # second wall: before any request, whatever the root checks say
     # One GET with the redirects followed by hand: https only, at most 5 hops, every host checked, no credential, no cookies.
     for ($hop = 0; $hop -le 5; $hop++) {
         $u = [Uri]$Url
@@ -322,6 +336,14 @@ function Open-Checked([string]$Url, [string[]]$PinHosts, [long]$From) {
 }
 function Save-Download([string]$Url, [string[]]$PinHosts, [string]$Part, [long]$MaxBytes) {
     # to a .part file; resumes with Range when one is there; stops past $MaxBytes
+    if (Test-NetworkTestMode) {
+        # Test mode: a fake host served by the test's own downloader script, or a refusal. Checked first, whatever the root checks say.
+        $why = Get-TestNetworkRefusal $Url $ScratchTop
+        if ($why) { Stop-Script 2 "refused: $why" }
+        Write-Log "test mode: fake downloader for host $(([Uri]$Url).Host)"
+        & $env:FOXGLOVE_TEST_DOWNLOADER -Url $Url -Part $Part
+        return
+    }
     $have = if (Test-Path -LiteralPath $Part) { (Get-Item -LiteralPath $Part).Length } else { 0 }
     if ($have -gt $MaxBytes) {
         # a leftover from some other file or an older pin: it can never become the right file, so it starts again

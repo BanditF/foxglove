@@ -1,0 +1,36 @@
+# Justified uses in test scripts and in #[cfg(test)] code: path<TAB>rule<TAB>pattern for the offending LINE<TAB>why (scripts/test_no_real_hosts.py).
+# A hit is allowed only when its own line matches the pattern; a new network call in the same file still fails. A pattern that matches no line fails as stale.
+scripts/hooks/test_guard.py	network	^\s*(r?['"]|for cmd in \[|(reason = |self\.assert\w+\(|self\.assertIn\('[^']*', )?(g\.check_base|blocked)\(|\w+ = g\.check_base\()	Text only: command lines handed to the pure hook checker (the real gh/git/cargo are replaced by lambdas); nothing is run
+scripts/hooks/test_guard.py	url	check_base\(.*gh pr merge https://github\.com/BanditF/foxglove/pull/352	Text only: a PR address inside a command line given to the pure checker
+scripts/ops/test-comfyui-install.ps1	network	aiohttp==|pip install|-eq .pip.	Text only: the fake uv.cmd prints and logs pip lines and the checks read them; the script under test runs in test mode (scripts/ops/test-guard.ps1)
+scripts/ops/test-comfyui-install.ps1	url	evil\.example|Comfy-Org|fake\\\.test|download\\\.pytorch	Pin data edited to a fake or refused host (evil.example, fake.test); the real host named only to prove test mode refuses it, on a copy of the script whose network call is cut off
+scripts/ops/test-demo-up.ps1	network	Get-Command ping\.exe	ping.exe copied as a long-lived stand-in process, run against 127.0.0.1 only
+scripts/ops/test-deploy-hideout.ps1	network	plans the Workbench build	Text only: the name of a check; cargo is not run
+scripts/ops/test-local-queue.ps1	network	LQ_HUB_CODE|ping -n 31 127\.0\.0\.1|PING\.	A stub .cmd that waits with ping against 127.0.0.1 (a hung stand-in), and the check that it is gone
+scripts/ops/test-ops.ps1	network	winget|no web calls	Text only: winget output parsed from a string, and a check that stall-check.ps1 has no web call
+scripts/test_check_hub_deps.py	network	^"""check_hub_deps	Text only: the module docstring
+scripts/test_check_hub_deps.py	url	crates\.io-index	Text only: the crates.io index address in a fake cargo metadata record
+scripts/test_foxglove_build_mark.py	network	re\.finditer\(r'cargo build --release'	Text only: a regex over a workflow file
+scripts/test_wix_hideout.py	network	for bad in \('msiexec'	Text only: a list of words the installer text must not contain
+app/src/foxglove/live_feed.rs	connect	TcpStream::connect(_timeout)?\(	Connects to the test listener this PC bound on 127.0.0.1 (addr from local_addr, or a 127.0.0.1 socket address)
+app/src/foxglove/theme_preview.rs	url	github\.com/(BanditF/foxglove|srwi/keypeek)	Link addresses drawn on a preview screen; nothing fetches them
+crates/devices/src/pc_lighting/openrgb/client.rs	connect	TcpStream::connect\(listener\.local_addr	Connects to the test listener this PC bound on loopback
+crates/plugin-openrgb-e131/src/main.rs	connect	socket\.send_to\(	Production send (the first #[cfg(test)] item is early in the file); the destination is Ipv4Addr::LOCALHOST on the next line
+crates/hideout-supervisor/src/driver.rs	network	Command::new\("ping"\)	A stand-in long-lived process: ping -n 30 127.0.0.1 (loopback only)
+crates/hideout-supervisor/src/win.rs	network	Command::new\("ping"\)	A stand-in long-lived process: ping -n 30 127.0.0.1 (loopback only)
+crates/foxglove-update/src/lib.rs	url	https://x/	Fake release records for the update logic; no client is used there (the transport is a fake)
+crates/foxglove-update/tests/manifest_cli.rs	url	https://x/	A fake manifest address; nothing fetches it
+crates/hideout-contract/src/module.rs	url	http://	Address strings handed to the manifest validator, which refuses or accepts them as text
+crates/hideout-contract/src/release.rs	url	(?i)github\.com|evil\.example	Release address strings handed to a validator as text
+crates/hideout-registry/tests/hub_release.rs	url	github\.com/BanditF/foxglove/releases/tag/	Release tag addresses handed to a validator as text
+crates/hideout-registry/tests/own_entry.rs	url	github\.com/BanditF/foxglove/releases/tag/	Release tag addresses handed to a validator as text
+crates/hideout-router/tests/outside_tools.rs	url	\[link\]\(http://e\)	Text with a link in it, checked as text
+crates/hideout-shell/src/lib.rs	url	github\.com/BanditF/foxglove/releases	Release addresses handed to a validator as text
+crates/hideout-supervisor/tests/attest_update.rs	url	https://x/a\.msi	A fake manifest address; nothing fetches it
+crates/hideout-workbench/src/route_local.rs	url	http://(127\.0\.0\.1|10\.0\.0\.2):1234	Addresses given to the address-rule check, as text
+crates/hideout-workbench/tests/comfy_pin.rs	url	github\.com|192\.168\.1\.5	Pin data and addresses given to the pin checker, as text; nothing fetches them
+crates/hideout-workbench/tests/recall.rs	url	"http://x"	A fake address argument for a stub
+crates/hideout/src/https.rs	url	ftp://x/|https://u:p@h/|https://h:x/	Refused address forms given to the https checker, as text
+crates/hideout/src/modules_page.rs	url	github\.com/BanditF/foxglove/releases/tag/	A release tag address handed to a validator as text
+crates/plugin-trust/src/publish.rs	url	github\.com/BanditF/foxglove/releases/download/	An asset address handed to a checker as text
+scripts/ops/test-comfyui-install.ps1	url	Test-FakeHost \(\[Uri\]'http	Address literals parsed by [Uri] and judged by the guard function only; nothing connects

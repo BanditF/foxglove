@@ -478,7 +478,8 @@ mod tests {
     #[test]
     fn a_lab_run_asks_no_update_address() {
         use foxglove_update::Transport;
-        let url = "https://api.github.com/repos/BanditF/foxglove/releases";
+        // Not the real release address: a test names no real host, so removing the lab-run guard still reaches nothing.
+        let url = "https://updates.example.invalid/releases";
         let refused = super::Http.get(url, 1).unwrap_err();
         assert_eq!(refused.to_string(), super::LAB_REFUSAL);
         // The HTTPS rule still comes first.
