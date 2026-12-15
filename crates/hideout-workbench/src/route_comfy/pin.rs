@@ -491,6 +491,11 @@ impl Lock {
     /// line or a continuation of those is all that else may be in it: no option, index, URL or path.
     pub fn parse(text: &str) -> Result<Lock, String> {
         let text = text.replace("\r\n", "\n");
+        // a CRLF checkout reads as LF; a carriage return left over (`\r\r\n`, a lone `\r`) is a
+        // file that was converted twice or tampered with, and would change the body's hash
+        if text.contains('\r') {
+            return Err("lock: a stray carriage return (line ends must be LF or CRLF)".into());
+        }
         let (first, body) = text
             .split_once('\n')
             .ok_or_else(|| "lock: empty".to_string())?;

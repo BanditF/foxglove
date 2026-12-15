@@ -71,8 +71,30 @@ fn the_lock_is_thickets_byte_for_byte_and_every_part_is_hashed() {
         .filter(|l| l.contains("==") && !l.trim_start().starts_with('#'))
         .count();
     assert_eq!(pinned, 85);
-    // CRLF checkouts read the same
-    assert_eq!(Lock::parse(&LOCK_TXT.replace('\n', "\r\n")).unwrap(), lock);
+    // CRLF checkouts read the same, and the pinned hash does not move with the line ends
+    let lf = LOCK_TXT.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(Lock::parse(&lf).unwrap(), lock);
+    assert_eq!(Lock::parse(&crlf).unwrap(), lock);
+    assert_eq!(Lock::parse(&crlf).unwrap().body_sha256, lock.body_sha256);
+}
+
+#[test]
+fn a_doubled_or_lone_carriage_return_is_refused_not_hashed() {
+    let lf = LOCK_TXT.replace("\r\n", "\n");
+    // what a CRLF checkout turns into if converted again: `\r\r\n`
+    let doubled = lf.replace('\n', "\r\r\n");
+    assert!(Lock::parse(&doubled)
+        .unwrap_err()
+        .contains("carriage return"));
+    let lone = lf.replacen("aiohttp==3.14.3", "aiohttp==3.14.3\r", 1);
+    assert!(Lock::parse(&lone).unwrap_err().contains("carriage return"));
+    // the shipped pin as a whole reads the same from a CRLF lock
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(
+        Pin::parse(PIN_TOML, &crlf).unwrap(),
+        Pin::parse(PIN_TOML, &lf).unwrap()
+    );
 }
 
 #[test]
