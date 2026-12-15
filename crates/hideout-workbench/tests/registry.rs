@@ -47,6 +47,8 @@ fn parts(models: &str) -> Result<LocalSpec, hideout_acp::EngineProblem> {
 /// The shipped data without what G2a added: the role table, the roles on the models, `switch_s`.
 fn without_g2(mut s: LocalSpec) -> LocalSpec {
     s.role.clear();
+    // G2b added the quick helper's entry (Inkling).
+    s.model.retain(|m| !m.roles.iter().any(|r| r == "catcher"));
     for m in &mut s.model {
         m.roles.clear();
         m.switch_s = None;
@@ -133,6 +135,78 @@ fn roles_are_carried_through_as_data_and_must_be_short_names() {
     ] {
         assert!(parts(&with_model(bad)).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn the_shipped_quick_helper_carries_the_measured_numbers_and_is_a_swap_in() {
+    let s = LocalSpec::shipped();
+    let q = s
+        .model
+        .iter()
+        .find(|m| m.roles == ["catcher"])
+        .expect("the quick helper");
+    assert_eq!(q.pattern, "*inkling-2-mini*");
+    assert_eq!(q.everyday_context, 262_144);
+    assert_eq!(q.vram_mib, Some(28_033));
+    let at: Vec<(&str, u64)> = q
+        .vram_mib_at
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    assert_eq!(
+        at,
+        [("131072", 23_550), ("32768", 20_193), ("65536", 21_311)]
+    );
+    assert!(q.mib_measured);
+    assert_eq!(q.swap_only, [262_144]);
+    assert_eq!(q.switch_s, Some(30));
+    // Every size it is tried at has a reading.
+    for r in s.rungs(q) {
+        assert!(s.need_at(q, None, r).is_some(), "{r}");
+    }
+}
+
+#[test]
+fn a_measured_model_with_a_missing_reading_or_a_bad_swap_in_size_is_refused() {
+    let base = "[[model]]
+match = \"*x*\"
+name = \"x\"
+everyday_context = 131072
+vram_mib = 20000
+mib_measured = true
+";
+    let all = "vram_mib_at = { 65536 = 18000, 32768 = 17000 }
+";
+    assert!(parts(&format!("{base}{all}{MODELS_TOML}")).is_ok());
+    // A rung with no reading is never left to a guess.
+    let gap = "vram_mib_at = { 32768 = 17000 }
+";
+    assert!(parts(&format!("{base}{gap}{MODELS_TOML}")).is_err());
+    // No peak at the everyday size either.
+    let nopeak = base.replace(
+        "vram_mib = 20000
+",
+        "",
+    );
+    assert!(parts(&format!("{nopeak}{all}{MODELS_TOML}")).is_err());
+    // Unmeasured data keeps today's rules.
+    let loose = base.replace(
+        "mib_measured = true
+",
+        "",
+    );
+    assert!(parts(&format!("{loose}{MODELS_TOML}")).is_ok());
+    // A swap-in size must be one the model is tried at.
+    assert!(parts(&format!(
+        "{base}{all}swap_only = [131072]
+{MODELS_TOML}"
+    ))
+    .is_ok());
+    assert!(parts(&format!(
+        "{base}{all}swap_only = [100000]
+{MODELS_TOML}"
+    ))
+    .is_err());
 }
 
 #[test]

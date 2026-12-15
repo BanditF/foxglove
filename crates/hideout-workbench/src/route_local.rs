@@ -271,6 +271,16 @@ pub struct ModelSpec {
     /// when it is missing.
     #[serde(default)]
     pub switch_s: Option<u64>,
+    /// (G2b) True when `vram_mib` and `vram_mib_at` are readings of this model's own use, taken on
+    /// this PC. Then the data must have a reading for every size the model is tried at: a size
+    /// with no reading is never left to a guess.
+    #[serde(default)]
+    pub mib_measured: bool,
+    /// (G2b) Context sizes that are loaded only when the card holds no other model of ours (a
+    /// swap-in): such a size is never picked to load beside another model, whatever the free
+    /// reading says.
+    #[serde(default)]
+    pub swap_only: Vec<u64>,
 }
 
 impl LocalSpec {
@@ -375,6 +385,19 @@ impl LocalSpec {
             }
             if m.switch_s.is_some_and(|n| !(1..=SWITCH_MAX_S).contains(&n)) {
                 return bad("a model's switch time is from 1 to 600 seconds");
+            }
+            // (G2b) A measured model has a reading at every size it is tried at; a missing
+            // reading is never taken as 0 or as "fits".
+            if m.mib_measured
+                && (m.vram_mib.is_none()
+                    || s.rungs(m).iter().any(|r| {
+                        *r != m.everyday_context && !m.vram_mib_at.contains_key(&r.to_string())
+                    }))
+            {
+                return bad("a measured model has a reading at every size it is tried at");
+            }
+            if m.swap_only.iter().any(|r| !s.rungs(m).contains(r)) {
+                return bad("a swap-in size is one the model is tried at");
             }
         }
         // (G2) The roles: short unique names, plain words, at most one that is woken by name.
@@ -1265,8 +1288,12 @@ impl LocalRoute {
                     .find(|l| l.id != e.id && !self.spec.serves(&l.id, role));
                 // The first step that fits `free`. `strict`: an unknown reading or need is never
                 // "fits" (a model of ours is in memory).
-                let find_fit = |free: Option<u64>, strict: bool| {
+                let find_fit = |free: Option<u64>, strict: bool, swap_in: bool| {
                     self.spec.rungs_with(spec, long).into_iter().find(|r| {
+                        // (G2b) A swap-in size is never loaded beside another model of ours.
+                        if !swap_in && spec.swap_only.contains(r) && beside.is_some() {
+                            return false;
+                        }
                         let need = match long {
                             Some(l) if l.context == *r => self.spec.need_long(spec, e.size_mib, l),
                             _ => self.spec.need_at(spec, e.size_mib, *r),
@@ -1286,7 +1313,7 @@ impl LocalRoute {
                         }
                     })
                 };
-                let direct = find_fit(free, beside.is_some());
+                let direct = find_fit(free, beside.is_some(), false);
                 let (fits, shown_free) = match (direct, swappable) {
                     (Some(r), _) => (Some(r), free),
                     (None, Some(res)) => {
@@ -1305,8 +1332,8 @@ impl LocalRoute {
                         // (once ours is unloaded the W3-1 rule applies; the load itself says if
                         // it didn't fit).
                         match after {
-                            Some(_) => (find_fit(after, true), after),
-                            None => (find_fit(None, false), after),
+                            Some(_) => (find_fit(after, true, true), after),
+                            None => (find_fit(None, false, true), after),
                         }
                     }
                     (None, None) => (None, free),

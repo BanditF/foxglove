@@ -641,3 +641,83 @@ fn swapping_back_and_the_idle_end_unload_only_our_instance_of_whichever_is_loade
     assert_eq!(m.instances(QUICK), ["someone-else"]);
     assert_eq!(r.ours().count(), 0);
 }
+
+// ---- G2b: the shipped quick helper (Inkling 2 Mini, measured) ----
+
+const INKLING: &str = "inkling-2-mini@q4_k_xl";
+
+/// The shipped data against a machine that lists the real Qwen 4 and Inkling files.
+fn shipped() -> (LocalRoute, Fake) {
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": INKLING, "size_bytes": 18_902_809_248u64, "loaded_instances": []}),
+    ];
+    (LocalRoute::new(LocalSpec::shipped()), m)
+}
+
+#[test]
+fn qwen_swaps_to_inkling_at_its_swap_in_size_under_one_lock() {
+    let (mut r, m) = shipped();
+    let q = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(q.model, QWEN4);
+    m.clear_log();
+    m.free.set(Some(3_800));
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("swaps");
+    assert_eq!(p.model, INKLING);
+    let log = m.log();
+    let at = |w: &str| log.iter().position(|l| l.starts_with(w)).unwrap();
+    assert_eq!(m.count("lock"), 1, "{log:?}");
+    assert!(at("unload") < at("load"), "{log:?}");
+    assert_eq!(m.count("load"), 1);
+    assert_eq!(m.count(&format!("load:{INKLING}:262144")), 1, "{log:?}");
+    assert!(m.instances(QWEN4).is_empty());
+}
+
+#[test]
+fn inkling_with_an_unknown_reading_swaps_and_is_never_loaded_beside() {
+    let (mut r, m) = shipped();
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(None);
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("swaps");
+    assert_eq!(p.model, INKLING);
+    assert_eq!(
+        (m.count("unload"), m.count("load")),
+        (1, 1),
+        "{:?}",
+        m.log()
+    );
+}
+
+#[test]
+fn the_top_size_is_never_loaded_beside_another_model_even_if_it_looks_free() {
+    let (mut r, m) = shipped();
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    // A reading big enough for every size beside Qwen: the swap-in size is still not used.
+    m.free.set(Some(90_000));
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(p.model, INKLING);
+    assert_eq!(m.count("unload"), 0);
+    assert_eq!(
+        m.count(&format!("load:{INKLING}:131072")),
+        1,
+        "{:?}",
+        m.log()
+    );
+    assert_eq!(m.count(&format!("load:{INKLING}:262144")), 0);
+}
+
+#[test]
+fn inkling_with_too_little_free_and_nothing_to_swap_does_not_fit() {
+    let (mut r, m) = shipped();
+    m.free.set(Some(10_000));
+    let got = start(&mut r, &m, Some("catcher"), false, &yes);
+    assert!(
+        matches!(got, Err(NotPrepared::Refused(Failure::NoFit { .. }))),
+        "{:?}",
+        got.err()
+    );
+    assert_eq!(m.count("load"), 0);
+}
