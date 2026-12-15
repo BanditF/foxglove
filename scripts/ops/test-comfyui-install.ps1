@@ -102,6 +102,8 @@ exit 1
     Check 'dry run: nothing was created under the root, the models folder or the ops log, and uv was never run' (-not (Test-Path $root) -and -not (Test-Path (Join-Path $tmp 'models')) -and -not (Test-Path (Join-Path $tmp 'model-downloads.json')) -and -not (Test-Path $env:FAKE_UV_LOG))
     $r = Invoke-Script @('-Plan')
     Check '-Plan without -Apply is the same dry run' ($r.Code -eq 0 -and $r.Out -match 'DRY RUN' -and -not (Test-Path $root))
+    $r = Invoke-Script @('-Plan', '-Apply')
+    Check '-Plan -Apply is still a dry run (plan wins): exit 0, nothing written, no uv' ($r.Code -eq 0 -and $r.Out -match 'DRY RUN' -and $r.Out -match 'Plan wins' -and -not (Test-Path $root) -and -not (Test-Path $env:FAKE_UV_LOG))
 
     # ---- 2. refusals before anything happens ----
     $r = Invoke-Script @('-Yes', 'archive', '-Apply') $evilPin
@@ -112,6 +114,17 @@ exit 1
     Check 'a root under AppData is refused' ($r.Code -eq 2 -and $r.Out -match 'outside AppData')
     $r = Invoke-Script @('-Yes', 'bogus', '-Apply')
     Check 'an unknown -Yes is refused' ($r.Code -eq 2 -and $r.Out -match 'not a question')
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $pin 'C:\Windows\Temp\comfyui-elsewhere'
+    Check 'a root that is not the one folder (or a test scratch folder) is refused with the next step, before anything is written' ($r.Code -eq 2 -and $r.Out -match 'works only in C:\\AI\\runtimes\\hideout\\comfyui' -and $r.Out -match 'Next step' -and -not (Test-Path 'C:\Windows\Temp\comfyui-elsewhere'))
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply') $pin $root 'C:\Windows\Temp\models-elsewhere'
+    Check 'a model folder that is not the shared one (or a scratch folder) is refused' ($r.Code -eq 2 -and $r.Out -match 'works only in C:\\AI\\image-models' -and -not (Test-Path 'C:\Windows\Temp\models-elsewhere'))
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-PinFile', $pin, '-LockFile', $lock, '-RootOverride', $root, '-ModelsOverride', (Join-Path $tmp 'models'), '-Uv', $uv, '-ModelRecord', 'C:\Windows\Temp\model-downloads-elsewhere.json')
+    $o = Invoke-HiddenText $ps $a
+    Check 'a model record that is not the one file (or a scratch file) is refused' ($LASTEXITCODE -eq 2 -and $o -match 'works only in C:\\AI\\config\\model-downloads\.json')
+    $movedPin = New-Pin 'pin-moved-root.toml' { param($t) $t.Replace("root = 'C:\AI\runtimes\hideout\comfyui'", "root = 'C:\Windows\Temp\moved'") }
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-PinFile', $movedPin, '-LockFile', $lock, '-RootOverride', $root, '-ModelsOverride', (Join-Path $tmp 'models'), '-Uv', $uv)
+    $o = Invoke-HiddenText $ps $a
+    Check 'a pin whose root is moved by the data is refused even with a scratch override' ($LASTEXITCODE -eq 2 -and $o -match 'the data can''t move the install')
     Check 'those refusals ran no uv and left no root' (-not (Test-Path $env:FAKE_UV_LOG) -and -not (Test-Path (Join-Path $root 'ca3c529cfa8a')))
     $altLock = Join-Path $tmp 'lock-changed.txt'
     [IO.File]::WriteAllText($altLock, ([IO.File]::ReadAllText($lock).Replace('aiohttp==3.14.3', 'aiohttp==3.14.4')), $utf8)
@@ -139,7 +152,7 @@ exit 1
     $rec = Get-Content -Raw (Join-Path $dir 'install.json') | ConvertFrom-Json
     $mainHash = (Get-FileHash -Algorithm SHA256 (Join-Path $app 'main.py')).Hash.ToLowerInvariant()
     Check 'install: install.json names the pin, the interpreter and each file with size, time and hash' ($rec.commit -eq 'ca3c529cfa8ae81da014258fe34287a02d5279c1' -and $rec.folder -eq 'ca3c529cfa8a' -and $rec.version -eq 1 -and $rec.python.size -eq 16 -and $rec.python.version -eq '3.12.10' -and $rec.uv -eq '0.12.15' -and
-        $rec.files.'app/main.py'.sha256 -eq $mainHash -and $rec.files.'app/main.py'.size -gt 0 -and $rec.files.'app/main.py'.mtime -gt 1e12 -and $null -ne $rec.files.'app/.venv/Scripts/python.exe' -and $null -ne $rec.files.'app/comfy/model_base.py')
+        $rec.files.'app/main.py'.sha256 -eq $mainHash -and $rec.files.'app/main.py'.size -gt 0 -and $rec.files.'app/main.py'.mtime -gt 1e12 -and $null -ne $rec.files.'app/.venv/Scripts/python.exe' -and $null -ne $rec.files.'app/.venv/pyvenv.cfg' -and $null -ne $rec.files.'app/comfy/model_base.py')
     $raw = [IO.File]::ReadAllBytes((Join-Path $dir 'install.json'))
     Check 'install: install.json has no byte-order mark (the app reads it strictly)' ($raw[0] -eq 123)
     $uvl = Get-UvLines
@@ -163,13 +176,34 @@ exit 1
     Check 'reinstall: exit 0, main.py is the archive''s again' ($r.Code -eq 0 -and (Get-Content -Raw (Join-Path $app 'main.py')) -match '^# main\.py')
     Check 'reinstall: .venv, user, input, output and temp survive' ((Test-Path (Join-Path $app '.venv\keep.txt')) -and (Test-Path (Join-Path $app 'user\keep.txt')) -and (Test-Path (Join-Path $app 'input\keep.txt')) -and (Test-Path (Join-Path $app 'output\keep.txt')) -and (Test-Path (Join-Path $app 'temp\keep.txt')))
     $rec2 = Get-Content -Raw (Join-Path $dir 'install.json') | ConvertFrom-Json
-    Check 'reinstall: the record does not list files in the maker''s own folders' (@($rec2.files.PSObject.Properties.Name | Where-Object { $_ -match '/(user|input|output|temp)/' -or ($_ -match '/\.venv/' -and $_ -ne 'app/.venv/Scripts/python.exe') }).Count -eq 0)
+    Check 'reinstall: the record does not list files in the maker''s own folders' (@($rec2.files.PSObject.Properties.Name | Where-Object { $_ -match '/(user|input|output|temp)/' -or ($_ -match '/\.venv/' -and $_ -ne 'app/.venv/Scripts/python.exe' -and $_ -ne 'app/.venv/pyvenv.cfg') }).Count -eq 0)
+
+    # ---- 6b. an unfinished swap and a planted link are refused, never deleted through ----
+    $kept = Join-Path $dir '_kept'
+    New-Item -ItemType Directory -Force (Join-Path $kept 'user') | Out-Null
+    Set-Content (Join-Path $kept 'user\mine.txt') 'my data'
+    $mainBefore = Get-Content -Raw (Join-Path $app 'main.py')
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply', '-Reinstall', '-ArchiveFile', $zip)
+    Check 'an earlier swap that did not finish (_kept exists): refused with the next step, _kept and the app untouched' ($r.Code -eq 2 -and $r.Out -match 'earlier swap did not finish' -and $r.Out -match 'Next step' -and (Get-Content -Raw (Join-Path $kept 'user\mine.txt')).Trim() -eq 'my data' -and (Get-Content -Raw (Join-Path $app 'main.py')) -eq $mainBefore)
+    Remove-Item -LiteralPath $kept -Recurse -Force
+    $canaryDir = Join-Path $tmp 'canary-target'
+    New-Item -ItemType Directory -Force $canaryDir | Out-Null
+    Set-Content (Join-Path $canaryDir 'canary.txt') 'must survive'
+    $null = New-Item -ItemType Junction -Path (Join-Path $dir 'app.new') -Target $canaryDir
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply', '-Reinstall', '-ArchiveFile', $zip)
+    Check 'a junction planted at app.new is refused and the delete never goes through it' ($r.Code -eq 2 -and $r.Out -match 'link or junction' -and (Test-Path (Join-Path $canaryDir 'canary.txt')))
+    [IO.Directory]::Delete((Join-Path $dir 'app.new'))
+    Check 'the planted junction was removed without touching its target' ((Test-Path (Join-Path $canaryDir 'canary.txt')) -and -not (Test-Path (Join-Path $dir 'app.new')))
+    $null = New-Item -ItemType Junction -Path (Join-Path $app 'planted') -Target $canaryDir
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply', '-Reinstall', '-ArchiveFile', $zip)
+    Check 'a junction inside the app folder is refused before anything is moved (the app and its kept folders stay)' ($r.Code -eq 2 -and $r.Out -match 'link or junction' -and (Test-Path (Join-Path $canaryDir 'canary.txt')) -and -not (Test-Path (Join-Path $dir '_kept')) -and (Test-Path (Join-Path $app 'user\keep.txt')))
+    [IO.Directory]::Delete((Join-Path $app 'planted'))
 
     # ---- 7. wheels: the one run without --offline; the probe; a cache that lacks parts ----
     Clear-Content $env:FAKE_UV_LOG
     $r = Invoke-Script @('-Yes', 'wheels', '-Apply')
     $pl = @(Get-UvLines | Where-Object { $_ -like 'pip install*' })
-    Check '-Yes wheels: the pip install line has --require-hashes and no --offline' ($r.Code -eq 0 -and $pl.Count -eq 1 -and $pl[0] -match '--require-hashes' -and $pl[0] -notmatch '--offline')
+    Check '-Yes wheels: the pip install line has --require-hashes, --only-binary :all: and no --offline' ($r.Code -eq 0 -and $pl.Count -eq 1 -and $pl[0] -match '--require-hashes' -and $pl[0] -match '--only-binary :all:' -and $pl[0] -notmatch '--offline')
     Clear-Content $env:FAKE_UV_LOG
     $env:FAKE_UV_PIP_CODE = '1'
     $r = Invoke-Script @('-Probe', '-Apply')
@@ -201,6 +235,8 @@ exit 1
     # ---- 10. the script's own text ----
     $text = [IO.File]::ReadAllText($script)
     Check 'script: --require-hashes is in the uv install and probe lines, never turned off' (([regex]::Matches($text, "'--require-hashes'")).Count -ge 2 -and $text -notmatch 'no-require-hashes' -and $text -notmatch '--no-verify|--trusted-host|--allow-insecure|--no-binary|--index-url')
+    Check 'script: --only-binary :all: is on the uv install and probe lines (no build step, so no unhashed build requirement)' (([regex]::Matches($text, "'--only-binary', ':all:'")).Count -ge 2)
+    Check 'script: the archive is hashed after it has been moved to the file that is unpacked' ($text -match 'Get-Sha256 \$zip' -and $text -notmatch 'Get-Sha256 \$part\s*\r?\n\s*if \(\$got -ne \$p\.archive_sha256')
     $launcher = 'Start-' + 'Process'   # spelled in two parts so the console lint does not read this line as a launch
     Check 'script: no process launcher of its own, no shell line' ($text -notmatch ('(?i)' + $launcher) -and $text -notmatch '(?i)\bcmd(\.exe)?"?\s+/c\b')
     Check 'script: the Thicket copy''s path appears in comments only' (@($text -split "`n" | Where-Object { -not $_.TrimStart().StartsWith('#') -and $_ -match 'AI\\runtimes\\comfyui([^\\]|$)' }).Count -eq 0)

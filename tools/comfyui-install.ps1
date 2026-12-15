@@ -9,18 +9,25 @@
 #   powershell -File tools\comfyui-install.ps1 -Yes minimax-h3-video-model -Apply   # after Q-D3's yes: one model file (ids: comfyui.toml [[download]])
 #
 # What it does and never does:
-# - Dry run by default: nothing is written, downloaded or run (but `uv --version` and `uv python find`, which read) until -Apply.
+# - Dry run by default: nothing is written, downloaded or run until -Apply (it only locates uv, it does not run it). -Plan always
+#   wins: `-Plan -Apply` is still a dry run.
 # - Reads the pin and the lock from the repo (crates\hideout-workbench\runtimes\comfyui.toml, comfyui-lock.txt); the lock's
 #   hash must be the one the pin names. Writes only under the pin's root (default C:\AI\runtimes\hideout\comfyui), the model
 #   folder for a model file, and the model record. Never touches C:\AI\runtimes\comfyui (Thicket's copy). Never starts ComfyUI.
-# - Refuses a root under AppData; refuses any host that is not BOTH in the pin data and in $HardAllow below (the script's own
+# - Confined: the install root, the model folder and the model record may be ONLY C:\AI\runtimes\hideout\comfyui, C:\AI\image-models and
+#   C:\AI\config\model-downloads.json (or a test's scratch folder under <repo>\target\test-scratch); the pin's own root and models must be
+#   those two, so neither the data nor a flag can aim a delete anywhere else. Never deletes through a link or junction.
+# - Refuses any host that is not BOTH in the pin data and in $HardAllow below (the script's own
 #   list: a changed pin file can't widen it); https only; at most 5 redirects, each host checked; never sends a credential;
 #   never logs a URL with a query (the log says host and file name only).
 # - The archive's SHA-256 is checked BEFORE anything is unpacked; a mismatch deletes the download and keeps nothing. The
 #   unpack skips `..` and Windows-reserved names (Thicket's guard) and goes to app.new, then swaps.
-# - Never overwrites an existing different version: a folder of another commit, or an app folder with no record, is refused.
-#   The same commit again needs -Reinstall, and then keeps .venv, user, input, output and temp, as Thicket does.
-# - uv: every `uv pip install` line carries --require-hashes (the lock's hashes; --index-strategy unsafe-best-match with the
+# - Never overwrites an existing different version: a folder of another commit is refused, and so is an app folder with no
+#   record AND no main.py. An app folder with main.py and no record is a half-finished earlier run of THIS commit (the folder
+#   is named for it): it is resumed, the app replaced. The same commit again needs -Reinstall, and then keeps .venv, user,
+#   input, output and temp, as Thicket does. If an earlier swap did not finish, _kept is left alone and the script refuses.
+# - uv: every `uv pip install` line carries --require-hashes and --only-binary :all: (no build step runs, so no unhashed build
+#   requirement is fetched; the lock's hashes; --index-strategy unsafe-best-match with the
 #   extra torch index is safe ONLY with it). Python is found, never downloaded. -Yes wheels is the only run without --offline.
 # - Every child is started with no console window and ends by -ChildTimeoutSec (1800). Below-normal priority; held (exit 3)
 #   while a game runs (scripts\ops\game-check.ps1).
@@ -34,8 +41,8 @@ param(
     [string[]]$Yes = @(),
     [string]$PinFile,               # default: the repo's runtimes folder, comfyui.toml
     [string]$LockFile,              # default: the repo's runtimes folder, comfyui-lock.txt
-    [string]$RootOverride,          # tests only: copies live here instead of the pin's root (same rules)
-    [string]$ModelsOverride,        # tests only: model files go here instead of the pin's image_models
+    [string]$RootOverride,          # tests only: a scratch folder under <repo>	arget	est-scratch (anything else is refused)
+    [string]$ModelsOverride,        # tests only: a scratch folder under <repo>	arget	est-scratch (anything else is refused)
     [string]$Uv,                    # default: %USERPROFILE%\.local\bin\uv.exe, else uv on PATH
     [string]$ArchiveFile,           # a local copy of the archive (still checked against the pin's SHA-256): no download
     [string]$ModelRecord = 'C:\AI\config\model-downloads.json',
@@ -52,7 +59,7 @@ if (-not $OpsScripts) { $OpsScripts = Join-Path $here '..\scripts\ops' }
 # The hosts this script will ever talk to, in code. A host must be here AND in the pin data. `*.` = one or more labels under it.
 $HardAllow = @('github.com', 'codeload.github.com', 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'huggingface.co', '*.huggingface.co', '*.hf.co')
 $script:LogFile = $null
-$script:Dry = -not $Apply
+$script:Dry = (-not $Apply) -or $Plan   # -Plan wins over -Apply
 
 function Write-Log([string]$Text) {
     $line = '{0} {1}' -f (Get-Date -Format s), $Text
@@ -124,6 +131,14 @@ function Assert-RootOk([string]$P, [string]$What) {
         Refuse "$What is not an absolute folder outside AppData"
     }
 }
+$AllowedRoot = 'C:\AI\runtimes\hideout\comfyui'; $AllowedModels = 'C:\AI\image-models'; $AllowedRecord = 'C:\AI\config\model-downloads.json'
+$ScratchTop = [IO.Path]::GetFullPath((Join-Path $here '..\target\test-scratch')).TrimEnd('\') + '\'
+function Assert-Confined([string]$P, [string]$Allowed, [string]$What, [string]$Flag) {
+    Assert-RootOk $P $What
+    $full = [IO.Path]::GetFullPath($P)
+    if ($full.TrimEnd('\') -ieq $Allowed -or $full.StartsWith($ScratchTop, [StringComparison]::OrdinalIgnoreCase)) { return }
+    Refuse "$What is $P, but this script works only in $Allowed (or a test's scratch folder under $ScratchTop). Next step: run it again without $Flag, with the shipped comfyui.toml"
+}
 function Assert-HostOk([string]$H, [string[]]$PinHosts) {
     if (-not (Test-PlainHost $H) -or -not (Test-HostIn $H $HardAllow) -or -not (Test-HostIn $H $PinHosts)) { Refuse "host $H is not in the pin data and this script's list" }
 }
@@ -135,10 +150,13 @@ $cfg = Read-Pin $PinFile
 $p = $cfg.Pin; $inst = $cfg.Install
 $downloadHosts = @($top.download_hosts)
 if ($top.id -ne 'comfyui') { Refuse 'the pin is not comfyui' }
+if ($top.root -ine $AllowedRoot) { Refuse "the pin's root is $($top.root), not ${AllowedRoot}: the data can't move the install. Next step: restore comfyui.toml" }
+if ($top.image_models -ine $AllowedModels) { Refuse "the pin's image_models is $($top.image_models), not $AllowedModels. Next step: restore comfyui.toml" }
 $root = if ($RootOverride) { $RootOverride } else { $top.root }
 $models = if ($ModelsOverride) { $ModelsOverride } else { $top.image_models }
-Assert-RootOk $root 'root'
-Assert-RootOk $models 'image_models'
+Assert-Confined $root $AllowedRoot 'the install root' '-RootOverride'
+Assert-Confined $models $AllowedModels 'the model folder' '-ModelsOverride'
+Assert-Confined $ModelRecord $AllowedRecord 'the model record' '-ModelRecord'
 if ($p.commit -cnotmatch '^[0-9a-f]{40}$' -or $p.folder -ne $p.commit.Substring(0, 12)) { Refuse 'commit/folder' }
 if ($p.archive_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $p.lock_sha256 -cnotmatch '^[0-9a-f]{64}$') { Refuse 'a hash in the pin is not 64 lowercase hex' }
 if ($p.archive_file -cne ($p.commit + '.zip') -or -not $p.archive.EndsWith('/' + $p.archive_file)) { Refuse 'archive is not this commit''s zip' }
@@ -197,6 +215,34 @@ function Invoke-Uv([string[]]$UvArgs, [switch]$Quiet) {
     try { $r = Invoke-Bounded -File $script:UvExe -Arguments $UvArgs -TimeoutSec $ChildTimeoutSec } finally { Remove-Item Env:UV_NO_CONFIG, Env:UV_PYTHON_DOWNLOADS -ErrorAction SilentlyContinue }
     $r
 }
+function Get-LinkFreeFiles([string]$Top, [string[]]$SkipNames = @()) {
+    # Every file under $Top, never following a link or junction (the first one met is left in $script:LinkSeen).
+    $found = New-Object 'System.Collections.Generic.List[IO.FileInfo]'
+    $stack = New-Object 'System.Collections.Generic.Stack[string]'
+    $stack.Push($Top)
+    while ($stack.Count -gt 0) {
+        $d = New-Object IO.DirectoryInfo ($stack.Pop())
+        foreach ($i in $d.GetFileSystemInfos()) {
+            if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { if (-not $script:LinkSeen) { $script:LinkSeen = $i.FullName }; continue }
+            if ($i -is [IO.DirectoryInfo]) { if ($SkipNames -notcontains $i.Name) { $stack.Push($i.FullName) } } else { $found.Add($i) }
+        }
+    }
+    , $found
+}
+function Assert-NoLinks([string]$Top, [string[]]$SkipNames = @()) {
+    # Refuses (exit 2) when $Top, or anything under it, is a link or junction: a recursive delete must never go through one.
+    if (-not (Test-Path -LiteralPath $Top)) { return }
+    $fix = 'Next step: remove the link by hand (rmdir on the link itself, never del /s), then run this again'
+    if ((Get-Item -LiteralPath $Top -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Top is a link or junction; this script never deletes through one. $fix" }
+    $script:LinkSeen = $null
+    $null = Get-LinkFreeFiles $Top $SkipNames
+    if ($script:LinkSeen) { Refuse "$($script:LinkSeen) is a link or junction inside a folder this script would delete. $fix" }
+}
+function Remove-Tree([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Assert-NoLinks $Path
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
 function Get-Free([string]$Path) {
     try { $r = [IO.Path]::GetPathRoot($Path); ([IO.DriveInfo]$r).AvailableFreeSpace } catch { -1 }
 }
@@ -237,7 +283,8 @@ if ((Test-Path -LiteralPath $app) -and -not $existing -and -not (Test-Path -Lite
 Write-Log ("state: " + $(if ($existing) { "installed (record from $($existing.installed))" } elseif (Test-Path -LiteralPath $app) { 'app folder present, no record' } else { 'not installed' }))
 Write-Log ("free space on the root's drive: {0:N1} GB" -f ((Get-Free $root) / 1e9))
 
-if ($script:Dry -or $Plan) {
+if ($script:Dry) {
+    if ($Plan -and $Apply) { Write-Log '-Plan wins over -Apply: this is a dry run, nothing is changed' }
     Write-Questions
     if ($script:Dry) {
         Write-Log 'dry run: the steps -Yes archive -Apply would take: check the archive SHA-256 -> unpack to app.new (skips .. and reserved names) -> swap -> uv venv (found Python, no downloads) -> uv pip install --offline --require-hashes -> extra_model_paths.yaml, work\ folders, install.json'
@@ -276,6 +323,11 @@ function Open-Checked([string]$Url, [string[]]$PinHosts, [long]$From) {
 function Save-Download([string]$Url, [string[]]$PinHosts, [string]$Part, [long]$MaxBytes) {
     # to a .part file; resumes with Range when one is there; stops past $MaxBytes
     $have = if (Test-Path -LiteralPath $Part) { (Get-Item -LiteralPath $Part).Length } else { 0 }
+    if ($have -gt $MaxBytes) {
+        # a leftover from some other file or an older pin: it can never become the right file, so it starts again
+        Write-Log "the leftover partial file is larger than the pinned size ($have > $MaxBytes bytes): removed, starting again"
+        Remove-Item -LiteralPath $Part -Force; $have = 0
+    }
     $resp = Open-Checked $Url $PinHosts $have
     try {
         $code = [int]$resp.StatusCode
@@ -303,7 +355,10 @@ function Assert-Space([long]$Need, [string]$Path) {
 function Install-Archive {
     # returns $true when it unpacked something
     if ($existing -and -not $Reinstall) { Write-Log 'the archive step: already installed at this commit (use -Reinstall to unpack again)'; return $false }
+    $kept = Join-Path $dir '_kept'
+    if (Test-Path -LiteralPath $kept) { Refuse "$kept exists: an earlier swap did not finish and it holds the maker's own folders (.venv, user, input, output, temp). Next step: move what is in it back into $app by hand (or delete it if you know it is empty), then run this again; nothing was touched" }
     Assert-Space 6GB $root
+    Assert-NoLinks $dl
     New-Item -ItemType Directory -Force $dl | Out-Null
     $zip = Join-Path $dl $p.archive_file
     $part = $zip + '.part'
@@ -314,34 +369,36 @@ function Install-Archive {
         Write-Log "downloading $($p.archive_file) from $((Get-UrlHost $p.archive))"
         Save-Download $p.archive @($p.archive_hosts) $part 400MB
     }
-    $got = Get-Sha256 $part
+    # Move first, then hash the file that is going to be opened for the unpack (no gap between the check and the use).
+    Move-Item -LiteralPath $part -Destination $zip -Force
+    $got = Get-Sha256 $zip
     if ($got -ne $p.archive_sha256) {
-        Remove-Item -LiteralPath $part -Force
+        Remove-Item -LiteralPath $zip -Force
         Stop-Script 4 ("SHA-256 mismatch for the archive (want {0}..., got {1}...): deleted, nothing was unpacked or kept" -f $p.archive_sha256.Substring(0, 8), $got.Substring(0, 8))
     }
-    Write-Log ("archive checked: {0} bytes, SHA-256 matches the pin" -f (Get-Item -LiteralPath $part).Length)
-    Move-Item -LiteralPath $part -Destination $zip -Force
+    Write-Log ("archive checked: {0} bytes, SHA-256 matches the pin" -f (Get-Item -LiteralPath $zip).Length)
     Expand-Guarded $zip (Join-Path $dir 'app.new')
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $kept = Join-Path $dir '_kept'
-    if (Test-Path -LiteralPath $kept) { Remove-Item -LiteralPath $kept -Recurse -Force }
+    # Everything that could refuse is checked BEFORE the first move, so a refusal never leaves the folders half-swapped.
+    Assert-NoLinks $app @($inst.runtime_dirs)
     if (Test-Path -LiteralPath $app) {
         New-Item -ItemType Directory $kept | Out-Null
         foreach ($n in @($inst.runtime_dirs)) { if (Test-Path -LiteralPath (Join-Path $app $n)) { Move-Item -LiteralPath (Join-Path $app $n) -Destination (Join-Path $kept $n) } }
-        Remove-Item -LiteralPath $app -Recurse -Force
+        Remove-Tree $app
     }
     Move-Item -LiteralPath (Join-Path $dir 'app.new') -Destination $app
     if (Test-Path -LiteralPath $kept) {
-        foreach ($item in Get-ChildItem -LiteralPath $kept) { $t = Join-Path $app $item.Name; if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force }; Move-Item -LiteralPath $item.FullName -Destination $t }
-        Remove-Item -LiteralPath $kept -Recurse -Force
+        # _kept is removed only when it is empty again: it is the user's own data, never deleted by recursion.
+        foreach ($item in Get-ChildItem -LiteralPath $kept -Force) { $t = Join-Path $app $item.Name; Remove-Tree $t; Move-Item -LiteralPath $item.FullName -Destination $t }
+        Remove-Item -LiteralPath $kept
     }
-    Remove-Item -LiteralPath $dl -Recurse -Force
+    Remove-Tree $dl
     Write-Log "unpacked to $app"
     return $true
 }
 function Expand-Guarded([string]$Zip, [string]$Dest) {
     # Thicket's extract(): strip the top folder, skip `..` and names Windows can't hold, never write outside Dest.
-    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+    Remove-Tree $Dest
     New-Item -ItemType Directory -Force $Dest | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $destFull = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
@@ -380,7 +437,9 @@ function Install-Environment([bool]$Online) {
     }
     $uvArgs = @('pip', 'install', '--python', $py)
     if (-not $Online) { $uvArgs += '--offline' }
-    $uvArgs += @('--quiet', '--require-hashes', '-r', $LockFile, '--extra-index-url', $p.torch_index, '--index-strategy', 'unsafe-best-match')
+    # The lock is checked again right before uv reads it (it was hashed at the start; this closes the gap).
+    if ((Get-LockHash $LockFile) -ne $p.lock_sha256) { Refuse 'the lock changed while the script ran (SHA-256 differs from the pin)' }
+    $uvArgs += @('--quiet', '--require-hashes', '--only-binary', ':all:', '-r', $LockFile, '--extra-index-url', $p.torch_index, '--index-strategy', 'unsafe-best-match')
     $r = Invoke-Uv $uvArgs
     if ($r.Code -ne 0) {
         $tail = (($r.Err + $r.Out) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 8) -join ' | '
@@ -392,7 +451,7 @@ function Write-Probe {
     # uv's cache against the lock, offline: which parts are missing. A scratch environment under the root, removed after.
     if (-not $uvExe) { Stop-Script 2 'uv is not on this PC' }
     $scratch = Join-Path $root '_plan'
-    if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+    Remove-Tree $scratch
     New-Item -ItemType Directory -Force $scratch | Out-Null
     try {
         $f = Invoke-Uv @('python', 'find', $p.python, '--no-python-downloads')
@@ -401,11 +460,11 @@ function Write-Probe {
         $venv = Join-Path $scratch 'venv'
         $r = Invoke-Uv @('venv', '--python', $found, '--no-python-downloads', '--quiet', $venv)
         if ($r.Code -ne 0) { Stop-Script 5 "scratch venv failed: $(($r.Err).Trim())" }
-        $r = Invoke-Uv @('pip', 'install', '--python', (Join-Path $venv 'Scripts\python.exe'), '--offline', '--dry-run', '--require-hashes', '-r', $LockFile, '--extra-index-url', $p.torch_index, '--index-strategy', 'unsafe-best-match')
+        $r = Invoke-Uv @('pip', 'install', '--python', (Join-Path $venv 'Scripts\python.exe'), '--offline', '--dry-run', '--require-hashes', '--only-binary', ':all:', '-r', $LockFile, '--extra-index-url', $p.torch_index, '--index-strategy', 'unsafe-best-match')
         $text = ($r.Err + "`n" + $r.Out).Trim()
         Write-Log ("probe exit code {0}: {1}" -f $r.Code, $(if ($r.Code -eq 0) { 'the cache holds every locked part (no Q-D2 needed)' } else { 'the cache lacks parts: Q-D2 is needed (list below)' }))
         foreach ($l in ($text -split "`r?`n" | Select-Object -First 60)) { Write-Log "  uv: $l" }
-    } finally { if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force } }
+    } finally { Remove-Tree $scratch }
 }
 
 # ---- step: the files beside the app, and the record ----
@@ -425,8 +484,9 @@ function Write-Record {
     $files = [ordered]@{}
     $dirFull = [IO.Path]::GetFullPath($dir).TrimEnd('\') + '\'
     $rels = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($f in Get-ChildItem -LiteralPath $dir -Recurse -File -Force) {
-        if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+    # A walk that never follows a link or junction and does not enter the maker's own folders (the start files are added below).
+    $script:LinkSeen = $null
+    foreach ($f in (Get-LinkFreeFiles $dir @($inst.runtime_dirs))) {
         $rel = $f.FullName.Substring($dirFull.Length).Replace('\', '/')
         if ($rel -eq 'install.json' -or $rel -like 'install.json.*') { continue }
         if (Test-RuntimePath $rel) { continue }

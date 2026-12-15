@@ -70,6 +70,7 @@ runtime_dirs = [".venv", "__pycache__", "user", "input", "output", "temp"]
 # Relative to the pin's folder.
 start_files = [
   "app/.venv/Scripts/python.exe",
+  "app/.venv/pyvenv.cfg",
   "app/main.py",
   "app/server.py",
   "app/execution.py",

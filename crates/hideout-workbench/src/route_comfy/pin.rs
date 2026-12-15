@@ -192,6 +192,13 @@ impl Raw {
         }
         dir_path("root", &self.root)?;
         dir_path("image_models", &self.image_models)?;
+        // The data can't move the install: the script deletes and unpacks under `root`.
+        if !self.root.eq_ignore_ascii_case(ROOT) {
+            return Err(format!("comfyui.toml: root is not {ROOT}"));
+        }
+        if !self.image_models.eq_ignore_ascii_case(MODELS) {
+            return Err(format!("comfyui.toml: image_models is not {MODELS}"));
+        }
         range("generator_idle_s", self.generator_idle_s, 10, 3600)?;
         range("job_max_s", self.job_max_s, 60, 86_400)?;
         range("quiet_s", self.quiet_s, 30, 3600)?;
@@ -386,6 +393,10 @@ pub fn rel_path(s: &str) -> bool {
                 && !part.bytes().any(|b| b < 0x20)
         })
 }
+
+/// The one folder Hideout's own copy lives in, and the shared model folder (the script holds the same two).
+pub const ROOT: &str = r"C:\AI\runtimes\hideout\comfyui";
+pub const MODELS: &str = r"C:\AI\image-models";
 
 /// An absolute Windows folder, with `\`, that is not under AppData (the hub refuses programs there,
 /// and the app's data and packaged apps' private copies live there).

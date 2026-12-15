@@ -31,6 +31,8 @@ fn sha(bytes: &[u8]) -> String {
 #[derive(Default, Clone)]
 struct FakeFs {
     files: BTreeMap<PathBuf, (Vec<u8>, u64)>,
+    /// Folders that are links or junctions.
+    links: Vec<PathBuf>,
 }
 
 impl Fs for FakeFs {
@@ -49,6 +51,9 @@ impl Fs for FakeFs {
             size: b.len() as u64,
             mtime_ms: *t,
         })
+    }
+    fn plain_parents(&self, _base: &Path, path: &Path) -> bool {
+        !self.links.iter().any(|l| path.starts_with(l))
     }
     fn sha256(&self, path: &Path) -> io::Result<String> {
         self.files
@@ -74,6 +79,7 @@ fn at(pin: &Pin, rel: &str) -> PathBuf {
 fn payload() -> Vec<(&'static str, &'static [u8], u64)> {
     vec![
         ("app/.venv/Scripts/python.exe", b"launcher-bytes", 1_000),
+        ("app/.venv/pyvenv.cfg", b"home = C:/fake/python312", 1_500),
         ("app/main.py", b"print('main')", 2_000),
         ("app/server.py", b"server = 1", 3_000),
         ("app/execution.py", b"execution = 1", 4_000),
@@ -135,7 +141,7 @@ fn a_matching_copy_is_ok_fast_and_full() {
     let (pin, fs) = world();
     assert_eq!(install::check(&fs, &pin, false), Verdict::Ok);
     assert_eq!(install::check(&fs, &pin, true), Verdict::Ok);
-    assert_eq!(file_count(&pin, &fs), 9);
+    assert_eq!(file_count(&pin, &fs), 10);
 }
 
 fn file_count(pin: &Pin, fs: &FakeFs) -> usize {
@@ -348,4 +354,30 @@ fn the_real_file_system_checks_a_scratch_copy_and_sees_a_same_size_change() {
     assert!(repaired(&install::check(&RealFs, &pin, false)));
     // nothing was written outside the scratch folder, and the check wrote nothing in it
     assert!(!dir.join("app").join("main.py").exists());
+}
+
+#[test]
+fn a_link_as_a_folder_above_a_recorded_file_is_a_repair() {
+    let (pin, mut fs) = world();
+    assert_eq!(install::check(&fs, &pin, false), Verdict::Ok);
+    // `app/comfy` becomes a junction: its files still stat fine through it
+    fs.links.push(at(&pin, "app/comfy"));
+    let v = install::check(&fs, &pin, false);
+    assert!(repaired(&v), "{v:?}");
+    // a link that holds no recorded file changes nothing
+    let (pin, mut fs) = world();
+    fs.links.push(at(&pin, "app/elsewhere"));
+    assert_eq!(install::check(&fs, &pin, false), Verdict::Ok);
+}
+
+#[test]
+fn the_environments_config_is_a_start_file_and_a_change_to_it_is_a_repair() {
+    let (pin, mut fs) = world();
+    assert!(pin.start_files.iter().any(|f| f == "app/.venv/pyvenv.cfg"));
+    let cfg = at(&pin, "app/.venv/pyvenv.cfg");
+    let (bytes, t) = fs.files[&cfg].clone();
+    let mut other = bytes;
+    other[7] ^= 1; // same size, same time
+    fs.files.insert(cfg, (other, t));
+    assert!(repaired(&install::check(&fs, &pin, false)));
 }

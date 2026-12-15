@@ -4,8 +4,10 @@
 //! user typed).
 //!
 //! What must hold:
-//! - Only pinned bytes are ever started: no `install.json`, one that names another pin, one that
-//!   can't be read or isn't this format, or a file that differs from it, is never `Ok`.
+//! - The files that run first are the pinned ones: no `install.json`, one that names another pin,
+//!   one that can't be read or isn't this format, or a recorded file that differs from it, is never
+//!   `Ok`. (The environment's packages and `__pycache__` under `.venv` are a runtime folder and are
+//!   not judged; the interpreter launcher and `.venv\pyvenv.cfg`, which names the base interpreter, are.)
 //! - [`Install::check_fast`] (before each start): every recorded file is there with its recorded
 //!   size and modified time, the files that run first (the pin's `start_files`) match their SHA-256
 //!   (so a changed `main.py` with the same size and time is still caught), and the base interpreter
@@ -16,7 +18,7 @@
 //!   SHA-256.
 //! - The record is read through a cap and strictly: an unknown field, a path that leaves the pin's
 //!   folder or a hash that is not 64 lowercase hex makes it odd, which is a repair, not a guess.
-//! - A link or junction in place of a file is a change.
+//! - A link or junction in place of a file, or as any folder above a recorded file, is a change.
 //!
 //! The record is written by `tools\comfyui-install.ps1` and read here; this module never writes it.
 
@@ -64,6 +66,8 @@ pub trait Fs {
     fn stat(&self, path: &Path) -> Option<Stat>;
     /// The SHA-256 of a file, lowercase hex.
     fn sha256(&self, path: &Path) -> io::Result<String>;
+    /// True when no folder between `base` (not judged) and `path` (exclusive) is a link or junction.
+    fn plain_parents(&self, base: &Path, path: &Path) -> bool;
 }
 
 /// The real file system.
@@ -95,6 +99,21 @@ impl Fs for RealFs {
             size: m.len(),
             mtime_ms: u64::try_from(ms).ok()?,
         })
+    }
+
+    fn plain_parents(&self, base: &Path, path: &Path) -> bool {
+        let mut p = path.parent();
+        while let Some(d) = p {
+            if d == base || !d.starts_with(base) {
+                break;
+            }
+            match std::fs::symlink_metadata(d) {
+                Ok(m) if m.is_dir() && !is_reparse(&m) => {}
+                _ => return false,
+            }
+            p = d.parent();
+        }
+        true
     }
 
     fn sha256(&self, path: &Path) -> io::Result<String> {
@@ -273,6 +292,9 @@ impl Install {
         }
         for (rel, rec) in self.judged() {
             let path = self.at(rel);
+            if !fs.plain_parents(&self.dir, &path) {
+                return repair(format!("{rel} sits under a link"));
+            }
             let Some(now) = fs.stat(&path) else {
                 return repair(format!("{rel} is missing"));
             };
