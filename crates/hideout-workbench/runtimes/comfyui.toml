@@ -80,15 +80,19 @@ start_files = [
 # The model folders extra_model_paths.yaml names under `image_models`.
 model_folders = ["diffusion_models", "text_encoders", "vae", "checkpoints", "loras", "embeddings"]
 
-# ---- The files of the standard MiniMax H3 text-to-video set (plan G4 5.6, O6). One user's yes each. ----
-# ---- The files of the standard MiniMax H3 text-to-video set (plan G4 5.6, O6). One user's yes each. ----
+# ---- Model files (plan G4 5.6, O6, O6b). One user's yes each; the question letter is the file's place in this
+# ---- list: the first file is Q-D3, the next Q-D4, and so on (Q-D1 is the archive, Q-D2 the wheels).
 # Each entry: where (repo, revision, path in the repo), what it is checked against (bytes, sha256 =
 # the host's own file id read at that revision), the licence line shown with the yes, and the folder
 # under image_models. The URL is made from repo + revision + path; nothing is "main".
-# The licence line is the user's to read before the yes; its territory clause is from the licence
-# file itself (MiniMax H3 Community License Agreement, dated 2026-08-02, section on the Applicable Territory).
+# `ask` is the words the question uses for the file ("May On-call download <ask>?"); `note` is an optional
+# last sentence of the question; `gated = true` (a file that wants a sign-in) is refused in this version.
+# The licence line is the user's to read before the yes. For MiniMax H3 it is one line: the user holds
+# permission (said on 2026-12-14); the licence text itself is in the repository's own LICENSE file.
+# A file may be used by several video models below (the Wan text reader is).
 [[download]]
 id = "minimax-h3-video-model"
+ask = "MiniMax H3's video model"
 title = "MiniMax H3 video model"
 repo = "Comfy-Org/MiniMax-H3"
 revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
@@ -97,10 +101,11 @@ file = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
 folder = "diffusion_models"
 bytes = 20970379616
 sha256 = "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"
-licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
 
 [[download]]
 id = "minimax-h3-text-reader"
+ask = "MiniMax H3's text reader"
 title = "MiniMax H3 text reader"
 repo = "Comfy-Org/MiniMax-H3"
 revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
@@ -109,10 +114,11 @@ file = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
 folder = "text_encoders"
 bytes = 15687142551
 sha256 = "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
-licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
 
 [[download]]
 id = "minimax-h3-picture-decoder"
+ask = "MiniMax H3's picture decoder"
 title = "MiniMax H3 picture decoder"
 repo = "Comfy-Org/MiniMax-H3"
 revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
@@ -121,10 +127,11 @@ file = "minimax_h3_video_vae_int8_convrot.safetensors"
 folder = "vae"
 bytes = 2811065184
 sha256 = "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"
-licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
 
 [[download]]
 id = "minimax-h3-sound-decoder"
+ask = "MiniMax H3's sound decoder"
 title = "MiniMax H3 sound decoder"
 repo = "Comfy-Org/MiniMax-H3"
 revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
@@ -133,10 +140,11 @@ file = "minimax_h3_audio_vae_fp32.safetensors"
 folder = "vae"
 bytes = 605254808
 sha256 = "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"
-licence = "MiniMax H3 Community License (2 August 2026): not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3; over US$20 million a year in revenue needs MiniMax's written OK"
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
 
 [[download]]
 id = "minimax-h3-turbo-8step"
+ask = "MiniMax H3's fast (Turbo, 8-step) add-in for text-to-video"
 title = "MiniMax H3 fast (Turbo, 8-step) add-in"
 repo = "lightx2v/Minimax-h3-Turbo"
 revision = "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e"
@@ -145,4 +153,130 @@ file = "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
 folder = "loras"
 bytes = 1956193000
 sha256 = "2339acdf19bfe123f46b971ea35d367a84adb85de43627e1eceafa5a5b2b111e"
-licence = "MiniMax H3 Community License (2 August 2026), the same terms as the model: not open source; not licensed for use in the European Union, the United Kingdom, South Korea or the United States; commercial products must show the name MiniMax H3"
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
+
+# ---- Wan 2.1 small (the placeholder video model; Apache-2.0, no sound, 480p): Q-D8 to Q-D10 ----
+
+[[download]]
+id = "wan-2-1-t2v-1-3b-model"
+title = "Wan 2.1 small video model"
+ask = "Wan 2.1 small's video model (a small placeholder; it makes video without sound)"
+repo = "Comfy-Org/Wan-2.1"
+revision = "d6258323e18f14c60d37899da97ca555f3118259"
+path = "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors"
+file = "wan2.1_t2v_1.3B_fp16.safetensors"
+folder = "diffusion_models"
+bytes = 2838303560
+sha256 = "be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5"
+licence = "Apache-2.0: open source."
+
+[[download]]
+id = "wan-text-reader"
+title = "Wan text reader"
+ask = "Wan 2.1 small's text reader"
+note = "(Wan 2.2 5B uses the same file.)"
+repo = "Comfy-Org/Wan-2.1"
+revision = "d6258323e18f14c60d37899da97ca555f3118259"
+path = "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+file = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+folder = "text_encoders"
+bytes = 6735906897
+sha256 = "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"
+licence = "Apache-2.0: open source."
+
+[[download]]
+id = "wan-2-1-picture-decoder"
+title = "Wan 2.1 picture decoder"
+ask = "Wan 2.1 small's picture decoder"
+repo = "Comfy-Org/Wan-2.1"
+revision = "d6258323e18f14c60d37899da97ca555f3118259"
+path = "split_files/vae/wan_2.1_vae.safetensors"
+file = "wan_2.1_vae.safetensors"
+folder = "vae"
+bytes = 253815318
+sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+licence = "Apache-2.0: open source."
+
+# ---- Wan 2.2 5B (the larger placeholder, optional; Apache-2.0, no sound, 720p): Q-D11 and Q-D12; it also needs wan-text-reader ----
+
+[[download]]
+id = "wan-2-2-ti2v-5b-model"
+title = "Wan 2.2 5B video model"
+ask = "Wan 2.2 5B's video model (it makes video without sound)"
+repo = "Comfy-Org/Wan-2.2"
+revision = "5df3a4a3ed0628002308022198249dbbbd045d09"
+path = "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors"
+file = "wan2.2_ti2v_5B_fp16.safetensors"
+folder = "diffusion_models"
+bytes = 9999658848
+sha256 = "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e"
+licence = "Apache-2.0: open source."
+
+[[download]]
+id = "wan-2-2-picture-decoder"
+title = "Wan 2.2 picture decoder"
+ask = "Wan 2.2 5B's picture decoder"
+note = "(It also needs the Wan text reader above.)"
+repo = "Comfy-Org/Wan-2.2"
+revision = "5df3a4a3ed0628002308022198249dbbbd045d09"
+path = "split_files/vae/wan2.2_vae.safetensors"
+file = "wan2.2_vae.safetensors"
+folder = "vae"
+bytes = 1409400960
+sha256 = "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"
+licence = "Apache-2.0: open source."
+
+# ---- The video models the video lane can use (swap design: review\workbench\video-model-swap.md). ----
+# One [[video_model]] per model; nothing in code names one of these ids. The choice of model is per workspace
+# (workbench.toml [generate] video_model until profiles exist); a job copies the entry at Make it.
+# id: [a-z0-9-], stable, stored in profiles and jobs. rank: unique 1..1000, lower = preferred when nothing
+# is picked and several are on this PC. sound: the video carries sound. template: the shipped template data's
+# id (a later slice); comfy_template: provenance only. files: [[download]] ids, ALL needed for "on this PC".
+# download: Download... may be offered (true needs every file pinned with size and SHA-256).
+# licence: the one line shown with the model. licence_note: never shown. mib / mib_measured: card memory at the
+# measured peak (0 = unknown; an estimate never counts as measured). estimate: rows of
+# { size = "WxHxFRAMESxSTEPS", seconds, cold_seconds }, empty until measured.
+[[video_model]]
+id = "minimax-h3"
+title = "MiniMax H3"
+rank = 10
+sound = true
+template = "minimax-h3-t2v"
+comfy_template = "video_minimax_h3_t2v"
+files = ["minimax-h3-video-model", "minimax-h3-text-reader", "minimax-h3-picture-decoder", "minimax-h3-sound-decoder", "minimax-h3-turbo-8step"]
+download = true
+licence = "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission."
+licence_note = "User said on 2026-12-14, through the Hub, that they hold permission. Not shown."
+mib = 0
+mib_measured = false
+estimate = []
+
+[[video_model]]
+id = "wan-2-1-small"
+title = "Wan 2.1 small"
+rank = 90
+sound = false
+template = "wan-2-1-t2v-1-3b"
+comfy_template = "text_to_video_wan"
+files = ["wan-2-1-t2v-1-3b-model", "wan-text-reader", "wan-2-1-picture-decoder"]
+download = true
+licence = "Apache-2.0: open source."
+licence_note = ""
+mib = 0
+mib_measured = false
+estimate = []
+
+[[video_model]]
+id = "wan-2-2-5b"
+title = "Wan 2.2 5B"
+rank = 91
+sound = false
+template = "wan-2-2-ti2v-5b"
+comfy_template = "video_wan2_2_5B_ti2v"
+files = ["wan-2-2-ti2v-5b-model", "wan-text-reader", "wan-2-2-picture-decoder"]
+download = true
+licence = "Apache-2.0: open source."
+licence_note = ""
+mib = 0
+mib_measured = false
+estimate = []

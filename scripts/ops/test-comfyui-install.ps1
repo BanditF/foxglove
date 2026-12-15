@@ -101,7 +101,13 @@ exit 1
     Check 'dry run: Q-D1 names the file, github.com and Thicket''s recorded fingerprint' ($r.Out -match 'Q-D1' -and $r.Out -match 'ca3c529cfa8ae81da014258fe34287a02d5279c1\.zip, from github\.com' -and $r.Out -match 'ComfyUI version 0\.37\.0 plus 29 later changes')
     Check 'dry run: Q-D3..Q-D7 name file, source, size' ($r.Out -match 'minimax_h3_fl2va_pruned_int8_convrot\.safetensors, from huggingface\.co \(Comfy-Org/MiniMax-H3, version 4b53a35\)\. Size: 20\.97 GB \(20,970,379,616 bytes\)' -and
         $r.Out -match 'Q-D4' -and $r.Out -match 'qwen3vl_32b_minimax_h3_nvfp4_awq\.safetensors' -and $r.Out -match 'Q-D5' -and $r.Out -match 'Q-D6' -and $r.Out -match 'Q-D7' -and $r.Out -match 'lightx2v/Minimax-h3-Turbo, version ff0edf4\)\. Size: 1\.96 GB \(1,956,193,000 bytes\)')
-    Check 'dry run: the licence line (with the territory clause) is part of the model questions' ($r.Out -match 'not licensed for use in the European Union, the United Kingdom, South Korea or the United States')
+    Check 'dry run: the one MiniMax H3 licence line is part of each of the five H3 questions, and the old territory text is gone' (([regex]::Matches($r.Out, [regex]::Escape('MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.'))).Count -eq 5 -and $r.Out -notmatch 'not licensed for use in the European Union')
+    Check 'dry run: Q-D1, then Q-D3..Q-D12 (Q-D2 is the conditional line) are numbered by position, one each' ((@([regex]::Matches($r.Out, '(?m)^Q-D(\d+)  \(run with') | ForEach-Object { [int]$_.Groups[1].Value }) -join ',') -eq '1,3,4,5,6,7,8,9,10,11,12' -and $r.Out -notmatch 'Q-\s')
+    Check 'dry run: Q-D8..Q-D10 are Wan 2.1 small (file, source, size, folder, licence line)' ($r.Out -match 'Q-D8  \(run with: -Yes wan-2-1-t2v-1-3b-model -Apply\)\s+May On-call download Wan 2\.1 small''s video model \(a small placeholder; it makes video without sound\)\? File: wan2\.1_t2v_1\.3B_fp16\.safetensors, from huggingface\.co \(Comfy-Org/Wan-2\.1, version d625832\)\. Size: 2\.84 GB \(2,838,303,560 bytes\)\. Goes to \S*diffusion_models.*Apache-2\.0: open source\.' -and
+        $r.Out -match 'Q-D9  \(run with: -Yes wan-text-reader -Apply\)\s+May On-call download Wan 2\.1 small''s text reader\? File: umt5_xxl_fp8_e4m3fn_scaled\.safetensors, .*Size: 6\.74 GB \(6,735,906,897 bytes\)\..*Apache-2\.0: open source\. \(Wan 2\.2 5B uses the same file\.\)' -and
+        $r.Out -match 'Q-D10  \(run with: -Yes wan-2-1-picture-decoder -Apply\)\s+May On-call download Wan 2\.1 small''s picture decoder\? File: wan_2\.1_vae\.safetensors, .*Size: 0\.25 GB \(253,815,318 bytes\)')
+    Check 'dry run: Q-D11 and Q-D12 are Wan 2.2 5B (Comfy-Org/Wan-2.2, version 5df3a4a)' ($r.Out -match 'Q-D11  \(run with: -Yes wan-2-2-ti2v-5b-model -Apply\)\s+May On-call download Wan 2\.2 5B''s video model .*Comfy-Org/Wan-2\.2, version 5df3a4a\)\. Size: 10\.00 GB \(9,999,658,848 bytes\)' -and
+        $r.Out -match 'Q-D12  \(run with: -Yes wan-2-2-picture-decoder -Apply\)\s+May On-call download Wan 2\.2 5B''s picture decoder\? File: wan2\.2_vae\.safetensors, .*Size: 1\.41 GB \(1,409,400,960 bytes\)\..*\(It also needs the Wan text reader above\.\)')
     Check 'dry run: Q-D2 is listed as conditional' ($r.Out -match 'Q-D2 \(only if the offline probe lists missing parts')
     Check 'dry run: nothing was created under the root, the models folder or the ops log, and uv was never run' (-not (Test-Path $root) -and -not (Test-Path (Join-Path $tmp 'models')) -and -not (Test-Path (Join-Path $tmp 'model-downloads.json')) -and -not (Test-Path $env:FAKE_UV_LOG))
     $r = Invoke-Script @('-Plan')
@@ -112,6 +118,9 @@ exit 1
     # ---- 2. refusals before anything happens ----
     $r = Invoke-Script @('-Yes', 'archive', '-Apply') $evilPin
     Check 'a host outside the script''s own list is refused (even when the pin names it)' ($r.Code -eq 2 -and $r.Out -match 'refused' -and -not (Test-Path $root))
+    $oneLinePin = New-Pin 'pin-oneline.toml' { param($t) $x = 'licence = "Apache-2.0: open source."'; if (-not $t.Contains($x)) { throw 'licence line moved' }; $i = $t.IndexOf($x); $t.Substring(0, $i) + 'licence = "Apache-2.0: open source. caf' + [char]0xE9 + '"' + $t.Substring($i + $x.Length) }
+    $r = Invoke-Script @() $oneLinePin
+    Check 'a licence line with a non-ASCII character is refused before any question is printed' ($r.Code -eq 2 -and $r.Out -match 'not one line of plain text' -and $r.Out -notmatch 'May On-call download')
     $r = Invoke-Script @() $unlistedPin
     Check 'a pin whose archive host list lacks the address''s host is refused' ($r.Code -eq 2)
     $r = Invoke-Script @() $pin 'C:\Users\x\AppData\Local\Hideout\comfyui'
@@ -328,6 +337,22 @@ exit 1
     Set-Content (Join-Path $models 'vae\minimax_h3_audio_vae_fp32.safetensors') 'some other file'
     $r = Invoke-Script @('-Yes', 'minimax-h3-sound-decoder', '-Apply')
     Check 'a model file that exists and differs is never overwritten (refused before any connection)' ($r.Code -eq 2 -and $r.Out -match 'never overwritten' -and (Get-Content -Raw (Join-Path $models 'vae\minimax_h3_audio_vae_fp32.safetensors')).Trim() -eq 'some other file' -and -not (Test-Path (Join-Path $models 'vae\minimax_h3_audio_vae_fp32.safetensors.part')))
+
+    # the Wan files have the same protections as the H3 five (one code path, by id)
+    New-Item -ItemType Directory -Force (Join-Path $models 'text_encoders') | Out-Null
+    Set-Content (Join-Path $models 'text_encoders\umt5_xxl_fp8_e4m3fn_scaled.safetensors') 'my own copy'
+    $r = Invoke-Script @('-Yes', 'wan-text-reader', '-Apply')
+    Check 'a Wan file that exists and differs is never overwritten (refused before any connection)' ($r.Code -eq 2 -and $r.Out -match 'never overwritten' -and (Get-Content -Raw (Join-Path $models 'text_encoders\umt5_xxl_fp8_e4m3fn_scaled.safetensors')).Trim() -eq 'my own copy' -and -not (Test-Path (Join-Path $models 'text_encoders\umt5_xxl_fp8_e4m3fn_scaled.safetensors.part')))
+    $r = Invoke-Script @('-Yes', 'wan-2-2-ti2v-5b-model', '-Apply')
+    Check 'a Wan download in test mode never reaches huggingface.co: refused, nothing sent, no partial file' ($r.Code -eq 2 -and $r.Out -match 'tests never reach a real host' -and -not (Test-Path (Join-Path $models 'diffusion_models\wan2.2_ti2v_5B_fp16.safetensors.part')) -and -not (Test-Path (Join-Path $models 'diffusion_models\wan2.2_ti2v_5B_fp16.safetensors')))
+    $gatedPin = New-Pin 'pin-gated.toml' { param($t) $t.Replace('id = "wan-2-1-picture-decoder"', ('id = "wan-2-1-picture-decoder"' + "`ngated = true")) }
+    $r = Invoke-Script @() $gatedPin
+    Check 'a download marked gated (wants a sign-in) is refused' ($r.Code -eq 2 -and $r.Out -match 'wants a sign-in')
+    $strayPin = New-Pin 'pin-stray-model.toml' { param($t) $t.Replace('files = ["wan-2-1-t2v-1-3b-model", "wan-text-reader", "wan-2-1-picture-decoder"]', 'files = ["wan-2-1-t2v-1-3b-model", "wan-text-reader", "not-a-download"]') }
+    $r = Invoke-Script @() $strayPin
+    Check 'a video model that names a file the pin does not list is refused' ($r.Code -eq 2 -and $r.Out -match 'not a download in the pin')
+    $codeText = [IO.File]::ReadAllText($script)
+    Check 'script: no video model or model file is named in the code (the pin data is the only place)' ($codeText -notmatch '(?i)wan2|wan-2|wan_2|minimax_h3|\bh3\b|umt5')
 
     # ---- 9. held while a game runs ----
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe'
