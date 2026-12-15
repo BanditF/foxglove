@@ -48,15 +48,16 @@ impl Runner for Real {
     }
 
     fn spawn(&self, program: &Path, args: &[String]) -> io::Result<Box<dyn Started>> {
-        // The new process must not stay in any job: the hub's own included.
+        // The new process must not stay in a job that would end it with the hub (job_rule).
         let p = spawn_out_of_jobs(program, args).inspect_err(|e| {
-            if e.kind() == io::ErrorKind::PermissionDenied {
-                // (wake diagnosis) The usual cause: this hub was started from inside another
-                // program's job that keeps its children in (an agent's or a terminal's shell).
+            if hideout_supervisor::job_rule::is_job_refusal(e) {
+                // (#1825) The cause: this hub was started inside a group of programs that
+                // would end the service with the hub, or whose limits Windows wouldn't say
+                // (the line above names the limit). Not for an access denied on the program.
                 log::warn!(
-                    "local services: Hideout itself runs inside a job its programs can't leave; \
-                     start Hideout from the Start menu or Explorer, not from another program's \
-                     shell"
+                    "local services: not started because of the group Hideout was started in \
+                     (the line above says which limit); start Hideout from its Start menu \
+                     shortcut, not from another program's shell"
                 );
             }
         })?;
