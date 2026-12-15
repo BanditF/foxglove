@@ -108,6 +108,13 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     (`hub = "1.16"` alone does not promise it), so an app that starts work on it MUST also start
     that work on `ui.visibility` `visible` and on the user's own send, and treat `ui.activity` as a
     head start only. An app SHOULD ignore a `ui.activity` for a panel or node it does not know.
+- **1.47, clarification** (#1826, text that disagreed with the hub), no wire, manifest, permission,
+  error id or version change: §8.13 said a failed start always runs the stop commands; the hub
+  runs them only when at least one start command started, and none when not even the first did
+  (#1820). The install-folder note no longer calls the per-user `%LOCALAPPDATA%\Programs\Hideout`
+  install planned; it is in use, and only the signed, published release is still planned. The
+  `cache\panels\<id>\` panel cache of §2.4 is specified but not yet written to disk by the hub,
+  and the text now says so. A test pins each of the three.
 - **1.46, clarification** (#1825, which job a started program may stay in), hub-side only: §8.13
   said a program the hub starts is started "apart from every job" and checked to have left; on
   Windows 11 every start context (an Explorer shortcut, Task Scheduler, an agent's shell) sits in
@@ -851,7 +858,7 @@ The hub MUST NOT contain:
                           the module's own state, per version (each installed version gets its
                           own folder); writable; not hashed (#1760)
   modules\<id>\.staging\  an install or update being staged
-  cache\panels\<id>\      last panel trees and facts (§2.4)
+  cache\panels\<id>\      (not yet written by the hub) last panel trees and facts (§2.4)
   catalogs\<source>\      last accepted root, catalogs and signatures, per source (§12, §13)
   run\instances.json      live instance tokens, for taking modules back after a hub restart (§7.9)
   run\hub-run.json        the running hub's mark and its last 3 unclean closes (§7.10)
@@ -873,10 +880,11 @@ The hub MUST NOT contain:
   catalog is verified again under it and saved with it, or no longer used. The file is replaced
   in one atomic rename, written before `seen` is raised (§12.4), and verified again in full at
   every hub start. Its sequence and accepted time go to Copy diagnostics only once verified.
-- **Install folder (note, no rule change; planned, not yet shipped).** The files above are the
-  hub's data, not its program files. The hub's own exe is planned to install per user in
-  `%LOCALAPPDATA%\Programs\Hideout`, a folder of its own beside Foxglove's
-  `%LOCALAPPDATA%\Programs\Foxglove` (two products, two UpgradeCodes; see
+- **Install folder (note, no rule change).** The files above are the hub's data, not its program
+  files. The hub's own exe installs per user in `%LOCALAPPDATA%\Programs\Hideout`, a folder of
+  its own beside Foxglove's `%LOCALAPPDATA%\Programs\Foxglove` (two products, two UpgradeCodes).
+  It runs there today from a locally built installer; what stays planned is the signed, published
+  release (see
   [packaging.md](packaging.md#two-products-hideout-and-foxglove-planned-not-yet-shipped)).
   Nothing in `%LOCALAPPDATA%\Hideout` or `%APPDATA%\Hideout` moves with an install or an
   uninstall, and Foxglove's data stays in `%APPDATA%\Foxglove`.
@@ -898,6 +906,10 @@ The hub MUST NOT contain:
 ### 2.4 Draw first (UX2)
 
 - The hub MUST draw every page and tile before any module answers.
+- **(Not yet implemented; spec only.)** The hub writes nothing under `cache\panels\` today: a
+  cold panel draws from what the hub holds in memory, and from the cold page below, and a hub
+  restart starts with none. The rules of this section are what a hub that writes the cache MUST
+  do, and a private app's trees MUST NOT be written to disk by any other means.
 - It persists each module's last panel trees and last facts under `cache\panels\<id>\`, keyed by
   module id and version. A version change discards the cache. (v1.31) What is typed in a `secret`
   field is never part of it (§5.2).
@@ -4455,8 +4467,10 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   - Then the record's line names the process listening on the `health` port, and
     `local.service.state {service, state, ours}` goes to each connection that asked: `running`
     (`ours` true; false, and no line, when that process can't be read), or `failed` (`ours`
-    false, `reason`). A failed start runs the stop commands (what it started is the hub's) and
-    takes its line out of the record, so a program that comes up later is not the hub's.
+    false, `reason`). A failed start runs the stop commands when at least one start command
+    started (what it started is the hub's), and runs none when not even the first one started
+    (nothing of the hub's runs); either way it takes its line out of the record, so a program
+    that comes up later is not the hub's.
   - While a start of the same service for the same app runs, another start answers `starting`
     and that caller is told too.
 - **`local.service.stop {service}`** stops only what the hub started:
