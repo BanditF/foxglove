@@ -190,6 +190,13 @@ foreach ($d in $cfg.Downloads) {
     $d.url = "https://huggingface.co/$($d.repo)/resolve/$($d.revision)/$($d.path)"
     Assert-HostOk (Get-UrlHost $d.url) @($downloadHosts)
 }
+# every line a person reads is one line of printable ASCII (no newline, control or non-ASCII character)
+foreach ($d in $cfg.Downloads) {
+    foreach ($k in 'ask', 'note', 'title', 'licence') { if ($d.ContainsKey($k) -and ([string]$d[$k]) -cnotmatch '^[ -~]*$') { Refuse "download $($d.id) $k is not one line of plain text" } }
+}
+foreach ($m in $cfg.VideoModels) {
+    foreach ($k in 'title', 'licence', 'licence_note') { if ($m.ContainsKey($k) -and ([string]$m[$k]) -cnotmatch '^[ -~]*$') { Refuse "video model $($m.id) $k is not one line of plain text" } }
+}
 # a video model names only files this pin lists; the script itself never names a model or a file
 foreach ($m in $cfg.VideoModels) {
     foreach ($f in @($m.files)) { if (-not ($cfg.Downloads | Where-Object { $_.id -ceq $f })) { Refuse "video model $($m.id) names $f, which is not a download in the pin" } }

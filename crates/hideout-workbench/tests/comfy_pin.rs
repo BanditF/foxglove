@@ -449,6 +449,66 @@ fn each_bad_video_model_is_refused_for_its_own_reason() {
             "estimate",
         ),
         (
+            "a banned word in a model title",
+            format!(
+                "{}{}",
+                strip(),
+                model("m1", 5, "\"wan-text-reader\"").replace("T m1", "A Hash model")
+            ),
+            "banned word",
+        ),
+        (
+            "LM Studio in a model title, any case",
+            format!(
+                "{}{}",
+                strip(),
+                model("m1", 5, "\"wan-text-reader\"").replace("T m1", "Runs in lm STUDIO")
+            ),
+            "banned word",
+        ),
+        (
+            "a newline in a model licence",
+            format!(
+                "{}{}",
+                strip(),
+                model("m1", 5, "\"wan-text-reader\"")
+                    .replace("licence = \"x\"", "licence = \"x\\ny\"")
+            ),
+            "one line",
+        ),
+        (
+            "a non-ASCII character in a model licence note",
+            format!(
+                "{}{}licence_note = \"caf\u{e9}\"\n",
+                strip(),
+                model("m1", 5, "\"wan-text-reader\"")
+            ),
+            "one line",
+        ),
+        (
+            "two models sharing a template",
+            format!(
+                "{}{}{}",
+                strip(),
+                model("m1", 5, "\"wan-text-reader\""),
+                model("m2", 6, "\"wan-text-reader\"").replace("t-m2", "t-m1")
+            ),
+            "template",
+        ),
+        (
+            "a non-ASCII download title",
+            with("title = \"Wan text reader\"", "title = \"Wan text reader \u{e9}\""),
+            "one line",
+        ),
+        (
+            "a non-ASCII download licence",
+            with(
+                "licence = \"Apache-2.0: open source.\"",
+                "licence = \"Apache-2.0: open source. \u{e9}\"",
+            ),
+            "one line",
+        ),
+        (
             "a download marked gated",
             with(
                 "revision = \"d6258323e18f14c60d37899da97ca555f3118259\"",
@@ -527,6 +587,21 @@ fn the_default_model_is_the_lowest_rank_among_those_on_this_pc() {
         "wan-2-1-small"
     );
     assert!(pin.video_model("nope").is_none());
+}
+
+#[test]
+fn every_licence_line_is_there_and_banned_words_are_whole_words() {
+    let pin = Pin::shipped().unwrap();
+    for d in &pin.downloads {
+        assert!(!d.licence.trim().is_empty(), "{} has no licence line", d.id);
+    }
+    for m in &pin.video_models {
+        assert!(!m.licence.trim().is_empty(), "{} has no licence line", m.id);
+    }
+    // a word that merely contains a banned one is fine
+    let ok = model("m1", 5, "\"wan-text-reader\"").replace("T m1", "Hashimoto Tokens");
+    let i = PIN_TOML.find("\n[[video_model]]").unwrap() + 1;
+    assert!(Pin::parse(&format!("{}{ok}", &PIN_TOML[..i]), LOCK_TXT).is_ok());
 }
 
 #[test]

@@ -107,7 +107,7 @@ exit 1
         $r.Out -match 'Q-D9  \(run with: -Yes wan-text-reader -Apply\)\s+May On-call download Wan 2\.1 small''s text reader\? File: umt5_xxl_fp8_e4m3fn_scaled\.safetensors, .*Size: 6\.74 GB \(6,735,906,897 bytes\)\..*Apache-2\.0: open source\. \(Wan 2\.2 5B uses the same file\.\)' -and
         $r.Out -match 'Q-D10  \(run with: -Yes wan-2-1-picture-decoder -Apply\)\s+May On-call download Wan 2\.1 small''s picture decoder\? File: wan_2\.1_vae\.safetensors, .*Size: 0\.25 GB \(253,815,318 bytes\)')
     Check 'dry run: Q-D11 and Q-D12 are Wan 2.2 5B (Comfy-Org/Wan-2.2, version 5df3a4a)' ($r.Out -match 'Q-D11  \(run with: -Yes wan-2-2-ti2v-5b-model -Apply\)\s+May On-call download Wan 2\.2 5B''s video model .*Comfy-Org/Wan-2\.2, version 5df3a4a\)\. Size: 10\.00 GB \(9,999,658,848 bytes\)' -and
-        $r.Out -match 'Q-D12  \(run with: -Yes wan-2-2-picture-decoder -Apply\)\s+May On-call download Wan 2\.2 5B''s picture decoder\? File: wan2\.2_vae\.safetensors, .*Size: 1\.41 GB \(1,409,400,960 bytes\)\..*\(It also needs Q-D9''s text reader\.\)')
+        $r.Out -match 'Q-D12  \(run with: -Yes wan-2-2-picture-decoder -Apply\)\s+May On-call download Wan 2\.2 5B''s picture decoder\? File: wan2\.2_vae\.safetensors, .*Size: 1\.41 GB \(1,409,400,960 bytes\)\..*\(It also needs the Wan text reader above\.\)')
     Check 'dry run: Q-D2 is listed as conditional' ($r.Out -match 'Q-D2 \(only if the offline probe lists missing parts')
     Check 'dry run: nothing was created under the root, the models folder or the ops log, and uv was never run' (-not (Test-Path $root) -and -not (Test-Path (Join-Path $tmp 'models')) -and -not (Test-Path (Join-Path $tmp 'model-downloads.json')) -and -not (Test-Path $env:FAKE_UV_LOG))
     $r = Invoke-Script @('-Plan')
@@ -118,6 +118,9 @@ exit 1
     # ---- 2. refusals before anything happens ----
     $r = Invoke-Script @('-Yes', 'archive', '-Apply') $evilPin
     Check 'a host outside the script''s own list is refused (even when the pin names it)' ($r.Code -eq 2 -and $r.Out -match 'refused' -and -not (Test-Path $root))
+    $oneLinePin = New-Pin 'pin-oneline.toml' { param($t) $x = 'licence = "Apache-2.0: open source."'; if (-not $t.Contains($x)) { throw 'licence line moved' }; $i = $t.IndexOf($x); $t.Substring(0, $i) + 'licence = "Apache-2.0: open source. caf' + [char]0xE9 + '"' + $t.Substring($i + $x.Length) }
+    $r = Invoke-Script @() $oneLinePin
+    Check 'a licence line with a non-ASCII character is refused before any question is printed' ($r.Code -eq 2 -and $r.Out -match 'not one line of plain text' -and $r.Out -notmatch 'May On-call download')
     $r = Invoke-Script @() $unlistedPin
     Check 'a pin whose archive host list lacks the address''s host is refused' ($r.Code -eq 2)
     $r = Invoke-Script @() $pin 'C:\Users\x\AppData\Local\Hideout\comfyui'

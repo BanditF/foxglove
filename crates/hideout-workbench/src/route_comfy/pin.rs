@@ -395,6 +395,27 @@ impl Raw {
     }
 }
 
+/// One line of printable ASCII: no newline, tab, other control character or non-ASCII.
+fn one_line(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// Words a person-facing title never carries (whole word, any case).
+const BANNED_WORDS: [&str; 10] = [
+    "module", "plugin", "hash", "grant", "provider", "runner", "vendor", "token", "sdk", "acp",
+];
+
+fn has_banned_word(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| BANNED_WORDS.contains(w))
+        || words.windows(2).any(|w| w == ["lm", "studio"])
+        || words.contains(&"vram")
+}
+
 fn check_video_models(models: &[VideoModel], downloads: &[Download]) -> Result<(), String> {
     if models.is_empty() {
         return Err("comfyui.toml: no video model".into());
@@ -404,6 +425,7 @@ fn check_video_models(models: &[VideoModel], downloads: &[Download]) -> Result<(
     }
     let mut ids = BTreeSet::new();
     let mut ranks = BTreeSet::new();
+    let mut templates = BTreeSet::new();
     for m in models {
         let at = |what: &str| format!("comfyui.toml: video model {} {what}", m.id);
         let id_ok = plain_name(&m.id, 40);
@@ -416,8 +438,14 @@ fn check_video_models(models: &[VideoModel], downloads: &[Download]) -> Result<(
         if !(1..=40).contains(&m.title.len()) || m.title.trim() != m.title {
             return Err(at("title is 1 to 40 bytes"));
         }
+        if !one_line(&m.title) || has_banned_word(&m.title) {
+            return Err(at("title is one line of plain text with no banned word"));
+        }
         if !(1..=1000).contains(&m.rank) || !ranks.insert(m.rank) {
             return Err(at("rank is not unique 1 to 1000"));
+        }
+        if !templates.insert(m.template.clone()) {
+            return Err(at("template is used by another model"));
         }
         if !plain_name(&m.template, 48) || !(1..=64).contains(&m.comfy_template.len()) {
             return Err(at("template"));
@@ -431,6 +459,9 @@ fn check_video_models(models: &[VideoModel], downloads: &[Download]) -> Result<(
         }
         if !(1..=200).contains(&m.licence.len()) || m.licence_note.len() > 400 {
             return Err(at("licence is 1 to 200 bytes"));
+        }
+        if !one_line(&m.licence) || !one_line(&m.licence_note) {
+            return Err(at("licence or licence_note is not one line of plain text"));
         }
         if m.files.is_empty() || m.files.len() > 8 {
             return Err(at("files is 1 to 8 ids"));
@@ -506,12 +537,17 @@ fn check_download(d: &Download, folders: &[String], hosts: &[String]) -> Result<
             d.id
         ));
     }
-    if d.ask.len() > 120 || d.note.len() > 120 || d.ask.bytes().any(|b| !(0x20..0x7f).contains(&b))
-    {
+    if d.ask.len() > 120 || d.note.len() > 120 || !one_line(&d.ask) || !one_line(&d.note) {
         return Err(format!("comfyui.toml: download {} ask or note", d.id));
     }
     if d.title.is_empty() || d.title.len() > 80 || d.licence.is_empty() || d.licence.len() > 600 {
         return Err(format!("comfyui.toml: download {} title or licence", d.id));
+    }
+    if !one_line(&d.title) || !one_line(&d.licence) {
+        return Err(format!(
+            "comfyui.toml: download {} title or licence is not one line of plain text",
+            d.id
+        ));
     }
     let host = https_host("download", &d.url())?;
     if !hosts.contains(&host) {
