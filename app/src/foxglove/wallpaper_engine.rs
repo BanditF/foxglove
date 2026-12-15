@@ -545,6 +545,17 @@ mod tests {
         s + "}\n"
     }
 
+    /// A `\\?\UNC\` spelling and the plain share compare as the same folder.
+    #[test]
+    fn overlap_sees_a_unc_share_in_either_spelling() {
+        let (a, b) = (
+            Path::new(r"\\?\UNC\H\S\Steam"),
+            Path::new(r"\\h\s\steam\we"),
+        );
+        assert!(overlap(a, b));
+        assert!(!overlap(a, Path::new(r"\\h\s\other")));
+    }
+
     #[test]
     fn parses_both_libraryfolders_formats() {
         let vdf = vdf_for(&[

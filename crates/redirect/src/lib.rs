@@ -142,6 +142,22 @@ mod tests {
         );
     }
 
+    /// A `\\?\UNC\` answer is cleaned the same way on both sides, so the package is cut from the
+    /// right place.
+    #[test]
+    fn a_unc_answer_is_cleaned_like_the_asked_path() {
+        let asked = PathBuf::from(r"\\srv\share\Users\x\AppData\Roaming\Foxglove\f.log");
+        let real = r"\\?\UNC\srv\share\Users\x\AppData\Local\Packages\Fam_1\LocalCache\Roaming\Foxglove\f.log";
+        let r = redirected(&asked, real).expect("redirected");
+        assert_eq!(r.package, "Fam_1");
+        assert!(r.path.starts_with(r"\\srv\share\"), "{}", r.path);
+        assert!(redirected(
+            &asked,
+            r"\\?\UNC\srv\share\Users\x\AppData\Roaming\Foxglove\f.log"
+        )
+        .is_none());
+    }
+
     /// #894: the flasher's history and the lab's injection log, under %LOCALAPPDATA%.
     #[test]
     fn local_app_data_redirects_too() {

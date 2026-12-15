@@ -631,6 +631,13 @@ mod tests {
         out
     }
 
+    /// The comparison key drops `\\?\UNC\` to the plain share, lower case.
+    #[test]
+    fn a_unc_key_is_the_plain_share() {
+        assert_eq!(key(Path::new(r"\\?\UNC\H\S\Pics\")), r"\\h\s\pics");
+        assert_eq!(key(Path::new(r"\\?\C:\Pics")), r"c:\pics");
+    }
+
     #[test]
     fn only_plain_local_paths_pass() {
         for bad in [

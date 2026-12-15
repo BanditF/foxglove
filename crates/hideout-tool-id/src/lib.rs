@@ -210,6 +210,8 @@ mod tests {
             plain_local(r"C:\Tools\tool.exe").as_deref(),
             Some(r"C:\Tools\tool.exe")
         );
+        assert_eq!(plain_local(r"\\?\unc\server\share\tool.exe"), None);
+        assert_eq!(plain_local(r"\\?\Unc\server\share\tool.exe"), None);
         // Only `<letter>:\` is a local program file.
         for p in [
             r"\\?\Volume{0000-1111}\tool.exe",
