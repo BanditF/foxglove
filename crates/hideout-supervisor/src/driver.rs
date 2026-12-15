@@ -2388,8 +2388,7 @@ impl Supervisor {
             c.off.contains_key(id) || policy.enabled(id) == Some(false)
         };
         crate::launch_button::start_declared(&self.0.home, id, launch, off, &|exe, args| {
-            let started =
-                crate::launch_button::spawn_apart(exe, args, &crate::launch_button::in_a_job)?;
+            let started = crate::launch_button::spawn_out_of_jobs(exe, args)?;
             log::info!("supervisor: {id}: {launch} started, pid {}", started.pid());
             Ok(())
         })

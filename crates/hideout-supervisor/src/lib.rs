@@ -25,6 +25,8 @@ pub mod finder;
 pub mod host;
 pub mod instances;
 #[cfg(windows)]
+pub mod job_rule;
+#[cfg(windows)]
 pub mod launch_button;
 pub mod pin;
 pub mod policy;
