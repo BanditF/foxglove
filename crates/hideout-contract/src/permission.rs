@@ -92,7 +92,7 @@ pub fn local_service_words(name: &str, files: &[&str], app: &str, ends: bool) ->
         [rest @ .., last] => format!("{name} ({} and {last})", rest.join(", ")),
     };
     let ends = if ends {
-        ". Hideout ends it when it's done"
+        ". When it is no longer needed, Hideout stops it by ending its process, without asking it to close"
     } else {
         ""
     };

@@ -684,7 +684,7 @@ health ="
             crate::permission::local_service_words("S", &["a.exe"], "Bench", true),
             "start S (a.exe) on this PC when it needs it. It runs outside Bench's limits and can \
              keep running after Bench closes. Hideout stops it only if Hideout started it. \
-             Hideout ends it when it's done"
+             When it is no longer needed, Hideout stops it by ending its process, without asking it to close"
         );
     }
 

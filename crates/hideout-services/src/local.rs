@@ -79,6 +79,11 @@ pub const RECORD_FILE: &str = "local-services.json";
 pub trait Started: Send {
     /// Waits at most `limit` for it to end; its exit code once it has.
     fn wait(&mut self, limit: Duration) -> Option<i64>;
+    /// (v1.47) The process the runner started, as its pid and creation time, read when it was
+    /// started; None when the runner can't say.
+    fn identity(&self) -> Option<Owner> {
+        None
+    }
 }
 
 /// Everything a local service does outside the hub: the hub's real one, a recorder in tests.
@@ -108,6 +113,14 @@ pub trait Runner: Send + Sync + 'static {
     /// took a pid over is told apart by what it runs too.
     fn image_of(&self, _pid: u32) -> Option<String> {
         None
+    }
+    /// (v1.47) Whether process `pid` is `root` itself or one of its descendants: walking parent
+    /// pids up from `pid`, `root.pid` is reached, and the process with that pid was started at
+    /// `root.created` (a pid used again by another program is not the root). A parent that has
+    /// ended breaks the chain: false.
+    /// Used so that `stop = "end"` records only a listener the hub's own start brought up.
+    fn descends_from(&self, _pid: u32, _root: &Owner) -> bool {
+        false
     }
     /// (v1.47) Ends the one process `owner` names, and only that one: the runner opens the pid,
     /// reads the creation time and the program path from the open handle (so the pid cannot be
@@ -544,10 +557,26 @@ impl LocalServices {
         }
         answer(state(&s.id, LocalServiceStatus::Starting, true, None));
         let deadline = r.now() + Duration::from_secs(u64::from(s.start_s));
-        let ran = self.run_start(s, &address, &programs, deadline);
+        let mut roots: Vec<Owner> = Vec::new();
+        let ran = self.run_start(s, &address, &programs, deadline, &mut roots);
         let up = ran == StartRan::Up;
         // What answers now is what the hub started (nothing answered before it began).
-        let owner = if up { r.port_owner(&address) } else { None };
+        let mut owner = if up { r.port_owner(&address) } else { None };
+        // (v1.47) For `stop = "end"`, whose only way to stop it is to end this process: what
+        // listens must be a program the hub started or one that program started (a Python
+        // virtual environment's launcher starts the interpreter that listens). Anything else
+        // is not recorded, so nothing is ended for it later.
+        if let (true, Some(o)) = (s.stop.ends_process(), owner) {
+            if !roots.iter().any(|root| r.descends_from(o.pid, root)) {
+                log::warn!(
+                    "local services: {}: what answers (pid {}) is not a program Hideout started or \
+                     one that program started; it is not recorded",
+                    s.name,
+                    o.pid
+                );
+                owner = None;
+            }
+        }
         // Its commands may have left programs running: the hub's, so it stops them. When not
         // even the first command started, nothing of the hub's runs and nothing is stopped.
         let started_any = !matches!(ran, StartRan::NotStarted { any: false, .. });
@@ -664,6 +693,7 @@ impl LocalServices {
         address: &LaunchAddress,
         programs: &[(PathBuf, Vec<String>)],
         deadline: Instant,
+        roots: &mut Vec<Owner>,
     ) -> StartRan {
         let r = &self.0.runner;
         let left = || deadline.saturating_duration_since(r.now());
@@ -678,6 +708,7 @@ impl LocalServices {
                     return StartRan::NotStarted { why, any: n > 0 };
                 }
             };
+            roots.extend(child.identity());
             loop {
                 if left().is_zero() {
                     return answered(r.healthy(address, HEALTH_READ));

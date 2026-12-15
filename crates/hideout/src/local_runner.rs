@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use hideout_contract::module::{LaunchAddress, LoopbackHost};
 use hideout_services::local::{http_ok, End, LocalServices, Owner, Runner, Started, RECORD_FILE};
 use hideout_supervisor::launch_button::spawn_out_of_jobs;
-use hideout_supervisor::win::{booted, image_of_pid, started_by_pid, Process};
+use hideout_supervisor::win::{
+    booted, image_of_pid_to_check, parent_pids, started_by_pid, Process,
+};
 
 struct Run(Process);
 
@@ -23,6 +25,14 @@ impl Started for Run {
         } else {
             None
         }
+    }
+
+    fn identity(&self) -> Option<Owner> {
+        let created = self.0.started().ok()?;
+        Some(Owner {
+            pid: self.0.pid(),
+            created,
+        })
     }
 }
 
@@ -81,8 +91,27 @@ impl Runner for Real {
         Some(Owner { pid, created })
     }
 
+    fn descends_from(&self, pid: u32, root: &Owner) -> bool {
+        let Ok(parents) = parent_pids() else {
+            return false;
+        };
+        let mut at = pid;
+        // A short walk: a chain of parents is never long, and a loop (a pid used again) ends.
+        for _ in 0..32 {
+            if at == root.pid {
+                // The root itself, started when the hub started it (not a pid used again).
+                return started_by_pid(at).is_ok_and(|created| created == root.created);
+            }
+            match parents.get(&at) {
+                Some(&parent) if parent != 0 && parent != at => at = parent,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn image_of(&self, pid: u32) -> Option<String> {
-        image_of_pid(pid)
+        image_of_pid_to_check(pid)
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
     }
@@ -91,7 +120,7 @@ impl Runner for Real {
         // One handle for the checks and the end: the pid cannot be handed to another program
         // between them. Ending a process that is gone, or one that is not the one the record
         // names, is never tried.
-        let p = match Process::open(owner.pid) {
+        let p = match Process::open_to_end(owner.pid) {
             Ok(p) => p,
             // ERROR_INVALID_PARAMETER: no process has this pid.
             Err(e) if e.raw_os_error() == Some(87) => return End::Gone,
@@ -181,7 +210,10 @@ mod tests {
     fn the_real_end_refuses_another_start_time_or_program_and_a_free_pid() {
         let me = std::process::id();
         let created = started_by_pid(me).unwrap();
-        let image = image_of_pid(me).unwrap().to_string_lossy().into_owned();
+        let image = image_of_pid_to_check(me)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let wait = Duration::from_millis(50);
         let other_time = Owner {
             pid: me,
@@ -196,6 +228,30 @@ mod tests {
             created,
         };
         assert_eq!(Real.end(&free, &image, wait), End::Gone);
+        // The real descent check: this process is itself, and a child of its parent; never of a
+        // pid that is not running or has another start time.
+        let this = Owner { pid: me, created };
+        assert!(Real.descends_from(me, &this));
+        assert!(!Real.descends_from(
+            me,
+            &Owner {
+                pid: me,
+                created: created + 1
+            }
+        ));
+        assert!(!Real.descends_from(me, &free));
+        let parent = parent_pids().unwrap()[&me];
+        if let Ok(parent_created) = started_by_pid(parent) {
+            let parent = Owner {
+                pid: parent,
+                created: parent_created,
+            };
+            assert!(Real.descends_from(me, &parent));
+            assert!(
+                !Real.descends_from(parent.pid, &this),
+                "a parent is not its child's child"
+            );
+        }
         // The real runner reads this process's program the way the record keeps it.
         assert_eq!(Real.image_of(me).as_deref(), Some(image.as_str()));
     }
