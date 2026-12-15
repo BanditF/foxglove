@@ -497,7 +497,10 @@ fn each_bad_video_model_is_refused_for_its_own_reason() {
         ),
         (
             "a non-ASCII download title",
-            with("title = \"Wan text reader\"", "title = \"Wan text reader \u{e9}\""),
+            with(
+                "title = \"Wan text reader\"",
+                "title = \"Wan text reader \u{e9}\"",
+            ),
             "one line",
         ),
         (
