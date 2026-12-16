@@ -34,8 +34,8 @@ before it goes anywhere outward-facing. Never use the "heretic" or "abliterated"
 param(
     [string[]]$PromptFile,          # required unless -ShowConfig
     [string[]]$OutFile,             # required unless -ShowConfig
-    [string]$Model = "qwen/qwen4-35b-a3b",   # default since 2026-12-07 (user); loads at --gpu max, 262K, FA + q8_0 KV (per-model json) on runtime 2.86.1
-    [string]$Fallback = "qwen/qwen3.8-27b",  # used when the default fails to load
+    [string]$Model,                 # default: the first Qwen of crates\hideout-workbench\models.toml (qwen4 since 2026-12-07; loads at --gpu max, 262K, FA + q8_0 KV)
+    [string]$Fallback,              # used when the default fails to load; default: the next Qwen of models.toml
     [string]$System = "You are a careful technical writer. Be concise and factual. Do not invent details that are not in the input.",
     [int]$TimeoutSec = 300,
     [int]$MaxTokens = 2048,         # thinking + answer; the job type's value in tools\local-jobs.toml unless given here
@@ -53,6 +53,9 @@ $common = Join-Path $PSScriptRoot "local-common.ps1"
 if (-not (Test-Path -LiteralPath $common)) { throw "tools\local-common.ps1 is missing next to local-llm.ps1 ($common)" }
 . $common
 $rt = Get-LmStudioRuntime
+$defModel = Get-LocalDefaultModel
+if (-not $Model) { $Model = $defModel.Model }
+if (-not $PSBoundParameters.ContainsKey('Fallback')) { $Fallback = $defModel.Fallback }
 $lms = $rt.Lms
 $api = "$($rt.Address)/v1"
 $usage = Join-Path $PSScriptRoot "local-llm-usage.csv"
@@ -220,7 +223,7 @@ try {
             $secs = [int]((Get-Date) - $t0).TotalSeconds
             if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }
             "{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format s), $Task, $Model, $r.usage.prompt_tokens, $r.usage.completion_tokens, $secs, $PromptFile[$i] | Out-File -Append -Encoding utf8 $usage
-            Write-Host "local-llm: $($PromptFile[$i]): $($ans.Why) ($($r.usage.completion_tokens) tokens of $useMax, think=$useThink, $secs s)"
+            Write-Host "local-llm: $($PromptFile[$i]): $($ans.Why) (tokens: $(Format-ChatUsage (Get-ChatUsage $r)); cap $useMax, think=$useThink, $secs s)"
             if ($ans.Why -match 'thinking used the cap') { $capped = $true } else { $failed = $true }
             continue
         }
@@ -230,7 +233,7 @@ try {
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }
         "{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format s), $Task, $Model, $r.usage.prompt_tokens, $r.usage.completion_tokens, $secs, $PromptFile[$i] | Out-File -Append -Encoding utf8 $usage
-        Write-Host "local-llm: $($OutFile[$i]) ($($r.usage.completion_tokens) tokens of $useMax, think=$useThink, $secs s)"
+        Write-Host "local-llm: $($OutFile[$i]) (tokens: $(Format-ChatUsage (Get-ChatUsage $r)); cap $useMax, think=$useThink, $secs s)"
     }
 }
 finally {

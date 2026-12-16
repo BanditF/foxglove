@@ -179,3 +179,56 @@ function ConvertTo-SafeText([string]$Text, [int]$Max = 0, [switch]$Inline) {
     $t = $t.Replace('`', "'").Replace('[', '(').Replace(']', ')')
     [regex]::Replace($t, '(?i)(https?://[^\s''"<>)]+|www\.[^\s''"<>)]+|(?<!\w)@[A-Za-z0-9_][A-Za-z0-9_/.-]*|#\d+)', { param($m) '`' + $m.Value + '`' })
 }
+
+# --- the default model, from data (#1957 follow-up) ----------------------------------------------------------------------
+# Get-LocalDefaultModel [-TomlPath] -> @{ Model; Fallback; Source }
+#   The Workbench's model list (crates\hideout-workbench\models.toml) names the models on this PC, first choice first. The
+#   default is the first [[model]] of runtime lm-studio, kind chat, whose name is a Qwen; the fallback is the next one. A
+#   missing or odd file gives the built-ins (qwen/qwen4-35b-a3b, qwen/qwen3.8-27b, the standing default in docs/local-compute.md).
+#   The file is -TomlPath, else env FOXGLOVE_MODELS_TOML (test mode only), else the one in the checkout this script sits in.
+function Get-LocalDefaultModel([string]$TomlPath) {
+    $r = @{ Model = 'qwen/qwen4-35b-a3b'; Fallback = 'qwen/qwen3.8-27b'; Source = 'built-in default' }
+    if (-not $TomlPath) { $TomlPath = Get-Override 'FOXGLOVE_MODELS_TOML' }
+    if (-not $TomlPath -and $script:LocalCommonDir) { $TomlPath = Join-Path $script:LocalCommonDir '..\crates\hideout-workbench\models.toml' }
+    if ($TomlPath -and (Test-Path -LiteralPath $TomlPath -PathType Leaf)) {
+        try {
+            $names = New-Object System.Collections.Generic.List[string]
+            $cur = $null
+            $flush = { if ($cur -and $cur.runtime -eq 'lm-studio' -and $cur.kind -eq 'chat' -and $cur.name -match '^qwen/[A-Za-z0-9._:@-]{1,100}$') { $names.Add($cur.name) } }
+            foreach ($l in [IO.File]::ReadAllLines($TomlPath, [Text.Encoding]::UTF8)) {
+                $t = $l.Trim()
+                if ($t -match '^\[\[\s*model\s*\]\]') { & $flush; $cur = @{}; continue }
+                if ($t -match '^\[') { & $flush; $cur = $null; continue }
+                if ($cur -ne $null) {
+                    $m = [regex]::Match($t, '^(runtime|kind|name)\s*=\s*"([^"]*)"\s*(?:#.*)?$')
+                    if ($m.Success) { $cur[$m.Groups[1].Value] = $m.Groups[2].Value }
+                }
+            }
+            & $flush
+            if ($names.Count -ge 1) { $r.Model = $names[0]; $r.Source = $TomlPath; if ($names.Count -ge 2) { $r.Fallback = $names[1] } }
+        } catch { }
+    }
+    $r
+}
+
+# --- token usage (#1957 follow-up) ---------------------------------------------------------------------------------------
+# Get-ChatUsage <reply> -> @{ Prompt; Completion; Reasoning } : whole numbers from the reply's `usage` field only
+#   (usage.prompt_tokens, usage.completion_tokens, usage.completion_tokens_details.reasoning_tokens); a missing or odd value is
+#   $null. Never reads reasoning_content or any text. Format-ChatUsage gives "prompt=P completion=C reasoning=R" ("n/a" for $null).
+function ConvertTo-TokenCount($v) {
+    if ($null -eq $v) { return $null }
+    $n = 0L
+    if ([long]::TryParse([string]$v, [ref]$n) -and $n -ge 0) { return $n }
+    $null
+}
+function Get-ChatUsage($Reply) {
+    $u = if ($Reply) { $Reply.usage } else { $null }
+    $d = if ($u) { $u.completion_tokens_details } else { $null }
+    @{ Prompt = if ($u) { ConvertTo-TokenCount $u.prompt_tokens } else { $null }
+       Completion = if ($u) { ConvertTo-TokenCount $u.completion_tokens } else { $null }
+       Reasoning = if ($d) { ConvertTo-TokenCount $d.reasoning_tokens } else { $null } }
+}
+function Format-ChatUsage($Usage) {
+    $f = { param($v) if ($null -eq $v) { 'n/a' } else { [string]$v } }
+    "prompt=$(& $f $Usage.Prompt) completion=$(& $f $Usage.Completion) reasoning=$(& $f $Usage.Reasoning)"
+}

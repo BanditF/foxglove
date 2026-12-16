@@ -51,13 +51,13 @@ param(
     [int]$JobTimeoutSec = 600,
     [int]$BatchTimeoutSec = 2700,
     [int]$MaxJobs = 5,
-    [string]$Model = 'qwen3.6-35b-a3b',
+    [string]$Model,                                     # default: the first Qwen of the Workbench's models.toml (tools\local-common.ps1)
     [string]$LlmScript,                                 # default: env FOXGLOVE_LOCAL_LLM, else tools\local-llm.ps1 next to this script
     [string]$OpsScripts,                                # default: ..\scripts\ops next to this script (computed below: $PSScriptRoot is empty in a param default under -File)
     [string]$Gh = 'gh',
     [string]$Lms,                                       # default: env FOXGLOVE_LMS, else lm-studio.toml's lms (tools\local-common.ps1)
     [string[]]$AllowRoot = @(),                         # extra folders a relative input: path is looked up in (after _logs and the repo)
-    [string]$LogsDir,                                   # the shared _logs folder; default: worktrees\_logs found from the repo's layout
+    [string]$LogsDir,                                   # the shared _logs folder; default: the first worktrees\_logs or wt\_logs found walking up from this checkout
     [string]$GpuLock,                                   # default: env FOXGLOVE_GPU_LOCK, else the route file's gpu_lock (tools\local-common.ps1)
     [string]$WorkbenchRecord,                           # default: the Workbench's <data>\local-loads.json
     [string]$HubRecord,                                 # default: the hub's local-services.json
@@ -70,6 +70,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $OpsScripts) { $OpsScripts = Join-Path $PSScriptRoot '..\scripts\ops' }
 $localCommon = Join-Path $PSScriptRoot 'local-common.ps1'
 if (Test-Path -LiteralPath $localCommon) { . $localCommon }
+if (-not $Model) { $Model = if (Get-Command Get-LocalDefaultModel -ErrorAction SilentlyContinue) { (Get-LocalDefaultModel).Model } else { throw 'tools\local-common.ps1 is missing: the default model comes from it' } }
 if (-not $Lms) { $Lms = if (Get-Command Get-LmStudioRuntime -ErrorAction SilentlyContinue) { (Get-LmStudioRuntime).Lms } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' } }
 if (-not $GpuLock) { $GpuLock = if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } elseif (Get-Command Get-LmStudioRuntime -ErrorAction SilentlyContinue) { (Get-LmStudioRuntime).GpuLock } else { $null } }
 # The hub exe: the installed app. -HideoutExe / env FOXGLOVE_HIDEOUT_EXE (and LQ_ALLOW_ANY_HIDEOUT_EXE below) are test overrides: default-deny,
@@ -118,16 +119,21 @@ function Get-SkipReason($Spec) {
     $null
 }
 
-# Pure-ish (reads the disk for folders only): the shared _logs folder for a checkout at $RepoRoot. A checkout inside
-# <...>\worktrees\<name> uses <...>\worktrees\_logs; the main checkout and deeper layouts look at each parent for a
-# `worktrees\_logs` (or a parent that is itself `worktrees`) that exists, nearest first. None exists: where it would be.
+# Pure-ish (reads the disk for folders only): the shared _logs folder for a checkout at $RepoRoot. Walks up from the
+# checkout, nearest first; at each folder it takes the first of: the folder itself (when it is named `worktrees` or `wt`),
+# its `worktrees` child, its `wt` child, that has a `_logs` folder (a worktrees\<name> layout, a wt\<name> layout, and the
+# main checkout beside either). None exists: where it would be (the parent's _logs when the parent is named `worktrees` or
+# `wt`, else the parent's worktrees\_logs).
 function Get-DefaultLogsDir([string]$RepoRoot) {
     $repo = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+    $names = @('worktrees', 'wt')
     $a = Split-Path -Parent $repo
-    $fallback = if ($a -and (Split-Path -Leaf $a) -eq 'worktrees') { Join-Path $a '_logs' } elseif ($a) { Join-Path $a 'worktrees\_logs' } else { $null }
+    $fallback = if ($a -and ($names -contains (Split-Path -Leaf $a))) { Join-Path $a '_logs' } elseif ($a) { Join-Path $a 'worktrees\_logs' } else { $null }
     while ($a) {
-        $c = if ((Split-Path -Leaf $a) -eq 'worktrees') { Join-Path $a '_logs' } else { Join-Path $a 'worktrees\_logs' }
-        if (Test-Path -LiteralPath $c -PathType Container) { return $c }
+        $cands = @()
+        if ($names -contains (Split-Path -Leaf $a)) { $cands += Join-Path $a '_logs' }
+        foreach ($n in $names) { $cands += Join-Path $a "$n\_logs" }
+        foreach ($c in $cands) { if (Test-Path -LiteralPath $c -PathType Container) { return $c } }
         $a = Split-Path -Parent $a
     }
     $fallback
@@ -153,9 +159,11 @@ function Test-LinkBelow([string]$Root, [string]$Full) {
 }
 
 # The input: file for a marker. @{ Path; Why }: Path when found, else Why in plain words. Refused (never looked up): empty,
-# absolute (a drive, a UNC or a leading slash), a colon anywhere, "..", a link on the way. Looked up: each root in order, the
+# one leading `_logs/` dropped first; absolute (a drive, a UNC or a leading slash), a colon anywhere, "..", a link on the way. Looked up: each root in order, the
 # first that has the file; a path that resolves outside its root is refused.
 function Resolve-JobInput([string]$Path, [string[]]$Roots) {
+    # An issue body may say `_logs/x.log` for the shared folder's own x.log: one leading `_logs/` or `_logs\` is dropped, nothing else.
+    if ($Path) { $Path = [regex]::Replace($Path, '^_logs[\\/]', '') }
     if (-not $Path -or $Path.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { return @{ Path = $null; Why = 'input: refused (not a usable path)' } }
     if ([IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('/') -or $Path.StartsWith('\')) { return @{ Path = $null; Why = 'input: refused (absolute path; use a path relative to _logs or the repo)' } }
     if ($Path.Contains(':')) { return @{ Path = $null; Why = 'input: refused (":" in the path)' } }
@@ -225,6 +233,14 @@ function Read-Material([string]$Path, [string]$Type) {
 }
 
 # Runs a command with a hard wait; on timeout kills the whole tree by exact PID. @{Code; Out; Err}; Code -1 = killed.
+# The token counts the wrapper printed ("tokens: prompt=P completion=C reasoning=R", numbers or n/a, from the reply's usage field),
+# as a summary note for issue $Num, or $null. Only digits and n/a are ever taken from the text.
+function Get-TokenNote([string]$Out, [int]$Num) {
+    $m = [regex]::Match([string]$Out, '(?m)tokens: prompt=(\d{1,12}|n/a) completion=(\d{1,12}|n/a) reasoning=(\d{1,12}|n/a)')
+    if (-not $m.Success) { return $null }
+    "#$Num tokens prompt=$($m.Groups[1].Value) completion=$($m.Groups[2].Value) reasoning=$($m.Groups[3].Value)"
+}
+
 function Invoke-Hard([string]$File, [string[]]$Arguments, [int]$TimeoutSec) {
     # Scratch files live under the ops folder (never %TEMP%); tests point FOXGLOVE_OPS_DIR at a folder under the worktree.
     $sd = if (Get-Command Get-OpsDir -ErrorAction SilentlyContinue) { Join-Path (Get-OpsDir) 'local-queue\tmp' } else { Join-Path $PSScriptRoot '..\target\lq-tmp' }
@@ -545,6 +561,8 @@ function Invoke-Batch {
                     $r = Invoke-Hard (Get-Command powershell).Source @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $llm,
                         '-PromptFile', $pf, '-OutFile', $of, '-Model', $Model, '-TimeoutSec', [string][Math]::Min(300, $cap), '-Task', "local-queue:$($s.Type)") $cap
                 } finally { Remove-Item Env:FOXGLOVE_LLM_IDENTIFIER, Env:FOXGLOVE_GPU_LOCK_HELD, Env:FOXGLOVE_LLM_USE_LOADED -ErrorAction SilentlyContinue }
+                $tn = Get-TokenNote $r.Out $s.Number
+                if ($tn) { $res.Notes += $tn }   # digits and n/a only (the regex above), so nothing untrusted reaches the summary
                 # Whatever happened, only our own load can be left behind; after a kill or a game its own unload may not have run.
                 Remove-OwnLoad $ownId ($r.Code -eq -1 -or $r.Code -eq 3)
                 if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; $idx--; break }
