@@ -204,7 +204,9 @@ function Get-JobPlan($Spec, [string[]]$Roots) {
 function New-JobPrompt($Spec, [string]$Material) {
     $p = New-Object System.Collections.Generic.List[string]
     $p.Add($script:Instruction[$Spec.Type])
-    $p.Add('Answer in at most 18 lines. Plain text, no preamble. Invent nothing that is not in the input.')
+    $max = 18; $chars = 160
+    if (Get-Command Get-LocalJobSettings -ErrorAction SilentlyContinue) { $js = Get-LocalJobSettings "local-queue:$($Spec.Type)"; if ($js.MaxLines -ge 1) { $max = $js.MaxLines }; if ($js.MaxLineChars -ge 1) { $chars = $js.MaxLineChars } }
+    $p.Add("Answer in at most $max lines, each at most $chars characters, one finding per line, no sub-bullets. Plain text, no preamble. Copy code, regexes and paths exactly; never replace [ ] with ( ). Invent nothing that is not in the input.")
     if ($Spec.Prompt) { $p.Add("Extra instruction from the issue: $($Spec.Prompt)") }
     if ($Material) { $p.Add("--- INPUT ---`n$Material`n--- END INPUT ---") }
     $p -join "`n`n"
@@ -583,7 +585,14 @@ function Invoke-Batch {
                     $res.Failed++; $res.Notes += "#$($s.Number) model run failed ($($r.Code))"; continue
                 }
                 $cf = Join-Path $work "job-$($s.Number).comment.md"
-                [IO.File]::WriteAllText($cf, (Format-Comment ([IO.File]::ReadAllText($of)) $Model), (New-Object Text.UTF8Encoding $false))
+                # #1957: the line limits of the type (data). Over: marked in the draft, named in the summary; never cut, never re-run.
+                $draft = [IO.File]::ReadAllText($of)
+                if (Get-Command Get-LocalJobSettings -ErrorAction SilentlyContinue) {
+                    $js = Get-LocalJobSettings "local-queue:$($s.Type)"
+                    $lim = Add-LineLimitMark $draft $js.MaxLines $js.MaxLineChars
+                    if ($lim.Over) { $draft = $lim.Text; $res.Notes += "#$($s.Number) over the line limit: $($lim.Why)" }
+                }
+                [IO.File]::WriteAllText($cf, (Format-Comment $draft $Model), (New-Object Text.UTF8Encoding $false))
             } finally { Exit-GpuLock $lock }
             $c = Invoke-Hard $Gh @('issue', 'comment', "$($s.Number)", '-R', $Repo, '-F', $cf) 60
             if ($c.Code -ne 0) { $res.Failed++; $res.Notes += "#$($s.Number) comment failed ($($c.Code))"; continue }

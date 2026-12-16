@@ -75,6 +75,7 @@ switch ($env:LQ_LLM) {
     'fail' { exit 1 }
     'game' { exit 3 }
     'game-foreign' { Show-Loaded; exit 3 }
+    'wide' { "short`n" + ('w' * 200) + "`nshort again" | Set-Content $OutFile[0]; exit 0 }
     'long' { 1..40 | ForEach-Object { "line $_" } | Set-Content $OutFile[0]; exit 0 }
     default { "FAIL one: boom`nsecond line" | Set-Content $OutFile[0]; exit 0 }
 }
@@ -176,6 +177,16 @@ switch ($env:LQ_LLM) {
     Set-Issues @((Issue 5 "type: release-notes`nprompt: for 0.2"))
     Run-Queue
     Check 'long output: cut to 20 lines' ((Read-Log 'comment-5.txt').Count -eq 20)
+    Check '#1957: a draft over the type max_lines is marked on its first body line, named in the summary, not re-run' ((Read-Log 'comment-5.txt')[1] -eq 'over the line limit: 40 lines (limit 15)' -and $out -match '#5 over the line limit: 40 lines \(limit 15\)' -and (Read-Log 'llm.log').Count -eq 1)
+    Reset-State; $env:LQ_LLM = 'wide'
+    Set-Issues @((Issue 6 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check '#1957: one line over max_line_chars marks the draft too (3 lines are inside the count limit)' ((Read-Log 'comment-6.txt')[1] -eq 'over the line limit: 1 lines over 160 characters (longest 200)' -and $out -match '#6 over the line limit: 1 lines over 160 characters' -and (Read-Log 'comment-6.txt') -contains 'short again')
+    Reset-State
+    Set-Issues @((Issue 7 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check '#1957: a draft inside both limits is not marked' (@((Read-Log 'comment-7.txt') | Where-Object { $_ -match 'over the line limit' }).Count -eq 0 -and $out -notmatch 'over the line limit')
+    Check '#1957: the prompt carries the limits and the copy-exactly rule' ((Get-Content -Raw (Join-Path $tmp 'prompt-job-7.in.txt')) -match 'at most 10 lines, each at most 160 characters, one finding per line, no sub-bullets' -and (Get-Content -Raw (Join-Path $tmp 'prompt-job-7.in.txt')) -match 'never replace \[ \] with \( \)')
 
     # --- #1958: input: resolves from the shared _logs first, then the repo; refuses absolute, .., links ---
     $lay = Join-Path $tmp 'lay'
