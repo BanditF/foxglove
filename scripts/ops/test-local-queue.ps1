@@ -22,6 +22,7 @@ $ps = (Get-Command powershell).Source
 $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 $env:LQ_DIR = $tmp
 $env:LQ_HUB_CODE = '0'
+$env:FOXGLOVE_TEST_MODE = '1'   # the stub overrides (-HideoutExe, LQ_ALLOW_ANY_HIDEOUT_EXE) are honoured only under test mode (#1832)
 $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'   # the stubs are .cmd files; the name rule is tested on its own below
 $env:LQ_SERVER_UP = '0'   # never probe the real LM Studio port (a pilot may have left it up)
 $env:FOXGLOVE_GPU_LOCK = Join-Path $tmp 'env-gpu.lock'   # a run that forgot -GpuLock never touches the real lock file
@@ -469,7 +470,7 @@ switch ($env:LQ_LLM) {
     }
 }
 finally {
-    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_GPU_LOCK, Env:LQ_GPU_LOCK -ErrorAction SilentlyContinue
+    Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_TEST_MODE, Env:FOXGLOVE_GPU_LOCK, Env:LQ_GPU_LOCK -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails local-queue test(s) failed"; exit 1 }

@@ -50,18 +50,35 @@ param(
     [int]$MaxJobs = 5,
     [string]$Model = 'qwen3.6-35b-a3b',
     [string]$LlmScript,                                 # default: env FOXGLOVE_LOCAL_LLM, else tools\local-llm.ps1 next to this script
-    [string]$OpsScripts = (Join-Path $PSScriptRoot '..\scripts\ops'),
+    [string]$OpsScripts,                                # default: ..\scripts\ops next to this script (computed below: $PSScriptRoot is empty in a param default under -File)
     [string]$Gh = 'gh',
-    [string]$Lms = $(if ($env:FOXGLOVE_LMS) { $env:FOXGLOVE_LMS } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' }),
+    [string]$Lms,                                       # default: env FOXGLOVE_LMS, else lm-studio.toml's lms (tools\local-common.ps1)
     [string[]]$AllowRoot = @(),                         # extra folders an input: path may point into
-    [string]$GpuLock = $(if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { 'C:\AI\config\arete-gpu.lock' }),  # the Workbench's lock file (route local.toml gpu_lock)
+    [string]$GpuLock,                                   # default: env FOXGLOVE_GPU_LOCK, else the route file's gpu_lock (tools\local-common.ps1)
     [string]$WorkbenchRecord,                           # default: the Workbench's <data>\local-loads.json
     [string]$HubRecord,                                 # default: the hub's local-services.json
     [string]$ServerServiceId = 'lm-studio',             # the hub's id for the model server (module.toml [[local_service]])
     [int]$HubTimeoutSec = 3,                            # how long hideout.exe --gaming may take (tests shorten it)
-    [string]$HideoutExe = $(if ($env:FOXGLOVE_HIDEOUT_EXE) { $env:FOXGLOVE_HIDEOUT_EXE } else { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' })
+    [string]$HideoutExe                                 # test override only (honoured under FOXGLOVE_TEST_MODE); default: the installed app
 )
 $ErrorActionPreference = 'Stop'
+# Defaults that need $PSScriptRoot are computed here, not in param defaults (it is empty there under `powershell -File`).
+if (-not $OpsScripts) { $OpsScripts = Join-Path $PSScriptRoot '..\scripts\ops' }
+$localCommon = Join-Path $PSScriptRoot 'local-common.ps1'
+if (Test-Path -LiteralPath $localCommon) { . $localCommon }
+if (-not $Lms) { $Lms = if (Get-Command Get-LmStudioRuntime -ErrorAction SilentlyContinue) { (Get-LmStudioRuntime).Lms } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' } }
+if (-not $GpuLock) { $GpuLock = if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } elseif (Get-Command Get-LmStudioRuntime -ErrorAction SilentlyContinue) { (Get-LmStudioRuntime).GpuLock } else { $null } }
+# The hub exe: the installed app. -HideoutExe / env FOXGLOVE_HIDEOUT_EXE (and LQ_ALLOW_ANY_HIDEOUT_EXE below) are test overrides: default-deny,
+# honoured only under FOXGLOVE_TEST_MODE (any non-empty value, as scripts\ops\test-guard.ps1); otherwise ignored with one line. A path must be rooted.
+function Resolve-HubExe([string]$Explicit) {
+    $installed = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' } else { $null }
+    $want = if ($Explicit) { $Explicit } else { $env:FOXGLOVE_HIDEOUT_EXE }
+    if (-not $want) { return $installed }
+    if ([string]::IsNullOrEmpty($env:FOXGLOVE_TEST_MODE)) { Write-Host 'local-queue: ignoring the hideout.exe override (it is honoured only under FOXGLOVE_TEST_MODE)'; return $installed }
+    if (-not [IO.Path]::IsPathRooted($want)) { Write-Host 'local-queue: ignoring the hideout.exe override (it must be a full path)'; return $installed }
+    $want
+}
+$HideoutExe = Resolve-HubExe $HideoutExe
 $script:Types = 'log-triage', 'pr-body-draft', 'release-notes', 'test-vectors', 'docs-prescreen'
 $script:Instruction = @{
     'log-triage'     = 'Summarise the failures in the log below and their most likely causes, quoting the log line that shows each. List only failures that are in the log. If there are none, say so in one line.'
@@ -356,7 +373,8 @@ function Test-ExeKnowsGaming([string]$Path) {
 function Get-HubGaming {
     $leaf = Split-Path -Leaf ([string]$HideoutExe)
     # Outside tests the file must be named hideout.exe (a stub in a test says so with LQ_ALLOW_ANY_HIDEOUT_EXE).
-    if (($leaf -ne 'hideout.exe' -and $env:LQ_ALLOW_ANY_HIDEOUT_EXE -ne '1') -or -not (Test-ExeKnowsGaming $HideoutExe)) {
+    $anyName = ($env:LQ_ALLOW_ANY_HIDEOUT_EXE -eq '1' -and -not [string]::IsNullOrEmpty($env:FOXGLOVE_TEST_MODE))
+    if (-not $HideoutExe -or -not [IO.Path]::IsPathRooted([string]$HideoutExe) -or ($leaf -ne 'hideout.exe' -and -not $anyName) -or -not (Test-ExeKnowsGaming $HideoutExe)) {
         Write-Verbose "gaming check skipped: no usable hideout.exe with --gaming at $HideoutExe"
         return @{ State = 'unknown'; Note = "Couldn't check whether the app's Gaming mode is on (the app isn't installed here, or is too old to say). Only the game check ran. Update the app to turn this check on." }
     }

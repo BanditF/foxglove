@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 . (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $fails = 0
+# A developer's own overrides must never reach the real hideout.exe / lms.exe from a test (#1832); the tests that need one set it themselves.
+Remove-Item Env:FOXGLOVE_HIDEOUT_EXE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_LMS, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue
 function Check([string]$name, $cond) {
     if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ }
 }
@@ -551,6 +553,10 @@ Stop-OpsJob -Text 'done'
     $lqOk = $true
     foreach ($p in $lqParts) { $p.WaitForExit(); Write-Host ([string]$p.OutTask.Result + [string]$p.ErrTask.Result).TrimEnd(); if ($p.ExitCode -ne 0) { $lqOk = $false } }
     Check 'local-queue tests' $lqOk
+
+    # --- the tracked ops tools (#1832): lms path as data, game-check's hideout.exe --gaming step, queue defaults under -File ---
+    $null = Invoke-Ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-tools.ps1')
+    Check 'local-tools tests' ($LASTEXITCODE -eq 0)
 }
 finally {
     Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR -ErrorAction SilentlyContinue
