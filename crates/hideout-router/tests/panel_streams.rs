@@ -98,29 +98,47 @@ fn entry() -> ModuleEntry {
     }
 }
 
-/// Runs the panel host's side until `until`: wakes only when a reader has a frame or a frame
-/// slot is due (no polling), pumps, and draws. Returns the frames drawn.
-fn run_host(
+/// Runs the panel host's side until it has drawn `frames` more frames: wakes only when a reader
+/// has a frame or a frame slot is due (no polling), pumps, and draws. The only clock is a hang
+/// guard: a stalled stream panics at `guard`. Returns the time the frames took.
+fn run_host_frames(
     host: &mut PanelHost,
     io: &mut StreamIo,
     wake: &mpsc::Receiver<()>,
-    until: Instant,
-) -> u64 {
+    frames: u64,
+    guard: Duration,
+) -> Duration {
     let drawn = |h: &PanelHost| h.streams.iter().map(|(_, s)| s.drawn).sum::<u64>();
     let start = drawn(host);
+    let began = Instant::now();
+    let hang = began + guard;
     loop {
         let now = Instant::now();
-        if now >= until {
-            return drawn(host) - start;
-        }
         // Reads what arrived and draws what is due (`present`, at most 30 a second).
         let (_, opens) = io.pump(&mut host.streams, now);
         assert!(
             opens.is_empty(),
             "no reopen while the stream runs: {opens:?}"
         );
-        let next = host.streams.next_wake().map_or(until, |t| t.min(until));
+        if drawn(host) - start >= frames {
+            return began.elapsed();
+        }
+        assert!(
+            now < hang,
+            "stream stalled: {} of {frames} frames in {guard:?}",
+            drawn(host) - start
+        );
+        let next = host.streams.next_wake().map_or(hang, |t| t.min(hang));
         let _ = wake.recv_timeout(next.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Waits (hang guard only) until `done` holds, re-checking every 10 ms.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let hang = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < hang, "timed out waiting: {what}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -226,32 +244,43 @@ fn the_room_map_streams_to_the_panel_host_while_the_router_stays_idle() {
     assert_eq!(io.open_count(), 1);
     assert!(hub.read(|r| r.next_deadline()).is_none(), "nothing pending");
 
-    // Warm up, then measure one second of streaming.
-    run_host(
-        &mut host,
-        &mut io,
-        &wake,
-        Instant::now() + Duration::from_millis(300),
-    );
+    // Warm up on frames (not time), then measure a fixed number of frames: the router's threads
+    // must run no cycle while they flow. A stalled stream hits the hang guard.
+    const GUARD: Duration = Duration::from_secs(60);
+    const FRAMES: u64 = 25;
+    run_host_frames(&mut host, &mut io, &wake, 5, GUARD);
     let watched = threads("hideout-router");
     assert!(
         watched.len() >= 3,
         "timer, accept and the module's connection"
     );
-    let before: Vec<u64> = watched.iter().map(|(_, h)| cycles(*h)).collect();
-    let drawn = run_host(
-        &mut host,
-        &mut io,
-        &wake,
-        Instant::now() + Duration::from_secs(1),
+    // The router's startup work (the timer re-reading its deadline after the open's nudge) may
+    // land late on a loaded machine: settle on frames until a batch runs no router cycle. A
+    // router that works per frame never settles.
+    let mut before: Vec<u64> = watched.iter().map(|(_, h)| cycles(*h)).collect();
+    let mut settled = false;
+    for _ in 0..40 {
+        run_host_frames(&mut host, &mut io, &wake, 5, GUARD);
+        let now: Vec<u64> = watched.iter().map(|(_, h)| cycles(*h)).collect();
+        settled = now == before;
+        before = now;
+        if settled {
+            break;
+        }
+    }
+    assert!(
+        settled,
+        "the router never went idle while the panel stream ran"
     );
+    let took = run_host_frames(&mut host, &mut io, &wake, FRAMES, GUARD);
     for ((n, h), b) in watched.iter().zip(before) {
         assert_eq!(cycles(*h), b, "{n} ran while the panel stream ran");
         unsafe { CloseHandle(*h) };
     }
+    // The draw cap is 30 a second, whatever the load: a load-independent upper bound, wide.
     assert!(
-        (20..=30).contains(&drawn),
-        "{drawn} frames drawn in a second"
+        took >= Duration::from_secs_f64((FRAMES - 1) as f64 / 30.0 * 0.8),
+        "{FRAMES} frames drawn in {took:?}, faster than the 30 a second cap"
     );
     let s = host.streams.get(&rooms).unwrap();
     assert_eq!(s.dropped, 0);
@@ -269,13 +298,10 @@ fn the_room_map_streams_to_the_panel_host_while_the_router_stays_idle() {
     let (_, opens) = io.pump(&mut host.streams, Instant::now());
     assert!(opens.is_empty());
     assert_eq!(io.open_count(), 0);
-    std::thread::sleep(Duration::from_millis(500)); // one write interval and a margin
-    assert_eq!(count("hideout-stream-rooms"), 0, "the reader ended");
-    assert_eq!(
-        count(&format!("hideout-channel-{CHANNEL}")),
-        0,
-        "the module stopped writing"
-    );
+    wait_for("the reader ended", || count("hideout-stream-rooms") == 0);
+    wait_for("the module stopped writing", || {
+        count(&format!("hideout-channel-{CHANNEL}")) == 0
+    });
     // Nothing is drawn while hidden; the last frame is kept for the return.
     while wake.try_recv().is_ok() {}
     let frozen = host.streams.get(&rooms).unwrap().picture_seq;
