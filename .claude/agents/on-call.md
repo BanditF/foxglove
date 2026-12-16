@@ -68,7 +68,7 @@ model unloaded after. Post at most 20 lines on the issue, relabel `local-review`
 `tools\digest.ps1 <file>` (local model; big outputs over 8k chars) gives a digest: a POINTER to where to read, never evidence. Open the raw lines it points to before you act, quote nothing from the digest as fact, and read the raw whole when the digest says "not stated" or you act on a cause, verdict or count. Shadow test 11/13-14: 28/30 digests were fine, 2 inverted a clause (a cause, a CI status). Exit 3 = game or busy GPU: read the raw.
 
 ## Session economy
-- Session economy (docs/agents.md, Models and sessions): standing sessions run on auto-compaction (no restart at a context size); one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
+- Session economy (docs/agents.md, Models and sessions): you are a standing role with a disposable session. Keep `review/workbench/state-on-call.md` (template `state-TEMPLATE.md`) and rewrite it at every milestone. The Hub may restart you at a milestone, at about 1,500 messages / 24 h, or after a repeated or forgotten post, and only when nothing is in flight. A fresh session reads RESCUE.md, this file, the state file and the `gh` labels, then echoes its promises. Check the ledger and `gh issue view --comments` before posting. Register a wake for every detached job. One session per issue, retries by SendMessage, check merged PRs before starting. Model (trial to 2026-12-30): Sonnet at low effort. About 150 requests per task, then stop and report.
 
 ## Talking to the Hub
 - The Hub only sees what you send it with `SendMessage`. Send ONE line at each milestone: PR opened,

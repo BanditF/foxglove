@@ -1,7 +1,7 @@
 # Local compute: what runs on the user's PC instead of Claude tokens
 
 Issues are the tracker (`gh issue list` from inside the repo; the #90 queue is only for human steps,
-Planner open state is issue #358). Every issue carries at most one `compute:` label. No label means
+the Planner's snapshot is `review/workbench/state-planner.md`). Every issue carries at most one `compute:` label. No label means
 `compute:claude`.
 
 | Label | Runs | By | Reviewed by |
@@ -132,6 +132,14 @@ and `-NoThinkMethod` beat the file):
 | `log-triage` (and `digest`, `foxglove-digest` for direct runs) | off | 1,800 | rote; 10 lines, 160 characters each; the cap leaves room for reasoning (note below) |
 | `pr-body-draft`, `release-notes` (and `drafts`, `changelog` for direct runs) | off | 1,500-2,000 | rote: the answer is a rewrite of the input; 15 to 25 lines |
 | `test-vectors`, `docs-prescreen` | on | 6,000 | they judge (mark spec gaps, find contradictions); a thinking pass helps and the cap leaves room |
+
+**Trial policy (2026-12-16 to 2026-12-30, with the model trial in [`agents.md`](agents.md)).** The queue takes
+digests, changelog lines and doc prescreen drafts only; a human or Sonnet-low checks every output. Run these with thinking
+off and a 1,800-token cap (`-Think off -MaxTokens 1800` where the table above says otherwise, for example `docs-prescreen`;
+`local-jobs.toml` keeps its values, the trial overrides them per run). Retired as local job types: contract-vs-code judging
+and cause analysis (both are `compute:claude`). No job asks for a regex or code as its output. Inkling gets no queue until
+it is measured. The first 20 digest/changelog jobs set the accept rate; a type accepted under 50% is retired, as in the
+table above, and any job that returns no answer counts against the type (the trial expects none).
 
 **Reasoning on Qwen4 with thinking off (On-call's real runs, #1957).** `think = false` with `no_think_method = "both"`
 reduces reasoning but does not remove it: 24 to 724 reasoning tokens per job, counted inside `completion_tokens`, and one
