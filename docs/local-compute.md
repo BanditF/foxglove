@@ -58,7 +58,8 @@ artifact in the issue. Only the failing lines come back, never the log.
   it already has: after a merge batch, at the end of a sitting step, or on the Hub's go. On-call
   also runs one `gh issue list --label compute:local-llm,compute:cpu` at its own existing wakes, never
   on a timer or loop.
-- **Gate:** local jobs run whenever the user isn't gaming, at below-normal priority (`local-llm.ps1`
+- **Gate:** local jobs run whenever the user isn't gaming (the toggle or a game process, never the
+  keyboard's GAME layer, #1994), at below-normal priority (`local-llm.ps1`
   exits 3 while a game runs; check the same before a CPU job). If a game is running, leave the issue
   labelled, say "deferred: game active" once, and wait for the next event. No retry loop.
 - **Limits:** `-TimeoutSec 300` per LLM prompt, one batch at most 30 minutes; CPU jobs at BelowNormal
@@ -190,7 +191,9 @@ Skipped with a note: no or unknown `type:`, an `input:` that is refused or not f
 already labelled `local-review` or `needs-claude`.
 
 **Limits:** a game running (game-check) or Hideout's Gaming mode being on holds the whole batch (exit 0,
-`held: ...` with the reason and the next step), checked at the start and between jobs. The Gaming mode check
+`held: ...` with the reason and the next step), checked at the start and between jobs. The keyboard's GAME
+layer does not hold it: it is a hint for the UI and the lighting, and `hideout.exe --gaming` exits 0 while only
+the layer is on (#1994; measured GPU/CPU load as a hold is a later slice). The Gaming mode check
 runs `hideout.exe --gaming` (3 = on, 0 = off, anything else = can't tell). Can't tell, and any error starting
 the exe, fails open because game-check still runs; the summary line says so in plain words. The exe is run only
 if it is named `hideout.exe` (`-HideoutExe`, env `FOXGLOVE_HIDEOUT_EXE`, default

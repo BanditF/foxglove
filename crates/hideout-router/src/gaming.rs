@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
 //! The hub's one "gaming" fact (contract section 8.8, v1.41).
 //!
-//! `hub.gaming` is a bool the hub publishes itself, `false` included, like `hub.safe_mode`. It is
-//! true while any of these holds ([`derive`] is the one place that decides):
+//! `hub.gaming` is a bool the hub publishes itself, `false` included, like `hub.safe_mode`. It
+//! means "compute is held": it is true while either of these holds ([`holds_compute`] is the one
+//! place that decides, and `hideout --gaming` exits 3 for exactly this):
 //!
 //! - the user's own toggle (`[gaming] on` in `hideout.toml`, the tray's **Gaming mode**);
-//! - Foxglove's game mode (`keyboard.game_mode`), counted only while a live app owns the
-//!   `keyboard.*` fact route. The cache keeps the last value of an app that quit, so without that
-//!   rule a Foxglove that quit in game mode would hold the fact on for good.
-//!
 //! - a game runs (v1.42): the app watch sees a process of the games list, until it ends.
 //!
-//! `hub.gaming.why` says which one, for Hideout's own tray and the control pipe's `--gaming`:
-//! `toggle`, `game` or `keyboard`, and no value while gaming is off. It is not a free read.
+//! Foxglove's game mode (`keyboard.game_mode`) is only a hint for the UI and the lighting: it is
+//! no evidence that the GPU or CPU is tied up, so it never holds compute. It is still counted for
+//! display ([`derive`]), only while a live app owns the `keyboard.*` fact route (the cache keeps
+//! the last value of an app that quit).
+//!
+//! `hub.gaming.why` says what [`derive`] shows, for Hideout's own tray and the control pipe's
+//! `--gaming`: `toggle`, `game` or `keyboard`. `keyboard` can be there while `hub.gaming` is
+//! false: that is the hint. No value when none applies. It is not a free read.
 //!
 //! The user can turn gaming off while a detection holds it on (the tray item is the one place that
 //! can always be done from). The hub then ignores that input until it ends: here, until the game
@@ -32,7 +35,7 @@ pub enum Why {
     Toggle,
     /// A game from the games list runs.
     Game,
-    /// Foxglove's keyboard is on its game layer.
+    /// Foxglove's keyboard is on its game layer: a hint, it holds no compute.
     Keyboard,
 }
 
@@ -89,7 +92,16 @@ impl Inputs {
     }
 }
 
-/// Whether gaming is on, and why. The user's own toggle names itself first.
+/// Whether compute is held (what `hub.gaming` says): the user's toggle, or a game that runs and
+/// was not turned off by the user. The keyboard's game layer never counts. A measured load above
+/// the busy threshold joins here later (design: review/workbench/design-gaming-busy.md).
+pub fn holds_compute(i: Inputs) -> bool {
+    i.toggle || (i.game_running && !i.ignore_game)
+}
+
+/// What to show, and why: the hold's reason, or the keyboard layer as a hint. The user's own
+/// toggle names itself first. The bool is "something to show", not "compute is held"; use
+/// [`holds_compute`] for that.
 pub fn derive(i: Inputs) -> (bool, Option<Why>) {
     if i.toggle {
         return (true, Some(Why::Toggle));
@@ -106,7 +118,9 @@ pub fn derive(i: Inputs) -> (bool, Option<Why>) {
 /// The state as the hub's own programs read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
+    /// Compute is held ([`holds_compute`]): `hub.gaming`, and exit 3 of `--gaming`.
     pub on: bool,
+    /// The reason to show ([`derive`]); `Keyboard` with `on` false is the hint.
     pub why: Option<Why>,
 }
 
@@ -116,11 +130,18 @@ impl View {
         why: None,
     };
 
-    /// What `hideout.exe --gaming` prints: `on (<why>)` or `off`.
+    /// What `hideout.exe --gaming` prints: `on (<why>)`, `off`, or `off (<hint>)` while only the
+    /// keyboard layer is on.
     pub fn line(&self) -> String {
         match (self.on, self.why) {
             (true, Some(w)) => format!("on ({})", w.words()),
             (true, None) => "on".into(),
+            (false, Some(Why::Keyboard)) => {
+                format!(
+                    "off ({} is on: a hint, nothing is held)",
+                    Why::Keyboard.words()
+                )
+            }
             (false, _) => "off".into(),
         }
     }
@@ -165,6 +186,46 @@ mod tests {
                 "toggle {t} game_mode {g} owner_live {l} ignore {x} game {run} ignore_game {ig}"
             );
         }
+    }
+
+    /// Who holds compute: the 64 rows against an independent formula.
+    #[test]
+    fn holds_compute_truth_table() {
+        for bits in 0u8..64 {
+            let b = |n: u8| bits & (1 << n) != 0;
+            let (t, g, l, x, run, ig) = (b(0), b(1), b(2), b(3), b(4), b(5));
+            let inp = Inputs {
+                game_running: run,
+                ignore_game: ig,
+                ..i(t, g, l, x)
+            };
+            let want = t || (run && !ig);
+            assert_eq!(
+                holds_compute(inp),
+                want,
+                "toggle {t} game_mode {g} owner_live {l} ignore {x} game {run} ignore_game {ig}"
+            );
+        }
+    }
+
+    /// The decision of 12/16: the game layer alone holds nothing, however it is set.
+    #[test]
+    fn a_keyboard_only_state_shows_a_hint_and_holds_no_compute() {
+        for ignore in [false, true] {
+            let inp = i(false, true, true, ignore);
+            assert!(!holds_compute(inp), "ignore {ignore}");
+        }
+        let inp = i(false, true, true, false);
+        assert_eq!(derive(inp), (true, Some(Why::Keyboard)));
+        let v = View {
+            on: holds_compute(inp),
+            why: derive(inp).1,
+        };
+        assert!(!v.on);
+        assert_eq!(
+            v.line(),
+            "off (keyboard game layer is on: a hint, nothing is held)"
+        );
     }
 
     #[test]

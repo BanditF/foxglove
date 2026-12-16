@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! The hub's `hub.gaming` fact (contract v1.41, section 8.8): the user's toggle plus the
-//! keyboard's game layer, counted only while a live app owns the `keyboard.*` route. What must
-//! hold: only the hub writes it; an outside program reads it with no approval; a stale
-//! `keyboard.game_mode` from an app that left never holds it on; and the user can always turn
-//! it off. Window-free, no pipe.
+//! The hub's `hub.gaming` fact (contract v1.41, section 8.8): the user's toggle plus a running
+//! game. The keyboard's game layer, counted only while a live app owns the `keyboard.*` route, is
+//! a hint (`hub.gaming.why` reads `keyboard`) and never turns the fact on. What must hold: only
+//! the hub writes it; an outside program reads it with no approval; the game layer alone holds
+//! no compute; a stale `keyboard.game_mode` from an app that left shows no hint; and the user can
+//! always turn it off. Window-free, no pipe.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -251,18 +252,22 @@ fn the_toggle_publishes_the_fact_and_its_reason_and_tells_a_subscriber() {
 }
 
 #[test]
-fn the_keyboard_game_layer_counts_while_its_app_is_connected() {
+fn the_keyboard_game_layer_is_a_hint_and_holds_nothing_while_its_app_is_connected() {
     let now = Instant::now();
     let (mut r, fox) = rig(now);
     assert!(set(&mut r, fox, "keyboard.game_mode", json!(true), now)["result"].is_object());
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
     assert_eq!(why(&r), Some(json!("keyboard")));
     assert_eq!(
         r.gaming(),
         View {
-            on: true,
+            on: false,
             why: Some(Why::Keyboard)
         }
+    );
+    assert_eq!(
+        r.gaming().line(),
+        "off (keyboard game layer is on: a hint, nothing is held)"
     );
     assert!(set(&mut r, fox, "keyboard.game_mode", json!(false), now)["result"].is_object());
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
@@ -275,7 +280,7 @@ fn a_stale_game_layer_after_the_app_left_is_not_gaming() {
     let now = Instant::now();
     let (mut r, fox) = rig(now);
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("keyboard")));
     r.disconnect(fox);
     // The app's word goes with its last connection: unknown, not off.
     assert_eq!(r.fact("keyboard.game_mode"), None);
@@ -290,11 +295,13 @@ fn a_stale_game_layer_after_the_app_left_is_not_gaming() {
         "a reconnect alone brings nothing back"
     );
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), Some(json!("keyboard")), "a fresh report is a hint");
     // A stale value the hub finds with no app at all, as at a start, is off too.
     let mut cold = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
     cold.publish("keyboard.game_mode", json!(true));
     assert_eq!(cold.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(cold.fact("hub.gaming.why"), None);
 }
 
 #[test]
@@ -344,11 +351,12 @@ fn turning_it_off_while_the_layer_holds_it_ignores_the_layer_until_it_changes() 
     // The same layer value again changes nothing: still ignored.
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    // The layer goes off, then on: a new game layer counts.
+    assert_eq!(why(&r), None);
+    // The layer goes off, then on: a new game layer shows again, as a hint.
     set(&mut r, fox, "keyboard.game_mode", json!(false), now);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
     assert_eq!(why(&r), Some(json!("keyboard")));
 }
 
@@ -373,9 +381,10 @@ fn the_override_ends_when_the_app_leaves_and_its_old_value_does_not_come_back() 
         Some(&json!(false)),
         "the user's off click is not undone by the old layer value coming back"
     );
-    // A fresh report from the app is a new layer, and counts.
+    // A fresh report from the app is a new layer, and shows as a hint.
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), Some(json!("keyboard")));
 }
 
 #[test]
@@ -385,7 +394,8 @@ fn turning_it_off_with_no_layer_on_ignores_nothing() {
     r.set_gaming_toggle(true);
     r.set_gaming_toggle(false);
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), Some(json!("keyboard")));
 }
 
 #[test]
@@ -433,12 +443,20 @@ fn every_input_combination_gives_the_derived_value() {
                 if toggle {
                     r.set_gaming_toggle(true);
                 }
-                let want = toggle || (layer && live);
+                // The layer never holds: the fact is the toggle alone, whatever the layer says.
                 assert_eq!(
                     r.fact("hub.gaming"),
-                    Some(&json!(want)),
+                    Some(&json!(toggle)),
                     "toggle {toggle} layer {layer} live {live}"
                 );
+                let shown = if toggle {
+                    Some(json!("toggle"))
+                } else if layer && live {
+                    Some(json!("keyboard"))
+                } else {
+                    None
+                };
+                assert_eq!(why(&r), shown, "toggle {toggle} layer {layer} live {live}");
                 let _ = fox;
             }
         }

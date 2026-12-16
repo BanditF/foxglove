@@ -2396,10 +2396,14 @@ impl Router {
         self.publish("hub.safe_mode", json!(on))
     }
 
-    /// Where gaming stands now: [`crate::gaming::derive`] over the inputs the router holds.
+    /// Where gaming stands now: whether compute is held ([`crate::gaming::holds_compute`]) and the
+    /// reason to show ([`crate::gaming::derive`]), over the inputs the router holds.
     pub fn gaming(&self) -> crate::gaming::View {
-        let (on, why) = crate::gaming::derive(self.gaming_inputs());
-        crate::gaming::View { on, why }
+        let inputs = self.gaming_inputs();
+        crate::gaming::View {
+            on: crate::gaming::holds_compute(inputs),
+            why: crate::gaming::derive(inputs).1,
+        }
     }
 
     /// A module that wrote `keyboard.game_mode` and has no connection left takes its word back:
