@@ -17,7 +17,8 @@ use std::path::PathBuf;
 
 use hideout_workbench::route_local::models::{self, Read, Verdict};
 use hideout_workbench::route_local::{
-    LocalSpec, LOCAL_TOML, MODELS_TOML, NEEDS_NEWER_APP, RUNTIME_LM_STUDIO, RUNTIME_TOML,
+    gpu::ARBITER_TOML, LocalSpec, LOCAL_TOML, MODELS_TOML, NEEDS_NEWER_APP, RUNTIME_LM_STUDIO,
+    RUNTIME_TOML,
 };
 
 /// `routes/local.toml` as it was before G1, byte for byte.
@@ -81,7 +82,8 @@ fn the_shipped_files_parse_to_exactly_what_the_old_single_file_did() {
 #[test]
 fn the_old_layout_still_reads_with_defaults_and_nothing_of_it_is_lost() {
     // Every line of the old file is in one of the two new ones (comments aside).
-    let new = format!("{RUNTIME_TOML}\n{MODELS_TOML}");
+    // (#1874: the lock and reservation lines moved to the arbiter's data.)
+    let new = format!("{RUNTIME_TOML}\n{MODELS_TOML}\n{ARBITER_TOML}");
     for line in OLD_LOCAL_TOML
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))

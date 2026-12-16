@@ -58,14 +58,20 @@ fn models() -> String {
 }
 
 fn spec(port: u16, dir: &std::path::Path) -> LocalSpec {
+    // The lock and reservation files are the arbiter's data; a scratch run names its own, as an
+    // older route file could (top-level lines, before the first table).
+    let own = format!(
+        "gpu_lock = '{}'\nreservation = '{}'\n",
+        dir.join("test.lock").display(),
+        dir.join("test.reserved").display()
+    );
     let text = hideout_workbench::route_local::LOCAL_TOML
         .replace("127.0.0.1:1234", &format!("127.0.0.1:{port}"))
-        .replace(r"C:\AI\config", &dir.display().to_string())
         .replace(
             r"%USERPROFILE%\.lmstudio\bin\lms.exe",
             &dir.join("no-lms.exe").display().to_string(),
         );
-    LocalSpec::parse(&text).unwrap()
+    LocalSpec::parse(&(own + &text)).unwrap()
 }
 
 #[test]
@@ -119,10 +125,7 @@ fn the_real_machine_reads_tests_and_uses_a_loaded_model() {
         (p.model.as_str(), p.context),
         ("qwen/qwen4-35b-a3b", 131_072)
     );
-    assert!(
-        !dir.join("arete-gpu.lock").exists(),
-        "no lock without a load"
-    );
+    assert!(!dir.join("test.lock").exists(), "no lock without a load");
     assert_eq!(r.ours().count(), 0);
 }
 
@@ -150,11 +153,7 @@ fn the_real_machine_with_nothing_there_needs_the_server_and_honours_the_reservat
             server: "LM Studio".into()
         })
     );
-    std::fs::write(
-        dir.join("arete-gpu.reserved"),
-        "since 2026-12-08 21:04 (hub)",
-    )
-    .unwrap();
+    std::fs::write(dir.join("test.reserved"), "since 2026-12-08 21:04 (hub)").unwrap();
     assert!(m.reserved_file());
     assert_eq!(
         r.prepare(&m, false, &AtomicBool::new(false), &mut |_| {})
