@@ -750,12 +750,237 @@ fn gemma_loads_beside_qwen_when_the_free_reading_holds_its_measured_need() {
     assert_eq!(gemma_after_qwen(9_577).2, 1);
 }
 
+/// The shipped data with Qwen 4 at the size the pair with gemma was measured at (32768): the
+/// shipped Qwen entry starts at 262144, a size no pair was measured at. `models` is the quick
+/// helper's listing.
+fn qwen_at_pair_size(models: Vec<Value>) -> (LocalRoute, Fake) {
+    let mut spec = LocalSpec::shipped();
+    let q = spec.model.iter_mut().find(|m| m.name == QWEN4).unwrap();
+    q.everyday_context = 32_768;
+    q.vram_mib = Some(21_761);
+    q.vram_mib_at.clear();
+    q.mib_measured = true;
+    let m = Fake::new();
+    *m.models.borrow_mut() = models;
+    let mut r = LocalRoute::new(spec);
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(p.model, QWEN4);
+    m.clear_log();
+    (r, m)
+}
+
+fn gemma_models() -> Vec<Value> {
+    vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": "gemma-4-12b-it-qat", "size_bytes": 7_150_994_912u64, "loaded_instances": []}),
+    ]
+}
+
+/// What a start for the quick helper does with `free` showing beside Qwen: (unloads, loads beside).
+fn gemma_beside_qwen(free: Option<u64>) -> (usize, usize) {
+    let (mut r, m) = qwen_at_pair_size(gemma_models());
+    m.free.set(free);
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("starts");
+    assert_eq!(p.model, "gemma-4-12b-it-qat");
+    (m.count("unload"), m.count("load:gemma-4-12b-it-qat:32768"))
+}
+
 #[test]
-fn gemma_with_less_free_than_its_alone_reading_swaps_qwen_out_not_loaded_beside() {
-    // The pair measured 29684 MiB together, less than the two alone (31338), so the card beside
-    // Qwen can show about 9247 MiB free: under gemma's alone reading. The fit rule checks the free
-    // reading against that reading, not the pair total, so it refuses "beside" and swaps (Qwen is
-    // unloaded) instead. Pairing behaviour is unchanged; this pins what it does with these numbers.
-    let (_, unloads, loads) = gemma_after_qwen(9_247);
-    assert_eq!((unloads, loads), (1, 1));
+fn a_pair_measured_together_loads_beside_on_the_pair_total_not_the_alone_reading() {
+    // The pair measured 29684 MiB together with Qwen alone at 21761, so it needs 7923 MiB free
+    // beside Qwen, not the 9577 gemma needs alone: 9247 free loads beside, nothing unloaded.
+    assert_eq!(gemma_beside_qwen(Some(9_247)), (0, 1));
+    assert_eq!(gemma_beside_qwen(Some(7_923)), (0, 1));
+    // One MiB short of the measured pair: Qwen is swapped out.
+    assert_eq!(gemma_beside_qwen(Some(7_922)), (1, 1));
+}
+
+#[test]
+fn a_pair_with_no_free_reading_never_fits_beside() {
+    // Unknown is never 0 and never "fits": the pair is not loaded beside, Qwen is given back.
+    assert_eq!(gemma_beside_qwen(None), (1, 1));
+}
+
+#[test]
+fn a_pair_row_not_marked_measured_never_fits() {
+    let spec = LocalSpec::shipped();
+    let gemma = spec.model.iter().find(|m| m.name == GEMMA).unwrap();
+    let mut p = gemma.pair[0].clone();
+    assert!(
+        !p.spills,
+        "a row that doesn't spill, so only the reading is tested"
+    );
+    assert!(p.admits(Some(99_999)));
+    p.mib_measured = false;
+    assert!(!p.admits(Some(99_999)));
+}
+
+#[test]
+fn a_pair_measured_to_spill_is_never_loaded_beside_however_much_is_free() {
+    // Inkling beside Qwen 4 at 65536 fit the card (29638 MiB) and spilled; the row says so.
+    let spec = LocalSpec::shipped();
+    let ink = spec
+        .model
+        .iter()
+        .find(|m| m.name == "inkling-2-mini")
+        .unwrap();
+    let qwen = spec.model.iter().find(|m| m.name == QWEN4).unwrap();
+    let p = spec
+        .pair_between(ink, 65_536, qwen, 65_536)
+        .expect("measured");
+    assert!(p.spills && p.mib_measured);
+    assert!(!p.admits(Some(99_999)));
+    // The same row read from Qwen's side: it is written once, on Inkling's entry.
+    assert!(spec
+        .pair_between(qwen, 65_536, ink, 65_536)
+        .is_some_and(|p| p.spills));
+}
+
+#[test]
+fn a_spilling_pair_is_swapped_never_loaded_beside_in_a_start() {
+    // Qwen 4 at 32768; Inkling's 32768 beside it (20193 alone) would fit 21000 free by the alone
+    // rule, but that pair was measured to spill: Qwen is given back and Inkling loaded after it.
+    let mut spec = LocalSpec::shipped();
+    let q = spec.model.iter_mut().find(|m| m.name == QWEN4).unwrap();
+    q.everyday_context = 32_768;
+    q.vram_mib = Some(22_462);
+    q.vram_mib_at.clear();
+    q.mib_measured = true;
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": INKLING, "size_bytes": 20 * GIB, "loaded_instances": []}),
+    ];
+    let mut r = LocalRoute::new(spec);
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(Some(21_000));
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(
+        m.count(&format!("load:{INKLING}:32768")),
+        0,
+        "{:?}",
+        m.log()
+    );
+    assert_eq!(m.count("unload"), 1, "Qwen was given back: {:?}", m.log());
+    assert_eq!(m.count(&format!("load:{INKLING}")), 1, "{:?}", m.log());
+}
+
+const GEMMA: &str = "gemma-4-12b-it-qat";
+
+/// The shipped data with Qwen 4 and gemma each at the sizes given, their readings set to match,
+/// and (`odd`) one more row for gemma at 32768 with Qwen at 65536 (31000 MiB together, Qwen alone
+/// 22309): a row whose two sizes differ, so a swapped pair of sizes is told from the right one.
+fn pair_world(q_ctx: u64, g_ctx: u64, odd: bool, gemma_measured: bool) -> (LocalRoute, Fake) {
+    let mut spec = LocalSpec::shipped();
+    for m in spec.model.iter_mut() {
+        let (ctx, at) = match m.name.as_str() {
+            QWEN4 => (q_ctx, [(32_768u64, 21_761u64), (65_536, 22_309)]),
+            GEMMA => (g_ctx, [(32_768, 9_577), (65_536, 10_121)]),
+            _ => continue,
+        };
+        m.everyday_context = ctx;
+        m.vram_mib = at.iter().find(|(c, _)| *c == ctx).map(|(_, v)| *v);
+        m.vram_mib_at = at.iter().map(|(c, v)| (c.to_string(), *v)).collect();
+        m.mib_measured = m.name != GEMMA || gemma_measured;
+        if odd && m.name == GEMMA {
+            let mut p = m.pair[0].clone();
+            (p.context, p.with_context, p.mib, p.with_mib) = (32_768, 65_536, 31_000, 22_309);
+            m.pair.push(p);
+        }
+    }
+    let m = Fake::new();
+    *m.models.borrow_mut() = gemma_models();
+    (LocalRoute::new(spec), m)
+}
+
+#[test]
+fn the_pair_row_is_used_only_at_exactly_its_two_sizes_in_both_orders() {
+    // Qwen at 65536 resident, gemma at 32768: the odd row (gemma 32768, Qwen 65536) needs 8691.
+    for (free, unloads) in [(8_691, 0), (8_690, 1)] {
+        let (mut r, m) = pair_world(65_536, 32_768, true, true);
+        start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+        m.clear_log();
+        m.free.set(Some(free));
+        start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+        assert_eq!(m.count("unload"), unloads, "free {free}: {:?}", m.log());
+    }
+    // The shipped 32768/32768 row is not the answer for Qwen at 65536: 7923 free swaps.
+    let (mut r, m) = pair_world(65_536, 32_768, false, true);
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(Some(7_923));
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(m.count("unload"), 1, "{:?}", m.log());
+    // Qwen at 32768, gemma tried at 65536 first: that order (gemma 65536, Qwen 32768) was never
+    // measured, so the odd row (gemma 32768, Qwen 65536) must not answer for it, whatever the
+    // free reading: gemma comes beside at 32768 by the shipped row instead.
+    let (mut r, m) = pair_world(32_768, 65_536, true, true);
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(Some(8_691));
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(m.count(&format!("load:{GEMMA}:65536")), 0, "{:?}", m.log());
+    assert_eq!(m.count(&format!("load:{GEMMA}:32768")), 1, "{:?}", m.log());
+    assert_eq!(m.count("unload"), 0);
+    // 65536 beside 65536 (29814 together, Qwen alone 22309): 7505 loads, 7504 swaps.
+    for (free, unloads) in [(7_505, 0), (7_504, 1)] {
+        let (mut r, m) = pair_world(65_536, 65_536, false, true);
+        start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+        m.clear_log();
+        m.free.set(Some(free));
+        start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+        assert_eq!(m.count("unload"), unloads, "free {free}: {:?}", m.log());
+    }
+}
+
+/// Gemma first (at 32768), then a start for Qwen 4 at 65536 beside it: the row is gemma's, read
+/// from Qwen's side. 31000 together, gemma alone 9577: 21423 free.
+fn qwen_beside_gemma(free: u64, gemma_measured: bool) -> (usize, usize) {
+    let (mut r, m) = pair_world(65_536, 32_768, true, gemma_measured);
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(Some(free));
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(p.model, QWEN4);
+    // (gemma unloads, Qwen loaded at 65536 beside it): a smaller size may still fit by its own row.
+    (m.count("unload"), m.count(&format!("load:{QWEN4}:65536")))
+}
+
+#[test]
+fn a_row_on_the_resident_models_entry_decides_from_the_other_side_too() {
+    // The odd row needs 21423 free beside gemma at 32768 for Qwen at 65536.
+    assert_eq!(qwen_beside_gemma(21_423, true), (0, 1));
+    // One short: not at 65536 (the shipped 32768 row may still fit a smaller Qwen beside).
+    assert_eq!(qwen_beside_gemma(21_422, true).1, 0);
+    // The resident's own alone reading is not a measurement: the row never admits, so the
+    // alone rule (22309) refuses 21423 and gemma is given back.
+    assert_eq!(qwen_beside_gemma(21_423, false), (1, 1));
+}
+/// Qwen at 32768 and gemma started beside it, then gemma goes (spun down) and its engine reloads
+/// with `free` showing: (Qwen unloads, gemma loaded again).
+fn gemma_reload(free: Option<u64>) -> (usize, usize) {
+    let (mut r, m) = qwen_at_pair_size(gemma_models());
+    let g = start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(g.model, GEMMA);
+    let id = m.instances(GEMMA)[0].clone();
+    m.run_tool(&["unload".into(), id], Duration::from_secs(1));
+    m.clear_log();
+    m.free.set(free);
+    let b = || false;
+    let sw = Swap {
+        busy: &b,
+        close_idle: &yes,
+    };
+    let got = r.reload_across(&m, false, &no_stop(), &g, &mut |_| {}, Some(&sw));
+    assert!(matches!(got, Reload::Reloaded), "{got:?}");
+    (m.count("unload"), m.count(&format!("load:{GEMMA}")))
+}
+
+#[test]
+fn a_reload_beside_qwen_uses_the_measured_pair_too() {
+    assert_eq!(gemma_reload(Some(7_923)), (0, 1));
+    assert_eq!(gemma_reload(Some(7_922)), (1, 1));
+    // No reading: Qwen is given back, never a load beside.
+    assert_eq!(gemma_reload(None), (1, 1));
 }
