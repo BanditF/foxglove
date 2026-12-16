@@ -98,13 +98,36 @@ pub(crate) fn log_path(home: &Path, id: &str, entry: &str) -> PathBuf {
     home.join("logs").join(name)
 }
 
-/// Opens an app's own log (`logs\<id>.log`) for append, first moving it to `<name>.1` (the one
-/// earlier file kept, an older one replaced) when it already holds `cap` bytes or more (#1830).
-/// The child writes to the handle itself, so the cap is applied at each start: a log is at most
-/// `cap` plus what one run writes. Where the full file can't be moved aside it is emptied, so
-/// the newest run's lines are never lost to an old one. `None` only when the file can't be
-/// opened at all (the caller then discards stderr); no state of the file panics.
+/// Opens an app's own log (`logs\<id>.log`) and returns the handle the child writes its stderr
+/// to (#1830). At the start the log is rotated by [`rotate_at_start`]; during the run it is
+/// capped too: the handle is the write end of a pipe, and a hub thread copies it into the file
+/// with [`CappedLog`], which rolls the file to `<name>.1` on the write that crosses `cap`. The
+/// thread always reads, so a module's output is never held up, and it ends when the last holder
+/// of the write end (the module and what it started) is gone. Where no pipe can be made the
+/// plain file is the handle, as before (capped at the start only). `None` only when the file
+/// can't be opened at all (the caller then discards stderr); no state of the file panics.
 pub(crate) fn open_module_log(path: &Path, cap: u64) -> Option<File> {
+    let file = rotate_at_start(path, cap)?;
+    #[cfg(windows)]
+    {
+        if let Ok((read, write)) = crate::sandbox::anonymous_pipe() {
+            let log = CappedLog::new(path.to_path_buf(), cap);
+            let spawned = std::thread::Builder::new()
+                .name("module-log".into())
+                .spawn(move || pump(read, log));
+            if spawned.is_ok() {
+                return Some(write);
+            }
+        }
+    }
+    Some(file)
+}
+
+/// The start-time half of #1830: opens `path` for append, first moving it to `<name>.1` (the
+/// one earlier file kept, an older one replaced) when it already holds `cap` bytes or more.
+/// Where the full file can't be moved aside it is emptied, so the newest run's lines are never
+/// lost to an old one.
+pub(crate) fn rotate_at_start(path: &Path, cap: u64) -> Option<File> {
     let full = std::fs::metadata(path)
         .map(|m| m.len() >= cap)
         .unwrap_or(false);
@@ -120,6 +143,114 @@ pub(crate) fn open_module_log(path: &Path, cap: u64) -> Option<File> {
         o.append(true);
     }
     o.open(path).ok()
+}
+
+/// The hub's writer of a module's log during a run: appends what the module wrote, and on the
+/// write that would take the file past `cap` rolls it (the file becomes `<name>.1`, an older one
+/// replaced; emptied instead where it can't be moved) and starts a new one with one line saying
+/// so. The newest content is always kept. The file is at most `cap` plus that line. A failed
+/// write drops that chunk and tries the file again at the next; it is never an error to the
+/// caller, so the module's pipe is always drained.
+pub(crate) struct CappedLog {
+    path: PathBuf,
+    cap: u64,
+    file: Option<File>,
+    size: u64,
+}
+
+impl CappedLog {
+    pub(crate) fn new(path: PathBuf, cap: u64) -> CappedLog {
+        CappedLog {
+            path,
+            cap,
+            file: None,
+            size: 0,
+        }
+    }
+
+    pub(crate) fn write(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.try_write(chunk).is_err() {
+            self.file = None;
+        }
+    }
+
+    fn open(&mut self) -> io::Result<()> {
+        let f = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.path)?;
+        self.size = f.metadata()?.len();
+        self.file = Some(f);
+        Ok(())
+    }
+
+    fn try_write(&mut self, chunk: &[u8]) -> io::Result<()> {
+        if self.file.is_none() {
+            self.open()?;
+        }
+        let mut chunk = chunk;
+        if self.size > 0 && self.size + chunk.len() as u64 > self.cap {
+            self.roll()?;
+        }
+        // One write larger than the cap alone: its newest `cap` bytes are kept.
+        if chunk.len() as u64 > self.cap {
+            chunk = &chunk[chunk.len() - self.cap as usize..];
+        }
+        let Some(f) = self.file.as_mut() else {
+            return Ok(());
+        };
+        f.write_all(chunk)?;
+        self.size += chunk.len() as u64;
+        Ok(())
+    }
+
+    fn roll(&mut self) -> io::Result<()> {
+        self.file = None;
+        let moved = std::fs::rename(&self.path, earlier(&self.path)).is_ok();
+        let mut o = OpenOptions::new();
+        o.create(true);
+        if moved {
+            o.append(true);
+        } else {
+            o.write(true).truncate(true);
+        }
+        let mut f = o.open(&self.path)?;
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let note = if moved {
+            format!(
+                "[hideout: log passed {} bytes and was rolled; the older part is in {name}.1]\n",
+                self.cap
+            )
+        } else {
+            format!(
+                "[hideout: log passed {} bytes and was emptied; the older part is lost]\n",
+                self.cap
+            )
+        };
+        f.write_all(note.as_bytes())?;
+        self.size = note.len() as u64;
+        self.file = Some(f);
+        Ok(())
+    }
+}
+
+/// Copies `from` into `log` until it ends. Only reads and hands over; nothing here waits on the
+/// file, and a file that can't be written costs the chunk, not the read.
+pub(crate) fn pump(mut from: impl Read, mut log: CappedLog) {
+    let mut buf = [0u8; 8192];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => log.write(&buf[..n]),
+        }
+    }
 }
 
 fn earlier(path: &Path) -> PathBuf {
@@ -354,12 +485,12 @@ mod tests {
         let path = dir.join("m.log");
         let cap = 100u64;
         // Missing file: created, empty, no rotation.
-        let mut f = open_module_log(&path, cap).unwrap();
+        let mut f = rotate_at_start(&path, cap).unwrap();
         f.write_all(b"run1 ").unwrap();
         f.write_all(&[b'a'; 95]).unwrap();
         drop(f);
         // Exactly at the cap: moved aside, new run starts empty.
-        let mut f = open_module_log(&path, cap).unwrap();
+        let mut f = rotate_at_start(&path, cap).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         f.write_all(b"run2 newest").unwrap();
         drop(f);
@@ -367,13 +498,13 @@ mod tests {
             .unwrap()
             .starts_with("run1"));
         // Under the cap: appended, nothing moved.
-        let mut f = open_module_log(&path, cap).unwrap();
+        let mut f = rotate_at_start(&path, cap).unwrap();
         f.write_all(b"+more").unwrap();
         drop(f);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "run2 newest+more");
         // A third full run replaces the older file; the previous one is the one kept.
         std::fs::write(&path, vec![b'b'; 150]).unwrap();
-        drop(open_module_log(&path, cap).unwrap());
+        drop(rotate_at_start(&path, cap).unwrap());
         assert_eq!(std::fs::metadata(earlier(&path)).unwrap().len(), 150);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     }
@@ -384,16 +515,153 @@ mod tests {
         // The path is a folder: no handle, no panic.
         let as_dir = dir.join("d.log");
         std::fs::create_dir_all(&as_dir).unwrap();
-        assert!(open_module_log(&as_dir, 10).is_none());
+        assert!(rotate_at_start(&as_dir, 10).is_none());
         // The parent is missing: no handle, no panic.
-        assert!(open_module_log(&dir.join("nope").join("x.log"), 10).is_none());
+        assert!(rotate_at_start(&dir.join("nope").join("x.log"), 10).is_none());
         // The earlier slot is a folder (rename fails): the full file is emptied instead.
         let path = dir.join("e.log");
         std::fs::write(&path, vec![b'z'; 50]).unwrap();
         std::fs::create_dir_all(earlier(&path)).unwrap();
-        let f = open_module_log(&path, 10);
+        let f = rotate_at_start(&path, 10);
         assert!(f.is_some());
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    /// A module that writes without end: `left` writes of `size` bytes, each tagged.
+    struct Chatty {
+        left: usize,
+        n: usize,
+        size: usize,
+    }
+
+    impl Read for Chatty {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Ok(0);
+            }
+            self.left -= 1;
+            self.n += 1;
+            let mut v = format!("{:06} ", self.n).into_bytes();
+            v.resize(self.size - 1, b'x');
+            v.push(b'\n');
+            buf[..v.len()].copy_from_slice(&v);
+            Ok(v.len())
+        }
+    }
+
+    #[test]
+    fn a_running_module_log_rolls_at_the_cap_and_keeps_the_newest() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "inrun");
+        let path = dir.join("m.log");
+        let cap = 1000u64;
+        let mut log = CappedLog::new(path.clone(), cap);
+        let mut src = Chatty {
+            left: 500,
+            n: 0,
+            size: 50,
+        };
+        let mut buf = [0u8; 64];
+        let mut rolled_at = None;
+        for i in 0..500 {
+            let n = src.read(&mut buf).unwrap();
+            log.write(&buf[..n]);
+            let len = std::fs::metadata(&path).unwrap().len();
+            // Never past the cap by more than the one note line.
+            assert!(len <= cap + 120, "write {i}: {len}");
+            if rolled_at.is_none() && earlier(&path).exists() {
+                rolled_at = Some(i);
+            }
+        }
+        // 50-byte writes: the 21st would cross 1000, so the roll came there.
+        assert_eq!(rolled_at, Some(20));
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.starts_with("[hideout: log passed 1000 bytes and was rolled"));
+        assert!(now.contains("m.log.1"));
+        // The newest write is the last line; the older part is in `.1`.
+        assert!(now.ends_with(&format!("{:06} {}\n", 500, "x".repeat(42))));
+        assert!(earlier(&path).metadata().unwrap().len() > 0);
+    }
+
+    #[test]
+    fn a_small_module_log_is_the_bytes_written_and_nothing_else() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "inrun-small");
+        let path = dir.join("s.log");
+        std::fs::write(&path, b"before\n").unwrap();
+        pump(
+            io::Cursor::new(b"one\ntwo\npartial".to_vec()),
+            CappedLog::new(path.clone(), MODULE_LOG_CAP),
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "before\none\ntwo\npartial"
+        );
+        assert!(!earlier(&path).exists());
+    }
+
+    #[test]
+    fn the_pump_drains_the_whole_pipe_even_when_the_file_cannot_be_written() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "inrun-drain");
+        // The log path is a folder: every write fails, the pipe is still read to its end.
+        let path = dir.join("d.log");
+        std::fs::create_dir_all(&path).unwrap();
+        struct Counting(Chatty, usize);
+        impl Read for Counting {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        let mut src = Counting(
+            Chatty {
+                left: 1000,
+                n: 0,
+                size: 100,
+            },
+            0,
+        );
+        pump(&mut src, CappedLog::new(path, 500));
+        assert_eq!(src.1, 100_000);
+    }
+
+    #[test]
+    fn one_write_bigger_than_the_cap_keeps_its_newest_bytes() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "inrun-big");
+        let path = dir.join("b.log");
+        let mut log = CappedLog::new(path.clone(), 10);
+        log.write(b"abc");
+        log.write(b"0123456789ABCDEFGHIJ");
+        let now = std::fs::read_to_string(&path).unwrap();
+        assert!(now.ends_with("ABCDEFGHIJ"));
+        assert_eq!(std::fs::read_to_string(earlier(&path)).unwrap(), "abc");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_given_to_a_module_is_capped_during_the_run() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "inrun-handle");
+        let path = dir.join("h.log");
+        let cap = 2000u64;
+        let mut w = open_module_log(&path, cap).unwrap();
+        // A module that never stops: 100 KiB through the handle it was given.
+        for _ in 0..100 {
+            w.write_all(&[b'q'; 1024]).unwrap();
+        }
+        drop(w);
+        // The hub thread ends with the last write end; wait for its final write.
+        let mut done = false;
+        for _ in 0..500 {
+            // The file is missing for an instant at each roll: a miss is read again.
+            if let Ok(b) = std::fs::read(&path) {
+                assert!(b.len() as u64 <= cap + 120, "{} bytes", b.len());
+                if b.ends_with(b"qqqq") && earlier(&path).exists() {
+                    done = true;
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done);
     }
 
     #[test]
