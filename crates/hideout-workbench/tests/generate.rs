@@ -1011,8 +1011,9 @@ fn making_now_says_phase_level_words_only() {
     let n = now(&r).unwrap();
     assert_eq!(
         n["props"]["value"],
-        "Paused while you're gaming: 3 waiting."
+        "Paused while you're gaming: 3 waiting. Making carries on by itself when Gaming mode is off in the tray menu."
     );
+    assert!(words::paused(3).contains("Gaming mode is off in the tray menu"));
     assert_eq!(n["props"]["tone"], "attention");
     r.app.set_gaming(false);
     // One alone.

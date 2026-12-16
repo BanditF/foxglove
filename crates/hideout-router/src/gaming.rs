@@ -17,9 +17,10 @@
 //! `--gaming`: `toggle`, `game` or `keyboard`. `keyboard` can be there while `hub.gaming` is
 //! false: that is the hint. No value when none applies. It is not a free read.
 //!
-//! The user can turn gaming off while a detection holds it on (the tray item is the one place that
-//! can always be done from). The hub then ignores that input until it ends: here, until the game
-//! layer goes off, or the app that reports it leaves, or the game exits. The override lives in memory only.
+//! The user can turn gaming off while a running game holds it on (the tray item is the one place
+//! that can always be done from). The hub then ignores that game until it exits. The keyboard
+//! layer holds nothing, so an off click has nothing to override there and never hides the hint.
+//! The override lives in memory only.
 
 /// The fact: a bool, always published.
 pub const FACT: &str = "hub.gaming";
@@ -77,8 +78,6 @@ pub struct Inputs {
     pub keyboard_game_mode: bool,
     /// An app that is connected owns the `keyboard.*` fact route.
     pub keyboard_owner_live: bool,
-    /// The user turned gaming off while the keyboard input held it on.
-    pub ignore_keyboard: bool,
     /// The app watch says a game from the list runs.
     pub game_running: bool,
     /// The user turned gaming off while a game held it on: ignored until that game ends.
@@ -86,7 +85,7 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// Whether the keyboard input counts now (before the user's override).
+    /// Whether the keyboard input counts now (a live app reports the layer on).
     pub fn keyboard_counts(&self) -> bool {
         self.keyboard_game_mode && self.keyboard_owner_live
     }
@@ -109,7 +108,7 @@ pub fn derive(i: Inputs) -> (bool, Option<Why>) {
     if i.game_running && !i.ignore_game {
         return (true, Some(Why::Game));
     }
-    if i.keyboard_counts() && !i.ignore_keyboard {
+    if i.keyboard_counts() {
         return (true, Some(Why::Keyboard));
     }
     (false, None)
@@ -137,10 +136,7 @@ impl View {
             (true, Some(w)) => format!("on ({})", w.words()),
             (true, None) => "on".into(),
             (false, Some(Why::Keyboard)) => {
-                format!(
-                    "off ({} is on: a hint, nothing is held)",
-                    Why::Keyboard.words()
-                )
+                format!("off ({} is on; it pauses nothing)", Why::Keyboard.words())
             }
             (false, _) => "off".into(),
         }
@@ -151,59 +147,58 @@ impl View {
 mod tests {
     use super::*;
 
-    fn i(toggle: bool, game_mode: bool, live: bool, ignore: bool) -> Inputs {
+    fn i(toggle: bool, game_mode: bool, live: bool) -> Inputs {
         Inputs {
             toggle,
             keyboard_game_mode: game_mode,
             keyboard_owner_live: live,
-            ignore_keyboard: ignore,
             ..Inputs::default()
         }
     }
 
-    /// The whole truth table: 64 rows.
+    /// The whole truth table: 32 rows.
     #[test]
     fn derive_truth_table() {
-        for bits in 0u8..64 {
+        for bits in 0u8..32 {
             let b = |n: u8| bits & (1 << n) != 0;
-            let (t, g, l, x, run, ig) = (b(0), b(1), b(2), b(3), b(4), b(5));
+            let (t, g, l, run, ig) = (b(0), b(1), b(2), b(3), b(4));
             let got = derive(Inputs {
                 game_running: run,
                 ignore_game: ig,
-                ..i(t, g, l, x)
+                ..i(t, g, l)
             });
             let want = if t {
                 (true, Some(Why::Toggle))
             } else if run && !ig {
                 (true, Some(Why::Game))
-            } else if g && l && !x {
+            } else if g && l {
                 (true, Some(Why::Keyboard))
             } else {
                 (false, None)
             };
             assert_eq!(
                 got, want,
-                "toggle {t} game_mode {g} owner_live {l} ignore {x} game {run} ignore_game {ig}"
+                "toggle {t} game_mode {g} owner_live {l} game {run} ignore_game {ig}"
             );
         }
     }
 
-    /// Who holds compute: the 64 rows against an independent formula.
+    /// Who holds compute: the 32 rows against an independent formula.
     #[test]
     fn holds_compute_truth_table() {
-        for bits in 0u8..64 {
+        for bits in 0u8..32 {
             let b = |n: u8| bits & (1 << n) != 0;
-            let (t, g, l, x, run, ig) = (b(0), b(1), b(2), b(3), b(4), b(5));
+            let (t, g, l, run, ig) = (b(0), b(1), b(2), b(3), b(4));
             let inp = Inputs {
                 game_running: run,
                 ignore_game: ig,
-                ..i(t, g, l, x)
+                ..i(t, g, l)
             };
             let want = t || (run && !ig);
             assert_eq!(
                 holds_compute(inp),
                 want,
-                "toggle {t} game_mode {g} owner_live {l} ignore {x} game {run} ignore_game {ig}"
+                "toggle {t} game_mode {g} owner_live {l} game {run} ignore_game {ig}"
             );
         }
     }
@@ -211,11 +206,8 @@ mod tests {
     /// The decision of 12/16: the game layer alone holds nothing, however it is set.
     #[test]
     fn a_keyboard_only_state_shows_a_hint_and_holds_no_compute() {
-        for ignore in [false, true] {
-            let inp = i(false, true, true, ignore);
-            assert!(!holds_compute(inp), "ignore {ignore}");
-        }
-        let inp = i(false, true, true, false);
+        let inp = i(false, true, true);
+        assert!(!holds_compute(inp));
         assert_eq!(derive(inp), (true, Some(Why::Keyboard)));
         let v = View {
             on: holds_compute(inp),
@@ -224,13 +216,13 @@ mod tests {
         assert!(!v.on);
         assert_eq!(
             v.line(),
-            "off (keyboard game layer is on: a hint, nothing is held)"
+            "off (keyboard game layer is on; it pauses nothing)"
         );
     }
 
     #[test]
     fn a_stale_keyboard_value_with_no_live_owner_is_off() {
-        assert_eq!(derive(i(false, true, false, false)), (false, None));
+        assert_eq!(derive(i(false, true, false)), (false, None));
     }
 
     #[test]

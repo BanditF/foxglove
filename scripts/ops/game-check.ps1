@@ -6,7 +6,7 @@
 #                                  (gpuBusyPercent, cpuBusyPercent; busy-check.ps1 is the one place that compares)
 # A load that cannot be read (no nvidia-smi, a failed CIM read) is said, "could not measure GPU", and is never
 # counted as 0 % or as busy: it does not hold work by itself (the check has always failed open on it).
-# The keyboard game layer holds nothing (hideout --gaming exits 0 for it): it is a hint, said on the free line.
+# The keyboard game layer holds nothing (hideout --gaming exits 0 for it): it pauses nothing, and the free line says so.
 # -Reason prints just the reason line on the output stream (also with -Quiet) so a caller can word its own summary.
 # One list of games (#1777): the hub's. The built-in crates/hideout-appwatch/games.toml in this
 # checkout plus the user's own games.toml next to hideout.toml, with the same rules as the hub
@@ -20,7 +20,7 @@
 # anything else = can't tell) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
 # "--gaming" is ever run, windowless, with a 3 s limit. On is exit 3. Off and can't-tell (no app, an older app, a
 # timeout, any error) fall back to the rules above, so the check is never narrower than it was. The exe's own line
-# (`on (game running)`, `off (keyboard game layer is on: a hint, nothing is held)`) is only worded, never decides. Under the test hooks
+# (`on (game running)`, `off (keyboard game layer is on; it pauses nothing)`) is only worded, never decides. Under the test hooks
 # the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE (an override is ignored with one line outside test mode and the hooks, and must be a full path).
 #   powershell -File scripts\ops\game-check.ps1 [-Quiet] [-ListFile games.json] [-BuiltInFile games.toml] [-HomeDir extra-dir]
 # Test hooks (window-free tests): FOXGLOVE_OPS_GAME_PATHS = semicolon-separated fake process
@@ -274,7 +274,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $st = Get-BusyState $gpu $cpu (Get-BusyThresholds $list)
         $read = @(); if ($null -ne $gpu) { $read += "GPU $gpu%" }; if ($null -ne $cpu) { $read += "CPU $cpu%" }
         $line = 'free' + $(if ($read.Count) { ': ' + ($read -join ', ') } else { '' })
-        if ($hubReply.Hint) { $line += ' (the keyboard game layer is on: a hint, nothing is held)' }
+        if ($hubReply.Hint) { $line += ' (the keyboard game layer is on; it pauses nothing)' }
         Write-Host "game-check: $line"
         $um = Get-UnmeasuredWords $st.Unmeasured
         if ($um) { Write-Host "game-check: note: $um" }

@@ -17,7 +17,8 @@ pub const NONE_RUNNING: &str = "No app is running";
 pub const PAUSED_LINE: &str = "Paused";
 
 /// The tray's **Gaming mode** item (contract v1.41): checked while `hub.gaming` is on, whatever
-/// the reason. The words name the reason when it isn't the user's own click.
+/// the reason. The words name the reason only for a running game; the keyboard's game layer
+/// alone leaves the item plain and unchecked (it pauses nothing).
 pub const GAMING_LABEL: &str = "Gaming mode";
 
 /// What the tray's Gaming mode item shows.
@@ -26,6 +27,9 @@ pub struct GamingItem {
     pub checked: bool,
     pub text: String,
 }
+
+/// The longest tray tooltip Windows shows (127 characters and the end mark).
+const TIP_MAX: usize = 127;
 
 /// The longest module name a tray line shows whole.
 const NAME_MAX: usize = 30;
@@ -339,25 +343,45 @@ impl Marks {
         self.search = s;
     }
 
-    /// Whether gaming is on now, whatever the reason (the strip says so).
+    /// Whether `hub.gaming` is on now, whatever the reason (the strip and the item use
+    /// [`Self::gaming_strip_text`] and [`Self::gaming_item`]).
     pub fn gaming_on(&self) -> bool {
         self.gaming
     }
 
-    /// The Gaming mode item: checked while gaming is on, and the reason in its words when it
-    /// isn't the user's own click ("Gaming mode: keyboard game layer").
+    /// The Gaming mode item: checked while gaming is on, and "game running" in its words while
+    /// a game holds it. The keyboard game layer alone is no reason: the item stays plain and
+    /// unchecked.
     pub fn gaming_item(&self) -> GamingItem {
         use hideout_router::gaming::Why;
         let text = match (self.gaming, self.gaming_why) {
-            (true, Some(w @ (Why::Keyboard | Why::Game))) => {
-                format!("{GAMING_LABEL}: {}", w.words())
-            }
+            (true, Some(Why::Game)) => format!("{GAMING_LABEL}: {}", Why::Game.words()),
             _ => GAMING_LABEL.to_string(),
         };
         GamingItem {
             checked: self.gaming,
             text,
         }
+    }
+
+    /// The status strip's Gaming mode text: exactly the tray item's words while it is checked,
+    /// none otherwise (one source for both).
+    pub fn gaming_strip_text(&self) -> Option<String> {
+        let item = self.gaming_item();
+        item.checked.then_some(item.text)
+    }
+
+    /// The tray tooltip's suffix while gaming is on: " · Gaming mode is on", with a running game
+    /// said in brackets. None while it is off (and while only the keyboard layer is on).
+    fn gaming_tip_suffix(&self) -> Option<String> {
+        use hideout_router::gaming::Why;
+        if !self.gaming {
+            return None;
+        }
+        Some(match self.gaming_why {
+            Some(Why::Game) => format!(" \u{b7} {GAMING_LABEL} is on ({})", Why::Game.words()),
+            _ => format!(" \u{b7} {GAMING_LABEL} is on"),
+        })
     }
 
     /// The Gaming mode item, when it differs from what the menu has.
@@ -522,10 +546,17 @@ impl Marks {
         // things stand.
         let line = self.quiet_line();
         let mut tip = format!("{product} \u{b7} {line}");
-        if self.gaming {
+        if let Some(suffix) = self.gaming_tip_suffix() {
             // A reminder for the user who never opens the menu; the glyph and line stay as they
-            // are. Paused, needs-you and safe mode keep their own tooltips above.
-            tip.push_str(" \u{b7} gaming mode");
+            // are. Paused, needs-you and safe mode keep their own tooltips above. Windows cuts a
+            // tray tooltip at 127 characters: the gaming part goes first, so a long line is
+            // shortened instead of losing it.
+            let room = TIP_MAX.saturating_sub(suffix.chars().count());
+            if tip.chars().count() > room {
+                let keep: String = tip.chars().take(room.saturating_sub(1)).collect();
+                tip = format!("{}\u{2026}", keep.trim_end());
+            }
+            tip.push_str(&suffix);
         }
         (State::Normal, line, tip)
     }
@@ -640,9 +671,9 @@ pub(crate) fn note_paused(on: bool) {
     wake_if_changed();
 }
 
-/// Whether gaming is on (contract v1.41), for the status strip.
-pub(crate) fn gaming_on() -> bool {
-    with(|m| m.gaming_on())
+/// The status strip's Gaming mode text (contract v1.41), none while it is off.
+pub(crate) fn gaming_strip_text() -> Option<String> {
+    with(|m| m.gaming_strip_text())
 }
 
 /// The Gaming mode item, when it changed.
@@ -1315,9 +1346,9 @@ mod tests {
     }
 
     /// The tray's Gaming mode item (v1.41): the words of the item are its accessible name, the
-    /// check follows `hub.gaming`, and the reason is said when it isn't the user's own click.
+    /// check follows `hub.gaming`, and "game running" is said when a game holds it.
     #[test]
-    fn the_gaming_item_follows_the_fact_and_names_a_reason_that_is_not_the_users_click() {
+    fn the_gaming_item_follows_the_fact_and_names_a_running_game() {
         let mut m = Marks::default();
         let off = GamingItem {
             checked: false,
@@ -1336,14 +1367,8 @@ mod tests {
                 text: "Gaming mode".into()
             })
         );
-        m.fact("hub.gaming.why", &json!("keyboard"));
-        assert_eq!(
-            m.take_gaming_change(),
-            Some(GamingItem {
-                checked: true,
-                text: "Gaming mode: keyboard game layer".into()
-            })
-        );
+        assert_eq!(m.gaming_strip_text().as_deref(), Some("Gaming mode"));
+        assert!(m.look().2.ends_with(" \u{b7} Gaming mode is on"));
         m.fact("hub.gaming.why", &json!("game"));
         assert_eq!(
             m.take_gaming_change(),
@@ -1352,21 +1377,130 @@ mod tests {
                 text: "Gaming mode: game running".into()
             })
         );
+        // The strip says what the tray item says: one source.
+        assert_eq!(
+            m.gaming_strip_text().as_deref(),
+            Some("Gaming mode: game running")
+        );
+        let normal = m.look().2;
+        assert!(
+            normal.ends_with(" \u{b7} Gaming mode is on (game running)"),
+            "{normal}"
+        );
         // A reason this build doesn't know is checked, with the plain words.
         m.fact("hub.gaming.why", &json!("something new"));
         assert_eq!(m.gaming_item().text, "Gaming mode");
         assert!(m.gaming_item().checked);
-        // The tooltip carries a reminder in the normal state only; paused keeps its own.
-        let normal = m.look().2;
-        assert!(normal.ends_with(" \u{b7} gaming mode"), "{normal}");
+        assert!(m.look().2.ends_with(" \u{b7} Gaming mode is on"));
+        // Paused keeps its own tooltip.
         m.set_paused(true);
-        assert!(!m.look().2.contains("gaming"));
+        assert!(!m.look().2.contains("Gaming"));
         m.set_paused(false);
-        // Off: the reason goes with it.
+        // Off: the reason goes with it, and the strip has nothing.
         m.fact("hub.gaming", &json!(false));
         m.fact("hub.gaming.why", &serde_json::Value::Null);
         assert_eq!(m.take_gaming_change(), Some(off));
         assert!(!m.gaming_on());
+        assert_eq!(m.gaming_strip_text(), None);
+    }
+
+    /// Only the keyboard's game layer is on (`hub.gaming` false, why `keyboard`): the item is
+    /// plain and unchecked, there is no tooltip suffix and no strip text. It pauses nothing.
+    #[test]
+    fn the_keyboard_layer_alone_shows_nothing_in_the_tray_or_the_strip() {
+        let mut m = Marks::default();
+        m.fact("hub.gaming", &json!(false));
+        m.fact("hub.gaming.why", &json!("keyboard"));
+        assert_eq!(
+            m.gaming_item(),
+            GamingItem {
+                checked: false,
+                text: "Gaming mode".into()
+            }
+        );
+        assert!(!m.gaming_on());
+        assert_eq!(m.gaming_strip_text(), None);
+        assert!(!m.look().2.contains("Gaming"), "{}", m.look().2);
+    }
+
+    /// A long status line is shortened so the gaming words survive the 127-character tooltip.
+    #[test]
+    fn a_long_line_is_cut_before_the_gaming_words_in_the_tooltip() {
+        let mut m = Marks::default();
+        m.name("a.art", &"A very long app name ".repeat(8));
+        m.fact("module.a.art.state", &json!("starting"));
+        m.fact("hub.gaming", &json!(true));
+        m.fact("hub.gaming.why", &json!("game"));
+        let tip = m.look().2;
+        assert!(tip.chars().count() <= TIP_MAX, "{tip}");
+        assert!(
+            tip.ends_with(" \u{b7} Gaming mode is on (game running)"),
+            "{tip}"
+        );
+        assert!(tip.contains('\u{2026}'), "{tip}");
+    }
+
+    /// No word the owner shouldn't meet is in any gaming string.
+    #[test]
+    fn the_gaming_words_use_none_of_the_internal_words() {
+        let mut m = Marks::default();
+        use hideout_router::gaming::{View, Why};
+        let mut all = vec![GAMING_LABEL.to_string()];
+        for why in ["toggle", "game", "keyboard", "something new"] {
+            for on in [true, false] {
+                m.fact("hub.gaming", &json!(on));
+                m.fact("hub.gaming.why", &json!(why));
+                all.push(m.gaming_item().text);
+                all.extend(m.gaming_strip_text());
+                all.push(m.look().2);
+            }
+        }
+        for why in [Why::Toggle, Why::Game, Why::Keyboard] {
+            all.push(
+                View {
+                    on: false,
+                    why: Some(why),
+                }
+                .line(),
+            );
+            all.push(
+                View {
+                    on: true,
+                    why: Some(why),
+                }
+                .line(),
+            );
+        }
+        for s in &all {
+            let s = s.to_lowercase();
+            for bad in [
+                "module",
+                "plugin",
+                "hash",
+                "grant",
+                "provider",
+                "runner",
+                "vendor",
+                "token",
+                "sdk",
+                "acp",
+                "lm studio",
+                "vram",
+            ] {
+                assert!(!s.contains(bad), "{bad} in {s}");
+            }
+        }
+    }
+
+    /// Turned off while a game runs: the hub says false, the item is plain and unchecked.
+    #[test]
+    fn turned_off_while_a_game_runs_the_item_is_plain_and_unchecked() {
+        let mut m = Marks::default();
+        m.fact("hub.gaming", &json!(false));
+        m.fact("hub.gaming.why", &json!("game"));
+        assert_eq!(m.gaming_item().text, "Gaming mode");
+        assert!(!m.gaming_item().checked);
+        assert_eq!(m.gaming_strip_text(), None);
     }
 
     /// The click reaches the setter the hub registered with the state the click left the item
@@ -1394,11 +1528,11 @@ mod tests {
         m.fact("hub.gaming", &json!(true));
         m.fact("hub.gaming.why", &json!("toggle"));
         states.push(("B", m.gaming_item()));
-        m.fact("hub.gaming.why", &json!("keyboard"));
+        m.fact("hub.gaming.why", &json!("game"));
         states.push(("C", m.gaming_item()));
         assert_eq!(states[0].1.text, "Gaming mode");
         assert!(!states[0].1.checked && states[1].1.checked && states[2].1.checked);
-        assert_eq!(states[2].1.text, "Gaming mode: keyboard game layer");
+        assert_eq!(states[2].1.text, "Gaming mode: game running");
         let Some(dir) = std::env::var_os("HIDEOUT_REVIEW_DIR") else {
             return;
         };

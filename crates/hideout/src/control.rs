@@ -73,6 +73,15 @@ const GAMING_OLD_HUB: &str =
     "hideout: this Hideout is too old to know --gaming. Update Hideout, then run this again.
 ";
 
+/// Printed, with exit 2, for any argument after `--gaming` (`--help` included): exit 0 would read
+/// as "off" to every script.
+const GAMING_USAGE: &str = "usage: hideout --gaming
+Says whether Hideout is pausing heavy work, like loading a local AI model, because you're gaming.
+  on, exit 3: paused (with the reason, when Hideout gives it). You turned Gaming mode on in the tray menu, or a game is running.
+  off, exit 0: not paused. The keyboard's game layer alone never pauses anything.
+  Any other exit code: Hideout can't tell. Don't read it as off.
+";
+
 /// `\\.\pipe\hideout-control-<user><suffix>`.
 pub fn pipe_name(paths: &hideout_shell::paths::HubPaths) -> String {
     format!(
@@ -961,7 +970,7 @@ fn gaming_client_as(
         return None;
     }
     let (code, text) = if args.next().is_some() {
-        usage("usage: --gaming (no other argument)")
+        (USAGE, GAMING_USAGE.to_string())
     } else {
         gaming_answer(request_to(&pipe_name(paths), GAMING_VERB, expect))
     };
@@ -1266,12 +1275,41 @@ mod tests {
             gaming_client_as(&f.paths, args(&["--modules"]).into_iter(), own_exe()),
             None
         );
-        assert_eq!(
-            gaming_client_as(&f.paths, args(&["--gaming", "x"]).into_iter(), own_exe()),
-            Some(USAGE)
-        );
+        for extra in ["x", "--help"] {
+            assert_eq!(
+                gaming_client_as(&f.paths, args(&["--gaming", extra]).into_iter(), own_exe()),
+                Some(USAGE),
+                "{extra}"
+            );
+        }
         // The pipe's read is read-only: the router holds what it held.
         assert!(!f.hub.read(|r| r.gaming().on));
+    }
+
+    /// The usage block says what 0, 3 and every other code mean, in the owner's words.
+    #[test]
+    fn the_gaming_usage_block_says_what_each_exit_code_means() {
+        assert!(GAMING_USAGE.starts_with("usage: hideout --gaming"));
+        assert!(GAMING_USAGE.contains("exit 3: paused"));
+        assert!(GAMING_USAGE.contains("exit 0: not paused"));
+        assert!(GAMING_USAGE.contains("can't tell. Don't read it as off."));
+        assert!(GAMING_USAGE.ends_with(char::from(10)));
+        for bad in [
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "lm studio",
+            "vram",
+        ] {
+            assert!(!GAMING_USAGE.to_lowercase().contains(bad), "{bad}");
+        }
     }
 
     /// A caller inside a module's job (a program an app runs) may read gaming but nothing else.

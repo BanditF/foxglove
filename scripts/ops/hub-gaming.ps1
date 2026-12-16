@@ -43,7 +43,7 @@ function Resolve-HubExePath([string]$Explicit, [bool]$Hooked) {
 #   anything else (another code, a timeout, no usable exe, an error starting it) is 'unknown'.
 #   Text: the first line the exe printed, e.g. `on (game running)`; '' when it printed nothing.
 #   Hint: $true when the line says the keyboard game layer is on while nothing is held
-#   (`off (keyboard game layer is on: a hint, nothing is held)`, exit 0): that is State 'off', never a hold.
+#   (`off (keyboard game layer is on; it pauses nothing)`, exit 0): that is State 'off', never a hold.
 function Get-HubGamingReply([string]$Exe, [int]$TimeoutSec = 3, [bool]$Hooked = $false) {
     $none = @{ State = 'unknown'; Text = ''; Hint = $false }
     if (-not $Exe -or -not [IO.Path]::IsPathRooted($Exe)) { return $none }

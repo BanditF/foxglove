@@ -661,10 +661,8 @@ pub struct Router {
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
-    /// The user's Gaming mode toggle (`[gaming] on`) and whether they turned gaming off while the
-    /// keyboard's game layer held it on (memory only): see [`crate::gaming`].
+    /// The user's Gaming mode toggle (`[gaming] on`): see [`crate::gaming`].
     gaming_toggle: bool,
-    gaming_ignore_keyboard: bool,
     /// A game from the games list runs (the app watch), and the user turned gaming off while it
     /// did: ignored until it exits.
     gaming_game: bool,
@@ -829,7 +827,6 @@ impl Router {
             held_apps: HashMap::new(),
             fact_writers: HashMap::new(),
             gaming_toggle: false,
-            gaming_ignore_keyboard: false,
             gaming_game: false,
             gaming_ignore_game: false,
             root_areas: Vec::new(),
@@ -2407,8 +2404,8 @@ impl Router {
     }
 
     /// A module that wrote `keyboard.game_mode` and has no connection left takes its word back:
-    /// the value is unknown, not off, so a reconnect never brings an old layer back and never
-    /// undoes the user's off click. No reason is needed: gaming follows the fact at once.
+    /// the value is unknown, not off, so a reconnect never brings an old layer back (the
+    /// hint). No reason is needed: gaming follows the fact at once.
     fn clear_game_layer_of(&mut self, id: &str, out: &mut Vec<Out>) {
         use crate::gaming::KEYBOARD_FACT;
         if self.fact_writers.get(KEYBOARD_FACT).map(String::as_str) == Some(id) {
@@ -2433,19 +2430,17 @@ impl Router {
                 .fact_owners
                 .iter()
                 .any(|r| key_matches(&r.pattern, KEYBOARD_FACT)),
-            ignore_keyboard: self.gaming_ignore_keyboard,
             game_running: self.gaming_game,
             ignore_game: self.gaming_ignore_game,
         }
     }
 
     /// The user's click on **Gaming mode** (or the saved setting at start). On: gaming is on
-    /// until the user turns it off. Off: the toggle goes, and when the keyboard's game layer holds
-    /// gaming on, that is ignored until the layer goes off or its app leaves, so one click always
-    /// turns it off. The caller saves `[gaming] on`.
+    /// until the user turns it off. Off: the toggle goes, and a running game that holds gaming on
+    /// is set aside until it exits, so one click always turns it off (the keyboard layer holds
+    /// nothing, so there is nothing to override there). The caller saves `[gaming] on`.
     pub fn set_gaming_toggle(&mut self, on: bool) -> Vec<Out> {
         self.gaming_toggle = on;
-        self.gaming_ignore_keyboard = !on && self.gaming_inputs().keyboard_counts();
         self.gaming_ignore_game = !on && self.gaming_game;
         let mut out = Vec::new();
         self.gaming_sync(&mut out);
@@ -2463,10 +2458,7 @@ impl Router {
 
     /// Publishes `hub.gaming` and `hub.gaming.why` when what [`Self::gaming`] says changed.
     fn gaming_sync(&mut self, out: &mut Vec<Out>) {
-        // The override ends with the input it overrides.
-        if self.gaming_ignore_keyboard && !self.gaming_inputs().keyboard_counts() {
-            self.gaming_ignore_keyboard = false;
-        }
+        // The override ends with the game it overrides.
         if !self.gaming_game {
             self.gaming_ignore_game = false;
         }

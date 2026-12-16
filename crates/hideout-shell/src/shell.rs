@@ -2578,9 +2578,9 @@ impl Hub {
         if self.shared.paused.load(Ordering::Acquire) {
             items.push(Item::new("hub.paused", "Paused"));
         }
-        // Gaming mode, for whatever reason it is on (the tray's item says which).
-        if crate::marks::gaming_on() {
-            items.push(Item::new("hub.gaming", crate::marks::GAMING_LABEL));
+        // Gaming mode, in the tray item's own words (they say "game running" while a game holds it).
+        if let Some(text) = crate::marks::gaming_strip_text() {
+            items.push(Item::new("hub.gaming", text));
         }
         if let Some(n) = &self.removed_notice {
             items.push(Item::new("hub.removed", n.text.clone()));
