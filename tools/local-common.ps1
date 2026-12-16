@@ -122,13 +122,23 @@ function Get-LocalJobSettings([string]$Type, [string]$TomlPath) {
 
 # The chat request for one prompt. Pure. With thinking off: soft = "/no_think" first line of the prompt, template =
 # chat_template_kwargs.enable_thinking = false, both = both. Qwen3.x servers also get reasoning_effort = none (found 11/13).
-function New-ChatBody([string]$Model, [string]$System, [string]$Prompt, [int]$MaxTokens, [bool]$Think, [string]$Method = 'both') {
+#   $ReqModel  the name the request asks the server for (an identifier such as local-queue-<pid>-<n>)
+#   $ModelKey  the model's own key (qwen/qwen4-35b-a3b): the model-specific fields are decided by this, never by the request name
+# The soft switch is only ever the FIRST line: any /think or /no_think token inside the prompt (issue text and input are
+# untrusted; Qwen3 obeys the last one) is removed first, so the prompt cannot turn thinking back on.
+function New-ChatBody([string]$ReqModel, [string]$ModelKey, [string]$System, [string]$Prompt, [int]$MaxTokens, [bool]$Think, [string]$Method = 'both') {
     $user = $Prompt
-    $body = [ordered]@{ model = $Model; messages = $null; temperature = 0.2; max_tokens = $MaxTokens; stream = $false }
+    $body = [ordered]@{ model = $ReqModel; messages = $null; temperature = 0.2; max_tokens = $MaxTokens; stream = $false }
     if (-not $Think) {
-        if (@('soft', 'both') -contains $Method -and $user -notmatch '/no_think') { $user = "/no_think`n" + $user }
-        if (@('template', 'both') -contains $Method) { $body.chat_template_kwargs = @{ enable_thinking = $false } }
-        if ($Model -match 'qwen3') { $body.reasoning_effort = 'none' }
+        if (@('soft', 'both') -contains $Method) {
+            $user = [regex]::Replace($user, '(?i)(?<!\S)/(?:no_)?think\b', '')
+            $user = "/no_think`n" + $user
+        }
+        # Only Qwen3-class templates know the switch (and reasoning_effort).
+        if ($ModelKey -match 'qwen3|qwen4') {
+            if (@('template', 'both') -contains $Method) { $body.chat_template_kwargs = @{ enable_thinking = $false } }
+            if ($ModelKey -match 'qwen3') { $body.reasoning_effort = 'none' }
+        }
     }
     $body.messages = @(@{ role = 'system'; content = $System }, @{ role = 'user'; content = $user })
     $body
@@ -145,7 +155,27 @@ function Get-ChatAnswer($Reply) {
     $open = $text -match '<think>' -and $text -notmatch '</think>'
     if ($text -match '(?s)</think>\s*(.*)$') { $text = $Matches[1] }
     if ($open) { $text = '' }
-    if ($text.Trim()) { return @{ Text = $text; Why = $null } }
+    if ($text.Trim()) { return @{ Text = $text; Why = $null; Truncated = ($finish -eq 'length') } }
     if ($finish -eq 'length') { return @{ Text = ''; Why = 'no answer: thinking used the cap' } }
     @{ Text = ''; Why = 'no answer: the model returned no text' }
+}
+
+# The first line of a draft that was cut at the token cap (the wrapper puts it at the TOP so the queue's 19-line cut keeps it).
+$script:CutMarker = '(cut at the cap: the model ran out of tokens, so this draft is incomplete)'
+
+# --- untrusted text going into a comment or a summary (#1960 review) ---------------------------------------------------
+# ConvertTo-SafeText <text> [-Max n] [-Inline]
+#   Defuses what GitHub turns into a notification, a link or a cross-reference, keeping the text readable:
+#   an @name or @org/team, a #N, and a URL (http://, https://, www.) are each wrapped in backticks (a code span never
+#   notifies, links or references); backticks inside the text become '; [ and ] become ( and ); control characters,
+#   including ESC, are dropped (a tab stays). -Inline also folds all whitespace to single spaces. -Max cuts to n
+#   characters first (and says so with ...). Nothing in the text is ever run or expanded.
+function ConvertTo-SafeText([string]$Text, [int]$Max = 0, [switch]$Inline) {
+    if ($null -eq $Text) { return '' }
+    $t = $Text
+    if ($Inline) { $t = [regex]::Replace($t, '\s+', ' ').Trim() }
+    $t = [regex]::Replace($t, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
+    if ($Max -gt 0 -and $t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...' }
+    $t = $t.Replace('`', "'").Replace('[', '(').Replace(']', ')')
+    [regex]::Replace($t, '(?i)(https?://[^\s''"<>)]+|www\.[^\s''"<>)]+|(?<!\w)@[A-Za-z0-9_][A-Za-z0-9_/.-]*|#\d+)', { param($m) '`' + $m.Value + '`' })
 }

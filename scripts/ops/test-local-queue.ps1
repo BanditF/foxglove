@@ -207,6 +207,37 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'queue: refused and missing inputs post nothing and say why' ($code -eq 0 -and $out -match 'posted 0, skipped 3' -and $out -match '#1 skipped: input: refused' -and $out -match '#2 skipped: input: refused \(absolute' -and $out -match '#3 skipped: input: file not found' -and -not (Read-Log 'llm.log').Count)
 
+    # --- #1960 review: names Windows treats specially, dot-names, target, 8.3, trailing dot/space ---
+    Set-Content (Join-Path $sharedLogs 'plain.txt') 'p'
+    foreach ($bad in 'NUL', 'nul.txt', 'com1.log', 'CON', 'con .log', 'aux', 'LPT3.x', 'CONIN$', 'sub/PRN.txt', 'nul .', 'COM1') {
+        Check "input: device name '$bad' refused" ((Resolve-JobInput $bad $rt).Why -match 'refused')
+    }
+    foreach ($bad in 'plain.txt.', 'plain.txt ', 'sub /deep.txt', 'sub./deep.txt', '.git/config', '.env', 'sub/.claude/x.json', '.west', 'target/debug/x.log', 'Target\x.log', 'PLAIN~1.TXT', '.. /x', '..\plain.txt', '..\..\x') {
+        Check "input: '$bad' refused" ((Resolve-JobInput $bad $rt).Why -match 'refused')
+    }
+    Check 'input: a plain name that only starts like a device is allowed (console.log, nullable.txt, com10.log)' ((@('console.log', 'nullable.txt', 'com10.log') | ForEach-Object { (Resolve-JobInput $_ $rt).Why } | Where-Object { $_ -match 'refused' }).Count -eq 0)
+    Check 'input: a plain file in _logs is still found' ((Resolve-JobInput 'plain.txt' $rt).Path -eq (Join-Path $sharedLogs 'plain.txt'))
+
+    # --- #1960 review: untrusted text never reaches a summary line or a comment as live markup ---
+    Check 'type: LOG-TRIAGE is canonicalised to the allowlist spelling' ((Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = "type: LOG-Triage`ninput: a.log"; labels = @() })).Type -eq 'log-triage')
+    $sp = Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = 'type: @octo/team see [x](http://fake.test/a) fixes #12'; labels = @() })
+    $sr = Get-SkipReason $sp
+    Check 'skip: an unknown type is echoed defused (no bare @name, #N or link)' ($sr -match "^unknown type '" -and $sr -notmatch '(?<!`)@octo' -and $sr -notmatch '(?<!`)#12' -and $sr -notmatch '\]\(' -and $sr -match '`@octo/team`')
+    $sp = Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = ('type: ' + ('y' * 500)); labels = @() })
+    Check 'skip: a long unknown type is cut' ((Get-SkipReason $sp).Length -lt 100)
+    Reset-State
+    Set-Issues @((Issue 21 'type: @octo/team and #99 http://fake.test/x'))
+    Run-Queue
+    Check 'queue: the summary and the comment-ready line carry no bare @name, #N or URL from the type' ($code -eq 0 -and $out -match 'skipped 1' -and $out -notmatch '(?<!`)@octo' -and $out -notmatch '(?<!`)#99' -and $out -notmatch '(?<!`)https?:' -and $out -match 'Local queue skipped #21: unknown type')
+    $c = Format-Comment "the log says @alice failed, see #5 and https://fake.test/p [t](x)`nsecond" 'm1'
+    Check 'comment: model output is defused, the header is fixed' ($c.StartsWith('Local LLM draft (needs review): m1') -and $c -match '`@alice`' -and $c -match '`#5`' -and $c -notmatch '(?<!`)@alice' -and $c -notmatch '\]\(' -and $c -match 'second')
+    $c = Format-Comment ($script:CutMarker + "`n" + ((1..40 | ForEach-Object { "l$_" }) -join "`n")) 'm1'
+    Check 'comment: the cut marker is the first body line and survives the 20-line cut' (@($c -split "`n")[1] -eq $script:CutMarker -and @($c -split "`n").Count -eq 20)
+    Reset-State
+    Set-Issues $oneJob
+    Run-Queue
+    Check 'comment: a posted draft from a run has no live mention' ($code -eq 0 -and -not ((Get-Content -Raw (Join-Path $tmp 'comment-1.txt')) -match '(?<!`)@\w'))
+
     # --- #1959: every skipped issue is named with its reason (summary + comment-ready line) ---
     Reset-State
     Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 12 "intro only, no marker"), (Issue 13 "type: poem`nprompt: x"), (Issue 14 "type: log-triage`ninput: gate.log" @('compute:local-llm', 'needs-claude')), (Issue 15 "type: release-notes"))

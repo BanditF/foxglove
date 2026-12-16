@@ -89,6 +89,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         Set-Content -Encoding UTF8 $prompt ("Summarise the facts below in at most 10 short lines: what merged, what is open, what waits on the user, host health. Use ONLY these facts; invent nothing.`n`n" + $facts)
         $r = Invoke-Bounded -File 'powershell' -TimeoutSec 600 -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $llm, '-PromptFile', $prompt, '-OutFile', $out, '-TimeoutSec', '300', '-Task', 'foxglove-digest')
         if ($r.Code -eq 3) { Stop-OpsJob -Status 'skipped' -Text "$note; game running, no summary" -Code 3 }
+        if ($r.Code -eq 6) { Stop-OpsJob -Status 'warn' -Text "$note; local LLM: no answer, thinking used the cap (see tools\local-jobs.toml, foxglove-digest)" -Code 1 }
         if ($r.Code -ne 0 -or -not (Test-Path $out)) { Stop-OpsJob -Status 'warn' -Text "$note; local LLM failed ($($r.Code))" -Code 1 }
         Set-Content -Encoding UTF8 $out (Limit-Lines (Get-Content -Raw -Encoding UTF8 $out) 10)
         $note += "; summary in $out"

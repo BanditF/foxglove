@@ -103,7 +103,7 @@ function Get-JobSpec($Issue) {
     [pscustomobject]@{
         Number = [int]$Issue.number; Title = [string]$Issue.title
         Labels = @($Issue.labels | ForEach-Object { $_.name })
-        Type = (Get-Marker $body 'type'); Input = (Get-Marker $body 'input'); Prompt = (Get-Marker $body 'prompt')
+        Type = $(if ($t = Get-Marker $body 'type') { $t.ToLowerInvariant() }); Input = (Get-Marker $body 'input'); Prompt = (Get-Marker $body 'prompt')
     }
 }
 
@@ -112,7 +112,7 @@ function Get-SkipReason($Spec) {
     if ($Spec.Labels -contains 'local-review') { return 'already has local-review' }
     if ($Spec.Labels -contains 'needs-claude') { return 'labelled needs-claude' }
     if (-not $Spec.Type) { return 'no type: marker' }
-    if ($script:Types -notcontains $Spec.Type) { return "unknown type '$($Spec.Type)'" }
+    if ($script:Types -notcontains $Spec.Type) { return "unknown type '$(ConvertTo-SafeText $Spec.Type 40 -Inline)'" }   # untrusted text: defused before it reaches a summary or comment line
     if ($Spec.Type -eq 'log-triage' -and -not $Spec.Input) { return 'log-triage needs input:' }
     if (-not $Spec.Input -and -not $Spec.Prompt) { return 'needs input: or prompt:' }
     $null
@@ -160,6 +160,16 @@ function Resolve-JobInput([string]$Path, [string[]]$Roots) {
     if ([IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('/') -or $Path.StartsWith('\')) { return @{ Path = $null; Why = 'input: refused (absolute path; use a path relative to _logs or the repo)' } }
     if ($Path.Contains(':')) { return @{ Path = $null; Why = 'input: refused (":" in the path)' } }
     if (@($Path -split '[\\/]' | Where-Object { $_ -eq '..' }).Count) { return @{ Path = $null; Why = 'input: refused (".." leaves the allowed folders)' } }
+    # Per segment (any root): no dot-names (.git, .claude, .env), no `target`, no 8.3 aliases (~1), no trailing dot or space
+    # (Windows drops them, so `x .` is `x`), no device names (CON, NUL.txt, COM1.log, CONIN$ ...). Plain files and folders only.
+    $device = '^(?i:CON|PRN|AUX|NUL|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3]|CONIN\$|CONOUT\$)$'
+    foreach ($seg in @($Path -split '[\\/]' | Where-Object { $_ -and $_ -ne '.' })) {
+        if ($seg.StartsWith('.')) { return @{ Path = $null; Why = 'input: refused (a dot-name such as .git or .env)' } }
+        if ($seg -ieq 'target') { return @{ Path = $null; Why = 'input: refused (build output folder)' } }
+        if ($seg -match '~\d') { return @{ Path = $null; Why = 'input: refused (a short 8.3 name)' } }
+        if ($seg.EndsWith(' ') -or $seg.EndsWith('.')) { return @{ Path = $null; Why = 'input: refused (name ends in a dot or space)' } }
+        if ((($seg -split '\.')[0]).TrimEnd() -match $device) { return @{ Path = $null; Why = 'input: refused (a device name)' } }
+    }
     foreach ($r in $Roots) {
         try { $full = [IO.Path]::GetFullPath((Join-Path $r $Path)) } catch { continue }
         $root = $r.TrimEnd('\')
@@ -197,7 +207,7 @@ function Format-Comment([string]$Text, [string]$ModelName) {
     $lines = New-Object System.Collections.Generic.List[string]
     $prevBlank = $true
     foreach ($l in ($Text -split "`r?`n")) {
-        $t = $l.TrimEnd()
+        $t = (ConvertTo-SafeText $l).TrimEnd()   # model output quotes untrusted text: no @mention, #N, link or [ ] survives as live markup
         if (-not $t) { if ($prevBlank) { continue }; $prevBlank = $true } else { $prevBlank = $false }
         $lines.Add($t)
     }
@@ -472,7 +482,7 @@ function Show-Plan($Queue) {
         $why = (Get-JobPlan $s (Get-InputRoots $AllowRoot)).Why
         if (-not $why) { $n++; if ($n -gt $MaxJobs) { $why = "over -MaxJobs $MaxJobs" } }
         $state = if ($why) { "skip ($why)" } else { 'would run' }
-        Write-Host ("#{0} [{1}] {2}: {3}" -f $s.Number, $(if ($s.Type) { $s.Type } else { '-' }), $s.Title, $state)
+        Write-Host ("#{0} [{1}] {2}: {3}" -f $s.Number, $(if ($s.Type) { ConvertTo-SafeText $s.Type 40 -Inline } else { '-' }), (ConvertTo-SafeText $s.Title 80 -Inline), $state)
     }
 }
 
@@ -516,6 +526,11 @@ function Invoke-Batch {
                 $gate = Get-JobGate $loaded (Read-WorkbenchIds (Get-WorkbenchRecordPath)) $Model (Test-WrapperOwnsIdentifier $llm) "local-queue-$PID-"
                 if ($gate.Hold) { $res.Held = $true; $res.HeldWhy = $gate.Hold; $idx--; break }
                 $ran++
+                if ($in) {
+                    # The plan resolved the path earlier; look again right before the read (a link or swap since then).
+                    $again = Resolve-JobInput $s.Input $roots
+                    if ($again.Why -or $again.Path -ne $in) { $res.Skipped++; $res.Notes += "#$($s.Number) skipped: input: changed or refused when it was read"; $ran--; continue }
+                }
                 $material = if ($in) { Read-Material $in $s.Type } else { '' }
                 $pf = Join-Path $work "job-$($s.Number).in.txt"; $of = Join-Path $work "job-$($s.Number).out.txt"
                 Remove-Item $of -ErrorAction SilentlyContinue

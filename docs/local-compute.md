@@ -103,7 +103,16 @@ template.
 a checkout inside `...\worktrees\<name>` uses `...\worktrees\_logs`; the main checkout, or a deeper one, takes the nearest
 parent that has a `worktrees\_logs` (`-LogsDir` names it outright). It no longer depends on which worktree the queue runs
 in (job #1945 was skipped because `_logs\lq-contract-8-13.txt` was looked up under the worktree it ran from). Refused,
-never looked up: an absolute path (drive, UNC, leading slash), `..`, a `:`, and any link or junction on the way.
+never looked up: an absolute path (drive, UNC, leading slash), `..`, a `:`, any link or junction on the way, and
+(any folder) a name starting with `.` (`.git`, `.env`, `.claude`), a `target` folder, an 8.3 alias (`~1`), a name ending
+in a dot or space, and a Windows device name (`CON`, `NUL`, `COM1`, also as `nul.txt` or `con .log`, and `CONIN$`).
+The path is looked up again right before the file is read.
+
+**Untrusted text is defused (security review of #1960).** Anything the issue or the model wrote that goes into a summary
+line, a comment-ready line or the posted comment passes `ConvertTo-SafeText` (`tools\local-common.ps1`): an `@name` or
+`@org/team`, a `#N` and a URL are wrapped in backticks (a code span never notifies, links or cross-references), `[` `]`
+become `( )`, backticks inside become `'`, control characters are dropped, and an echoed `type:` is cut to 40 characters.
+The `type:` value is lower-cased before it is checked, so `LOG-TRIAGE` is `log-triage`.
 
 **Skips are never silent (#1959).** Every issue the queue does not run is named in the summary with its reason, and a
 comment-ready line `Local queue skipped #N: <reason>.` is printed for each: `no type: marker`, `unknown type '...'`,
@@ -137,7 +146,13 @@ smaller `max_tokens` with thinking on only for the two judging types, or a separ
 a `<think>` that never closed) is reported by the wrapper as `no answer: thinking used the cap`, writes no output file and
 ends with exit code 6; the queue counts it as a failure with a note naming the job type and the setting to change,
 and posts nothing. Real Qwen verification of this (a short job: answer text present, tokens used in
-`local-llm-usage.csv`) is On-call's, not the tests' (they use mock replies only).
+`local-llm-usage.csv`) is On-call's, not the tests' (they use mock replies only). A reply cut at the cap that still has
+text is kept, with `(cut at the cap: the model ran out of tokens, so this draft is incomplete)` as the first line of the
+draft. `/no_think` is always the first line of a thinking-off prompt, and any `/think` or `/no_think` inside the prompt
+(issue text, input) is removed, so the issue cannot turn thinking back on. `reasoning_effort` and
+`chat_template_kwargs` follow the model's key, not the name the request uses. The digest job runs with
+`-Task foxglove-digest` (its own table in `local-jobs.toml`; a test checks that every `-Task` a script passes has a
+table) and reports exit 6 in its summary line.
 
 Skipped with a note: no or unknown `type:`, an `input:` that is refused or not found, and issues
 already labelled `local-review` or `needs-claude`.

@@ -41,6 +41,11 @@ think = true
 max_tokens = 6000
 
 # Names a direct run of the wrapper may give with -Task (digests, drafts, changelogs are rote too).
+# The digest job (scripts/ops/foxglove-digest.ps1) runs with -Task foxglove-digest: this table must exist (a test checks it).
+[foxglove-digest]
+think = false
+max_tokens = 1500
+
 [digest]
 think = false
 max_tokens = 1500

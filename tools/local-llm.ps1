@@ -200,8 +200,8 @@ try {
 
     for ($i = 0; $i -lt $PromptFile.Count; $i++) {
         $prompt = [IO.File]::ReadAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PromptFile[$i]), [Text.Encoding]::UTF8)  # a plain string; Get-Content adds properties ConvertTo-Json serialises
-        $body = New-ChatBody $reqModel $System $prompt $useMax $useThink $useMethod
-        if ($Model -notmatch 'qwen3|qwen4') { $body.Remove('chat_template_kwargs') }   # only Qwen3-class templates know the switch
+        # $reqModel is the name asked of the server (an identifier); the model-specific fields follow the model key $Model.
+        $body = New-ChatBody $reqModel $Model $System $prompt $useMax $useThink $useMethod
         $body = $body | ConvertTo-Json -Depth 6
         $t0 = Get-Date
         try {
@@ -225,6 +225,7 @@ try {
             continue
         }
         $text = $ans.Text
+        if ($ans.Truncated) { $text = $script:CutMarker + "`n" + $text; Write-Host "local-llm: $($PromptFile[$i]): cut at the token cap, marked in the draft" }
         [IO.File]::WriteAllText($outPath, $text, (New-Object Text.UTF8Encoding $false))
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }
