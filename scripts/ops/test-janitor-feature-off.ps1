@@ -16,7 +16,7 @@ function Invoke-Bounded {
     if ($File -eq 'powershell.exe') { return $script:stage }
     if ($File -eq 'git') { return @{ Code = 0; Out = 'abc1234'; Err = '' } }
     if ($File -eq 'gh' -and $Arguments[1] -eq 'list') { return @{ Code = 0; Out = $script:listOut; Err = '' } }
-    @{ Code = 0; Out = 'https://github.com/BanditF/foxglove/issues/9999'; Err = '' }
+    @{ Code = 0; Out = 'https://issues.example.invalid/issues/9999'; Err = '' }
 }
 function Created { @($script:calls | Where-Object { $_[0] -eq 'gh' -and $_[1] -like 'issue create*' } | ForEach-Object { $_[1] }) }
 
