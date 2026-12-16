@@ -5743,6 +5743,15 @@ mod prepared_tests {
 #[cfg(test)]
 mod data_root_env_tests {
     use super::*;
+    use std::os::windows::process::CommandExt as _;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn quiet() -> Command {
+        let mut c = Command::new("x");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    }
 
     fn env_of(cmd: &Command, name: &str) -> Option<Option<String>> {
         cmd.get_envs()
@@ -5754,13 +5763,13 @@ mod data_root_env_tests {
     /// made, and is told to drop the hub's own value of the name when not.
     #[test]
     fn a_child_gets_the_data_root_or_loses_the_hubs_value() {
-        let mut with = Command::new("x");
+        let mut with = quiet();
         set_data_root(&mut with, Some(Path::new(r"C:\h\app-data\a.b")));
         assert_eq!(
             env_of(&with, DATA_ROOT_VAR),
             Some(Some(r"C:\h\app-data\a.b".to_string()))
         );
-        let mut without = Command::new("x");
+        let mut without = quiet();
         without.env(DATA_ROOT_VAR, "stale");
         set_data_root(&mut without, None);
         assert_eq!(
