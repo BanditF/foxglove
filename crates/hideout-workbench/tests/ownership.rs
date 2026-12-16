@@ -884,7 +884,7 @@ fn gaming_on_before_the_take_over_unloads_the_leftover_and_loads_nothing() {
             "{via}: no ask for the server while gaming"
         );
         // A page coming into sight loads nothing either.
-        rig.warm.visibility("workbench", "visible");
+        rig.warm.begin();
         assert_eq!(f.count("load"), 0, "{via}");
     }
 }

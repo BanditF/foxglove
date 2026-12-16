@@ -460,6 +460,11 @@ fn visible(app: &mut Service) {
         json!({"jsonrpc": "2.0", "method": "ui.visibility",
                "params": {"panel": PANEL, "state": "visible"}}),
     );
+    // (#1946) A page coming into sight starts no warm-up: these tests need one running, so
+    // the user's wake is stood in for here.
+    if let Some(w) = app.warm() {
+        w.begin();
+    }
 }
 
 fn send_new(app: &mut Service, w: &World, text: &str) -> String {

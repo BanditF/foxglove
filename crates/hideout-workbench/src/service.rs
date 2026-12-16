@@ -2326,7 +2326,8 @@ impl Service {
                 }
                 Route::Local => {
                     w.visibility_for(&panel, "visible", asks.as_deref());
-                    // A pick on a page already in sight: the model it wants wakes now.
+                    // A pick is the user's own act on the page (the page opening is not one,
+                    // #1946): the model it wants wakes now.
                     w.begin_for(asks.as_deref());
                 }
             }
@@ -4160,8 +4161,10 @@ impl Handler for Service {
                         w.visibility_for(panel, state, role.as_deref());
                     }
                 }
-                // (SD4) The composer took the focus or its text changed: a head start for the
-                // wake. Only the composer of a Workbench page; anything else is ignored.
+                // (SD4) The composer's text changed: a head start for the wake. Only the
+                // composer of a Workbench page; anything else is ignored. (#1946) Taking the
+                // focus is not typing: the page may focus its composer by itself when it opens,
+                // and opening a page loads no model.
                 "ui.activity" => {
                     let panel = params["panel"].as_str().unwrap_or_default();
                     let known = panel == PANEL
@@ -4171,7 +4174,7 @@ impl Handler for Service {
                     let kind = params["kind"].as_str();
                     if known
                         && params["node"] == COMPOSER
-                        && matches!(kind, Some("focus" | "typing"))
+                        && kind == Some("typing")
                         && self.wakes_local(panel)
                     {
                         w.activity_for(role.as_deref());
