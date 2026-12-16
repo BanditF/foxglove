@@ -14,6 +14,30 @@ pub enum DataChoice {
     Delete,
 }
 
+/// What the Apps page needs to know about an app's data rule before it asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DataRule {
+    /// The app's maker says its data always stays (`[lifecycle] data = "keep"`): no choice.
+    Keeps,
+    /// The user may choose (`ask`, and `remove`, which asks too).
+    Asks,
+    /// The rule can't be read (no readable manifest, a lab app, no record): the data stays, and
+    /// the page says so instead of offering a choice that would not be carried out.
+    #[default]
+    CantRead,
+}
+
+impl DataRule {
+    /// The rule for a policy as [`resolve`] reads it.
+    pub fn of(policy: Option<DataPolicy>) -> DataRule {
+        match policy {
+            Some(DataPolicy::Keep) => DataRule::Keeps,
+            Some(DataPolicy::Remove | DataPolicy::Ask) => DataRule::Asks,
+            None => DataRule::CantRead,
+        }
+    }
+}
+
 /// Keep or Delete, from the app's policy (`None`: unknown, the manifest could not be read) and
 /// the user's `answer` (`None`: nobody was asked).
 ///

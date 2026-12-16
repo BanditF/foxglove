@@ -26,7 +26,7 @@ use hideout_router::{ModuleEntry, Out, Router};
 use serde_json::Value;
 
 use crate::contain::{Held, Open};
-use crate::data_choice::{resolve, DataChoice};
+use crate::data_choice::{resolve, DataChoice, DataRule};
 use crate::instances::{
     self, Instances, Left, Listed, Match, Member, Record, RunMode, Seen, TakeBack,
 };
@@ -66,15 +66,18 @@ pub enum NotFinished {
     SecretsKept(String),
     /// The rest of the removal is done (record, secrets) but the data the user asked to delete
     /// was kept: a delete that failed, an app installed again or running, or a Hideout that was
-    /// restarted ([`DATA_KEPT_RESTARTED`]). The text says why. Finish removing can try again.
+    /// not checked ([`DATA_NOT_CHECKED`]). The text says why. Finish removing can try again,
+    /// except for [`DATA_NOT_CHECKED`], which gives the same answer.
     DataKept(String),
     /// Anything else: the app runs or is listed, or a file or the settings file failed.
     Other(String),
 }
 
-/// Why a Finish removing that was asked to delete the data kept it: this run of Hideout never
-/// saw the Remove, so the app's policy is not known.
-pub const DATA_KEPT_RESTARTED: &str = "Hideout was restarted, so your data was kept";
+/// Why a Delete that was asked for kept the data: what the app's maker says about its data could
+/// not be read (no readable manifest, a lab app, no record, or this run of Hideout never saw the
+/// Remove), so nothing was checked and nothing is deleted.
+pub const DATA_NOT_CHECKED: &str =
+    "Hideout couldn't check that it may delete its data, so it kept it";
 
 /// The log's reason when the list could not be held.
 fn not_held(e: &std::io::Error) -> String {
@@ -683,6 +686,11 @@ struct Inner {
     /// Apps whose last Remove or Finish removing finished everything but deleting the data
     /// ([`Supervisor::take_data_kept`]).
     data_kept: Mutex<BTreeSet<String>>,
+    /// Apps whose Remove was asked to Delete while their rule could not be read: when it ends it
+    /// keeps the data and says so ([`Supervisor::take_data_not_checked`]).
+    unchecked: Mutex<BTreeSet<String>>,
+    /// Apps whose last Remove ended that way.
+    not_checked: Mutex<BTreeSet<String>>,
     /// Apps whose last Remove found them added again ([`Supervisor::take_added_again`]).
     added_again: Mutex<BTreeSet<String>>,
     /// Apps whose last Remove could not hold the list because it was being saved
@@ -1218,6 +1226,8 @@ impl Supervisor {
             removing: Mutex::new(BTreeMap::new()),
             data_policy: Mutex::new(BTreeMap::new()),
             data_kept: Mutex::new(BTreeSet::new()),
+            unchecked: Mutex::new(BTreeSet::new()),
+            not_checked: Mutex::new(BTreeSet::new()),
             added_again: Mutex::new(BTreeSet::new()),
             list_busy: Mutex::new(BTreeSet::new()),
             on_busy: Mutex::new(BTreeSet::new()),
@@ -2611,6 +2621,14 @@ impl Supervisor {
         self.0.added_again.lock().unwrap().remove(id);
         self.0.list_busy.lock().unwrap().remove(id);
         self.0.data_kept.lock().unwrap().remove(id);
+        self.0.not_checked.lock().unwrap().remove(id);
+        // A Delete that was asked for where the rule can't be read keeps the data, and says so
+        // when the Remove ends (never a silent Keep).
+        if answer == Some(DataChoice::Delete) && policy.flatten().is_none() {
+            self.0.unchecked.lock().unwrap().insert(id.into());
+        } else {
+            self.0.unchecked.lock().unwrap().remove(id);
+        }
         if self.0.live.lock().unwrap().contains_key(id) {
             self.0
                 .removing
@@ -2634,7 +2652,8 @@ impl Supervisor {
     /// can't be read). `Some(None)`: installed, but no readable manifest, or an app whose data
     /// a Remove never deletes (a lab module).
     fn data_policy_of(&self, id: &str) -> Option<Option<DataPolicy>> {
-        let reg = Registry::open_from_env(&self.0.home).ok()?;
+        // Read-only and cheap: this runs for a click on the page.
+        let reg = Registry::open_to_read_from_env(&self.0.home).ok()?;
         if !reg.inventory.modules.contains_key(id) {
             return None;
         }
@@ -2644,10 +2663,16 @@ impl Supervisor {
         Some(reg.manifest(id).map(|m| m.lifecycle_data))
     }
 
-    /// Whether `id`'s maker says its data always stays when it is removed (`[lifecycle] data =
-    /// "keep"`, #1972): the Apps page shows no choice for it. `false` when that is not known.
-    pub fn keeps_data(&self, id: &str) -> bool {
-        self.data_policy_of(id) == Some(Some(DataPolicy::Keep))
+    /// What the Apps page may offer for `id`'s data ([`DataRule`], #1972): a choice, none because
+    /// its maker keeps the data, or none because the rule can't be read (the data then stays).
+    pub fn data_rule(&self, id: &str) -> DataRule {
+        DataRule::of(self.data_policy_of(id).flatten())
+    }
+
+    /// Whether the last Remove of `id` kept the data because its rule could not be read, though
+    /// a Delete was asked for. Says so once.
+    pub fn take_data_not_checked(&self, id: &str) -> bool {
+        self.0.not_checked.lock().unwrap().remove(id)
     }
 
     /// Whether the last Remove or Finish removing of `id` finished except for deleting its
@@ -2806,6 +2831,14 @@ impl Supervisor {
         if choice == DataChoice::Delete && list_gone {
             self.delete_data(id)?;
         }
+        if list_gone && self.0.unchecked.lock().unwrap().remove(id) {
+            log::warn!("supervisor: {id}: its data rule could not be read; its data was kept");
+            self.0.data_kept.lock().unwrap().insert(id.into());
+            self.0.not_checked.lock().unwrap().insert(id.into());
+            return Err(format!(
+                "{id} was removed, but its data was kept: {DATA_NOT_CHECKED}"
+            ));
+        }
         self.0.data_policy.lock().unwrap().remove(id);
         Ok(())
     }
@@ -2908,11 +2941,11 @@ impl Supervisor {
         secrets?;
         rest.map_err(NotFinished::Other)?;
         let stored = self.0.data_policy.lock().unwrap().get(id).copied();
-        if answer == Some(DataChoice::Delete) && stored.is_none() {
-            // No Remove of this app was seen by this run (Hideout was restarted): the policy
-            // can't be checked, so nothing is deleted, and the user is told.
-            log::warn!("supervisor: {id}: no policy remembered; its data was kept");
-            return Err(NotFinished::DataKept(DATA_KEPT_RESTARTED.into()));
+        if answer == Some(DataChoice::Delete) && stored.flatten().is_none() {
+            // No readable policy (this run never saw the Remove, or the manifest could not be
+            // read): it can't be checked, so nothing is deleted, and the user is told.
+            log::warn!("supervisor: {id}: no readable policy; its data was kept");
+            return Err(NotFinished::DataKept(DATA_NOT_CHECKED.into()));
         }
         if resolve(stored.flatten(), answer) == DataChoice::Delete {
             self.delete_data(id).map_err(NotFinished::DataKept)?;

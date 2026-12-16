@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use hideout_panels::state_words;
-use hideout_supervisor::data_choice::DataChoice;
+use hideout_supervisor::data_choice::{DataChoice, DataRule};
 use hideout_supervisor::instances::Left;
 use hideout_supervisor::words;
 use serde_json::Value;
@@ -137,12 +137,17 @@ pub fn delete_detail(adopted: bool, name: &str) -> String {
     if adopted {
         format!("Hideout deletes what {name} saved in Hideout's folders. {name}'s own install and files stay, and so do its settings. This can't be undone.")
     } else {
-        format!("Hideout deletes what {name} saved in Hideout's folders, such as its history and downloads. Its settings stay. This can't be undone.")
+        format!("Hideout deletes what {name} saved in Hideout's folders. Its settings stay. This can't be undone.")
     }
 }
-/// Why a Finish removing kept the data when this run of Hideout never saw the Remove; the same
-/// words as the supervisor's `DATA_KEPT_RESTARTED` (a test in the app keeps them equal).
-pub const RESTARTED_KEPT: &str = "Hideout was restarted, so your data was kept";
+/// Why a Delete that was asked for kept the data: its rule could not be read, so nothing was
+/// checked. The same words as the supervisor's `DATA_NOT_CHECKED` (a test in the app keeps them
+/// equal).
+pub const NOT_CHECKED: &str = "Hideout couldn't check that it may delete its data, so it kept it";
+/// What stands in place of the radios for an app whose rule for its data can't be read.
+pub fn data_cant_read(name: &str) -> String {
+    format!("Hideout can't read what {name} says about its data, so its data stays on this PC. If you add {name} again, it can use it again.")
+}
 /// What stands in place of the radios for an app whose maker says its data always stays.
 pub fn data_always_kept(name: &str) -> String {
     format!("{name} keeps its data when it's removed, so it stays on this PC. If you add {name} again, it picks up where it left off.")
@@ -188,11 +193,14 @@ pub fn leftover_line(l: &Leftover) -> String {
         LeftoverState::Done => format!("Finished removing {name}."),
         // Only the data is left: the app, its secrets and its record are gone.
         LeftoverState::Shown | LeftoverState::Again if l.data_kept => match &l.data_why {
-            DataWhy::Restarted => format!(
-                "{name} was removed, but {RESTARTED_KEPT}. To delete it, add {name} again, then remove it and pick {DELETE_DATA}. Or choose Close to leave the data on this PC."
+            DataWhy::NotChecked => format!(
+                "{name} was removed, but {NOT_CHECKED}. To delete it, add {name} again, then remove it and pick {DELETE_DATA}. Or choose Close to leave the data on this PC."
             ),
             DataWhy::Link(folder) => format!(
-                "{name} was removed. Hideout didn't delete its data, because its data folder points somewhere else. Delete it yourself from {folder} if you want it gone, or choose Close."
+                "{name} was removed. Hideout didn't delete its data, because one of its folders points to another place. If you want the data gone, delete the folder {folder} yourself. That also deletes {name}'s settings. Leave the folders next to it alone: they belong to other apps. Or choose Close."
+            ),
+            DataWhy::SharedLink => format!(
+                "{name} was removed. Hideout didn't delete {name}'s data because a folder it keeps its apps in points somewhere else. Leave the folders around it alone: they belong to other apps. Choose Close to continue."
             ),
             DataWhy::InUse if l.state == LeftoverState::Shown => format!(
                 "{name} was removed, but Hideout couldn't delete all of its data because a file is in use. Close any program or folder window using {name}'s files, then choose Finish removing."
@@ -311,18 +319,22 @@ pub enum RemoveFailure {
     DataKept { folder: String, why: DataWhy },
 }
 
-/// Why an app's data was kept after the user asked to delete it.
+/// Why an app's data was kept after the user asked to delete it. `InUse` also stands for the
+/// rare "installed again" and "running" refusals: Finish removing settles those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DataWhy {
     /// A file is in use, or the delete failed otherwise: Finish removing tries again.
     #[default]
     InUse,
-    /// Hideout was restarted after the Remove, so what the app's maker said is not known; a
-    /// retry would keep it again. Nothing to retry.
-    Restarted,
-    /// A folder on the way is a link (a junction or shortcut folder): nothing is deleted through
-    /// it. The path is the link. Nothing to retry.
+    /// What the app's maker says about its data could not be read, so nothing was checked and
+    /// nothing deleted; a retry would give the same answer. Nothing to retry.
+    NotChecked,
+    /// The app's own folder is a link (a junction or shortcut folder): nothing is deleted
+    /// through it. The path is that folder, which holds its settings too. Nothing to retry.
     Link(String),
+    /// A folder that holds other apps' folders too is a link: no path is named, so no card can
+    /// point the user at it. Nothing to retry.
+    SharedLink,
 }
 
 impl DataWhy {
@@ -387,9 +399,9 @@ pub struct RemoveAsk {
     /// kept across a failed Remove's Try again (it is a retry, not a new question) and put back
     /// to Keep by Cancel.
     choice: DataChoice,
-    /// The app asked about always keeps its data (its maker's policy `keep`): no choice is
-    /// offered, and nothing but Keep is ever sent for it.
-    keeps: bool,
+    /// What the app asked about allows ([`DataRule`]): only `Asks` offers the choice; for the
+    /// others nothing but Keep is ever sent.
+    rule: DataRule,
     /// The choice each confirmed Remove went with, for its card.
     confirmed_choice: BTreeMap<String, DataChoice>,
 }
@@ -398,9 +410,12 @@ impl RemoveAsk {
     /// The menu item (or Try again): the confirm shows for `id` (replacing another's), and an
     /// earlier error of that row goes, as do earlier success lines.
     pub fn ask(&mut self, id: &str) {
-        // A row whose Remove failed is asked again (Try again): the pick it had stays. Any other
-        // question starts at Keep.
-        let retry = self.states.remove(id).is_some();
+        // A row whose Remove failed (the states that offer Try again) is asked again: the pick it
+        // had stays. Any other question starts at Keep.
+        let retry = matches!(
+            self.states.remove(id),
+            Some(Removal::Failed | Removal::ListNotRead(_) | Removal::SettingsNotRead(_))
+        );
         self.leftovers.retain(|_, l| l.state != LeftoverState::Done);
         self.choice = match self.confirmed_choice.get(id) {
             Some(c) if retry => *c,
@@ -408,25 +423,23 @@ impl RemoveAsk {
         };
         self.asked = Some(id.into());
         self.stored = None;
-        self.keeps = false;
+        self.rule = DataRule::Asks;
     }
-    /// Whether the app asked about keeps its data whatever is picked; taken only while `id`'s
-    /// confirm shows. Unknown counts as not (the choice shows, Keep selected).
-    pub fn set_keeps(&mut self, id: &str, keeps: bool) {
+    /// What the app asked about allows; taken only while `id`'s confirm shows.
+    pub fn set_rule(&mut self, id: &str, rule: DataRule) {
         if self.asked.as_deref() == Some(id) {
-            self.keeps = keeps;
-            if keeps {
+            self.rule = rule;
+            if rule != DataRule::Asks {
                 self.choice = DataChoice::Keep;
             }
         }
     }
-    pub fn keeps(&self) -> bool {
-        self.keeps
+    pub fn rule(&self) -> DataRule {
+        self.rule
     }
-    /// The user's pick for the data of the app asked about; ignored for an app that keeps its
-    /// data.
+    /// The user's pick for the data of the app asked about; ignored where no choice is offered.
     pub fn set_choice(&mut self, choice: DataChoice) {
-        if !self.keeps {
+        if self.rule == DataRule::Asks {
             self.choice = choice;
         }
     }
@@ -513,7 +526,10 @@ impl RemoveAsk {
             return;
         };
         match outcome {
-            Ok(()) => l.state = LeftoverState::Done,
+            Ok(()) => {
+                l.state = LeftoverState::Done;
+                self.confirmed_choice.remove(id);
+            }
             Err(RemoveFailure::Gone {
                 settings_unread, ..
             }) => {
@@ -560,6 +576,7 @@ impl RemoveAsk {
     /// The card's Close.
     pub fn close_leftover(&mut self, id: &str) {
         self.leftovers.remove(id);
+        self.confirmed_choice.remove(id);
     }
     pub fn leftovers(&self) -> &Leftovers {
         &self.leftovers
@@ -578,6 +595,9 @@ impl RemoveAsk {
     /// stay.
     pub fn retain_listed(&mut self, listed: impl Fn(&str) -> bool) {
         self.states.retain(|id, _| listed(id));
+        // A pick is kept only for a Remove that is still open: failed (Try again) or with a card.
+        self.confirmed_choice
+            .retain(|id, _| self.states.contains_key(id) || self.leftovers.contains_key(id));
         self.turn_on.retain(|id, _| listed(id));
     }
     /// A Turn on that did not work: the row says so until the next try.
@@ -602,7 +622,7 @@ impl RemoveAsk {
             self.confirmed_choice.remove(&id);
         }
         self.stored = None;
-        self.keeps = false;
+        self.rule = DataRule::Asks;
         self.choice = DataChoice::Keep;
     }
     /// The pick `id`'s confirm went with (Keep unless Delete was picked), for its Remove and its
@@ -790,8 +810,9 @@ pub struct Top<'a> {
     /// What the confirm's radios show picked ([`RemoveAsk::choice`]); Keep unless the user
     /// picked Delete.
     pub choice: DataChoice,
-    /// The app asked about always keeps its data ([`RemoveAsk::keeps`]): no radios, one line.
-    pub keeps_data: bool,
+    /// Why the confirm offers no choice ([`RemoveAsk::rule`]): `Keeps` (its maker keeps the data)
+    /// or `CantRead` (its rule can't be read, so the data stays); `None` shows the radios.
+    pub no_choice: Option<DataRule>,
     /// The cards of removed apps whose cleanup is not finished ([`RemoveAsk::leftovers`]).
     pub leftovers: Option<&'a Leftovers>,
     /// Whether this hub can remove a module (a supervisor runs); without one the menu is not
@@ -1552,7 +1573,7 @@ fn leftovers_ui(
                 ui.horizontal(|ui| {
                     // Nothing to retry (the data folder is a link, or Hideout was restarted):
                     // only Close, which takes the focus instead.
-                    let retry = !(l.data_kept && !l.data_why.can_retry());
+                    let retry = !l.data_kept || l.data_why.can_retry();
                     let first = if retry {
                         let finish = ui.add(
                             egui::Button::new(RichText::new(FINISH_REMOVING).color(c(t.on_accent)))
@@ -1612,7 +1633,7 @@ pub fn page_ui(ui: &mut egui::Ui, t: &Tokens, rows: &[Row], banner: Option<&str>
         remove: None,
         stored: None,
         choice: DataChoice::Keep,
-        keeps_data: false,
+        no_choice: None,
         leftovers: None,
         can_remove: true,
     };
@@ -1673,7 +1694,14 @@ fn data_choice_ui(
     let mut ids = [egui::Id::NULL; 2];
     let mut focused = None;
     let grp = ui.scope(|ui| {
-        ui.label(RichText::new(&group).color(c(t.text)));
+        // The radios' parent is this scope's node, so the group is named once, by that node.
+        let gid = ui.unique_id();
+        ui.ctx().accesskit_node_builder(gid, |n| {
+            n.set_role(egui::accesskit::Role::RadioGroup);
+            n.set_label(group.clone());
+        });
+        let said = ui.label(RichText::new(&group).color(c(t.text)));
+        ui.ctx().accesskit_node_builder(said.id, |n| n.set_hidden());
         for (i, (value, label, detail)) in options.iter().enumerate() {
             let radio = ui.radio(choice == *value, *label);
             ids[i] = radio.id;
@@ -1717,10 +1745,7 @@ fn data_choice_ui(
             }
         }
     }
-    ui.ctx().accesskit_node_builder(grp.response.id, |n| {
-        n.set_role(egui::accesskit::Role::RadioGroup);
-        n.set_label(group);
-    });
+    let _ = grp;
     picked
 }
 
@@ -1981,15 +2006,17 @@ pub fn page_ui_with_head(
                         ui.label(RichText::new(line).color(c(t.text_muted)));
                         ui.add_space(4.0);
                         // A pick only counts where the choice shows: Keep otherwise.
-                        let choice = if top.keeps_data {
+                        let choice = if top.no_choice.is_some() {
                             DataChoice::Keep
                         } else {
                             top.choice
                         };
-                        if top.keeps_data {
-                            ui.label(
-                                RichText::new(data_always_kept(&r.name)).color(c(t.text_muted)),
-                            );
+                        if let Some(rule) = top.no_choice {
+                            let line = match rule {
+                                DataRule::CantRead => data_cant_read(&r.name),
+                                _ => data_always_kept(&r.name),
+                            };
+                            ui.label(RichText::new(line).color(c(t.text_muted)));
                         } else if let Some(pick) = data_choice_ui(ui, t, r, choice) {
                             click = Some(Click::PickData(pick));
                         }
@@ -3275,7 +3302,7 @@ mod tests {
                         remove: None,
                         stored: None,
                         choice: DataChoice::Keep,
-                        keeps_data: false,
+                        no_choice: None,
                         leftovers: None,
                         can_remove: true,
                     };
@@ -4181,7 +4208,12 @@ mod tests {
                 rows: vec![row_of("m.two", "Two", adopted)],
             }
         }
-        fn frame(&self, choice: DataChoice, keeps_data: bool, events: Vec<egui::Event>) -> Shown {
+        fn frame(
+            &self,
+            choice: DataChoice,
+            no_choice: Option<DataRule>,
+            events: Vec<egui::Event>,
+        ) -> Shown {
             let t = crate::theme::tokens(false);
             let mut click = None;
             let raw = egui::RawInput {
@@ -4193,7 +4225,7 @@ mod tests {
                     let top = Top {
                         remove: Some("m.two"),
                         choice,
-                        keeps_data,
+                        no_choice,
                         can_remove: true,
                         ..Top::default()
                     };
@@ -4213,9 +4245,9 @@ mod tests {
             }
         }
         /// Two frames, so the first frame's focus request has landed.
-        fn settled(&self, choice: DataChoice, keeps_data: bool) -> Shown {
-            self.frame(choice, keeps_data, Vec::new());
-            self.frame(choice, keeps_data, Vec::new())
+        fn settled(&self, choice: DataChoice, no_choice: Option<DataRule>) -> Shown {
+            self.frame(choice, no_choice, Vec::new());
+            self.frame(choice, no_choice, Vec::new())
         }
     }
 
@@ -4248,7 +4280,7 @@ mod tests {
     fn the_confirm_asks_keep_or_delete_with_names_equal_to_the_visible_text() {
         for adopted in [false, true] {
             let c = Confirm::new(adopted);
-            let f = c.settled(DataChoice::Keep, false);
+            let f = c.settled(DataChoice::Keep, None);
             assert_eq!(f.radios(), [KEEP_DATA, DELETE_DATA]);
             assert_eq!(f.picked(KEEP_DATA), Some(true), "Keep is selected");
             assert_eq!(f.picked(DELETE_DATA), Some(false));
@@ -4282,11 +4314,11 @@ mod tests {
     #[test]
     fn the_button_reads_remove_and_delete_data_while_delete_is_picked() {
         let c = Confirm::new(false);
-        let keep = c.settled(DataChoice::Keep, false);
+        let keep = c.settled(DataChoice::Keep, None);
         assert!(keep.node(egui::accesskit::Role::Button, REMOVE).is_some());
         assert!(!keep.sees(REMOVE_AND_DELETE));
         assert_eq!(keep.click, None);
-        let del = c.settled(DataChoice::Delete, false);
+        let del = c.settled(DataChoice::Delete, None);
         assert_eq!(del.picked(DELETE_DATA), Some(true));
         assert_eq!(del.picked(KEEP_DATA), Some(false));
         assert!(del.sees(REMOVE_AND_DELETE));
@@ -4304,38 +4336,47 @@ mod tests {
     #[test]
     fn a_radio_click_only_picks() {
         let c = Confirm::new(false);
-        let f = c.settled(DataChoice::Keep, false);
-        let del = c.frame(DataChoice::Keep, false, click_node(f.id_of(DELETE_DATA)));
+        let f = c.settled(DataChoice::Keep, None);
+        let del = c.frame(DataChoice::Keep, None, click_node(f.id_of(DELETE_DATA)));
         assert_eq!(del.click, Some(Click::PickData(DataChoice::Delete)));
-        let again = c.frame(DataChoice::Keep, false, click_node(f.id_of(KEEP_DATA)));
+        let again = c.frame(DataChoice::Keep, None, click_node(f.id_of(KEEP_DATA)));
         assert_eq!(again.click, None, "Keep is already picked");
-        let f = c.settled(DataChoice::Delete, false);
-        let back = c.frame(DataChoice::Delete, false, click_node(f.id_of(KEEP_DATA)));
+        let f = c.settled(DataChoice::Delete, None);
+        let back = c.frame(DataChoice::Delete, None, click_node(f.id_of(KEEP_DATA)));
         assert_eq!(back.click, Some(Click::PickData(DataChoice::Keep)));
         let go = c.frame(
             DataChoice::Delete,
-            false,
+            None,
             click_node(f.id_of(REMOVE_AND_DELETE)),
         );
         assert_eq!(go.click, Some(Click::Remove("m.two".into())));
     }
 
-    /// Policy `keep`: no radios, no way to pick Delete, one plain line saying why; the button
-    /// is Remove even if a Delete pick was left over.
+    /// Policy `keep`, or a rule that can't be read: no radios, no way to pick Delete, one plain
+    /// line saying why; the button is Remove even if a Delete pick was left over.
     #[test]
-    fn an_app_that_keeps_its_data_shows_no_choice() {
+    fn an_app_with_no_choice_shows_why_instead_of_the_radios() {
         let c = Confirm::new(false);
-        for left_over in [DataChoice::Keep, DataChoice::Delete] {
-            let f = c.settled(left_over, true);
-            assert!(f.radios().is_empty(), "{:?}", f.visible);
-            for gone in [KEEP_DATA, DELETE_DATA, REMOVE_AND_DELETE] {
-                assert!(!f.sees(gone), "{gone} shown for an app that keeps its data");
+        for (rule, line) in [
+            (DataRule::Keeps, data_always_kept("Two")),
+            (DataRule::CantRead, data_cant_read("Two")),
+        ] {
+            for left_over in [DataChoice::Keep, DataChoice::Delete] {
+                let f = c.settled(left_over, Some(rule));
+                assert!(f.radios().is_empty(), "{:?}", f.visible);
+                for gone in [KEEP_DATA, DELETE_DATA, REMOVE_AND_DELETE] {
+                    assert!(!f.sees(gone), "{gone} shown for {rule:?}");
+                }
+                assert!(!f.sees(&data_question("Two")));
+                assert!(f.sees(&line), "{rule:?}: {:?}", f.visible);
+                assert!(f.node(egui::accesskit::Role::Button, REMOVE).is_some());
             }
-            assert!(!f.sees(&data_question("Two")));
-            assert!(f.sees(&data_always_kept("Two")));
-            assert!(f.node(egui::accesskit::Role::Button, REMOVE).is_some());
         }
         assert!(data_always_kept("Two").contains("stays on this PC"));
+        assert_eq!(
+            data_cant_read("Two"),
+            "Hideout can't read what Two says about its data, so its data stays on this PC. If you add Two again, it can use it again."
+        );
     }
 
     /// Keyboard: Tab order is Keep, Delete, Remove, Cancel (Cancel first); the arrows move the
@@ -4344,41 +4385,148 @@ mod tests {
     fn the_keyboard_reaches_the_radios_and_escape_cancels() {
         use egui::{Key, Modifiers};
         let c = Confirm::new(false);
-        c.settled(DataChoice::Keep, false);
+        c.settled(DataChoice::Keep, None);
         // Shift+Tab from Cancel: Remove, then Delete, then Keep.
-        c.frame(DataChoice::Keep, false, key(Key::Tab, Modifiers::SHIFT));
-        let f = c.frame(DataChoice::Keep, false, Vec::new());
+        c.frame(DataChoice::Keep, None, key(Key::Tab, Modifiers::SHIFT));
+        let f = c.frame(DataChoice::Keep, None, Vec::new());
         assert_eq!(f.focused(), Some(REMOVE));
-        c.frame(DataChoice::Keep, false, key(Key::Tab, Modifiers::SHIFT));
-        let f = c.frame(DataChoice::Keep, false, Vec::new());
+        c.frame(DataChoice::Keep, None, key(Key::Tab, Modifiers::SHIFT));
+        let f = c.frame(DataChoice::Keep, None, Vec::new());
         assert_eq!(f.focused(), Some(DELETE_DATA));
         // An arrow keeps the focus in the group and picks the other radio.
-        let up = c.frame(DataChoice::Keep, false, key(Key::ArrowUp, Modifiers::NONE));
+        let up = c.frame(DataChoice::Keep, None, key(Key::ArrowUp, Modifiers::NONE));
         assert_eq!(up.click, None, "Keep is already picked");
-        let f = c.frame(DataChoice::Keep, false, Vec::new());
+        let f = c.frame(DataChoice::Keep, None, Vec::new());
         assert_eq!(
             f.focused(),
             Some(KEEP_DATA),
             "the arrow moved the focus inside the group"
         );
-        let down = c.frame(
-            DataChoice::Keep,
-            false,
-            key(Key::ArrowDown, Modifiers::NONE),
-        );
+        let down = c.frame(DataChoice::Keep, None, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(down.click, Some(Click::PickData(DataChoice::Delete)));
-        let f = c.frame(DataChoice::Delete, false, Vec::new());
+        let f = c.frame(DataChoice::Delete, None, Vec::new());
         assert_eq!(f.focused(), Some(DELETE_DATA));
         // Enter on a radio is at most a pick, never the Remove.
-        let enter = c.frame(DataChoice::Delete, false, key(Key::Enter, Modifiers::NONE));
+        let enter = c.frame(DataChoice::Delete, None, key(Key::Enter, Modifiers::NONE));
         assert!(
             !matches!(enter.click, Some(Click::Remove(_))),
             "{:?}",
             enter.click
         );
         // Escape cancels from anywhere in the confirm.
-        let esc = c.frame(DataChoice::Delete, false, key(Key::Escape, Modifiers::NONE));
+        let esc = c.frame(DataChoice::Delete, None, key(Key::Escape, Modifiers::NONE));
         assert_eq!(esc.click, Some(Click::CancelRemove));
+    }
+
+    /// The radios sit inside their named group in the accessibility tree, and the group is named
+    /// once: the visible label above them has no node of its own that a reader would say again.
+    #[test]
+    fn the_radios_are_children_of_their_named_group() {
+        let c = Confirm::new(false);
+        let f = c.settled(DataChoice::Keep, None);
+        let group = data_question("Two");
+        let (gid, g) = f
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::RadioGroup)
+            .expect("a radio group");
+        assert_eq!(g.label(), Some(group.as_str()));
+        for label in [KEEP_DATA, DELETE_DATA] {
+            let radio = f.id_of(label);
+            assert!(g.children().contains(&radio), "{label} is not in the group");
+        }
+        let _ = gid;
+        let said: Vec<_> = f
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(group.as_str()) && !n.is_hidden())
+            .collect();
+        assert_eq!(said.len(), 1, "the group's name is read once");
+    }
+
+    /// Tab goes Keep, Delete, Remove, Cancel and then round to Keep; Shift+Tab goes back.
+    /// Cancel holds the focus first. (Paths in the cards are exempt from the banned words.)
+    #[test]
+    fn tab_walks_keep_delete_remove_cancel_and_back() {
+        use egui::{Key, Modifiers};
+        let c = Confirm::new(false);
+        let mut f = c.settled(DataChoice::Keep, None);
+        assert_eq!(f.focused(), Some(CANCEL));
+        // The row's own buttons come before the confirm; only the confirm's controls count.
+        let mut forward: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            c.frame(DataChoice::Keep, None, key(Key::Tab, Modifiers::NONE));
+            f = c.frame(DataChoice::Keep, None, Vec::new());
+            let at = f.focused().unwrap_or("").to_string();
+            let ours = [KEEP_DATA, DELETE_DATA, REMOVE, CANCEL].contains(&at.as_str());
+            if ours && forward.last() != Some(&at) {
+                forward.push(at);
+            }
+        }
+        assert_eq!(
+            forward[..4],
+            [KEEP_DATA, DELETE_DATA, REMOVE, CANCEL],
+            "{forward:?}"
+        );
+        let c = Confirm::new(false);
+        c.settled(DataChoice::Keep, None);
+        let mut back = Vec::new();
+        for _ in 0..3 {
+            c.frame(DataChoice::Keep, None, key(Key::Tab, Modifiers::SHIFT));
+            f = c.frame(DataChoice::Keep, None, Vec::new());
+            back.push(f.focused().unwrap_or("").to_string());
+        }
+        assert_eq!(back, [REMOVE, DELETE_DATA, KEEP_DATA]);
+    }
+
+    /// After Escape the confirm is gone and the focus is not left on a control that vanished
+    /// (the radios hold an arrow-key lock while focused).
+    #[test]
+    fn the_focus_is_not_stuck_on_a_radio_after_cancel() {
+        use egui::{Key, Modifiers};
+        let c = Confirm::new(false);
+        c.settled(DataChoice::Keep, None);
+        for _ in 0..2 {
+            c.frame(DataChoice::Keep, None, key(Key::Tab, Modifiers::SHIFT));
+        }
+        let on_radio = c.frame(DataChoice::Keep, None, Vec::new());
+        assert_eq!(on_radio.focused(), Some(DELETE_DATA));
+        let esc = c.frame(DataChoice::Keep, None, key(Key::Escape, Modifiers::NONE));
+        assert_eq!(esc.click, Some(Click::CancelRemove));
+        // The page answers Cancel: the confirm is no longer asked for.
+        let t = crate::theme::tokens(false);
+        let rows = [row_of("m.two", "Two", false)];
+        let mut after = None;
+        for _ in 0..2 {
+            let out = c.ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let top = Top {
+                        can_remove: true,
+                        ..Top::default()
+                    };
+                    let _ = page_ui_with(ui, &t, &rows, top);
+                });
+            });
+            after = out.platform_output.accesskit_update;
+        }
+        let update = after.unwrap();
+        let focused = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .and_then(|(_, n)| n.label());
+        for gone in [KEEP_DATA, DELETE_DATA, REMOVE, CANCEL] {
+            assert_ne!(
+                focused,
+                Some(gone),
+                "the focus is on a control that is gone"
+            );
+        }
+        // Arrow keys now move nothing and are not swallowed by a stale lock.
+        assert!(update
+            .nodes
+            .iter()
+            .all(|(_, n)| n.role() != egui::accesskit::Role::RadioButton));
     }
 
     /// The pick lives in [`RemoveAsk`]: Keep by default and for every new question, Delete only
@@ -4409,19 +4557,82 @@ mod tests {
         a.ask("art");
         assert_eq!(a.choice(), DataChoice::Keep, "Cancel forgot it");
         assert_eq!(a.confirmed_choice("art"), DataChoice::Keep);
-        // An app that keeps its data.
+        // An app with no choice (its maker keeps the data, or its rule can't be read).
         a.set_choice(DataChoice::Delete);
-        a.set_keeps("other", true);
-        assert!(!a.keeps(), "only the app asked about");
-        a.set_keeps("art", true);
-        assert!(a.keeps());
-        assert_eq!(a.choice(), DataChoice::Keep);
-        a.set_choice(DataChoice::Delete);
-        assert_eq!(a.choice(), DataChoice::Keep, "no pick for such an app");
-        a.confirm("art");
-        assert_eq!(a.confirmed_choice("art"), DataChoice::Keep);
+        for rule in [DataRule::Keeps, DataRule::CantRead] {
+            a.ask("art");
+            a.set_rule("other", rule);
+            assert_eq!(a.rule(), DataRule::Asks, "only the app asked about");
+            a.set_rule("art", rule);
+            assert_eq!(a.rule(), rule);
+            assert_eq!(a.choice(), DataChoice::Keep);
+            a.set_choice(DataChoice::Delete);
+            assert_eq!(a.choice(), DataChoice::Keep, "no pick for such an app");
+            a.confirm("art");
+            assert_eq!(a.confirmed_choice("art"), DataChoice::Keep);
+        }
         a.ask("art");
-        assert!(!a.keeps(), "a new question asks again");
+        assert_eq!(a.rule(), DataRule::Asks, "a new question asks again");
+    }
+
+    /// A Delete is forgotten once its Remove is over: a card that finished or was closed, and a
+    /// row that left the list. Only a failed state (Try again) brings a pick back; an app listed
+    /// again, or a row that was Removing, starts at Keep.
+    #[test]
+    fn a_finished_removes_pick_never_comes_back() {
+        let fresh = || {
+            let mut a = RemoveAsk::default();
+            a.ask("art");
+            a.set_choice(DataChoice::Delete);
+            a.confirm("art");
+            a.capture("art", "Art", false);
+            a
+        };
+        // The Remove worked: the row goes with the list, then the app is added and asked again.
+        let mut a = fresh();
+        a.set("art", Removal::Removing);
+        a.retain_listed(|_| false);
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Keep);
+        assert_eq!(a.confirmed_choice("art"), DataChoice::Keep);
+        // Still Removing when asked again (not a failed state): Keep.
+        let mut a = fresh();
+        a.set("art", Removal::Removing);
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Keep, "Removing is not a retry");
+        // A failed state is a retry, through a list that still has the row.
+        for failed in [
+            Removal::Failed,
+            Removal::ListNotRead("C:\\h".into()),
+            Removal::SettingsNotRead("C:\\h".into()),
+        ] {
+            let mut a = fresh();
+            a.set("art", failed);
+            a.retain_listed(|_| true);
+            a.ask("art");
+            assert_eq!(a.choice(), DataChoice::Delete);
+        }
+        // A card: finishing it, or closing it, forgets the pick.
+        for finish in [true, false] {
+            let mut a = fresh();
+            a.failed(
+                "art",
+                None,
+                RemoveFailure::Gone {
+                    folder: "C:\\h".into(),
+                    settings_unread: false,
+                },
+            );
+            assert_eq!(a.leftovers()["art"].choice, DataChoice::Delete);
+            if finish {
+                a.finished("art", Ok(()));
+            } else {
+                a.close_leftover("art");
+            }
+            assert_eq!(a.confirmed_choice("art"), DataChoice::Keep);
+            a.ask("art");
+            assert_eq!(a.choice(), DataChoice::Keep);
+        }
     }
 
     fn data_card(why: DataWhy, state: LeftoverState) -> Leftover {
@@ -4447,25 +4658,33 @@ mod tests {
             leftover_line(&use_again),
             "Hideout still couldn't delete all of Art's data because a file is in use. Close any program or folder window using it, then choose Finish removing. You can also choose Close: Art stays removed and some of its data stays on this PC."
         );
-        let restarted = data_card(DataWhy::Restarted, LeftoverState::Shown);
+        let restarted = data_card(DataWhy::NotChecked, LeftoverState::Shown);
         let line = leftover_line(&restarted);
         assert_eq!(
             line,
-            "Art was removed, but Hideout was restarted, so your data was kept. To delete it, add Art again, then remove it and pick Delete my data too. Or choose Close to leave the data on this PC."
+            "Art was removed, but Hideout couldn't check that it may delete its data, so it kept it. To delete it, add Art again, then remove it and pick Delete my data too. Or choose Close to leave the data on this PC."
         );
         assert_eq!(
-            leftover_line(&data_card(DataWhy::Restarted, LeftoverState::Again)),
+            leftover_line(&data_card(DataWhy::NotChecked, LeftoverState::Again)),
             line
         );
         let link = data_card(
-            DataWhy::Link("C:\\h\\app-data".into()),
+            DataWhy::Link("C:\\h\\modules\\m.a".into()),
             LeftoverState::Shown,
         );
         assert_eq!(
             leftover_line(&link),
-            "Art was removed. Hideout didn't delete its data, because its data folder points somewhere else. Delete it yourself from C:\\h\\app-data if you want it gone, or choose Close."
+            "Art was removed. Hideout didn't delete its data, because one of its folders points to another place. If you want the data gone, delete the folder C:\\h\\modules\\m.a yourself. That also deletes Art's settings. Leave the folders next to it alone: they belong to other apps. Or choose Close."
         );
-        assert!(RESTARTED_KEPT.contains("Hideout was restarted, so your data was kept"));
+        let shared = data_card(DataWhy::SharedLink, LeftoverState::Shown);
+        assert_eq!(
+            leftover_line(&shared),
+            "Art was removed. Hideout didn't delete Art's data because a folder it keeps its apps in points somewhere else. Leave the folders around it alone: they belong to other apps. Choose Close to continue."
+        );
+        assert!(
+            !leftover_line(&shared).contains("C:\\"),
+            "no folder to delete is named"
+        );
         // A data card of the Done state is the plain success line.
         assert_eq!(
             leftover_line(&data_card(DataWhy::InUse, LeftoverState::Done)),
@@ -4510,7 +4729,7 @@ mod tests {
             assert!(b.contains(&FINISH_REMOVING.to_string()) && b.contains(&CLOSE.to_string()));
             assert!(b.contains(&format!("focus:{FINISH_REMOVING}")), "{b:?}");
         }
-        for stuck in [restarted, link] {
+        for stuck in [restarted, link, shared] {
             let b = buttons(stuck);
             assert!(
                 !b.contains(&FINISH_REMOVING.to_string()),
@@ -4535,12 +4754,12 @@ mod tests {
             a.leftovers()["art"].data_why,
             DataWhy::Link("C:\\h\\app-data".into())
         );
-        a.finished("art", Err(kept(DataWhy::Restarted)));
-        assert_eq!(a.leftovers()["art"].data_why, DataWhy::Restarted);
+        a.finished("art", Err(kept(DataWhy::NotChecked)));
+        assert_eq!(a.leftovers()["art"].data_why, DataWhy::NotChecked);
         a.finished("art", Err(kept(DataWhy::InUse)));
         assert_eq!(a.leftovers()["art"].data_why, DataWhy::InUse);
         assert!(DataWhy::InUse.can_retry());
-        assert!(!DataWhy::Restarted.can_retry());
+        assert!(!DataWhy::NotChecked.can_retry() && !DataWhy::SharedLink.can_retry());
         assert!(!DataWhy::Link("x".into()).can_retry());
     }
 
@@ -4566,7 +4785,8 @@ mod tests {
             KEEP_DATA.to_string(),
             DELETE_DATA.to_string(),
             REMOVE_AND_DELETE.to_string(),
-            RESTARTED_KEPT.to_string(),
+            NOT_CHECKED.to_string(),
+            data_cant_read("Art"),
         ];
         for name in ["Art", "Foxglove"] {
             all.push(data_question(name));
@@ -4577,8 +4797,9 @@ mod tests {
         }
         let whys = [
             DataWhy::InUse,
-            DataWhy::Restarted,
-            DataWhy::Link("C:\\h\\app-data".into()),
+            DataWhy::NotChecked,
+            DataWhy::SharedLink,
+            DataWhy::Link("C:\\h\\modules\\m.a".into()),
         ];
         let mut refusals = Vec::new();
         for why in whys {
@@ -4587,13 +4808,19 @@ mod tests {
             }
         }
         for line in refusals.iter().chain(&all) {
-            let low = line.to_lowercase();
+            // A folder's path is the user's own and is exempt.
+            let low = line
+                .to_lowercase()
+                .replace(&r"C:\h\modules\m.a".to_lowercase(), "");
             for word in banned {
                 assert!(!low.contains(word), "{line:?} says {word:?}");
             }
         }
         for line in &refusals {
-            assert!(line.contains("choose "), "no next step in {line:?}");
+            assert!(
+                line.to_lowercase().contains("choose "),
+                "no next step in {line:?}"
+            );
         }
         assert!(all[0..3].iter().all(|s| s.len() < 40));
         assert!(delete_detail(true, "Art").ends_with("This can't be undone."));

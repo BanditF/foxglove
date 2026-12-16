@@ -530,6 +530,17 @@ impl Registry {
         Ok(reg)
     }
 
+    /// [`Registry::open_from_env`] for a caller that only reads what is installed (an app's
+    /// manifest, whether it is a lab app): no stored catalogs are loaded and no dev-folder
+    /// enrolment is ended, so nothing is written and it is cheap enough for a click.
+    pub fn open_to_read_from_env(home: &Path) -> Result<Registry, Failure> {
+        let mut reg = Registry::open_bare(home, DevFlags::from_env())?;
+        if lab::lab_mode_from_env(home) == LabMode::On {
+            reg.load_lab();
+        }
+        Ok(reg)
+    }
+
     /// [`Registry::open`] without the stored catalogs (a lab hub reads no trust).
     fn open_bare(home: &Path, dev: DevFlags) -> Result<Registry, Failure> {
         let mut inventory = Inventory::load(&home.join("inventory.json"))?;
