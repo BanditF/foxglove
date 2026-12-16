@@ -87,7 +87,8 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// never sends `ui.activity` (a notification an app that does not know it drops). Spec v1.47 is
 /// hub 1.17: `stop = "end"` on a `[[local_service]]` is a value an older hub refuses as a bad
 /// manifest, so a manifest that writes it says `hub = "1.17"` and an older hub reads it as needing
-/// a newer one.
+/// a newer one. Spec v1.48 stays 1.17: `HIDEOUT_DATA_ROOT` is a launch variable an older hub never
+/// sets, which a module reads as absent.
 pub const HUB_VERSION: Version = Version {
     major: 1,
     minor: 17,
@@ -95,7 +96,7 @@ pub const HUB_VERSION: Version = Version {
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.47";
+pub const SPEC_VERSION: &str = "1.48";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];

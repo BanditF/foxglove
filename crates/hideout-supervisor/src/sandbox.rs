@@ -861,11 +861,20 @@ mod tests {
 
     #[test]
     fn contained_env_takes_hideout_names_from_add_only() {
-        let hub = pairs(&[("HIDEOUT_TOKEN", "hub"), ("HIDEOUT_HOME", "hub")]);
+        let hub = pairs(&[
+            ("HIDEOUT_TOKEN", "hub"),
+            ("HIDEOUT_HOME", "hub"),
+            ("HIDEOUT_DATA_ROOT", "hub"),
+        ]);
         assert!(contained_env(hub.clone(), &[]).is_empty());
         assert_eq!(
-            contained_env(hub, &[("HIDEOUT_TOKEN", "new".into())]),
+            contained_env(hub.clone(), &[("HIDEOUT_TOKEN", "new".into())]),
             pairs(&[("HIDEOUT_TOKEN", "new")])
+        );
+        // The data root (contract v1.48) is the hub's `add` value, never the hub's own.
+        assert_eq!(
+            contained_env(hub, &[("HIDEOUT_DATA_ROOT", r"C:\h\app-data\x".into())]),
+            pairs(&[("HIDEOUT_DATA_ROOT", r"C:\h\app-data\x")])
         );
     }
 

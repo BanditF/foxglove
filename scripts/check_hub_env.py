@@ -96,7 +96,8 @@ OPEN = {
 }
 
 # HIDEOUT_* names that are not switches: what the hub hands a module it starts.
-NOT_SWITCHES = {'HIDEOUT_PIPE', 'HIDEOUT_TOKEN', 'HIDEOUT_INSTANCE', 'HIDEOUT_HUB_PID'}
+NOT_SWITCHES = {'HIDEOUT_PIPE', 'HIDEOUT_TOKEN', 'HIDEOUT_INSTANCE', 'HIDEOUT_HUB_PID',
+                'HIDEOUT_DATA_ROOT'}
 
 READ = re.compile(r'\benv::vars?(_os)?\s*\(')
 FN = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)')
