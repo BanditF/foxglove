@@ -146,8 +146,10 @@ fn a_running_app_is_refused_with_what_to_do_and_nothing_is_deleted() {
         activation: vec!["enable".into()],
         stdio: false,
     });
-    let err = f.reg.delete_app_data(ID).unwrap_err().to_string();
-    assert!(err.contains("stop the app first"), "{err}");
+    assert!(matches!(
+        f.reg.delete_app_data(ID),
+        Err(hideout_registry::Failure::Running(_))
+    ));
     let base = f.home.join("modules").join(ID);
     assert!(base.join("0.1.0/data/d.txt").is_file());
     assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
@@ -217,13 +219,186 @@ fn app_data_as_a_junction_is_refused() {
     junction(&f.home.join("app-data"), &decoy);
     assert!(f.reg.delete_app_data(ID).is_err());
     assert!(decoy.join(ID).join("precious.txt").is_file());
+    // The refusal came before anything was deleted: the modules data is all still there.
+    let base = f.home.join("modules").join(ID);
+    assert!(base.join("0.1.0/data/d.txt").is_file());
+    assert!(base.join("0.1.0/Data.From-old/o.txt").is_file());
+    assert!(base.join("0.0.9/DATA/d9.txt").is_file());
 }
 
 #[test]
 fn an_id_that_cannot_name_a_folder_is_refused() {
     let f = fixture("badid");
-    for bad in ["", "..", "a/b", "a\\b", "con", "../app-data"] {
+    for bad in [
+        "",
+        "..",
+        "a/b",
+        "a\\b",
+        "con",
+        "../app-data",
+        "foo.",
+        "con.x",
+        "foo~1",
+        "C:",
+        "a b",
+        "Example.Del.One",
+    ] {
         assert!(f.reg.delete_app_data(bad).is_err(), "{bad:?}");
     }
     assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
+}
+
+/// Both guards on `modules\<id>` (the link check and the canonical-parent backstop) catch the
+/// same case, so one test covers the pair: mutating out either alone passes, both together fail.
+/// `modules` itself as a junction is its own guard.
+#[test]
+fn a_junction_as_modules_is_refused_with_what_to_do() {
+    let f = fixture("modlink");
+    let real = f.home.join("modules");
+    let moved = temp("modlink-moved");
+    std::fs::remove_dir(&moved).unwrap();
+    std::fs::rename(&real, &moved).unwrap();
+    junction(&real, &moved);
+    let err = f.reg.delete_app_data(ID).unwrap_err().to_string();
+    assert!(
+        err.contains("is a link") && err.contains("try again"),
+        "{err}"
+    );
+    assert!(moved.join(ID).join("0.1.0/data/d.txt").is_file());
+    assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
+}
+
+/// Names that only look like data stay; a bare file named `data` and a bare `data.from-` go.
+#[test]
+fn only_exact_data_names_go() {
+    let f = fixture("names");
+    let v = f.home.join("modules").join(ID).join("0.1.0");
+    for keep in ["database", "data2", "data.bak", "mydata", "Data.txt"] {
+        put(&v, &format!("{keep}/k.txt"), "k");
+    }
+    put(
+        &f.home.join("modules").join(ID).join("0.0.7"),
+        "data",
+        "a file",
+    );
+    put(&v, "data.from-/e.txt", "e");
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    for keep in ["database", "data2", "data.bak", "mydata", "Data.txt"] {
+        assert!(v.join(keep).join("k.txt").is_file(), "{keep} was deleted");
+    }
+    assert!(!v.join("data.from-").exists() && !v.join("data").exists());
+    assert!(!f.home.join("modules").join(ID).join("0.0.7/data").exists());
+}
+
+#[test]
+fn read_only_files_are_deleted() {
+    let f = fixture("readonly");
+    let base = f.home.join("modules").join(ID);
+    put(&base.join("0.0.9"), "Data.from-x", "bare read-only file");
+    let ro = |p: PathBuf| {
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm).unwrap();
+    };
+    ro(base.join("0.1.0/data/d.txt"));
+    ro(base.join("0.0.9/Data.from-x"));
+    ro(f.home.join("app-data").join(ID).join("x/y.bin"));
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(!base.join("0.1.0/data").exists() && !base.join("0.0.9/Data.from-x").exists());
+    assert!(!f.home.join("app-data").join(ID).exists());
+}
+
+/// A file held open (no sharing): the error names the path and what to do, every other item is
+/// still deleted, and a second call after it is closed finishes.
+#[test]
+fn a_file_held_open_leaves_a_clear_error_and_the_rest_is_deleted() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let f = fixture("locked");
+    let base = f.home.join("modules").join(ID);
+    let held = base.join("0.1.0/data/d.txt");
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&held)
+        .unwrap();
+    let err = f.reg.delete_app_data(ID).unwrap_err().to_string();
+    assert!(err.contains("0.1.0") && err.contains("data"), "{err}");
+    assert!(
+        err.contains("Close the program that has it open, then try again"),
+        "{err}"
+    );
+    assert!(err.contains("item(s) left"), "{err}");
+    // The others went anyway; the held one and its folders stay; settings stay.
+    assert!(!base.join("0.0.9/DATA").exists());
+    assert!(!base.join("0.1.0/Data.From-old").exists());
+    assert!(!f.home.join("app-data").join(ID).exists());
+    assert!(held.is_file());
+    assert!(base.join("0.1.0/settings/s.json").is_file());
+    drop(guard);
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(!base.join("0.1.0/data").exists());
+}
+
+/// An adopted app: Remove forgot it and kept the version folder with its data; delete goes
+/// through that folder and removes the version folder it emptied.
+#[test]
+fn an_adopted_apps_version_folder_data_goes() {
+    let install = temp("adopt-install");
+    std::fs::write(install.join("hub.exe"), b"program").unwrap();
+    let folder = temp("adopt-manifest");
+    let exe = install
+        .join("hub.exe")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(
+        folder.join("module.toml"),
+        format!(
+            "id = \"{ID}\"\nname = \"Example\"\nversion = \"1.0.0\"\nkind = \"adopted\"\n\
+             family = \"foxglove\"\nhub = \"1.0\"\nrun = ['{exe}']\napi = {{ foxglove = \"1.0\" }}\n\
+             permissions = [\"hub.notify\"]\n"
+        ),
+    )
+    .unwrap();
+    let home = temp("adopt-home");
+    let mut reg = Registry::open(&home, true).unwrap();
+    reg.register_adopted(&folder, NOW, &|_, _| Ok(())).unwrap();
+    let v = home.join("modules").join(ID).join("1.0.0");
+    put(&v, "data/d.txt", "d");
+    put(&v, "settings/s.json", "s");
+    reg.ensure_app_data_dir(ID).unwrap();
+    assert!(reg.delete_app_data(ID).unwrap());
+    assert!(!v.join("data").exists() && v.join("settings/s.json").is_file());
+    assert!(v.join("module.toml").is_file());
+    assert!(install.join("hub.exe").is_file());
+    // Removed, then only data left: the folder it emptied goes with it.
+    reg.remove(ID).unwrap();
+    put(&v, "data/d.txt", "d");
+    std::fs::remove_dir_all(v.join("settings")).unwrap();
+    assert!(reg.delete_app_data(ID).unwrap());
+    assert!(!v.exists());
+}
+
+/// A version folder that was already empty is not this call's to remove.
+#[test]
+fn a_pre_existing_empty_version_folder_stays() {
+    let f = fixture("emptyver");
+    let empty = f.home.join("modules").join(ID).join("0.0.1");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(empty.is_dir());
+}
+
+#[test]
+fn a_lab_id_is_refused_and_nothing_is_deleted() {
+    let mut f = fixture("lab");
+    f.reg.inventory.modules.get_mut(ID).unwrap().source = hideout_registry::inventory::LAB.into();
+    let err = f.reg.delete_app_data(ID).unwrap_err().to_string();
+    assert!(err.contains("lab"), "{err}");
+    assert!(f
+        .home
+        .join("modules")
+        .join(ID)
+        .join("0.1.0/data/d.txt")
+        .is_file());
 }
