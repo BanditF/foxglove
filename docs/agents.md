@@ -121,6 +121,21 @@ The PC is shared with the user, and every gate is minutes of full CPU (the PC im
   `cargo deny` (licences, advisories; `deny.toml`, `app/deny.toml`), and a size budget that lists
   functions over 120 lines and files over 1,500 (warnings only). PRs use
   `.github/pull_request_template.md`.
+- **The feature-off hub build is path-filtered** (#1831). The stage `hub: build without lab switches`
+  (`scripts/hub-feature-off.ps1`: clippy and tests of the six hub crates with `--no-default-features`,
+  the installed hub's build; 2 to 6 minutes) runs in `check.ps1` only when `scripts/feature_off_filter.py`
+  says the diff can affect it, and `check.ps1` prints one line, `hub: build without lab switches: RUN: <why>`
+  or `SKIP: <why>`. It runs when `FOXGLOVE_FULL_GATE=1`, when there is no diff to judge, when the diff
+  touches `scripts/check.ps1`, the filter or the stage script, `scripts/build-hideout-installer.ps1`,
+  `Cargo.lock`, the root `Cargo.toml`, `rust-toolchain.toml`, `.cargo/config*`, the `Cargo.toml` of a hub
+  crate (`hideout`, `-registry`, `-router`, `-services`, `-shell`, `-supervisor`), or any `.rs` or
+  `Cargo.toml` file that mentions `lab-switches` (in its new text or at the merge base): every
+  `cfg(feature = "lab-switches")` and `cfg(not(feature = ...))` site and every feature table. Docs, Markdown,
+  python, other scripts and Rust files with no such cfg skip it. The backstop is the weekly janitor
+  (`scripts/ops/weekly-repo-janitor.ps1`), which always runs the stage and, if it fails, files one
+  `from-review` issue (none while an open one has the title). Tests: `scripts/test_feature_off_filter.py`
+  and `scripts/ops/test-janitor-feature-off.ps1`. Ungated code that newly uses a gated item is the one
+  gap; the janitor finds it within a week.
 - **Remove a finished worktree on merge:** `git worktree remove <dir>` plus its target dir, or
   `scripts/clean-worktrees.ps1 -Apply`.
 

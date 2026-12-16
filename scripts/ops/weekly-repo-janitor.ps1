@@ -1,14 +1,19 @@
 # MIT. Weekly repo janitor as a script (#949): a scorecard of stale branches, worktrees, the cargo
 # target pool sizes and git-ignored script folders (tools/ and the like). PROPOSALS ONLY: it
-# deletes, merges and opens nothing. Output: ops\janitor-<yyyy-mm-dd>.md.
-#   powershell -File scripts\ops\weekly-repo-janitor.ps1 [-Repo <checkout>] [-StaleDays 14] [-TimeLimitSec 600]
+# deletes and merges nothing. Output: ops\janitor-<yyyy-mm-dd>.md.
+# It also runs the gate stage 'hub: build without lab switches' (scripts\hub-feature-off.ps1) every week,
+# the stage scripts\check.ps1 runs per PR only for a diff that touches lab-switches code (#1831). If it
+# fails it files ONE GitHub issue labelled from-review (the janitor's only write; none while one is open).
+#   powershell -File scripts\ops\weekly-repo-janitor.ps1 [-Repo <checkout>] [-StaleDays 14] [-TimeLimitSec 1800] [-SkipFeatureOff]
 param(
     [string]$Repo = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [int]$StaleDays = 14,
     [string]$TargetsDir,
     [string]$OutFile,
-    [int]$TimeLimitSec = 600,
-    [int]$SizeBudgetSec = 240
+    [int]$TimeLimitSec = 1800,
+    [int]$SizeBudgetSec = 240,
+    [int]$FeatureOffTimeoutSec = 1200,
+    [switch]$SkipFeatureOff
 )
 . (Join-Path $PSScriptRoot 'ops-common.ps1')
 
@@ -67,8 +72,42 @@ function Get-IgnoredFolders {
     }
 }
 
+$script:FeatureOffTitle = 'janitor: hub build without lab switches failed'
+
+# The hub built without lab-switches (scripts\hub-feature-off.ps1), bounded. Returns @{Code; Seconds; Tail}.
+function Invoke-FeatureOff {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Bounded -File 'powershell.exe' -Arguments @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'scripts\hub-feature-off.ps1')) -TimeoutSec $FeatureOffTimeoutSec -WorkDir $Repo
+    $lines = @(([string]$r.Out + "`n" + [string]$r.Err) -split "`r?`n" | Where-Object { $_.Trim() })
+    @{ Code = $r.Code; Seconds = [int]$clock.Elapsed.TotalSeconds; Tail = (($lines | Select-Object -Last 40) -join "`n") }
+}
+
+# gh arguments that file the from-review issue for a failed feature-off run (pure; the caller runs gh).
+function Get-FeatureOffIssueArgs($Result, [string]$Head = '') {
+    $why = if ($Result.Code -eq -1) { "timed out after $($Result.Seconds) s" } else { "exit code $($Result.Code) after $($Result.Seconds) s" }
+    $body = "The weekly janitor ran ``scripts/hub-feature-off.ps1`` (the hub crates built with ``--no-default-features``, the installed hub's build) on ``$Head`` and it failed: $why.`n`n" +
+        "The per-PR gate skips this stage unless the diff touches lab-switches code (``scripts/feature_off_filter.py``), so a PR can break it unseen; the janitor is the weekly backstop (#1831).`n`n" +
+        "Last output:`n``````text`n$($Result.Tail)`n```````n"
+    @('issue', 'create', '--title', $script:FeatureOffTitle, '--label', 'from-review', '--body', $body)
+}
+
+# Runs the stage; on failure files one issue (none when an open from-review one already carries the title).
+# Returns @{Status = 'ok'|'failed'; Seconds; Issue = url or a note}.
+function Invoke-FeatureOffCheck {
+    $r = Invoke-FeatureOff
+    if ($r.Code -eq 0) { return @{ Status = 'ok'; Seconds = $r.Seconds; Issue = '' } }
+    $head = ((Invoke-Git @('rev-parse', '--short', 'HEAD')) -join '')
+    $open = Invoke-Bounded -File 'gh' -Arguments @('issue', 'list', '--label', 'from-review', '--state', 'open', '--search', "$script:FeatureOffTitle in:title", '--json', 'title', '--jq', '.[].title') -TimeoutSec 60 -WorkDir $Repo
+    if ($open.Code -eq 0 -and ([string]$open.Out -split "`r?`n") -contains $script:FeatureOffTitle) {
+        return @{ Status = 'failed'; Seconds = $r.Seconds; Issue = 'an open issue already covers it' }
+    }
+    $g = Invoke-Bounded -File 'gh' -Arguments (Get-FeatureOffIssueArgs $r $head) -TimeoutSec 60 -WorkDir $Repo
+    $note = if ($g.Code -eq 0) { ([string]$g.Out).Trim() } else { "could not file the issue (gh exit $($g.Code)): $(([string]$g.Err).Trim())" }
+    @{ Status = 'failed'; Seconds = $r.Seconds; Issue = $note }
+}
+
 function Format-Scorecard {
-    param($Stale, $Worktrees, $Sizes, $Ignored, [datetime]$Now = (Get-Date))
+    param($Stale, $Worktrees, $Sizes, $Ignored, [datetime]$Now = (Get-Date), $FeatureOff = $null)
     $o = New-Object System.Collections.Generic.List[string]
     $o.Add("# Repo janitor $($Now.ToString('yyyy-MM-dd')) (proposals only)")
     $o.Add('')
@@ -85,6 +124,11 @@ function Format-Scorecard {
     $o.Add('')
     $o.Add('## Git-ignored folders (exist only on this PC, not in the repo)')
     foreach ($i in $Ignored) { $o.Add("- $($i.Folder)/: $($i.Files) files, $($i.MB) MB: propose a copy under scripts/ if it is reusable, else leave") }
+    if ($FeatureOff) {
+        $o.Add('')
+        $o.Add('## Hub build without lab switches (weekly backstop of the gate stage, #1831)')
+        $o.Add("- $($FeatureOff.Status) in $($FeatureOff.Seconds) s$(if ($FeatureOff.Issue) { ": $($FeatureOff.Issue)" })")
+    }
     $o -join "`n"
 }
 
@@ -104,8 +148,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     $wts = @(Get-WorktreeRows)
     $sizes = @(Get-DirSizes $TargetsDir $SizeBudgetSec)
     $ign = @(Get-IgnoredFolders)
+    $fo = if ($SkipFeatureOff) { $null } else { Invoke-FeatureOffCheck }
     $out = if ($OutFile) { $OutFile } else { Join-Path (Get-OpsDir) ("janitor-{0}.md" -f (Get-Date -Format 'yyyy-MM-dd')) }
-    Set-Content -Encoding UTF8 $out (Format-Scorecard -Stale $stale -Worktrees $wts -Sizes $sizes -Ignored $ign)
+    Set-Content -Encoding UTF8 $out (Format-Scorecard -Stale $stale -Worktrees $wts -Sizes $sizes -Ignored $ign -FeatureOff $fo)
     $gb = [math]::Round([double](@($sizes) | Where-Object { -not $_.Partial } | Measure-Object GB -Sum).Sum, 1)
-    Stop-OpsJob -Status 'ok' -Text "$(@($stale).Count) stale branches, $(@($wts).Count) worktrees, targets $gb GB, $(@($ign).Count) ignored folders; scorecard $out"
+    Stop-OpsJob -Status $(if ($fo -and $fo.Status -ne 'ok') { 'warn' } else { 'ok' }) -Text "$(@($stale).Count) stale branches, $(@($wts).Count) worktrees, targets $gb GB, $(@($ign).Count) ignored folders$(if ($fo) { "; hub without lab switches $($fo.Status)" }); scorecard $out"
 }

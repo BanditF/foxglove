@@ -73,7 +73,7 @@ artifact in the issue. Only the failing lines come back, never the log.
 ## Recurring ops jobs are scripts (#949)
 `scripts/ops/` holds the recurring jobs as PowerShell, run by Windows Task Scheduler, no Claude:
 `pc-health-check`, `foxglove-digest` (optional `-Summarize` through the local LLM, at most 10
-lines, from the facts file only), `monthly-driver-check`, `weekly-repo-janitor` (proposals only),
+lines, from the facts file only), `monthly-driver-check`, `weekly-repo-janitor` (proposals only; it also runs the hub build without lab switches and files a `from-review` issue if it fails, #1831),
 `logi-leak-probe` (before/after each flash) and `lab-health` (after a batch flash). All of them
 share `game-check.ps1` (exit 3 while a game runs). It reads the hub's list, one source: the built-in `crates/hideout-appwatch/games.toml` plus the user's `games.toml` next to `hideout.toml`, with the same folder and `not_games` rules (a bad user file is ignored with one note). `scripts/ops/games.json` keeps only the ops-only part: the wide library patterns, the GPU-busy reading and the local-LLM exception. A program is a game when either says so, so game-check is never narrower than the hub or than before (#1777), run at below-normal
 priority under a hard time limit, launch no GUI, and write one summary line to
