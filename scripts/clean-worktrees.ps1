@@ -49,7 +49,7 @@ function Size($path) {
     $sum = 0
     foreach ($t in $targets) {
         $dir = Join-Path $path $t
-        if (Test-Path $dir) { $sum += (Get-ChildItem $dir -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+        if (Test-Path $dir) { $sum += Get-TreeBytesNoFollow $dir }
     }
     $sum
 }
@@ -57,7 +57,7 @@ function DropTargets($path) {
     foreach ($t in $targets) {
         $dir = Join-Path $path $t
         # Never follows a link inside, and works past MAX_PATH (deep build paths).
-        if (Test-Path -LiteralPath $dir) { [void](Remove-TreeNoFollow $dir $path) }
+        if ((Test-Path -LiteralPath $dir) -and -not (Remove-TreeNoFollow $dir $path)) { Write-Warning "could not delete all of $dir; the rest is retried next run" }
     }
 }
 # Hours since the worktree was last committed to, checked out or built.
@@ -130,7 +130,7 @@ foreach ($w in $worktrees) {
                 if ($out -match 'Filename too long|File name too long' -and $path -ne $main -and $path -ne $repo -and (Test-StrictlyUnder $path $root)) {
                     Write-Warning "git could not delete $path (path too long); removing it without following links"
                     if (-not (Remove-TreeNoFollow $path $root)) { Write-Warning "could not remove $path; retried next run" }
-                } else { Write-Warning "git kept ${path}: $($out.Trim())" }
+                } else { Write-Warning "git kept ${path}: $($out.Trim()); retried next run" }
             }
         }
     }

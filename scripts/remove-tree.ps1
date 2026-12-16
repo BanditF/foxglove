@@ -25,3 +25,20 @@ function Remove-TreeNoFollow([string]$path, [string]$root) {
     Start-Process -FilePath "$env:ComSpec" -ArgumentList "/d /c rd /s /q `"\\?\$full`"" -WindowStyle Hidden -Wait
     -not (Test-Path -LiteralPath "\\?\$full")
 }
+
+# Bytes in the files under $path, never entering a link (junction or symlink) in it: a link counts
+# for nothing, so a folder that points at shared data is not mistaken for the space it would free.
+function Get-TreeBytesNoFollow([string]$path) {
+    $sum = 0L
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push('\\?\' + [IO.Path]::GetFullPath($path).TrimEnd('\'))
+    while ($stack.Count) {
+        $dir = $stack.Pop()
+        try { $entries = (New-Object IO.DirectoryInfo $dir).GetFileSystemInfos() } catch { continue }
+        foreach ($e in $entries) {
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::Directory) { $stack.Push($e.FullName) } else { $sum += $e.Length }
+        }
+    }
+    $sum
+}
