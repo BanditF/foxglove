@@ -227,7 +227,12 @@ pub fn run(root: &Path, old: &Path) -> Run {
 /// What the Workbench opens (the binary's wiring, testable): the folder, with the root's lock
 /// when it is the root, or a reason to open nothing.
 pub enum Choice {
-    Open { dir: PathBuf, lock: Option<File> },
+    /// `note` is what the page says about the folder (see [`Outcome::note`]).
+    Open {
+        dir: PathBuf,
+        lock: Option<File>,
+        note: Option<Note>,
+    },
     Refuse(String),
 }
 
@@ -251,10 +256,12 @@ pub fn choose(root: &Path, old: Option<&Path>) -> (Choice, Option<String>) {
     };
     let run = run(root, o);
     let line = run.outcome.line();
+    let note = run.outcome.note();
     let choice = if run.outcome.uses_root() {
         Choice::Open {
             dir: root.to_path_buf(),
             lock: run.lock,
+            note,
         }
     } else if !known {
         Choice::Refuse(format!(
@@ -270,6 +277,7 @@ pub fn choose(root: &Path, old: Option<&Path>) -> (Choice, Option<String>) {
         Choice::Open {
             dir: o.to_path_buf(),
             lock: None,
+            note,
         }
     };
     (choice, line)
@@ -1421,7 +1429,7 @@ mod tests {
         );
         fs::remove_dir_all(&root).unwrap();
         match choose(&root, None).0 {
-            Choice::Open { dir, lock } => {
+            Choice::Open { dir, lock, .. } => {
                 assert_eq!(dir, root);
                 assert!(lock.is_some(), "the root's lock is handed on");
                 assert!(root.join(MARKER).exists());
@@ -1614,5 +1622,40 @@ mod tests {
         ] {
             assert_eq!(Outcome::Old(k.clone()).note(), n, "{k:?}");
         }
+    }
+
+    #[test]
+    fn choose_carries_the_note() {
+        let note_of = |c: Choice| match c {
+            Choice::Open { note, .. } => note,
+            Choice::Refuse(w) => panic!("refused: {w}"),
+        };
+        // Both folders hold data.
+        let (root, old) = setup("mig-choose-both");
+        put(&root, INDEX, b"{}");
+        assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::Both));
+        let _ = fs::remove_dir_all(base_of(&root));
+        // The copy is skipped (the old folder is held): the old folder, nothing hidden.
+        let (root, old) = setup("mig-choose-kept");
+        let held = lock(&old).unwrap();
+        assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::Kept));
+        drop(held);
+        // Copied: nothing to say.
+        assert_eq!(note_of(choose(&root, Some(&old)).0), None);
+        // A newer old folder after the copy.
+        put(&old, INDEX, b"{}");
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::OldNewer));
+        let _ = fs::remove_dir_all(base_of(&root));
+        // A torn copy with no source: the empty old folder opens, with its note.
+        let (root, old) = setup("mig-choose-torn");
+        let first = run_seam(&root, &old, &|s, _| s != Step::Copy(1));
+        drop(first);
+        fs::remove_dir_all(&old).unwrap();
+        assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::Torn));
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 }

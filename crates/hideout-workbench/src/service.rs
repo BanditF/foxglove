@@ -126,6 +126,14 @@ pub mod words {
         "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.";
     pub const IN_USE: &str =
         "Another Workbench is saving your conversations. Restart Hideout, then press Send again.";
+    /// (#1989) Both folders hold conversations; only the older one is shown.
+    pub const FOLDER_BOTH: &str = "Hideout found your conversations in two places and is showing only the older one. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.";
+    /// (#1990) An older Hideout saved conversations in the older folder after the move.
+    pub const FOLDER_OLD_NEWER: &str = "Some conversations were saved by an older version of Hideout and aren't listed here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder.";
+    /// (#1989) The move was skipped; everything is listed.
+    pub const FOLDER_KEPT: &str = "Hideout couldn't move your conversations to their new folder, so it kept them where they were. All of them are listed. Restart Hideout to try again; if this note stays, keep working as usual.";
+    /// (#1989) An unfinished copy was refused.
+    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't remove any Hideout folders; restart Hideout, and if they are still missing, ask for help before starting over.";
     pub const FOLDER: &str = "Folder";
     pub const NONE_CHOSEN: &str = "None chosen";
     pub const CHOOSE: &str = "Choose folder…";
@@ -381,6 +389,8 @@ pub struct Service {
     /// (W3-4c) Counts the Replaces and Removes of the key; runners carry the one they began in.
     key_gen: u64,
     store: Store,
+    /// (#1989) What the page says about the data folder, fixed for the run.
+    folder_note: Option<crate::migrate::Note>,
     engine: Engine,
     instance: String,
     drafts: BTreeMap<String, Draft>,
@@ -728,6 +738,7 @@ impl Service {
             saved_role: std::sync::Mutex::new(None),
             key_gen: 0,
             store,
+            folder_note: None,
             engine,
             instance: instance.into(),
             drafts: BTreeMap::new(),
@@ -799,6 +810,12 @@ impl Service {
             w.set_diag(sink.clone());
         }
         self.diag = sink;
+        self
+    }
+
+    /// (#1989, #1990) The note under the heading about which data folder is in use.
+    pub fn with_folder_note(mut self, note: Option<crate::migrate::Note>) -> Service {
+        self.folder_note = note;
         self
     }
 
@@ -1311,6 +1328,18 @@ impl Service {
         })
     }
 
+    /// The note about the data folder in use: its words, and whether it says conversations are
+    /// not listed (then it is drawn as a warning).
+    pub fn folder_words(&self) -> Option<(&'static str, bool)> {
+        use crate::migrate::Note;
+        Some(match self.folder_note? {
+            Note::Both => (words::FOLDER_BOTH, true),
+            Note::OldNewer => (words::FOLDER_OLD_NEWER, true),
+            Note::Kept => (words::FOLDER_KEPT, false),
+            Note::Torn => (words::FOLDER_TORN, true),
+        })
+    }
+
     /// The Workbench page: its heading, states B (no conversations) and C (some), and the
     /// Engines section.
     pub fn page_tree(&self) -> Value {
@@ -1322,6 +1351,14 @@ impl Service {
                 "wb-store",
                 json!({"text": line, "tone": "attention"}),
             ));
+        }
+        if let Some((line, hides)) = self.folder_words() {
+            let props = if hides {
+                json!({"text": line, "tone": "attention"})
+            } else {
+                json!({"text": line})
+            };
+            kids.push(node("label", "wb-folder", props));
         }
         kids.extend(self.warm_line_for(self.panel_role(PANEL).as_deref(), false));
         if n == 0 {
