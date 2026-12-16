@@ -2050,6 +2050,7 @@ version = "0.3.0"
 dependencies = [
  "base64",
  "chrono",
+ "hideout-acl",
  "ring",
  "serde",
  "serde_json",

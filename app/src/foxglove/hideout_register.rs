@@ -169,11 +169,9 @@ mod real {
         fn read(&self, path: &Path) -> Option<String> {
             std::fs::read_to_string(path).ok()
         }
-        /// Written beside, then renamed over, so Hideout never reads half a file.
+        /// Written beside, flushed, then moved over, so Hideout never reads half a file.
         fn write(&self, path: &Path, text: &str) -> io::Result<()> {
-            let tmp = path.with_extension("toml.tmp");
-            std::fs::write(&tmp, text)?;
-            std::fs::rename(&tmp, path)
+            hideout_acl::write_replace(path, text.as_bytes())
         }
         fn is_file(&self, path: &Path) -> bool {
             path.is_file()

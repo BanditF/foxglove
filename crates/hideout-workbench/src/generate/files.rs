@@ -279,7 +279,7 @@ fn sha256(data: &[u8]) -> String {
 fn write_cache(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, data)?;
+    hideout_acl::write_temp(&tmp, data)?;
     crate::store::replace_file(&tmp, &dir.join(name))
 }
 

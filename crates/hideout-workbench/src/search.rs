@@ -338,7 +338,7 @@ impl PauseFile {
             self.data.join(format!("{PAUSE_FILE}.tmp")),
             self.data.join(PAUSE_FILE),
         );
-        std::fs::write(&tmp, text)?;
+        hideout_acl::write_temp(&tmp, text.as_bytes())?;
         // The tool reads the file on the event of the last write, without delete sharing: a
         // rename that lands then is refused. Ten tries, 20 ms apart, only after a failure.
         let last = replace_retrying(&crate::store::replace_file, &tmp, &to);

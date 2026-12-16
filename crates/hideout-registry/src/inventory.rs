@@ -456,10 +456,8 @@ impl Inventory {
         // Lab modules live in memory only (docs/hideout-lab.md).
         let mut kept = self.clone();
         kept.modules.retain(|_, m| m.source != LAB);
-        let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&kept).map_err(io::Error::other)?;
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        hideout_acl::write_replace(path, text.as_bytes())
     }
 
     /// Grants `asked` to `id`: never-list items are left out and returned (§6.6); the rest join

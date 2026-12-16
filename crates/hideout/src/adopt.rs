@@ -80,9 +80,7 @@ pub fn command(
 /// folder's private rights.
 fn mark_recheck(home: &Path) -> std::io::Result<()> {
     hideout_acl::create_private_dir_all(home)?;
-    let temp = home.join(format!("{RECHECK_MARKER}.tmp"));
-    std::fs::write(&temp, b"")?;
-    std::fs::rename(&temp, home.join(RECHECK_MARKER))
+    hideout_acl::write_replace(&home.join(RECHECK_MARKER), b"")
 }
 
 /// The id the app file in `folder` names, if it can be read.
@@ -145,6 +143,14 @@ mod tests {
     use super::*;
 
     const NOW: &str = "2026-11-12T08:00:00Z";
+
+    /// Sets or clears the read-only attribute of `path`: a save can't replace a read-only list.
+    fn read_only(path: &std::path::Path, on: bool) {
+        let mut perm = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(on);
+        std::fs::set_permissions(path, perm).unwrap();
+    }
 
     fn temp(name: &str) -> std::path::PathBuf {
         let d =
@@ -244,10 +250,11 @@ mod tests {
         let aside: SetAside = &|_, _| Ok(());
         run(&home, &folder("unsaved-one", "adopted", &one), NOW, aside).unwrap();
         let list = std::fs::read(home.join("inventory.json")).unwrap();
-        // A folder where the save writes its new file, so that the save fails.
-        let in_the_way = home.join("inventory.json.tmp");
+        // A list that is read only, so that the save fails.
+        let in_the_way = home.join("inventory.json");
         let moves = |_: &str, _: &str| -> Result<(), String> {
-            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+            read_only(&in_the_way, true);
+            Ok(())
         };
         let other = folder("unsaved-two", "adopted", &two);
         assert_eq!(
@@ -255,6 +262,7 @@ mod tests {
             Err(ASIDE_NOT_SAVED.to_string())
         );
         assert_eq!(std::fs::read(home.join("inventory.json")).unwrap(), list);
+        read_only(&in_the_way, false);
         assert_eq!(
             ASIDE_NOT_SAVED,
             "Hideout couldn't save its list of apps, so nothing was added or updated, but \
@@ -303,12 +311,12 @@ mod tests {
         // The same when the list can't be saved at the very end: the folder where the save
         // writes its new file appears only after the second pass began.
         std::fs::remove_file(&in_the_way).unwrap();
-        let tmp = home.join("inventory.json.tmp");
+        let tmp = home.join("inventory.json");
         calls.set(0);
         let blocks = |_: &str, _: &str| -> Result<(), String> {
             calls.set(calls.get() + 1);
             if calls.get() == 2 {
-                std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+                read_only(&tmp, true);
             }
             Ok(())
         };
@@ -317,7 +325,7 @@ mod tests {
             Err(ASIDE_NOT_SAVED.to_string())
         );
         assert_eq!(calls.get(), 2);
-        std::fs::remove_dir(&tmp).unwrap();
+        read_only(&tmp, false);
         let reg = Registry::open_from_env(&home).unwrap();
         assert_eq!(reg.inventory.modules[&id].version, "0.1.0");
     }

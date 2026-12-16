@@ -300,62 +300,10 @@ pub fn new_id(taken: impl Fn(&str) -> bool) -> String {
     }
 }
 
-/// Replaces `to` with `from` in one move that reaches the disk before it returns.
+/// Replaces `to` with `from` in one move that reaches the disk before it returns: `from` is
+/// flushed, a link at `to` is refused (one shared helper, #1827).
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        };
-        let wide = |p: &Path| -> Vec<u16> {
-            long_form(p)
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect()
-        };
-        let (f, t) = (wide(from), wide(to));
-        // SAFETY: both are NUL-terminated UTF-16 strings that live across the call.
-        let ok = unsafe {
-            MoveFileExW(
-                f.as_ptr(),
-                t.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
-    }
-}
-
-/// `path` for a Win32 call that stops at 260 characters (`MoveFileExW`: no help from Rust's own
-/// file functions, which lift the limit themselves): a plain `C:\...` path of 240 characters or
-/// more gets `\\?\` in front. Shorter paths, and anything with a `/`, `.` or `..` in it (which
-/// `\\?\` would read as a name), stay as they are.
-#[cfg(windows)]
-fn long_form(path: &Path) -> std::borrow::Cow<'_, Path> {
-    use std::borrow::Cow;
-    let Some(s) = path.to_str() else {
-        return Cow::Borrowed(path);
-    };
-    let b = s.as_bytes();
-    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\";
-    let plain = s
-        .split('\\')
-        .skip(1)
-        .all(|n| !n.is_empty() && n != "." && n != ".." && !n.contains('/'));
-    if s.len() >= 240 && drive && plain {
-        Cow::Owned(std::path::PathBuf::from(format!(r"\\?\{s}")))
-    } else {
-        Cow::Borrowed(path)
-    }
+    hideout_acl::replace_file(from, to)
 }
 
 /// What reading one index file found.
@@ -712,9 +660,7 @@ impl Store {
 }
 
 fn write_flushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = File::create(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
+    hideout_acl::write_temp(path, bytes)
 }
 
 #[cfg(test)]

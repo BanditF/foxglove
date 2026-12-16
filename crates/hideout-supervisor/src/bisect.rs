@@ -392,9 +392,7 @@ impl Search {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)
+        hideout_acl::write_replace(&path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Ends the search: the file goes.

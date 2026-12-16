@@ -292,11 +292,9 @@ fn write_record(path: &Path, boot: u64, ours: &BTreeMap<Key, Held>) {
             })
             .collect(),
     };
-    let tmp = path.with_extension("json.tmp");
     let written = serde_json::to_vec_pretty(&r)
         .map_err(io::Error::other)
-        .and_then(|b| std::fs::write(&tmp, b))
-        .and_then(|_| std::fs::rename(&tmp, path));
+        .and_then(|b| hideout_acl::write_replace(path, &b));
     if let Err(e) = written {
         log::warn!(
             "local services: record not written to {}: {e}",

@@ -202,9 +202,7 @@ fn write(path: &Path, table: &Table) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let text = toml::to_string_pretty(table).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    hideout_acl::write_replace(path, text.as_bytes())
 }
 
 /// Brings an older table up to [`SCHEMA`]; schema 1 is the first, so nothing to do yet.

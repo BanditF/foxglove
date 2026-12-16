@@ -141,17 +141,15 @@ pub fn write_png(path: &Path, image: &egui::ColorImage) -> io::Result<()> {
     for p in &image.pixels {
         rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
     }
-    let tmp = path.with_extension("png.tmp");
-    {
-        let file = io::BufWriter::new(std::fs::File::create(&tmp)?);
+    hideout_acl::write_replace_with(path, |file| {
+        let file = io::BufWriter::new(file);
         let mut enc = png::Encoder::new(file, w as u32, h as u32);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().map_err(io::Error::other)?;
         writer.write_image_data(&rgba).map_err(io::Error::other)?;
-        writer.finish().map_err(io::Error::other)?;
-    }
-    std::fs::rename(&tmp, path)
+        writer.finish().map_err(io::Error::other)
+    })
 }
 
 /// The file each window goes to: the main window to `out`, the flyout beside it as

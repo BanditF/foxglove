@@ -187,9 +187,7 @@ pub mod handoff {
             "latest_json": STANDARD.encode(&signed.json),
             "signature": String::from_utf8_lossy(&signed.sig).trim(),
         });
-        let tmp = dir.join(format!("{FILE}.tmp"));
-        std::fs::write(&tmp, body.to_string())?;
-        std::fs::rename(&tmp, dir.join(FILE))?;
+        hideout_acl::write_replace(&dir.join(FILE), body.to_string().as_bytes())?;
         Ok(())
     }
 

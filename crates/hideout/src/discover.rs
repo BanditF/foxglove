@@ -2350,6 +2350,14 @@ pub(crate) mod tests {
         assert_eq!(open, [true, true, false]);
     }
 
+    /// Sets or clears the read-only attribute of `path`: a save can't replace a read-only list.
+    fn read_only(path: &std::path::Path, on: bool) {
+        let mut perm = std::fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(on);
+        std::fs::set_permissions(path, perm).unwrap();
+    }
+
     pub(crate) fn temp(name: &str) -> PathBuf {
         let d = crate::scratch::temp_dir()
             .join(format!("hideout-discover-{}-{name}", std::process::id()));
@@ -2431,16 +2439,17 @@ pub(crate) mod tests {
         sib_added_and_allowed(&s);
         sib_write(&mut s, "0.2.0", "svc2.exe", b"program v2");
         let c = discover(&s.f, &s.home, &[GADGET.to_string()]).remove(0);
-        // A folder where the save writes its new file, so that the save fails.
-        let in_the_way = s.home.join("inventory.json.tmp");
+        // A list that is read only, so that the save fails.
+        let in_the_way = s.home.join("inventory.json");
         let moves = |_: &str, _: &str| -> Result<(), String> {
-            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+            read_only(&in_the_way, true);
+            Ok(())
         };
         assert_eq!(
             add(&s.f, &s.home, &temp("aside-unsaved-stg"), &c, NOW, &moves),
             Err(words::aside_not_saved_update(&c.name))
         );
-        std::fs::remove_dir(&in_the_way).unwrap();
+        read_only(&in_the_way, false);
         let reg = hideout_registry::Registry::open_from_env(&s.home).unwrap();
         assert_eq!(reg.inventory.modules[GADGET].version, "0.1.0");
     }

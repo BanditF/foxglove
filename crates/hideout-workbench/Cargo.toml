@@ -16,6 +16,7 @@ path = "src/bin/hideout-workbench.rs"
 test = false
 
 [dependencies]
+hideout-acl = { path = "../hideout-acl" }
 # (A3 S7) An earlier conversation's pictures go to the hub as assets, base64 on the wire.
 base64 = "0.22"
 # The module side of the router wire (contract §7.5, §8), with an in-process Session for tests.

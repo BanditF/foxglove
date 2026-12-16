@@ -83,9 +83,7 @@ impl HubRun {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)
+        hideout_acl::write_replace(&path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// A start at `now_ms` by `pid`: counts the last run if it ended uncleanly, then marks this
