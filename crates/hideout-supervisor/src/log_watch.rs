@@ -99,6 +99,25 @@ impl LogWatch {
 
     /// [`LogWatch::start`] with its pacing and the roll given (a test counts the attempts).
     pub fn start_with(dir: &Path, cap: u64, pace: Pace, roller: Roller) -> io::Result<LogWatch> {
+        Self::start_probed(
+            dir,
+            cap,
+            pace,
+            roller,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// [`LogWatch::start_with`] plus, in tests, a probe that gets one message each time a scan
+    /// considers a log over the cap (rolled, failed, or left alone in its back-off).
+    fn start_probed(
+        dir: &Path,
+        cap: u64,
+        pace: Pace,
+        roller: Roller,
+        #[cfg(test)] probe: Option<std::sync::mpsc::Sender<()>>,
+    ) -> io::Result<LogWatch> {
         std::fs::create_dir_all(dir)?;
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: plain calls with valid arguments; each handle made here is closed exactly once:
@@ -135,7 +154,17 @@ impl LogWatch {
         let thread = std::thread::Builder::new()
             .name("module-log-watch".into())
             .spawn(move || {
-                watch(&path, cap, pace, roller, &f, &i, &q);
+                watch(
+                    &path,
+                    cap,
+                    pace,
+                    roller,
+                    &f,
+                    &i,
+                    &q,
+                    #[cfg(test)]
+                    probe,
+                );
                 // SAFETY: the thread owns these two handles; `quit` is the watcher's.
                 unsafe {
                     CloseHandle(f.get());
@@ -188,6 +217,7 @@ fn scan(
     pace: Pace,
     roll: &mut Roller,
     failing: &mut BTreeMap<PathBuf, Instant>,
+    #[cfg(test)] probe: &Option<std::sync::mpsc::Sender<()>>,
 ) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -207,6 +237,10 @@ fn scan(
             .get(&path)
             .is_some_and(|until| Instant::now() < *until)
         {
+            #[cfg(test)]
+            if let Some(p) = probe {
+                let _ = p.send(());
+            }
             continue;
         }
         match roll(&path, cap) {
@@ -221,6 +255,10 @@ fn scan(
                 );
                 failing.insert(path, Instant::now() + pace.backoff);
             }
+        }
+        #[cfg(test)]
+        if let Some(p) = probe {
+            let _ = p.send(());
         }
     }
 }
@@ -279,7 +317,17 @@ unsafe fn cancel(folder: &H, ov: &OVERLAPPED) {
     GetOverlappedResult(folder.get(), ov, &mut n, 1);
 }
 
-fn watch(dir: &Path, cap: u64, pace: Pace, mut roll: Roller, folder: &H, io_ev: &H, quit: &H) {
+#[allow(clippy::too_many_arguments)]
+fn watch(
+    dir: &Path,
+    cap: u64,
+    pace: Pace,
+    mut roll: Roller,
+    folder: &H,
+    io_ev: &H,
+    quit: &H,
+    #[cfg(test)] probe: Option<std::sync::mpsc::Sender<()>>,
+) {
     let mut failing = BTreeMap::new();
     // DWORD-aligned, as the call needs.
     let mut buf = [0u32; 1024];
@@ -311,7 +359,15 @@ fn watch(dir: &Path, cap: u64, pace: Pace, mut roll: Roller, folder: &H, io_ev: 
             let mut n = 0u32;
             // Looked at after the request is pending: a change during the look is not lost.
             if look {
-                scan(dir, cap, pace, &mut roll, &mut failing);
+                scan(
+                    dir,
+                    cap,
+                    pace,
+                    &mut roll,
+                    &mut failing,
+                    #[cfg(test)]
+                    &probe,
+                );
             }
             // At least `min_gap` between looks, waiting on quit so a stop is not held up.
             if WaitForSingleObject(quit.get(), pace.min_gap.as_millis() as u32) == WAIT_OBJECT_0 {
@@ -507,21 +563,30 @@ mod tests {
             min_gap: Duration::from_millis(50),
             backoff: Duration::from_secs(30),
         };
+        let (tx, rx) = std::sync::mpsc::channel();
         let watch =
-            LogWatch::start_with(&logs, cap, pace, counting(attempts.clone(), true)).unwrap();
-        until("the first attempt", || attempts.load(Ordering::SeqCst) >= 1);
-        // Nudge it with more flushed writes, for a good second: still one attempt.
+            LogWatch::start_probed(&logs, cap, pace, counting(attempts.clone(), true), Some(tx))
+                .unwrap();
+        // The first scan makes the one attempt (the probe fires after it).
+        let wait = Duration::from_secs(60);
+        rx.recv_timeout(wait).expect("the first scan");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        // Each flushed write is a notice; wait for the scan it brings, three times over. Every
+        // one must find the file in its back-off, so still one attempt (no clock involved).
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(1500) {
-            f.write_all(b"more\n").unwrap();
+        for _ in 0..3 {
+            f.write_all(
+                b"more
+",
+            )
+            .unwrap();
             f.sync_all().unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            rx.recv_timeout(wait).expect("a scan after the write");
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
         // No temp files are left in the logs folder, and the live file was not touched.
         let names: Vec<_> = std::fs::read_dir(&logs)
             .unwrap()
