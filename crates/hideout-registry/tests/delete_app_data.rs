@@ -402,3 +402,40 @@ fn a_lab_id_is_refused_and_nothing_is_deleted() {
         .join("0.1.0/data/d.txt")
         .is_file());
 }
+
+/// What the Apps page needs to tell a link in the way from a file in use (#1983): nothing is in
+/// the way on a plain tree; `modules\<id>` as a junction is named by its own path; a junction as
+/// `app-data` or as `modules` is only "shared", never named; another app is not affected by it.
+#[test]
+fn the_link_that_refuses_a_delete_is_named_only_when_it_is_the_apps_own() {
+    use hideout_registry::app_data::DataLink;
+    let f = fixture("linkname");
+    assert_eq!(f.reg.data_link_in_way(ID), None);
+    assert_eq!(f.reg.data_link_in_way("not an id"), None);
+    let decoy = temp("linkname-decoy");
+    std::fs::remove_dir_all(f.home.join("app-data")).unwrap();
+    junction(&f.home.join("app-data"), &decoy);
+    assert_eq!(f.reg.data_link_in_way(ID), Some(DataLink::Shared));
+    assert!(f.reg.delete_app_data(ID).is_err());
+
+    let f = fixture("linkname2");
+    let decoy = temp("linkname2-decoy");
+    let base = f.home.join("modules").join(ID);
+    std::fs::remove_dir_all(&base).unwrap();
+    junction(&base, &decoy);
+    assert_eq!(f.reg.data_link_in_way(ID), Some(DataLink::Own(base)));
+    assert_eq!(f.reg.data_link_in_way(OTHER), None);
+
+    // `modules` itself a link: shared. Not reported for an app whose own folder isn't there.
+    let f = fixture("linkname3");
+    let moved = f.home.join("modules-real");
+    std::fs::rename(f.home.join("modules"), &moved).unwrap();
+    junction(&f.home.join("modules"), &moved);
+    assert_eq!(f.reg.data_link_in_way(ID), Some(DataLink::Shared));
+    std::fs::remove_dir_all(moved.join(ID)).unwrap();
+    assert_eq!(
+        f.reg.data_link_in_way(ID),
+        None,
+        "the delete never looked at it"
+    );
+}

@@ -14,6 +14,16 @@ pub const APP_DATA_DIR: &str = "app-data";
 /// The same for a lab module: `<home>\lab-app-data`, so a lab run never reaches the real one.
 pub const LAB_APP_DATA_DIR: &str = "lab-app-data";
 
+/// A link that stops a delete of an app's data ([`Registry::data_link_in_way`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataLink {
+    /// The app's own folder `modules\<id>` is a link; deleting that folder by hand also deletes
+    /// the app's settings.
+    Own(PathBuf),
+    /// A folder that holds other apps' folders as well is a link. Nothing to name.
+    Shared,
+}
+
 impl Registry {
     /// The data root of `id`, or `None` when `id` can't name exactly one folder (not an id of
     /// §4.3, or one that Windows would read as a path piece, a device name or a changed name).
@@ -113,6 +123,33 @@ impl Registry {
         }
         delete_one(&dir)?;
         Ok(true)
+    }
+
+    /// The link that makes [`Registry::delete_app_data`] refuse for `id`, if there is one. Reads
+    /// only; `None` when nothing is in the way, for a lab app and for an id that names no
+    /// folder. For the words of a card that says why the data stays.
+    ///
+    /// Only this app's own folder is ever named ([`DataLink::Own`]); a link in a folder that
+    /// holds every app's (`app-data`, `modules`) is [`DataLink::Shared`] and names nothing, so
+    /// no card can send the user to delete a folder that belongs to other apps. `modules` and
+    /// `modules\<id>` count only when `modules\<id>` exists, as the delete only checks them then.
+    pub fn data_link_in_way(&self, id: &str) -> Option<DataLink> {
+        if self.is_lab(id) || self.app_data_dir(id).is_none() {
+            return None;
+        }
+        if is_link(&self.home.join(APP_DATA_DIR)) {
+            return Some(DataLink::Shared);
+        }
+        let modules = self.home.join("modules");
+        let base = modules.join(id);
+        std::fs::symlink_metadata(&base).ok()?;
+        if is_link(&modules) {
+            Some(DataLink::Shared)
+        } else if is_link(&base) {
+            Some(DataLink::Own(base))
+        } else {
+            None
+        }
     }
 
     /// Deletes everything Hideout keeps for `id` that the app wrote itself, on the user's

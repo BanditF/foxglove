@@ -22,7 +22,7 @@ use hideout_registry::{secrets_addition, Registry};
 use hideout_router::secrets::{MemorySecrets, SecretStore};
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
-use hideout_supervisor::data_choice::DataChoice;
+use hideout_supervisor::data_choice::{DataChoice, DataRule};
 use hideout_supervisor::driver::{set_launch_hook, NotFinished, Supervisor};
 use hideout_supervisor::win::Process;
 
@@ -920,7 +920,8 @@ fn finish_removing_after_a_reinstall_deletes_nothing() {
 }
 
 /// What must hold: an app whose manifest can't be read is asked to Delete and keeps its data,
-/// end to end.
+/// and says so (a Delete that is not carried out is never a silent Ok), end to end. A Keep
+/// answer or no answer finishes as before.
 #[test]
 fn an_unreadable_manifest_keeps_the_data_on_delete() {
     let id = format!("example.rm.nomanifest-{}", std::process::id());
@@ -935,10 +936,63 @@ fn an_unreadable_manifest_keeps_the_data_on_delete() {
     )
     .unwrap();
     let sup = Supervisor::start(&home, hub());
-    sup.remove(&id, Some(DataChoice::Delete)).unwrap();
-    assert!(!installed(&home, &id));
+    assert_eq!(sup.data_rule(&id), DataRule::CantRead);
+    let said = sup.remove(&id, Some(DataChoice::Delete)).unwrap_err();
+    assert!(said.contains("couldn't check"), "{said}");
+    assert!(!installed(&home, &id), "the app is removed all the same");
     assert!(files.iter().all(|f| f.exists()));
-    assert!(!sup.take_data_kept(&id));
+    assert!(sup.take_data_kept(&id));
+    assert!(sup.take_data_not_checked(&id));
+    assert!(!sup.take_data_not_checked(&id), "says so once");
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What the Apps page may offer: `keep` is no choice, `ask` and `remove` are a choice, and an
+/// unreadable manifest or an id that is not installed is "can't read" (the data stays).
+#[test]
+fn the_data_rule_is_keeps_asks_or_cant_read() {
+    for (name, policy, want) in [
+        ("rk", Some("keep"), DataRule::Keeps),
+        ("ra", Some("ask"), DataRule::Asks),
+        ("rr", Some("remove"), DataRule::Asks),
+        ("rd", None, DataRule::Asks),
+    ] {
+        let id = format!("example.rm.rule-{name}-{}", std::process::id());
+        let home = home_with_policy(&id, false, policy);
+        let sup = Supervisor::start(&home, hub());
+        assert_eq!(sup.data_rule(&id), want, "{name}");
+        assert_eq!(sup.data_rule("example.rm.nobody"), DataRule::CantRead);
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+}
+
+/// What must hold: a Delete asked for where the rule can't be read is also reported by a
+/// Finish removing that has no readable policy (a failed Remove with an unreadable manifest).
+#[test]
+fn finish_removing_with_an_unreadable_rule_keeps_the_data_and_says_so() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let id = format!("example.rm.finish-unread-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    let version = home.join("modules").join(&id).join("0.1.0");
+    std::fs::write(version.join("module.toml"), "not = [a manifest").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(version.join("ping.exe"))
+        .unwrap();
+    let sup = Supervisor::start(&home, hub());
+    assert!(sup.remove(&id, Some(DataChoice::Delete)).is_err());
+    drop(held);
+    assert_eq!(
+        sup.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Err(NotFinished::DataKept(
+            hideout_supervisor::driver::DATA_NOT_CHECKED.into()
+        ))
+    );
+    assert!(files.iter().all(|f| f.exists()));
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
@@ -971,7 +1025,7 @@ fn after_a_restart_finish_removing_keeps_the_data_and_says_so() {
     assert_eq!(
         fresh.finish_removal(&id, false, Some(DataChoice::Delete)),
         Err(NotFinished::DataKept(
-            hideout_supervisor::driver::DATA_KEPT_RESTARTED.into()
+            hideout_supervisor::driver::DATA_NOT_CHECKED.into()
         ))
     );
     assert!(files.iter().all(|f| f.exists()));

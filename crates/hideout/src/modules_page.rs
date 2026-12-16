@@ -13,7 +13,7 @@ pub const ID: &str = "hub.modules";
 pub const TITLE: &str = hideout_shell::modules_list::TITLE;
 
 #[cfg(windows)]
-use hideout_supervisor::data_choice::DataChoice;
+use hideout_supervisor::data_choice::{DataChoice, DataRule};
 #[cfg(windows)]
 use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
 
@@ -119,6 +119,11 @@ pub trait Actions {
     fn remove(&self, _id: &str, _choice: DataChoice) -> Result<(), String> {
         Err("no supervisor in this hub".into())
     }
+    /// What the confirm may offer for the app's data: a choice, none because its maker keeps the
+    /// data, or none because its rule can't be read (the data then stays, and the page says so).
+    fn data_rule(&self, _id: &str) -> DataRule {
+        DataRule::Asks
+    }
     /// The page Update Hideout opens for `id` (#991): its catalog's release page, else the
     /// releases page. `None`: the releases page.
     fn update_hideout_url(&self, _id: &str) -> Option<String> {
@@ -212,10 +217,32 @@ fn finish_failure(
             folder: home.display().to_string(),
         },
         NotFinished::ListBusy => busy_if_gone(remove_failure_at(home, id)),
-        NotFinished::DataKept(_) => RemoveFailure::DataKept {
+        NotFinished::DataKept(said) => RemoveFailure::DataKept {
             folder: home.display().to_string(),
+            why: if said == hideout_supervisor::driver::DATA_NOT_CHECKED {
+                hideout_shell::modules_list::DataWhy::NotChecked
+            } else {
+                data_why(home, id)
+            },
         },
         NotFinished::Other(_) => remove_failure_at(home, id),
+    }
+}
+
+/// Why `id`'s data was kept after a delete that was asked for: a link in the way (the card names
+/// only the app's own folder, or none, and offers no retry), else a file in use (Finish removing
+/// tries again).
+#[cfg(windows)]
+fn data_why(home: &std::path::Path, id: &str) -> hideout_shell::modules_list::DataWhy {
+    use hideout_registry::app_data::DataLink;
+    use hideout_shell::modules_list::DataWhy;
+    match hideout_registry::Registry::open_to_read_from_env(home)
+        .ok()
+        .and_then(|reg| reg.data_link_in_way(id))
+    {
+        Some(DataLink::Own(folder)) => DataWhy::Link(folder.display().to_string()),
+        Some(DataLink::Shared) => DataWhy::SharedLink,
+        None => DataWhy::InUse,
     }
 }
 
@@ -341,6 +368,9 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn remove(&self, id: &str, choice: DataChoice) -> Result<(), String> {
         hideout_supervisor::driver::Supervisor::remove(self, id, Some(choice))
     }
+    fn data_rule(&self, id: &str) -> DataRule {
+        hideout_supervisor::driver::Supervisor::data_rule(self, id)
+    }
     fn update_hideout_url(&self, id: &str) -> Option<String> {
         Some(hideout_supervisor::driver::Supervisor::update_hideout_url(
             self, id,
@@ -364,8 +394,14 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     }
     fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
         if hideout_supervisor::driver::Supervisor::take_data_kept(self, id) {
+            let checked = !hideout_supervisor::driver::Supervisor::take_data_not_checked(self, id);
             return hideout_shell::modules_list::RemoveFailure::DataKept {
                 folder: self.home().display().to_string(),
+                why: if checked {
+                    data_why(self.home(), id)
+                } else {
+                    hideout_shell::modules_list::DataWhy::NotChecked
+                },
             };
         }
         remove_failure_at(self.home(), id)
@@ -662,6 +698,7 @@ impl ModulesPage {
             | Click::CopyDiagnostics
             | Click::AskRemove(_)
             | Click::Remove(_)
+            | Click::PickData(_)
             | Click::CancelRemove
             | Click::DismissRemove(_)
             | Click::FinishRemove(_)
@@ -688,6 +725,10 @@ impl ModulesPage {
             Click::CopyDiagnostics => false,
             Click::AskRemove(id) => {
                 self.ask.ask(&id);
+                // An app whose data always stays, or whose rule can't be read, shows no choice.
+                if let Some(a) = a {
+                    self.ask.set_rule(&id, a.data_rule(&id));
+                }
                 if let (Some(a), Some(fresh)) = (a, self.fresh.clone()) {
                     let asked = id.clone();
                     a.ask_saved_secrets(
@@ -707,6 +748,11 @@ impl ModulesPage {
             }
             Click::CancelRemove => {
                 self.ask.cancel();
+                false
+            }
+            // Only the user's pick on a radio; nothing is removed by it.
+            Click::PickData(choice) => {
+                self.ask.set_choice(choice);
                 false
             }
             Click::DismissRemove(id) => {
@@ -2353,6 +2399,8 @@ impl hideout_shell::Page for ModulesPage {
             // Without a supervisor (a second hub) there is nothing to stop it with.
             can_remove: self.actions.is_some(),
             stored: self.ask.stored(),
+            choice: self.ask.choice(),
+            no_choice: Some(self.ask.rule()).filter(|r| *r != DataRule::Asks),
             leftovers: Some(self.ask.leftovers()),
         };
         let mut grant = self.grant.take();

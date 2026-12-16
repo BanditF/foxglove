@@ -1,6 +1,6 @@
 use super::*;
 use hideout_shell::modules_list::Installed;
-use hideout_supervisor::data_choice::DataChoice;
+use hideout_supervisor::data_choice::{DataChoice, DataRule};
 use serde_json::json;
 
 #[test]
@@ -3659,6 +3659,7 @@ impl Actions for DataRemover {
     fn remove_failure(&self, _: &str) -> hideout_shell::modules_list::RemoveFailure {
         hideout_shell::modules_list::RemoveFailure::DataKept {
             folder: self.home.display().to_string(),
+            why: hideout_shell::modules_list::DataWhy::InUse,
         }
     }
     fn finish_removal(
@@ -3758,8 +3759,198 @@ fn a_data_kept_finish_is_told_as_data_kept() {
             &hideout_supervisor::driver::NotFinished::DataKept("a file is held".into())
         ),
         RemoveFailure::DataKept {
-            folder: home.display().to_string()
+            folder: home.display().to_string(),
+            why: hideout_shell::modules_list::DataWhy::InUse,
         }
     );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A supervisor that records the choice of each Remove, and says whether the app's maker keeps
+/// its data.
+struct ChoiceRecorder {
+    rule: DataRule,
+    sent: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl Actions for ChoiceRecorder {
+    fn start_normally(&self) {}
+    fn start_again(&self, _: &str) {}
+    fn start_with_defaults(&self, _: &str) {}
+    fn go_back(&self, _: &str) {}
+    fn turn_off(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn turn_on(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn check_for_updates(&self, _: &str) {}
+    fn force_update(&self, _: &str) {}
+    fn data_rule(&self, _: &str) -> DataRule {
+        self.rule
+    }
+    fn remove(&self, id: &str, choice: DataChoice) -> Result<(), String> {
+        self.sent
+            .borrow_mut()
+            .push(format!("remove {id} {choice:?}"));
+        Ok(())
+    }
+}
+
+fn choice_page(rule: DataRule) -> (ModulesPage, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    let fake = ChoiceRecorder {
+        rule,
+        sent: Default::default(),
+    };
+    let sent = fake.sent.clone();
+    let page = ModulesPage {
+        installed: vec![Installed {
+            adopted: false,
+            id: "m.a".into(),
+            name: "Art".into(),
+            version: "1.0.0".into(),
+            enabled: false,
+            dev: false,
+            dev_folder: None,
+        }],
+        facts: None,
+        actions: Some(Box::new(fake)),
+        safe_by_closes: false,
+        finder: None,
+        fresh: None,
+        grant: None,
+        perm: None,
+        discover: None,
+        restarts: Default::default(),
+        done: Default::default(),
+        ask: Default::default(),
+        told: Default::default(),
+        off_for_update: Default::default(),
+        focus_row: None,
+        no_card: Default::default(),
+        host: None,
+    };
+    (page, sent)
+}
+
+/// What must hold (#1983): Remove with nothing picked sends Keep; Delete goes only after a
+/// radio's PickData; Cancel forgets the pick; a retry (Try again) keeps the last pick.
+#[test]
+fn remove_sends_keep_unless_the_user_picked_delete() {
+    use hideout_shell::modules_list::Click;
+    let (mut page, sent) = choice_page(DataRule::Asks);
+    page.on_click(Click::AskRemove("m.a".into()));
+    assert_eq!(page.ask.choice(), DataChoice::Keep, "Keep is the default");
+    page.on_click(Click::Remove("m.a".into()));
+    assert_eq!(*sent.borrow(), ["remove m.a Keep"]);
+
+    // Delete picked, then Cancel: the next question starts at Keep and sends Keep.
+    page.on_click(Click::AskRemove("m.a".into()));
+    page.on_click(Click::PickData(DataChoice::Delete));
+    assert_eq!(page.ask.choice(), DataChoice::Delete);
+    page.on_click(Click::CancelRemove);
+    page.on_click(Click::AskRemove("m.a".into()));
+    assert_eq!(
+        page.ask.choice(),
+        DataChoice::Keep,
+        "Cancel cleared the pick"
+    );
+    page.on_click(Click::Remove("m.a".into()));
+    assert_eq!(sent.borrow()[1], "remove m.a Keep");
+
+    // Delete picked and confirmed.
+    page.on_click(Click::AskRemove("m.a".into()));
+    page.on_click(Click::PickData(DataChoice::Delete));
+    page.on_click(Click::Remove("m.a".into()));
+    assert_eq!(sent.borrow()[2], "remove m.a Delete");
+
+    // A Remove that failed, then Try again: the same pick; picking Keep sends Keep.
+    page.ask.failed(
+        "m.a",
+        Some(("Art".into(), false)),
+        hideout_shell::modules_list::RemoveFailure::Kept,
+    );
+    page.on_click(Click::AskRemove("m.a".into()));
+    assert_eq!(
+        page.ask.choice(),
+        DataChoice::Delete,
+        "a retry keeps the pick"
+    );
+    page.on_click(Click::PickData(DataChoice::Keep));
+    page.on_click(Click::Remove("m.a".into()));
+    assert_eq!(sent.borrow()[3], "remove m.a Keep");
+    // A pick without a question, or Remove without one, sends nothing.
+    page.on_click(Click::Remove("m.a".into()));
+    assert_eq!(sent.borrow().len(), 4);
+}
+
+/// What must hold: an app whose maker keeps its data, or whose rule can't be read, shows no
+/// choice, and a pick sent anyway (it can't come from the page) still sends Keep.
+#[test]
+fn an_app_with_no_choice_sends_keep_whatever_arrives() {
+    use hideout_shell::modules_list::Click;
+    for rule in [DataRule::Keeps, DataRule::CantRead] {
+        let (mut page, sent) = choice_page(rule);
+        page.on_click(Click::AskRemove("m.a".into()));
+        assert_eq!(page.ask.rule(), rule);
+        page.on_click(Click::PickData(DataChoice::Delete));
+        assert_eq!(page.ask.choice(), DataChoice::Keep);
+        page.on_click(Click::Remove("m.a".into()));
+        assert_eq!(*sent.borrow(), ["remove m.a Keep"], "{rule:?}");
+    }
+    // An app that asks shows the choice.
+    let (mut page, _) = choice_page(DataRule::Asks);
+    page.on_click(Click::AskRemove("m.a".into()));
+    assert_eq!(page.ask.rule(), DataRule::Asks);
+}
+
+/// What must hold: the supervisor's "couldn't check" reason reaches the card as such, and a link
+/// in the way is named only for the app's own folder, never for a folder every app shares.
+#[cfg(windows)]
+#[test]
+fn the_card_tells_not_checked_and_links_apart() {
+    use hideout_shell::modules_list::{DataWhy, RemoveFailure};
+    use std::os::windows::process::CommandExt as _;
+    assert_eq!(
+        hideout_shell::modules_list::NOT_CHECKED,
+        hideout_supervisor::driver::DATA_NOT_CHECKED
+    );
+    let home = empty_folder("finish-notchecked");
+    save_list(&home, &[]);
+    let said = hideout_supervisor::driver::NotFinished::DataKept(
+        hideout_supervisor::driver::DATA_NOT_CHECKED.into(),
+    );
+    assert_eq!(
+        finish_failure(&home, "m.a", &said),
+        RemoveFailure::DataKept {
+            folder: home.display().to_string(),
+            why: DataWhy::NotChecked,
+        }
+    );
+    let junction = |link: std::path::PathBuf, target: std::path::PathBuf| {
+        std::fs::create_dir_all(&target).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    save_list(&home, &["m.a"]);
+    // `app-data` a link: shared, no path to name.
+    junction(home.join("app-data"), home.join("elsewhere"));
+    let why = data_why(&home, "m.a");
+    assert_eq!(why, DataWhy::SharedLink);
+    assert!(!why.can_retry());
+    std::fs::remove_dir(home.join("app-data")).unwrap();
+    // The app's own `modules\m.a` a link: that folder, and only that one, is named.
+    std::fs::create_dir_all(home.join("modules")).unwrap();
+    junction(home.join("modules").join("m.a"), home.join("elsewhere2"));
+    let own = home.join("modules").join("m.a");
+    let why = data_why(&home, "m.a");
+    assert_eq!(why, DataWhy::Link(own.display().to_string()));
+    assert!(!why.can_retry());
     let _ = std::fs::remove_dir_all(&home);
 }
