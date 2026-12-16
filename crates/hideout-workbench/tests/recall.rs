@@ -550,3 +550,44 @@ fn the_command_starts_nothing() {
         assert!(!src.contains(banned), "{banned}");
     }
 }
+
+#[test]
+fn another_file_size_without_memory_marks_it_unknown_and_says_what_to_pass() {
+    let dir = scratch("memory-drop");
+    let file = dir.join(models::FILE);
+    let floor = LocalSpec::shipped().model[0].vram_mib.unwrap().to_string();
+    let rec = |bytes: &str, size: &str, mem: Option<&str>| {
+        let mut a = vec!["record", QWEN4, size, "pass", "--file-bytes", bytes];
+        if let Some(m) = mem {
+            a.extend(["--memory-mib", m]);
+        }
+        go(&file, &a)
+    };
+    let need = || models::read(&file).0.note(QWEN4).unwrap().vram_mib_long;
+    assert_eq!(rec("100", "1048576", Some(&floor)).code, 0);
+    // Same size and file: kept, and no warning.
+    let same = rec("100", "1048576", None);
+    assert_eq!(need(), Some(floor.parse().unwrap()));
+    assert!(!same.line.contains("--memory-mib"), "{}", same.line);
+    // Another file size: unknown (null, never 0), and the one line says what to pass.
+    let other = rec("200", "1048576", None);
+    assert_eq!(other.code, 0);
+    assert_eq!(need(), None);
+    assert!(other.line.contains("--memory-mib"), "{}", other.line);
+    assert!(other.line.contains("unknown"), "{}", other.line);
+    assert!(!other.line.contains(char::from(10)));
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("\"vram_mib_long\": 0"), "{raw}");
+    // Nothing to lose: no warning when there was no reading.
+    let again = rec("300", "1048576", None);
+    assert!(!again.line.contains("--memory-mib"), "{}", again.line);
+    // A reading given with the new file replaces it, no warning.
+    rec("300", "1048576", Some(&floor));
+    let given = rec("400", "1048576", Some(&floor));
+    assert_eq!(need(), Some(floor.parse().unwrap()));
+    assert!(!given.line.contains("unknown"), "{}", given.line);
+    // Another size, no memory: unknown and told.
+    let size = rec("400", "524288", None);
+    assert_eq!(need(), None);
+    assert!(size.line.contains("--memory-mib"), "{}", size.line);
+}
