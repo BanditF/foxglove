@@ -721,3 +721,23 @@ fn inkling_with_too_little_free_and_nothing_to_swap_does_not_fit() {
     );
     assert_eq!(m.count("load"), 0);
 }
+
+#[test]
+fn gemma_loads_beside_qwen_without_unloading_it() {
+    const GEMMA: &str = "gemma-4-12b-it-qat";
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": GEMMA, "size_bytes": 7_150_994_912u64, "loaded_instances": []}),
+    ];
+    let mut r = LocalRoute::new(LocalSpec::shipped());
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    // About 9.5 GB free beside Qwen: gemma's 7.9 GB fits, so nothing is swapped out.
+    m.free.set(Some(9_500));
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("fits beside");
+    assert_eq!(p.model, GEMMA);
+    assert_eq!(m.count("unload"), 0, "{:?}", m.log());
+    assert_eq!(m.count(&format!("load:{GEMMA}:32768")), 1, "{:?}", m.log());
+    assert_eq!(m.instances(QWEN4).len(), 1);
+}

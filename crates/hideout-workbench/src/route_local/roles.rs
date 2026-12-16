@@ -76,6 +76,16 @@ impl LocalSpec {
             .collect()
     }
 
+    /// The models that serve `role` and, when `needs_images`, were measured to read pictures
+    /// (capability `images`). A picture request never gets a model without it: with none, the
+    /// answer is empty, never the text-only list.
+    pub fn models_for<'a>(&'a self, role: Option<&str>, needs_images: bool) -> Vec<&'a ModelSpec> {
+        self.models_of(role)
+            .into_iter()
+            .filter(|m| !needs_images || m.capabilities.iter().any(|c| c == "images"))
+            .collect()
+    }
+
     /// Whether the model the server calls `id` serves `role` (resolved).
     pub fn serves(&self, id: &str, role: Option<&str>) -> bool {
         let want = self.resolve_role(role);
