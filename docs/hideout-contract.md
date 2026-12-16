@@ -43,6 +43,13 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.48, clarification** (#1994, Part of #1987), hub-side only, no wire, manifest, permission,
+  error id or version change: `hub.gaming` means "compute is held" and the keyboard's game layer
+  (`keyboard.game_mode`) no longer turns it on, because the layer is no evidence that the GPU or CPU
+  is in use (§8.8, §7.4). `hub.gaming.why` may read `keyboard` while `hub.gaming` is false: that
+  is a hint for Hideout's own tray and `--gaming`. A reader of `hub.gaming` needs no change; an app
+  that wants the layer for its own UI reads `keyboard.game_mode`. Measured load (a later slice) will
+  join the hold, and the games list and the user's toggle stay.
 - **1.48** (`HIDEOUT_DATA_ROOT`: a data folder per module id, handed at launch), hub stays
   **1.17**: a started module gets one more launch variable (§7.5), `HIDEOUT_DATA_ROOT`, the
   absolute path of a folder the hub made for that module id. No new message, call, permission,
@@ -3122,8 +3129,9 @@ Object too. That is by design: any process of the user can read whether Hideout 
 so an app's `facts.read:hub.gaming` consent line is informational, not a gate. A caller that may
 not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its request, within about
 200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
-the reason in words (`you turned it on`, `game running`, `keyboard game layer`), and exits **0** when gaming is off
-and **3** when it is on. **Only 0 means off and only 3 means on; every other code means "can't
+the reason in words (`you turned it on`, `game running`), and exits **0** when gaming is off
+and **3** when it is on. While only the keyboard's game layer is on it prints `off (keyboard game
+layer is on: a hint, nothing is held)` and exits 0: the layer is no reason to hold work. **Only 0 means off and only 3 means on; every other code means "can't
 tell"** and MUST NOT be read as off: **5** no hub is running (nothing changed), **2** a usage
 error or a running hub too old to know the word, **4** the pipe was busy, **1** a foreign pipe or an
 answer that couldn't be read. An older `hideout.exe` (before 1.41) doesn't know `--gaming` and does
@@ -4212,23 +4220,24 @@ passes on at all is §8.5's *Who may send*.
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
 (v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.41) `hub.gaming` and `hub.gaming.why`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
 
-**`hub.gaming` (v1.41).** A bool the hub always publishes, `false` included. It is true while any
-of these holds: the user's own **Gaming mode** (the tray item, saved as `[gaming] on`, §7.3), or
-Foxglove's game mode (`keyboard.game_mode`) while a connected app owns the `keyboard.*` fact route,
-or (v1.42) a game from the games list runs. What must hold:
+**`hub.gaming` (v1.41).** A bool the hub always publishes, `false` included. It means compute is
+held, and is true while either of these holds: the user's own **Gaming mode** (the tray item, saved as
+`[gaming] on`, §7.3), or (v1.42) a game from the games list runs. (v1.41 and v1.42 also counted
+Foxglove's game mode, `keyboard.game_mode`; since the #1994 clarification it is a hint only and
+never turns `hub.gaming` on: it is no evidence that compute is tied up.) What must hold:
 - only the hub writes it (`facts.set` on `hub.*` answers error 5);
 - it is true or false, never missing, on a hub that has it; no value means a hub older than 1.41,
   which a reader treats as not gaming;
-- `keyboard.game_mode` counts only while a live app owns the route, and an app that loses its
-  last connection (or is removed) takes its value back: the hub clears `keyboard.game_mode` then
-  (unknown, not off). So an old value never holds `hub.gaming` on, and it never comes back when the
-  app reconnects: only a fresh `true` from the app counts, and it does not undo the user's off
-  click;
+- `keyboard.game_mode` is a hint only, and shows (as `hub.gaming.why` `keyboard`) only while a live
+  app owns the route. An app that loses its last connection (or is removed) takes its value back:
+  the hub clears `keyboard.game_mode` then (unknown, not off). So an old value never shows a hint,
+  and it never comes back when the app reconnects: only a fresh `true` from the app does, and it
+  does not undo the user's off click;
 - a change is a `facts.changed` to each subscriber of `hub.gaming`, the same call and event as any
   fact, so a reader needs no poll;
-- turning Gaming mode off while the game layer holds it on turns `hub.gaming` off and the hub then
-  ignores the layer until it goes off, or the app that reports it leaves. That is held in memory
-  only: after a hub restart the layer counts again, if the app reports it again.
+- turning Gaming mode off while a game runs ignores that game until it exits. The hint of the game
+  layer is hidden the same way until the layer goes off, or the app that reports it leaves. That is
+  held in memory only.
 
 (v1.42) **The games list.** What counts as a game is data, not code. The hub holds two lists and
 joins them: the built-in one (shipped inside Hideout: the Steam folders of Escape from Tarkov,
@@ -4261,8 +4270,9 @@ How it is seen: the app watch (§4.6) already wakes for each new top-level windo
 each process it waits on; a window's process whose program file is a game is then waited on the same
 way, and its end clears it. No timer runs. The hub holds only whether any game runs.
 
-`hub.gaming.why` is a string, `toggle`, `game` or `keyboard`, while `hub.gaming` is true, and has no value
-while it is false. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
+`hub.gaming.why` is a string, `toggle`, `game` or `keyboard`. `toggle` and `game` come with
+`hub.gaming` true; `keyboard` is the hint and comes with `hub.gaming` false (nothing is held). It has no
+value when none applies. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
 an app asks `facts.read:hub.gaming.why` like any fact. The pipe is a different path: any process
 of the user can read `hub.gaming` through `hideout.exe --gaming` (§7.4), so the consent line for
 `facts.read:hub.gaming` is informational. A process that may not grant gets only `on` or `off` there,
