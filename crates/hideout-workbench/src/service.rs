@@ -45,6 +45,10 @@
 //! Every name (titles, folders) is untrusted plain text: written out with
 //! [`hideout_acp::visible::one_line`] and cut before it reaches a tree or the list.
 
+mod engines;
+mod handler;
+mod undo;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -2366,97 +2370,7 @@ impl Service {
         }
         let prompt = transcript::prompt_line(text);
         if let Some(draft) = self.drafts.get(id).cloned() {
-            let route = self.draft_route(&draft);
-            let draft_role = self.draft_role(&draft);
-            let Some(folder) = draft.folder else {
-                return Err(refused(words::NO_FOLDER));
-            };
-            if !Path::new(&folder).is_dir() {
-                return Err(refused(&words::folder_gone(&shown(&folder, 200))));
-            }
-            let now = store::now_ms();
-            let title: String = text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or_default()
-                .chars()
-                .take(store::TITLE_KEPT)
-                .collect();
-            // (W3-4b) The engine it begins with, kept for good: a key only while one is usable.
-            let key = route == Route::Key;
-            let entry = Entry {
-                id: id.into(),
-                title,
-                title_from: TitleFrom::Message,
-                folder: folder.clone(),
-                route: if key {
-                    Route::Key.name().into()
-                } else {
-                    self.engine.route.clone()
-                },
-                engine: self.engine.id.clone(),
-                engine_version: self.engine.version.clone(),
-                // The engine's own list of Claude models says which model a key conversation
-                // runs: no pin and no name of ours.
-                model: if key {
-                    ModelPin {
-                        pin: None,
-                        name: String::new(),
-                    }
-                } else {
-                    ModelPin {
-                        pin: self.engine.pin.clone(),
-                        name: self.role_model_name(&draft_role),
-                    }
-                },
-                session: None,
-                user_mode: None,
-                created: now,
-                last_active: now,
-                // (W3-3) The Engines default at this moment, kept for good (a key conversation
-                // has no Memory choice: Claude's own window).
-                memory: if key {
-                    Memory::Everyday
-                } else {
-                    self.default_memory()
-                },
-                // (G2a) Kept for good; the first role is not written (as `memory`).
-                role: if key {
-                    None
-                } else {
-                    self.new_entry_role(&draft_role)
-                },
-            };
-            // The transcript first: an index entry never points at a message that is lost.
-            if self.store.append(id, &prompt).is_err() {
-                let _ = self.store.drop_transcript(id);
-                return Err(refused(words::NOT_SAVED));
-            }
-            if self.store.put(entry).is_err() {
-                let _ = self.store.drop_transcript(id);
-                return Err(refused(words::NOT_SAVED));
-            }
-            self.drafts.remove(id);
-            self.last_folder = Some(folder.clone());
-            let mut c = Conversation::new(
-                PathBuf::from(&folder),
-                &self.engine.short,
-                &self.engine.safe_mode,
-            );
-            if key {
-                c.key_route = true;
-                c.show_cost = true;
-            } else {
-                c.model_name = Some(self.role_model_name(&draft_role));
-            }
-            c.send(text);
-            self.convs.insert(id.into(), c);
-            self.visible.insert(id.into());
-            self.go(id, text);
-            self.list();
-            self.page_changed();
-            return Ok(json!({}));
+            return self.submit_draft(id, text, draft, &prompt);
         }
         let Some(mut entry) = self.store.get(id).cloned() else {
             return Err(gone());
@@ -2486,6 +2400,107 @@ impl Service {
         }
         self.go(id, text);
         self.list();
+        Ok(json!({}))
+    }
+
+    /// A draft's first message: the transcript, then the index entry, then the conversation.
+    fn submit_draft(
+        &mut self,
+        id: &str,
+        text: &str,
+        draft: Draft,
+        prompt: &Value,
+    ) -> Result<Value, RpcError> {
+        let route = self.draft_route(&draft);
+        let draft_role = self.draft_role(&draft);
+        let Some(folder) = draft.folder else {
+            return Err(refused(words::NO_FOLDER));
+        };
+        if !Path::new(&folder).is_dir() {
+            return Err(refused(&words::folder_gone(&shown(&folder, 200))));
+        }
+        let now = store::now_ms();
+        let title: String = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(store::TITLE_KEPT)
+            .collect();
+        // (W3-4b) The engine it begins with, kept for good: a key only while one is usable.
+        let key = route == Route::Key;
+        let entry = Entry {
+            id: id.into(),
+            title,
+            title_from: TitleFrom::Message,
+            folder: folder.clone(),
+            route: if key {
+                Route::Key.name().into()
+            } else {
+                self.engine.route.clone()
+            },
+            engine: self.engine.id.clone(),
+            engine_version: self.engine.version.clone(),
+            // The engine's own list of Claude models says which model a key conversation
+            // runs: no pin and no name of ours.
+            model: if key {
+                ModelPin {
+                    pin: None,
+                    name: String::new(),
+                }
+            } else {
+                ModelPin {
+                    pin: self.engine.pin.clone(),
+                    name: self.role_model_name(&draft_role),
+                }
+            },
+            session: None,
+            user_mode: None,
+            created: now,
+            last_active: now,
+            // (W3-3) The Engines default at this moment, kept for good (a key conversation
+            // has no Memory choice: Claude's own window).
+            memory: if key {
+                Memory::Everyday
+            } else {
+                self.default_memory()
+            },
+            // (G2a) Kept for good; the first role is not written (as `memory`).
+            role: if key {
+                None
+            } else {
+                self.new_entry_role(&draft_role)
+            },
+        };
+        // The transcript first: an index entry never points at a message that is lost.
+        if self.store.append(id, prompt).is_err() {
+            let _ = self.store.drop_transcript(id);
+            return Err(refused(words::NOT_SAVED));
+        }
+        if self.store.put(entry).is_err() {
+            let _ = self.store.drop_transcript(id);
+            return Err(refused(words::NOT_SAVED));
+        }
+        self.drafts.remove(id);
+        self.last_folder = Some(folder.clone());
+        let mut c = Conversation::new(
+            PathBuf::from(&folder),
+            &self.engine.short,
+            &self.engine.safe_mode,
+        );
+        if key {
+            c.key_route = true;
+            c.show_cost = true;
+        } else {
+            c.model_name = Some(self.role_model_name(&draft_role));
+        }
+        c.send(text);
+        self.convs.insert(id.into(), c);
+        self.visible.insert(id.into());
+        self.go(id, text);
+        self.list();
+        self.page_changed();
         Ok(json!({}))
     }
 
@@ -3166,246 +3181,6 @@ impl Service {
         self.runners.get(id).is_some_and(|r| r.gen == gen)
     }
 
-    fn started(&mut self, id: &str, gen: u64, result: Result<Box<Started>, NotStarted>) {
-        if !self.current(id, gen) {
-            // Stopped, closed or deleted meanwhile: an engine that started anyway ends, and
-            // a delete waiting for it learns its session (A3 S5).
-            let stale = self.stale_starts.remove(&(id.to_string(), gen));
-            if let Ok(s) = result {
-                let session = Some(s.opened.session.clone());
-                let deleted = self.parked.contains_key(id);
-                // A key engine (no preparation) never unloads the local route's model.
-                let release = s.prepared.is_some();
-                self.after_close_with(Some(id), Some(s.engine), session, deleted, release);
-            }
-            if stale {
-                self.on_closed(id, None, true);
-            }
-            return;
-        }
-        let s = match result {
-            Ok(s) => s,
-            Err(why) => {
-                let key = self.is_key(id);
-                self.runners.remove(id);
-                self.lifecycle.closed(id);
-                self.warm_turn_ended(id);
-                match why {
-                    NotStarted::Refused(f) => {
-                        let f = self.during_hold(id, f, false);
-                        if let Some(c) = self.convs.get_mut(id) {
-                            c.engine_live = false;
-                        }
-                        self.end_turn(id, TurnEnd::Failed(f));
-                    }
-                    NotStarted::Stopped => {
-                        self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
-                    }
-                }
-                if !key && self.local_runners_none() {
-                    // A start that loaded and then failed leaves nothing loaded behind.
-                    self.after_close(None, None, None, false);
-                }
-                self.changed(id);
-                self.next_in_room();
-                return;
-            }
-        };
-        let session = s.opened.session.clone();
-        // The session is in the index before any prompt: a crash still leaves delete something
-        // to find (plan A3 §2.1).
-        if let Some(mut e) = self.store.get(id).cloned() {
-            if e.session.as_deref() != Some(session.as_str()) || e.user_mode.is_some() {
-                e.session = Some(session.clone());
-                // Resume and load set the safe mode again.
-                e.user_mode = None;
-                if let Err(err) = self.store.put(e) {
-                    log::warn!("workbench: couldn't write the session to the index: {err}");
-                }
-            }
-        }
-        let mode = s.opened.modes.as_ref().map(|m| m.current.as_str());
-        self.record(id, &transcript::opened_line(&session, s.how, mode));
-        if let Some(c) = self.convs.get_mut(id) {
-            // A new engine run: the cost of the earlier ones is kept (it never falls).
-            c.thread.engine_began();
-        }
-        // A load replays the whole history: only what the transcript lacks is kept and drawn,
-        // in the turn it belongs to (plan A3 §2.2.5; review 1764 S5).
-        if !s.replayed.is_empty() {
-            let lines = self.store.read_transcript(id).unwrap_or_default();
-            let missing = transcript::missing(&lines, &s.replayed);
-            for u in &missing {
-                self.record(id, &transcript::recovered_line(u));
-            }
-            if let Some(c) = self.convs.get_mut(id) {
-                transcript::recover(c, &missing);
-            }
-        }
-        let text = self
-            .runners
-            .get(id)
-            .map(|r| r.text.clone())
-            .unwrap_or_default();
-        let stop = self
-            .runners
-            .get(id)
-            .is_some_and(|r| r.stop.load(Ordering::SeqCst));
-        if let Some(r) = self.runners.get_mut(id) {
-            r.engine = Some(s.engine.clone());
-            r.prepared = s.prepared.clone();
-        }
-        if let Some(c) = self.convs.get_mut(id) {
-            c.opened(&s.opened, s.show_cost);
-            c.user_mode = None;
-            c.engine_live = true;
-            c.preparing = None;
-        }
-        let now = Instant::now();
-        if stop {
-            self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
-            self.lifecycle.set(id, Activity::Idle, now);
-        } else {
-            let (out, noted) = self.outgoing(id, &text);
-            match s.engine.prompt(&session, &out) {
-                Ok(()) => {
-                    self.noted(id, noted);
-                    if let Some(c) = self.convs.get_mut(id) {
-                        c.phase = Phase::Working;
-                    }
-                    self.lifecycle.set(id, Activity::Working, now);
-                    self.requiet(id, now);
-                }
-                Err(e) => {
-                    self.end_turn(id, TurnEnd::Failed(e.failure()));
-                    self.lifecycle.set(id, Activity::Idle, now);
-                }
-            }
-        }
-        self.changed(id);
-    }
-
-    fn engine_event(&mut self, id: &str, gen: u64, ev: EngineEvent) {
-        if !self.current(id, gen) {
-            return;
-        }
-        let Some(engine) = self.runners.get(id).and_then(|r| r.engine.clone()) else {
-            return;
-        };
-        if !self.convs.contains_key(id) {
-            // A live conversation is always folded; one dropped meanwhile is folded again.
-            let Some(e) = self.store.get(id).cloned() else {
-                return;
-            };
-            match self.fold(&e) {
-                Ok(mut c) => {
-                    c.phase = Phase::Working;
-                    c.engine_live = true;
-                    self.convs.insert(id.to_string(), c);
-                }
-                Err(_) => return,
-            }
-        }
-        let now = Instant::now();
-        // A reply's failure while the GPU is set aside is the reservation's (Thicket's Free GPU
-        // unloaded the model under it).
-        let ev = match ev {
-            EngineEvent::TurnEnded {
-                session,
-                end: TurnEnd::Failed(f),
-            } => EngineEvent::TurnEnded {
-                session,
-                end: TurnEnd::Failed(self.during_hold(id, f, self.reserved)),
-            },
-            ev => ev,
-        };
-        match &ev {
-            EngineEvent::Stderr(line) => {
-                log::debug!("workbench: engine of {id}: {line}");
-                return;
-            }
-            EngineEvent::Ended => {
-                self.record(id, &transcript::event_line(&ev).expect("kept"));
-                let failure = self.during_hold(id, Failure::EngineStopped, self.reserved);
-                if self.convs.get(id).is_some_and(transcript::open_turn) {
-                    self.end_turn(id, TurnEnd::Failed(failure));
-                }
-                if let Some(c) = self.convs.get_mut(id) {
-                    c.on_event(&ev, &*engine);
-                    c.engine_live = false;
-                    if c.session.is_some()
-                        && c.thread
-                            .turns
-                            .last()
-                            .is_some_and(|t| !matches!(t.end, Some(TurnEnd::Failed(_))))
-                    {
-                        c.phase = Phase::Closed;
-                    }
-                }
-                let key = self.is_key(id);
-                self.runners.remove(id);
-                self.requiet(id, now);
-                self.lifecycle.closed(id);
-                self.after_close_with(Some(id), Some(engine), None, false, !key);
-                self.changed(id);
-                self.next_in_room();
-                return;
-            }
-            _ => {}
-        }
-        // (A3 S4) A card's files are copied before the card is drawn, so before any answer can
-        // go: in Manual mode the engine writes only after the answer.
-        if let EngineEvent::Permission { params, .. } = &ev {
-            self.copy_for_card(id, params);
-        }
-        if let Some(line) = transcript::event_line(&ev) {
-            self.record(id, &line);
-        }
-        if let Some(c) = self.convs.get_mut(id) {
-            c.on_event(&ev, &*engine);
-        }
-        // (A3 S4) An edit announced (copied now, racing the write) or ended (its mark).
-        if let EngineEvent::Update { update, .. } = &ev {
-            self.journal_step(id, update);
-        }
-        match &ev {
-            EngineEvent::Permission { .. } => self.lifecycle.set(id, Activity::Waiting, now),
-            EngineEvent::PermissionExpired { .. } => {
-                let waiting = self.convs.get(id).is_some_and(|c| c.thread.waiting() > 0);
-                if !waiting {
-                    self.lifecycle.set(id, Activity::Working, now);
-                }
-            }
-            EngineEvent::TurnEnded { end, .. } => {
-                self.key_news(id, end);
-                if let Some(r) = self.runners.get_mut(id) {
-                    r.text.clear();
-                }
-                self.lifecycle.set(id, Activity::Idle, now);
-                // (A3 S2b) Idle on the warm-up's model counts from here.
-                self.warm_turn_ended(id);
-                self.next_in_room();
-                self.requiet(id, now);
-                // (W3-4b) The key changed during the reply: this engine goes now.
-                if self.runners.get(id).is_some_and(|r| r.retire) {
-                    self.close_engine_with(id, false);
-                    return;
-                }
-            }
-            EngineEvent::Update { update, .. }
-                if update["sessionUpdate"] == "session_info_update" =>
-            {
-                if let Some(t) = update["title"].as_str() {
-                    self.engine_title(id, t);
-                }
-            }
-            _ => {}
-        }
-        // (W3-4e) Anything the engine said (not its stderr, which returned above) is news.
-        self.requiet(id, now);
-        self.changed(id);
-    }
-
     /// (A3 S4) The card's files are copied, before the card is drawn or answered.
     fn copy_for_card(&mut self, id: &str, params: &Value) {
         let Some(c) = self.convs.get(id) else {
@@ -3498,94 +3273,6 @@ impl Service {
         if let Some(j) = self.undo.journal(id, &folder) {
             j.noted();
         }
-    }
-
-    /// (A3 S4) Undo, Redo or Show file on step `item` of turn `turn`. A refusal is drawn on the
-    /// step's line with what to do next, so the press itself is answered `{}`.
-    fn undo_press(
-        &mut self,
-        id: &str,
-        turn: usize,
-        item: usize,
-        what: UndoButton,
-    ) -> Result<Value, RpcError> {
-        if !self.convs.contains_key(id) {
-            let Some(e) = self.store.get(id).cloned() else {
-                return Err(gone());
-            };
-            let c = self.fold(&e).map_err(|_| refused(words::CANT_READ))?;
-            self.convs.insert(id.to_string(), c);
-        }
-        let c = &self.convs[id];
-        let Some(tool) = c
-            .thread
-            .turns
-            .get(turn)
-            .and_then(|t| t.items.get(item))
-            .and_then(crate::page::item_tool)
-            .map(str::to_string)
-        else {
-            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
-        };
-        let (folder, busy) = (
-            c.folder.clone(),
-            matches!(c.phase, Phase::Starting | Phase::Working),
-        );
-        let mut lines = Vec::new();
-        let said = self.undo_refused.entry(id.to_string()).or_default();
-        match what {
-            UndoButton::Show => {
-                if let Some(Refusal::Drift { path, redo } | Refusal::RevealFailed { path, redo }) =
-                    said.get(&tool).cloned()
-                {
-                    let there = crate::undo::inside(&folder, &path).is_ok() && path.is_file();
-                    if !there {
-                        said.insert(tool, Refusal::Gone { redo, path });
-                    } else if let Err(e) = (self.reveal)(&path) {
-                        log::warn!("workbench: Show file: {e}");
-                        said.insert(tool, Refusal::RevealFailed { redo, path });
-                    } else {
-                        said.insert(tool, Refusal::Drift { redo, path });
-                    }
-                }
-            }
-            UndoButton::Undo | UndoButton::Redo if busy => {
-                said.insert(
-                    tool,
-                    Refusal::Running {
-                        redo: what == UndoButton::Redo,
-                    },
-                );
-            }
-            UndoButton::Undo | UndoButton::Redo => {
-                let redo = what == UndoButton::Redo;
-                let Some(j) = self.undo.journal(id, &folder) else {
-                    return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
-                };
-                let r = if redo { j.redo(&tool) } else { j.undo(&tool) };
-                let paths = j.paths(&tool);
-                match r {
-                    Ok(false) => {
-                        said.remove(&tool);
-                    }
-                    Ok(true) => {
-                        for p in paths {
-                            lines.push(transcript::undo_line(redo, &tool, &p));
-                        }
-                        said.remove(&tool);
-                    }
-                    Err(r) => {
-                        said.insert(tool, r);
-                    }
-                }
-            }
-        }
-        for l in &lines {
-            self.record(id, l);
-        }
-        self.undo.trim();
-        self.changed(id);
-        Ok(json!({}))
     }
 
     /// The engine titled the conversation (`session_info_update`).
@@ -4002,280 +3689,6 @@ impl Service {
             }
         }
         Ok(())
-    }
-}
-
-impl Handler for Service {
-    fn child_open(&mut self, open: UiChildOpen) -> Result<ChildOpened, RpcError> {
-        if open.new == Some(true) {
-            if open.panel != PANEL {
-                return Err(RpcError::new(code::INVALID_PARAMS, "no such page"));
-            }
-            // (G5a) The Generate page comes with G5b: until then New of the pictures group is a
-            // press the app can't answer, and the hub says so in its own words.
-            if open.group.as_deref() == Some(generate::GROUP) {
-                return Err(RpcError::new(code::UNSUPPORTED, "no Generate page yet"));
-            }
-            return self.new_draft(open.group.as_deref());
-        }
-        // (G5a) A job's page: its state now, its picture as it is made.
-        if let Some(id) = Generate::job_of(&open.panel, PANEL) {
-            let opened = self.generate.open(&id);
-            if opened.is_err() {
-                // A job that is no more: its tabs close.
-                self.out.push(Out::Gone(UiChildGone {
-                    panel: open.panel.clone(),
-                }));
-                self.generate_effects();
-                return Err(gone());
-            }
-            self.generate_effects();
-            return opened;
-        }
-        // (A3 S7) An earlier conversation: its frame now, its messages as they are read.
-        if let Some(id) = Self::earlier_of(&open.panel).map(str::to_string) {
-            let opened = self.earlier.open(&id);
-            self.earlier_effects();
-            return opened;
-        }
-        let Some(id) = Self::child_of(&open.panel).map(str::to_string) else {
-            return Err(gone());
-        };
-        if let Some(tree) = self.draft_page(&id) {
-            self.visible.insert(id);
-            return Ok(ChildOpened {
-                child: None,
-                title: words::NEW.into(),
-                tree,
-            });
-        }
-        let Some(entry) = self.store.get(&id).cloned() else {
-            // A draft from before a restart, or a conversation that is no more.
-            self.out.push(Out::Gone(UiChildGone {
-                panel: open.panel.clone(),
-            }));
-            return Err(gone());
-        };
-        if !self.convs.contains_key(&id) {
-            let c = self.fold(&entry).map_err(|_| refused(words::CANT_READ))?;
-            self.convs.insert(id.clone(), c);
-        }
-        self.refresh_undo(&id);
-        let tree = conversation_tree(&self.convs[&id]);
-        self.visible.insert(id.clone());
-        self.sent_at.insert(id.clone(), Instant::now());
-        self.held.remove(&id);
-        Ok(ChildOpened {
-            child: None,
-            title: Self::row_title(&entry),
-            tree,
-        })
-    }
-
-    fn ui_event(&mut self, event: UiEvent) -> Result<Value, RpcError> {
-        // (A3 S2b) The local route's Retry, on the Workbench page or a new conversation's.
-        if event.node == warm::RETRY
-            && (event.panel == PANEL || Self::child_of(&event.panel).is_some())
-        {
-            let role = self.panel_role(&event.panel);
-            if let Some(w) = self.warm() {
-                w.begin_for(role.as_deref());
-            }
-            return Ok(json!({}));
-        }
-        // (W3-4a) The key row. The event is moved in whole: a pasted key is dropped by the row and
-        // is never logged or kept here.
-        if event.panel == PANEL && event.node.starts_with(crate::key::PREFIX) {
-            let UiEvent {
-                node, kind, value, ..
-            } = event;
-            let had = self.key.has_key();
-            self.key.event(&node, &kind, value);
-            self.key_changed(had);
-            self.page_changed();
-            return Ok(json!({}));
-        }
-        // (G5a) The pictures section of the Workbench page, and a job's page.
-        if event.panel == PANEL && event.node.starts_with("wb-gen-") {
-            let answered = self.generate.event(&event.node, &event.kind, &event.value);
-            self.generate_effects();
-            return answered;
-        }
-        if let Some(id) = Generate::job_of(&event.panel, PANEL) {
-            let answered = self.generate.job_event(&id, &event.node, &event.kind);
-            self.generate_effects();
-            return answered;
-        }
-        if event.panel == PANEL {
-            return match (event.node.as_str(), event.kind.as_str()) {
-                (crate::engines::TEST, "click") => self.test(),
-                // A hub of contract 1.39 or older draws the New button plainly and sends this.
-                ("wb-new", "click") => {
-                    self.new_pressed = true;
-                    self.page_changed();
-                    Ok(json!({}))
-                }
-                (crate::sleep::CHOICE, "change") => self.sleep_changed(&event.value),
-                (n, "change") if n.starts_with(memory::CHOICE) => {
-                    self.memory_default_changed(n, &event.value)
-                }
-                (n, "change") if n.starts_with("wb-lc-") => self.long_changed(n, &event.value),
-                (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
-                (n, "click") if self.earlier.try_again(n, Instant::now()) => {
-                    self.earlier_effects();
-                    Ok(json!({}))
-                }
-                _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
-            };
-        }
-        if let Some(id) = Self::earlier_of(&event.panel).map(str::to_string) {
-            let answered = self.earlier.event(&id, &event.node, &event.kind);
-            self.earlier_effects();
-            return answered;
-        }
-        let Some(id) = Self::child_of(&event.panel).map(str::to_string) else {
-            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
-        };
-        let answered = self.child_event(&id, &event);
-        // What the user just did shows at once: the patch rate holds back the engine's
-        // stream, never the answer to a press.
-        if self.held.contains_key(&id) {
-            self.send_page(&id);
-        }
-        answered
-    }
-
-    fn notification(&mut self, method: &str, params: Value) {
-        // (A3 S2b) A Workbench page in sight warms the local route; the hub's word on the
-        // server and the reservation reach the warm-up.
-        let role = self.panel_role(params["panel"].as_str().unwrap_or_default());
-        if let Some(w) = self.warm() {
-            match method {
-                "ui.visibility" => {
-                    let panel = params["panel"].as_str().unwrap_or_default();
-                    let state = params["state"].as_str().unwrap_or_default();
-                    // (W3-4b) A page of a conversation with the user's own key coming into sight
-                    // wakes nothing on this PC; one going away is let go either way.
-                    let wakes = state != "visible" || self.wakes_local(panel);
-                    if (panel == PANEL || Self::child_of(panel).is_some()) && wakes {
-                        w.visibility_for(panel, state, role.as_deref());
-                    }
-                }
-                // (SD4) The composer's text changed: a head start for the wake. Only the
-                // composer of a Workbench page; anything else is ignored. (#1946) Taking the
-                // focus is not typing: the page may focus its composer by itself when it opens,
-                // and opening a page loads no model.
-                "ui.activity" => {
-                    let panel = params["panel"].as_str().unwrap_or_default();
-                    let known = panel == PANEL
-                        || Self::child_of(panel).is_some_and(|id| {
-                            self.convs.contains_key(id) || self.drafts.contains_key(id)
-                        });
-                    let kind = params["kind"].as_str();
-                    if known
-                        && params["node"] == COMPOSER
-                        && kind == Some("typing")
-                        && self.wakes_local(panel)
-                    {
-                        w.activity_for(role.as_deref());
-                    }
-                }
-                warm::STATE => {
-                    if let Some((state, ours)) = Server::read(&params, w.service()) {
-                        Self::say_server(w, state, &params);
-                        w.on_server(state, ours);
-                    }
-                }
-                "facts.changed" if params["key"] == warm::RESERVED_FACT => {
-                    w.on_reserved(params["value"] == true);
-                }
-                _ => {}
-            }
-        }
-        // (G5a) What is in sight is sent thumbnails; a page closed lets go of its own.
-        if method == "ui.visibility" {
-            let panel = params["panel"].as_str().unwrap_or_default();
-            let state = params["state"].as_str().unwrap_or_default();
-            if panel == PANEL {
-                self.generate.set_in_sight(state);
-                self.generate_effects();
-            } else if let Some(id) = Generate::job_of(panel, PANEL) {
-                self.generate.job_visibility(&id, state);
-                self.generate_effects();
-            }
-        }
-        // (A3 S7) The Workbench page in sight: the earlier Workbench is asked for its list
-        // (at most once per earlier::ASK_EVERY). An earlier conversation's page closed: what it
-        // held goes.
-        if method == "ui.visibility" {
-            let panel = params["panel"].as_str().unwrap_or_default();
-            if panel == PANEL && params["state"] == "visible" {
-                self.earlier.ask_list(Instant::now(), false);
-                self.earlier_effects();
-            } else if params["state"] == "closed" {
-                if let Some(id) = Self::earlier_of(panel) {
-                    self.earlier.close(id);
-                }
-            }
-        }
-        // (W3-4a) Whether a key is saved: asked again when the Workbench page comes into sight and
-        // when an Allow reached the running app. Events, no timer.
-        if (method == "ui.visibility" && params["panel"] == PANEL && params["state"] == "visible")
-            || method == foxglove_plugin::hideout::MODULE_GRANTS
-        {
-            self.key.want_read();
-        }
-        // A closed page: a draft goes (it was never sent), a conversation's fold is let go
-        // unless its engine runs.
-        if method == "ui.visibility" && params["state"] == "closed" {
-            if let Some(id) = params["panel"].as_str().and_then(Self::child_of) {
-                let id = id.to_string();
-                self.visible.remove(&id);
-                self.held.remove(&id);
-                if !self.runners.contains_key(&id) && !self.room.contains(&id) {
-                    self.convs.remove(&id);
-                }
-                if self.drafts.remove(&id).is_some() {
-                    self.list();
-                }
-            }
-        }
-        if method == "facts.changed" && params["key"] == RESERVED_FACT {
-            self.set_reserved(params["value"] == true);
-        }
-        if method == "facts.changed" && params["key"] == GAMING_FACT {
-            self.set_gaming(params["value"] == true);
-        }
-    }
-
-    fn exit(&mut self) {
-        self.exit = true;
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
-        match method {
-            // (A3 S5, contract 1.38) The user confirmed a row's Delete.
-            "ui.child.action" => {
-                let a: UiChildAction = serde_json::from_value(params)
-                    .map_err(|e| RpcError::new(code::INVALID_PARAMS, e.to_string()))?;
-                // (A3 S7) An earlier conversation's is answered once the earlier Workbench has
-                // answered (`hub_line`); one reaching here can't wait for that.
-                if Self::earlier_of(&a.panel).is_some() {
-                    return Err(refused(earlier::words::DELETE_BROKEN));
-                }
-                // (G5a) A picture's or video's row.
-                if let Some(id) = Generate::job_of(&a.panel, PANEL) {
-                    let answered = self.generate.delete_row(&id);
-                    self.generate_effects();
-                    return answered;
-                }
-                self.delete(&a.panel)
-            }
-            _ => Err(RpcError::new(
-                code::METHOD_NOT_FOUND,
-                format!("no method {method}"),
-            )),
-        }
     }
 }
 
