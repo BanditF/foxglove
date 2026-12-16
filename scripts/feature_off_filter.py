@@ -63,7 +63,7 @@ def decide(changed, read_new, read_base, full_gate=False):
 
 
 def _git(*args):
-    r = subprocess.run(('git',) + args, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    r = subprocess.run(('git',) + args, capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     return r.stdout if r.returncode == 0 else None
 
 
