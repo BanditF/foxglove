@@ -1283,9 +1283,7 @@ impl Worker {
         let Some(path) = &self.local_path else {
             return;
         };
-        let tmp = path.with_extension("toml.tmp");
-        let result =
-            std::fs::write(&tmp, self.local.to_toml()).and_then(|()| std::fs::rename(&tmp, path));
+        let result = hideout_acl::write_replace(path, self.local.to_toml().as_bytes());
         if let Err(e) = result {
             self.say(
                 Place::Card,

@@ -223,14 +223,12 @@ impl ToolStore {
         if was.as_ref() == Some(&tools) {
             return Ok(());
         }
-        let tmp = self.path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&File {
             format: FORMAT.into(),
             tools,
         })
         .map_err(io::Error::other)?;
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &self.path)
+        hideout_acl::write_replace(&self.path, text.as_bytes())
     }
 }
 

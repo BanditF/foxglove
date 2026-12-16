@@ -137,14 +137,7 @@ impl Host for StoreHost {
         let text = serde_json::to_string(journal).map_err(|e| e.to_string())?;
         // Written whole and flushed to the disk, then moved over the old one: a crash or a power
         // cut leaves one or the other, never an empty file.
-        let part = path.with_extension("json.part");
-        {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            f.sync_all().map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&part, &path).map_err(|e| e.to_string())
+        hideout_acl::write_replace(&path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     fn choice(&self, endpoint: &str) -> Option<bool> {

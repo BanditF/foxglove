@@ -11,6 +11,7 @@ default = ["lab-switches"]
 lab-switches = ["hideout-router/lab-switches"]
 
 [dependencies]
+hideout-acl = { path = "../hideout-acl" }
 base64 = "0.22"
 hideout-contract = { path = "../hideout-contract" }
 hideout-router = { path = "../hideout-router", default-features = false }

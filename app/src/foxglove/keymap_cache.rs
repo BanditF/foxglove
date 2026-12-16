@@ -349,11 +349,7 @@ fn write_file(path: &Path, build: Option<&str>, exchanges: &[Exchange]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("studio.tmp");
-    let written =
-        std::fs::write(&tmp, to_file(build, exchanges)).and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = hideout_acl::write_replace(path, &to_file(build, exchanges)) {
         eprintln!("Foxglove: can't save the keymap to {}: {e}", path.display());
     }
 }

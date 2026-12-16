@@ -132,16 +132,8 @@ fn write_stored(home: &Path, s: &Stored) -> io::Result<()> {
     let path = stored_path(home, &s.source);
     let dir = path.parent().expect("a source folder");
     hideout_acl::create_private_dir_all(dir)?;
-    let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(s).map_err(io::Error::other)?;
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut f, text.as_bytes())?;
-        // On disk before the rename (FlushFileBuffers), so a power cut never keeps the new
-        // name with no data behind it.
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, &path)
+    hideout_acl::write_replace(&path, text.as_bytes())
 }
 
 /// `url` with its last path segment replaced by `name` (`…/catalog.json` to `…/root.json`).

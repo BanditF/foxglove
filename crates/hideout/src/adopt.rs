@@ -80,9 +80,7 @@ pub fn command(
 /// folder's private rights.
 fn mark_recheck(home: &Path) -> std::io::Result<()> {
     hideout_acl::create_private_dir_all(home)?;
-    let temp = home.join(format!("{RECHECK_MARKER}.tmp"));
-    std::fs::write(&temp, b"")?;
-    std::fs::rename(&temp, home.join(RECHECK_MARKER))
+    hideout_acl::write_replace(&home.join(RECHECK_MARKER), b"")
 }
 
 /// The id the app file in `folder` names, if it can be read.

@@ -84,8 +84,8 @@ fn beside(file: &Path, suffix: &str) -> PathBuf {
     file.with_file_name(name)
 }
 
-/// Writes `bytes` to a new file of this writer's own beside `file`, flushes it and renames it
-/// over `file`.
+/// Writes `bytes` to a new file of this writer's own beside `file`, flushes it and moves it over
+/// `file` ([`crate::atomic`]).
 fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -99,22 +99,7 @@ fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ),
     );
-    let mut options = OpenOptions::new();
-    // Only a file that this call creates: never one already there, nor a link's target.
-    options.write(true).create_new(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-    );
-    let mut out = options.open(&tmp)?;
-    let written = out.write_all(bytes).and_then(|()| out.sync_all());
-    drop(out);
-    let done = written.and_then(|()| std::fs::rename(&tmp, file));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
+    crate::atomic::write_via(file, &tmp, |f| f.write_all(bytes), &crate::atomic::System)
 }
 
 fn busy(lock_file: &Path) -> io::Error {

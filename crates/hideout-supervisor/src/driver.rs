@@ -231,12 +231,10 @@ fn save_notified(home: &Path, set: &BTreeSet<String>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&serde_json::json!({ "notified": set }))?,
-    )?;
-    std::fs::rename(tmp, path)
+    hideout_acl::write_replace(
+        &path,
+        &serde_json::to_vec_pretty(&serde_json::json!({ "notified": set }))?,
+    )
 }
 
 /// What the launch check compares (§7.5): the pid the hub started or took back, and its exe.
