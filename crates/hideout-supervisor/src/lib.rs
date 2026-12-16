@@ -17,6 +17,7 @@ pub mod attest;
 pub mod bisect;
 pub mod closes;
 pub mod contain;
+pub mod data_choice;
 pub mod diagnostics;
 #[cfg(windows)]
 pub mod driver;

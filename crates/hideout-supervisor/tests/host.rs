@@ -499,7 +499,7 @@ fn turning_the_app_off_or_removing_it_ends_its_programs() {
     let (sup, woken) = supervisor(&a, &h);
     assert_eq!(sup.host_start(ID, "web", LaunchBy::You), Ok(()));
     assert!(until(&woken, || running(&sup, "web")));
-    sup.remove(ID).unwrap();
+    sup.remove(ID, None).unwrap();
     assert!(stopped(&sup, "web"));
     assert_eq!(fact(&h, "web"), Value::Null);
     assert_eq!(sup.host_threads(), 0);

@@ -22,12 +22,18 @@ use hideout_registry::{secrets_addition, Registry};
 use hideout_router::secrets::{MemorySecrets, SecretStore};
 use hideout_router::server::Hub;
 use hideout_router::{Router, Settings};
+use hideout_supervisor::data_choice::DataChoice;
 use hideout_supervisor::driver::{set_launch_hook, NotFinished, Supervisor};
 use hideout_supervisor::win::Process;
 
 const NOW: &str = "2026-11-19T00:00:00Z";
 
 fn home_with(id: &str, enabled: bool) -> PathBuf {
+    home_with_policy(id, enabled, None)
+}
+
+/// [`home_with`] whose manifest says `[lifecycle] data = "<policy>"` when one is given.
+fn home_with_policy(id: &str, enabled: bool, policy: Option<&str>) -> PathBuf {
     std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
     let base = crate::scratch::temp_dir().join(format!("hideout-rm-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -44,7 +50,8 @@ fn home_with(id: &str, enabled: bool) -> PathBuf {
         format!(
             "id = \"{id}\"\nname = \"Gone\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
              family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
-             run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n"
+             run = [\"ping.exe\", \"-n\", \"60\", \"127.0.0.1\"]\n{}",
+            policy.map_or(String::new(), |p| format!("[lifecycle]\ndata = \"{p}\"\n"))
         ),
     )
     .unwrap();
@@ -123,7 +130,7 @@ fn a_running_module_is_stopped_first_and_then_removed() {
         let _ = tx.send((id.to_string(), r));
     }));
 
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     // Stopped (the handle's wait is the event), then removed when its instance ends.
     let _ = proc.wait();
     assert!(!proc.running(), "the module was not stopped");
@@ -156,7 +163,7 @@ fn removing_a_module_deletes_the_secrets_stored_for_it_and_no_others() {
         saved.set(&t, Some("v")).unwrap();
     }
     let sup = Supervisor::start(&home, hub_with(&saved));
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     assert!(!installed(&home, &id));
     assert_eq!(saved.names(), [target(&other, "token")]);
     drop(sup);
@@ -190,7 +197,7 @@ fn removing_a_module_deletes_the_secrets_set_aside_for_it() {
     let theirs = set_aside_one(&mut saved, "Hideout", &other, "token");
     saved.set(&target(&id, "token"), Some("v")).unwrap();
     let sup = Supervisor::start(&home, hub_with(&saved));
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     assert_eq!(saved.names(), [theirs]);
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -206,12 +213,12 @@ fn finishing_a_removal_deletes_the_secrets_set_aside() {
     let sup = Supervisor::start(&home, hub_with(&saved));
     saved.1.store(true, Ordering::SeqCst);
     assert_eq!(
-        sup.finish_removal(&id, false),
+        sup.finish_removal(&id, false, None),
         Err(NotFinished::SecretsKept("the store refused".into()))
     );
     assert!(saved.names().contains(&retired));
     saved.1.store(false, Ordering::SeqCst);
-    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert_eq!(sup.finish_removal(&id, false, None), Ok(()));
     assert!(saved.names().is_empty(), "{:?}", saved.names());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -249,7 +256,7 @@ fn removing_in_a_hub_on_another_folder_deletes_only_that_hubs_secrets() {
     );
     let (events, _rx) = mpsc::channel();
     let sup = Supervisor::start(&home, Hub::new(router, events));
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     assert!(!installed(&home, &id));
     kept.sort();
     assert_eq!(saved.names(), kept);
@@ -278,7 +285,7 @@ fn a_remove_that_fails_after_the_record_went_still_deletes_the_secrets() {
         .open(&copy)
         .expect("the installed copy");
     let sup = Supervisor::start(&home, hub_with(&saved));
-    assert!(sup.remove(&id).is_err(), "the copy was in use");
+    assert!(sup.remove(&id, None).is_err(), "the copy was in use");
     assert!(!installed(&home, &id));
     assert!(saved.names().is_empty());
     drop(held);
@@ -292,10 +299,10 @@ fn a_module_that_is_off_is_removed_at_once_and_a_second_remove_finds_nothing() {
     let home = home_with(&id, false);
     let sup = Supervisor::start(&home, hub());
     assert_eq!(sup.pid(&id), None);
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     assert!(!installed(&home, &id));
     assert!(!home.join("modules").join(&id).exists());
-    assert!(sup.remove(&id).is_err());
+    assert!(sup.remove(&id, None).is_err());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
@@ -327,15 +334,15 @@ fn finishing_a_removal_forgets_the_secrets_and_the_leftover_copy() {
     let sup = Supervisor::start(&home, hub_with(&saved));
     std::fs::write(&settings, "not = [settings").unwrap();
     assert!(matches!(
-        sup.finish_removal(&id, false),
+        sup.finish_removal(&id, false, None),
         Err(NotFinished::Other(_))
     ));
     assert!(saved.names().is_empty());
     assert!(copy.is_file());
     std::fs::write(&settings, good).unwrap();
-    sup.finish_removal(&id, false).unwrap();
+    sup.finish_removal(&id, false, None).unwrap();
     assert!(!home.join("modules").join(&id).exists());
-    sup.finish_removal(&id, false).unwrap();
+    sup.finish_removal(&id, false, None).unwrap();
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
@@ -351,7 +358,7 @@ fn finishing_a_removal_is_refused_for_a_running_or_listed_app() {
         saved.set(&target(&id, "token"), Some("v")).unwrap();
         let sup = Supervisor::start(&home, hub_with(&saved));
         assert_eq!(sup.pid(&id).is_some(), on);
-        assert!(sup.finish_removal(&id, false).is_err());
+        assert!(sup.finish_removal(&id, false, None).is_err());
         assert!(installed(&home, &id));
         assert_eq!(saved.names(), [target(&id, "token")]);
         assert!(home
@@ -393,14 +400,14 @@ fn finishing_a_removal_says_when_the_secrets_were_not_deleted() {
     saved.1.store(true, Ordering::SeqCst);
     for _ in 0..2 {
         assert_eq!(
-            sup.finish_removal(&id, false),
+            sup.finish_removal(&id, false, None),
             Err(NotFinished::SecretsKept("the store refused".into()))
         );
         assert_eq!(saved.names(), [target(&id, "token")]);
         assert!(!copy.exists(), "the rest is cleaned up");
     }
     saved.1.store(false, Ordering::SeqCst);
-    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert_eq!(sup.finish_removal(&id, false, None), Ok(()));
     assert!(saved.names().is_empty());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -418,7 +425,7 @@ fn finishing_a_removal_with_an_unread_list_deletes_nothing() {
     for broken in ["not json", r#"{"format": "later", "modules": {}}"#] {
         std::fs::write(&list, broken).unwrap();
         assert_eq!(
-            sup.finish_removal(&id, false),
+            sup.finish_removal(&id, false, None),
             Err(NotFinished::ListNotRead),
             "{broken}"
         );
@@ -426,7 +433,7 @@ fn finishing_a_removal_with_an_unread_list_deletes_nothing() {
         assert!(copy.is_file(), "{broken}");
     }
     std::fs::write(&list, good).unwrap();
-    assert_eq!(sup.finish_removal(&id, false), Ok(()));
+    assert_eq!(sup.finish_removal(&id, false, None), Ok(()));
     assert!(saved.names().is_empty());
     assert!(!copy.exists());
     drop(sup);
@@ -506,7 +513,7 @@ fn an_app_added_again_during_a_remove_keeps_its_secrets() {
                 *new.lock().unwrap() = add_again(&home, &id, &saved);
             })
         };
-        let answered = sup.remove(&id);
+        let answered = sup.remove(&id, None);
         let result = if on {
             assert_eq!(answered, Ok(()));
             done.recv_timeout(Duration::from_secs(30)).expect("no end")
@@ -542,7 +549,7 @@ fn an_app_added_again_before_its_record_went_is_not_removed() {
             *new.lock().unwrap() = add_again(&home, &id, &saved);
         })
     };
-    assert!(sup.remove(&id).is_err());
+    assert!(sup.remove(&id, None).is_err());
     drop(hook);
     assert!(sup.take_added_again(&id));
     assert!(installed(&home, &id));
@@ -554,7 +561,7 @@ fn an_app_added_again_before_its_record_went_is_not_removed() {
         .join("ping.exe")
         .is_file());
     // Asked again, now about this addition, it goes.
-    sup.remove(&id).unwrap();
+    sup.remove(&id, None).unwrap();
     assert!(!installed(&home, &id));
     assert!(saved.names().is_empty());
     drop(sup);
@@ -585,7 +592,7 @@ fn a_held_list_keeps_the_secrets_until_removal_is_finished() {
                 *held.lock().unwrap() = Some(Inventory::hold(&list).unwrap());
             })
         };
-        let answered = sup.remove(&id);
+        let answered = sup.remove(&id, None);
         let result = if on {
             assert_eq!(answered, Ok(()));
             done.recv_timeout(Duration::from_secs(30)).expect("no end")
@@ -599,15 +606,223 @@ fn a_held_list_keeps_the_secrets_until_removal_is_finished() {
         assert!(!sup.take_list_busy(&id), "said once");
         assert_eq!(saved.names(), std::slice::from_ref(&old), "{name}");
         assert_eq!(
-            sup.finish_removal(&id, false),
+            sup.finish_removal(&id, false, None),
             Err(NotFinished::ListBusy),
             "{name}"
         );
         assert_eq!(saved.names(), [old], "{name}");
         *held.lock().unwrap() = None;
-        assert_eq!(sup.finish_removal(&id, false), Ok(()), "{name}");
+        assert_eq!(sup.finish_removal(&id, false, None), Ok(()), "{name}");
         assert!(saved.names().is_empty(), "{name}");
         drop(sup);
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
+}
+
+// ---- #1982: Remove takes the user's choice for the app's data -------------------------------
+
+/// What Hideout keeps for `id`: its `data\` and `settings\` in the version folder, and its
+/// `app-data\<id>` root. Returns the three files.
+fn put_data(home: &Path, id: &str) -> [PathBuf; 3] {
+    let version = home.join("modules").join(id).join("0.1.0");
+    let files = [
+        version.join("data").join("note.txt"),
+        version.join("settings").join("s.txt"),
+        home.join("app-data").join(id).join("f.txt"),
+    ];
+    for f in &files {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, "mine").unwrap();
+    }
+    files
+}
+
+fn same_app_data_after(answer: Option<DataChoice>, policy: Option<&str>, name: &str) -> [bool; 3] {
+    let id = format!("example.lab.rm-{name}-{}", std::process::id());
+    let home = home_with_policy(&id, false, policy);
+    let files = put_data(&home, &id);
+    let sup = Supervisor::start(&home, hub());
+    sup.remove(&id, answer).unwrap();
+    assert!(!installed(&home, &id));
+    assert!(!sup.take_data_kept(&id));
+    let left = files.clone().map(|f| f.exists());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    left
+}
+
+/// What must hold: no answer keeps the data, and so does an answer of Keep.
+#[test]
+fn remove_with_no_answer_or_keep_leaves_the_data() {
+    for (name, answer) in [("none", None), ("keep", Some(DataChoice::Keep))] {
+        assert_eq!(same_app_data_after(answer, None, name), [true; 3], "{name}");
+    }
+}
+
+/// What must hold: Delete (policy ask, remove, or none given = ask) deletes `data\` and the
+/// `app-data\<id>` root, and never `settings\`.
+#[test]
+fn remove_with_delete_deletes_the_data_and_only_the_data() {
+    for (name, policy) in [
+        ("ask", None),
+        ("pask", Some("ask")),
+        ("prem", Some("remove")),
+    ] {
+        assert_eq!(
+            same_app_data_after(Some(DataChoice::Delete), policy, name),
+            [false, true, false],
+            "{name}"
+        );
+    }
+}
+
+/// What must hold: policy `keep` is strict: a Delete the user asked for deletes nothing.
+#[test]
+fn a_keep_policy_refuses_the_users_delete() {
+    assert_eq!(
+        same_app_data_after(Some(DataChoice::Delete), Some("keep"), "pkeep"),
+        [true; 3]
+    );
+}
+
+/// What must hold: a Remove that fails before the record goes deletes no data.
+#[test]
+fn a_remove_that_finds_no_record_deletes_no_data() {
+    let id = format!("example.lab.rm-norecord-{}", std::process::id());
+    let home = home_with(&id, false);
+    let sup = Supervisor::start(&home, hub());
+    sup.remove(&id, None).unwrap();
+    // Its data, put back, belongs to nothing that is listed: the second Remove is refused.
+    let files = put_data(&home, &id);
+    assert!(sup.remove(&id, Some(DataChoice::Delete)).is_err());
+    assert!(files.iter().all(|f| f.exists()));
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: the data is deleted only after the app is stopped and its record is gone,
+/// not when the Remove is asked.
+#[test]
+fn the_data_of_a_running_app_goes_only_after_it_stopped_and_was_removed() {
+    let id = format!("example.lab.rm-order-{}", std::process::id());
+    let home = home_with(&id, true);
+    let files = put_data(&home, &id);
+    let sup = Supervisor::start(&home, hub());
+    let pid = sup.pid(&id).expect("the module was not started");
+    let proc = Process::open(pid).unwrap();
+    let (tx, done) = mpsc::channel();
+    sup.set_remove_done(std::sync::Arc::new(move |id: &str, r| {
+        let _ = tx.send((id.to_string(), r));
+    }));
+    sup.remove(&id, Some(DataChoice::Delete)).unwrap();
+    // Asked, and the app still stopping: nothing is deleted yet.
+    assert!(files[0].exists() || !proc.running(), "deleted while it ran");
+    let _ = proc.wait();
+    let (_, result) = done.recv_timeout(Duration::from_secs(30)).expect("no end");
+    assert_eq!(result, Ok(()));
+    assert!(!installed(&home, &id));
+    assert!(!files[0].exists() && !files[2].exists() && files[1].exists());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: a file held open makes the delete fail after a successful Remove: the app is
+/// removed, its data is kept and said so once, and Finish removing carrying the choice retries
+/// only the delete.
+#[test]
+fn a_delete_that_fails_keeps_the_data_and_finish_removing_retries_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let id = format!("example.lab.rm-datakept-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&files[2])
+        .unwrap();
+    let sup = Supervisor::start(&home, hub());
+    assert!(sup.remove(&id, Some(DataChoice::Delete)).is_err());
+    assert!(!installed(&home, &id), "the app is removed");
+    assert!(sup.take_data_kept(&id));
+    assert!(!sup.take_data_kept(&id), "says so once");
+    assert!(files[2].exists());
+    // Still held: the retry says so too, and changes nothing else.
+    assert!(matches!(
+        sup.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Err(NotFinished::DataKept(_))
+    ));
+    drop(held);
+    assert_eq!(
+        sup.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Ok(())
+    );
+    assert!(!files[0].exists() && !files[2].exists() && files[1].exists());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: Finish removing deletes nothing the Remove was not told to, and a keep
+/// policy holds there too.
+#[test]
+fn finish_removing_keeps_the_data_without_a_delete_or_under_a_keep_policy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for (name, policy, answer) in [
+        ("fkeep", None, Some(DataChoice::Keep)),
+        ("fnone", None, None),
+        ("fpolicy", Some("keep"), Some(DataChoice::Delete)),
+    ] {
+        let id = format!("example.lab.rm-{name}-{}", std::process::id());
+        let home = home_with_policy(&id, false, policy);
+        let files = put_data(&home, &id);
+        let copy = home
+            .join("modules")
+            .join(&id)
+            .join("0.1.0")
+            .join("ping.exe");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&copy)
+            .unwrap();
+        let sup = Supervisor::start(&home, hub());
+        // The record goes, the copy can't: the Remove fails after it.
+        assert!(sup.remove(&id, answer).is_err());
+        assert!(!sup.take_data_kept(&id));
+        drop(held);
+        assert_eq!(sup.finish_removal(&id, false, answer), Ok(()), "{name}");
+        assert!(files.iter().all(|f| f.exists()), "{name}");
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+}
+
+/// What must hold: a Remove that failed after the record went deletes the data only at Finish
+/// removing, once the rest is done.
+#[test]
+fn a_failed_remove_deletes_the_data_at_finish_removing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let id = format!("example.lab.rm-late-data-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    let copy = home
+        .join("modules")
+        .join(&id)
+        .join("0.1.0")
+        .join("ping.exe");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .unwrap();
+    let sup = Supervisor::start(&home, hub());
+    assert!(sup.remove(&id, Some(DataChoice::Delete)).is_err());
+    assert!(files.iter().all(|f| f.exists()), "nothing deleted yet");
+    drop(held);
+    assert_eq!(
+        sup.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Ok(())
+    );
+    assert!(!files[0].exists() && !files[2].exists() && files[1].exists());
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

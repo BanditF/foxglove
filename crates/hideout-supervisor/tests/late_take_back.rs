@@ -148,7 +148,7 @@ fn a_removed_late_app_adopted_again_holds_nothing() {
         allow(&sup, &home, id);
         assert!(may_read_sensors(&hub, id), "denied after the Allow");
 
-        sup.remove(id).unwrap();
+        sup.remove(id, None).unwrap();
         assert!(!file_grants(&home).contains_key(id));
         // The inventory watch: narrows to the file it read, and forgets what left it.
         let files = file_grants(&home);
@@ -187,7 +187,7 @@ fn a_remove_before_the_hub_learnt_the_late_app_drops_its_kept_allow() {
     adopt(&home, &folder, id);
     allow(&sup, &home, id);
     assert!(!hub.read(|r| r.knows_module(id)));
-    sup.remove(id).unwrap();
+    sup.remove(id, None).unwrap();
     // The watch's pass on the file without the app.
     let files = file_grants(&home);
     hub.act(|r| r.narrow_module_grants(&files));
