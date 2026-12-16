@@ -641,6 +641,9 @@ struct Inner {
     retired: Mutex<Vec<(Listed, Arc<Job>)>>,
     /// Tells when processes start or end in a listed job; `None` if Windows gave none.
     watch: Option<Watching>,
+    /// Rolls over-cap module logs at hub start, at handle close and at flush (#1830); growth that
+    /// is never flushed is not noticed, so one run is not bounded by it. Ends with the supervisor.
+    _log_watch: Option<crate::log_watch::LogWatch>,
     expected: Arc<Mutex<BTreeMap<String, Expected>>>,
     /// The program hash of each app's latest start, kept after it ends: a rebuild that wrote the
     /// same bytes again is not a new build, even while the app is stopped after crashes.
@@ -1177,6 +1180,12 @@ impl Supervisor {
                 .map_err(|e| log::warn!("supervisor: listed jobs are not watched: {e}"))
                 .ok()
                 .map(|w| Watching(Arc::new(w))),
+            _log_watch: crate::log_watch::LogWatch::start(
+                &home.join("logs"),
+                crate::host::MODULE_LOG_CAP,
+            )
+            .map_err(|e| log::warn!("supervisor: module logs are capped at start only: {e}"))
+            .ok(),
             expected: expected.clone(),
             last_started: Mutex::new(BTreeMap::new()),
             prepared: Mutex::new(BTreeMap::new()),
