@@ -163,6 +163,8 @@ enum Ctl {
     Paused(bool),
     /// The lighting devices changed, or a keyboard connected: place and pair it again.
     Devices,
+    /// Write the newest frame again in full (the keyboard went dark under the writer).
+    Repaint,
     Look(Box<SceneLook>),
     Stop,
 }
@@ -261,6 +263,10 @@ fn control(look: SceneLook, env: Env, own: &mpsc::Sender<Ctl>, rx: &mpsc::Receiv
                     o.set_room(place(&look), Vec::new());
                 }
                 o.set_effect(look.effect);
+            }
+            Ctl::Repaint => {
+                writer.repaint();
+                lock(&outputs).redraw_lamps();
             }
             Ctl::Stop => break,
         }
@@ -468,6 +474,11 @@ pub fn pause_changed(paused: bool) {
 /// The lighting devices changed, the room moved or a keyboard connected.
 pub fn devices_changed() {
     tell(Ctl::Devices);
+}
+
+/// See [`super::scene_run::repaint_lamps`].
+pub fn repaint_lamps() {
+    tell(Ctl::Repaint);
 }
 
 #[cfg(test)]

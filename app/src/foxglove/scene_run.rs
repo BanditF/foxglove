@@ -659,11 +659,13 @@ pub fn devices_changed() {
     super::scene_card::devices_changed();
 }
 
-/// Sends the running scene's colours to the Dynamic Lighting devices again in full, without
-/// reopening them: the LampArray owner came back to Foxglove, or the keyboard went dark under
-/// a writer that thought its colours shown. A no-op when no scene runs.
+/// Sends the colours of the running scene, or of the Keyboard card's effect, to the Dynamic
+/// Lighting devices again in full, without reopening them: the LampArray owner came back to
+/// Foxglove, or the keyboard went dark under a writer that thought its colours shown. A no-op
+/// when neither runs.
 pub fn repaint_lamps() {
     tell(Ctl::Repaint);
+    super::scene_card::repaint_lamps();
 }
 
 /// The keyboard's LEDs by part now: its firmware's, else its board profile's (#561).
