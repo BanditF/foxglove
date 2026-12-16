@@ -255,25 +255,36 @@ pub fn data_dir_for(
 }
 
 /// (F6 S4) The folder a process that is not the hub's child (`recall`) must read, the way the
-/// running app resolves it: `FOXGLOVE_CONFIG_DIR`, a handed `HIDEOUT_DATA_ROOT`, else the hub's
-/// `app-data\hideout.workbench` once it holds `migrated.json`, else the old `<hub>\workbench`.
-/// `exists` says whether a file is there.
+/// running app resolves it. `FOXGLOVE_CONFIG_DIR`; else the data root that holds
+/// `migrated.json` (the marker means "the root is the live folder": a copy was finished, or
+/// there was nothing to copy): the handed `HIDEOUT_DATA_ROOT`, else the hub's
+/// `app-data\hideout.workbench` (`lab-app-data` for a lab hub, `HIDEOUT_CONFIG_DIR` set); else
+/// the old `<hub>\workbench`. A handed root without the marker is not trusted: the app may have
+/// stayed on the old folder (both have data, a torn copy, a lock, a link). `exists` says
+/// whether a file is there.
 pub fn live_data_dir_from(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<(PathBuf, Source)> {
+    if var("FOXGLOVE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
+        return data_dir_from(&var).map(|d| (d, Source::Lab));
+    }
+    let marked = |r: &Path| exists(&r.join(crate::migrate::MARKER));
     let handed = var("HIDEOUT_DATA_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .filter(|p| foxglove_plugin::hideout::check_data_root(p, &|_| false).is_ok());
-    if let Some(found) = data_dir_for(handed.as_deref(), &var) {
-        if found.1 != Source::OlderHub {
-            return Some(found);
-        }
+    if let Some(h) = handed.filter(|h| marked(h)) {
+        return Some((h, Source::Handed));
     }
     let hub = hub_home_from(&var)?;
-    let root = hub.join("app-data").join(crate::service::ID);
-    if exists(&root.join(crate::migrate::MARKER)) {
+    let lab = var("HIDEOUT_CONFIG_DIR").is_some_and(|v| !v.is_empty());
+    let id = crate::service::ID;
+    if lab && marked(&hub.join("lab-app-data").join(id)) {
+        return Some((hub.join("lab-app-data").join(id), Source::Handed));
+    }
+    let root = hub.join("app-data").join(id);
+    if marked(&root) {
         return Some((root, Source::Handed));
     }
     Some((hub.join("workbench"), Source::OlderHub))
@@ -1156,14 +1167,32 @@ pub(crate) mod tests {
             live_data_dir_from(env(lab), yes),
             Some((PathBuf::from(r"C:\lab\workbench"), Source::Lab))
         );
-        let handed: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"C:\x\root")];
+        // A handed root counts only with the marker; without it the old folder (the app may
+        // have stayed on it).
+        let handed: &[(&str, &str)] = &[
+            ("HIDEOUT_DATA_ROOT", r"C:\x\root"),
+            ("HIDEOUT_HOME", r"C:\hub"),
+        ];
+        assert_eq!(
+            live_data_dir_from(env(handed), yes),
+            Some((PathBuf::from(r"C:\x\root"), Source::Handed))
+        );
         assert_eq!(
             live_data_dir_from(env(handed), no),
-            Some((PathBuf::from(r"C:\x\root"), Source::Handed))
+            Some((PathBuf::from(r"C:\hub\workbench"), Source::OlderHub))
         );
         // A bad handed value is ignored, as the SDK ignores it.
         let bad: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"..\x"), ("HIDEOUT_HOME", r"C:\hub")];
         assert_eq!(live_data_dir_from(env(bad), yes).map(|d| d.0), Some(root));
+        // A lab hub's modules keep their roots in lab-app-data.
+        let labhub: &[(&str, &str)] = &[("HIDEOUT_CONFIG_DIR", r"C:\scratch\hub")];
+        assert_eq!(
+            live_data_dir_from(env(labhub), yes),
+            Some((
+                PathBuf::from(r"C:\scratch\hub\lab-app-data\hideout.workbench"),
+                Source::Handed
+            ))
+        );
     }
 
     #[test]

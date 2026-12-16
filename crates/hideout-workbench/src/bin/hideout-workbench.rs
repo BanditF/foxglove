@@ -84,20 +84,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Copies the old `<hub>\workbench` into the root once, before the store opens. The
             // root's lock is kept up to the store's open (no other Workbench gets in between).
             let old = store::hub_home().map(|h| h.join("workbench"));
-            match old {
-                Some(old) => {
-                    let run = hideout_workbench::migrate::run(&dir, &old);
-                    if let Some(line) = run.outcome.line() {
-                        eprintln!("{ID}: {line}");
-                    }
-                    if run.outcome.uses_root() {
-                        root_lock = run.lock;
-                        dir
-                    } else {
-                        old
-                    }
+            let (choice, line) = hideout_workbench::migrate::choose(&dir, old.as_deref());
+            if let Some(line) = line {
+                eprintln!("{ID}: {line}");
+            }
+            match choice {
+                hideout_workbench::migrate::Choice::Open { dir, lock } => {
+                    root_lock = lock;
+                    dir
                 }
-                None => dir,
+                hideout_workbench::migrate::Choice::Refuse(why) => return Err(why.into()),
             }
         }
     };

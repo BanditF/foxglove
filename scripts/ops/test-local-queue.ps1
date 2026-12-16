@@ -137,6 +137,11 @@ switch ($env:LQ_LLM) {
     Set-Content (Join-Path $wbHub 'app-data\hideout.workbench\migrated.json') '{}'
     Check 'record: after the move it is the hub app-data root' ((Get-WorkbenchDataDir $wbEnv) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
     Check 'record: HIDEOUT_DATA_ROOT is never read' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = 'C:\elsewhere' }) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
+    $labHub = Join-Path $tmp 'labhub'; New-Item -ItemType Directory -Force (Join-Path $labHub 'lab-app-data\hideout.workbench') | Out-Null
+    Set-Content (Join-Path $labHub 'lab-app-data\hideout.workbench\migrated.json') '{}'
+    Check 'record: a lab hub keeps the root in lab-app-data' ((Get-WorkbenchDataDir @{ HIDEOUT_CONFIG_DIR = $labHub }) -eq (Join-Path $labHub 'lab-app-data\hideout.workbench'))
+    $dirHub = Join-Path $tmp 'dirhub'; New-Item -ItemType Directory -Force (Join-Path $dirHub 'app-data\hideout.workbench\migrated.json') | Out-Null
+    Check 'record: a folder named migrated.json is not the marker' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $dirHub }) -eq (Join-Path $dirHub 'workbench'))
     Check 'record: FOXGLOVE_CONFIG_DIR still wins' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; FOXGLOVE_CONFIG_DIR = 'C:\lab' }) -eq 'C:\lab\workbench')
     $s = Get-JobSpec ([pscustomobject]@{ number = 7; title = 'x'; body = "intro`r`ntype: log-triage`r`ninput: ``C:\a\b.log```r`nprompt: focus on rust"; labels = @(@{ name = 'compute:local-llm' }) })
     Check 'spec: type, input and prompt parsed' ($s.Type -eq 'log-triage' -and $s.Input -eq 'C:\a\b.log' -and $s.Prompt -eq 'focus on rust')

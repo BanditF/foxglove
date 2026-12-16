@@ -290,8 +290,11 @@ function Get-WorkbenchDataDir($Env = $null) {
     $fox = if ($Env) { $Env['FOXGLOVE_CONFIG_DIR'] } else { $env:FOXGLOVE_CONFIG_DIR }
     if ($fox) { return (Join-Path $fox 'workbench') }
     $hub = if ($Env) { Get-HubHome $Env } else { Get-HubHome }
-    $root = Join-Path (Join-Path $hub 'app-data') 'hideout.workbench'
-    if (Test-Path -LiteralPath (Join-Path $root 'migrated.json')) { return $root }
+    $cfg = if ($Env) { $Env['HIDEOUT_CONFIG_DIR'] } else { $env:HIDEOUT_CONFIG_DIR }
+    # A lab hub (HIDEOUT_CONFIG_DIR) keeps its modules' roots in lab-app-data. migrated.json (a file) = the root is live.
+    $roots = @(Join-Path (Join-Path $hub 'app-data') 'hideout.workbench')
+    if ($cfg) { $roots = @(Join-Path (Join-Path $hub 'lab-app-data') 'hideout.workbench') + $roots }
+    foreach ($root in $roots) { if (Test-Path -LiteralPath (Join-Path $root 'migrated.json') -PathType Leaf) { return $root } }
     Join-Path $hub 'workbench'
 }
 function Get-WorkbenchRecordPath {

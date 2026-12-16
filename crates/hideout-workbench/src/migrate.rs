@@ -175,6 +175,57 @@ pub fn run(root: &Path, old: &Path) -> Run {
     run_with(root, old, &Seams::none())
 }
 
+/// What the Workbench opens (the binary's wiring, testable): the folder, with the root's lock
+/// when it is the root, or a reason to open nothing.
+pub enum Choice {
+    Open { dir: PathBuf, lock: Option<File> },
+    Refuse(String),
+}
+
+/// [`run`] for the binary: `old` is `None` when no hub folder is known (then a torn root is
+/// refused all the same, and any other outcome but "use the root" has no folder to fall to).
+/// A Workbench that lost the root's lock before a copy was finished opens nothing: the other
+/// one is copying into the root, and this one on the old folder would write where nobody
+/// reads once the copy is done. It exits with a message and the hub starts it again.
+pub fn choose(root: &Path, old: Option<&Path>) -> (Choice, Option<String>) {
+    let none;
+    let (o, known) = match old {
+        Some(o) => (o, true),
+        None => {
+            // A sibling that is never made: "no old folder", for the same rules.
+            none = root.with_file_name(format!(
+                "{}.no-old-folder",
+                root.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            (none.as_path(), false)
+        }
+    };
+    let run = run(root, o);
+    let line = run.outcome.line();
+    let choice = if run.outcome.uses_root() {
+        Choice::Open {
+            dir: root.to_path_buf(),
+            lock: run.lock,
+        }
+    } else if !known {
+        Choice::Refuse(format!(
+            "no folder to open: the data root can't be used and no old folder is known ({})",
+            line.clone().unwrap_or_default()
+        ))
+    } else if run.outcome == Outcome::Old(Keep::RootLocked) {
+        Choice::Refuse(
+            "another Workbench is using the data root and has not finished it; not opening the old folder beside it (start again)"
+                .into(),
+        )
+    } else {
+        Choice::Open {
+            dir: o.to_path_buf(),
+            lock: None,
+        }
+    };
+    (choice, line)
+}
+
 fn keep(k: Keep) -> Run {
     Run {
         outcome: Outcome::Old(k),
@@ -199,6 +250,14 @@ fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
             return keep(Keep::Failed(format!("the data root can't be made ({e})")));
         }
     }
+    // The same by resolved path (a junction as the root itself), before the lock file is made.
+    if let (Ok(r), Ok(o)) = (fs::canonicalize(&lroot), fs::canonicalize(&lold)) {
+        if r.starts_with(&o) || o.starts_with(&r) {
+            return keep(Keep::Failed(
+                "the data root and the old data folder are nested".into(),
+            ));
+        }
+    }
     // The root's lock first: everything below is read under it.
     let Some(root_lock) = crate::store::lock(root) else {
         // Another Workbench is on the root. A finished copy, or nothing to copy, means it is
@@ -221,15 +280,18 @@ fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
 
 fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> Outcome {
     let failed = |e: String| Outcome::Old(Keep::Failed(e));
-    match find_link(lroot) {
-        Ok(None) => {}
-        Ok(Some(p)) => return Outcome::Old(Keep::Link(p)),
-        Err(e) => return failed(format!("the data root can't be read ({e})")),
-    }
+    // A finished copy wins over everything below, a link added to the root later included: the
+    // folder in use must not flip back to the old one.
     if lroot.join(MARKER).is_file() {
         // A sentinel left by a crash after the marker is harmless; tidy it.
         let _ = fs::remove_file(lroot.join(PARTIAL));
         return Outcome::Root;
+    }
+    // Before a copy: nothing is written through, or deleted behind, a link in the root.
+    match find_link(lroot) {
+        Ok(None) => {}
+        Ok(Some(p)) => return Outcome::Old(Keep::Link(p)),
+        Err(e) => return failed(format!("the data root can't be read ({e})")),
     }
     let torn = lroot.join(PARTIAL).exists();
     // An unreadable old folder is never "empty": it stays the live one.
@@ -238,18 +300,17 @@ fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> 
         Err(e) => return failed(format!("the old data folder can't be read ({e})")),
     };
     if !old_has {
-        return if torn {
-            failed("the data root holds a torn copy and the old data folder is empty".into())
-        } else {
-            Outcome::Root
-        };
-    }
-    match (fs::canonicalize(lroot), fs::canonicalize(lold)) {
-        (Ok(r), Ok(o)) if r.starts_with(&o) || o.starts_with(&r) => {
-            return failed("the data root and the old data folder are nested".into())
+        if torn {
+            return failed(
+                "the data root holds a torn copy and the old data folder is empty".into(),
+            );
         }
-        (Ok(_), Ok(_)) => {}
-        (Err(e), _) | (_, Err(e)) => return failed(format!("a folder can't be resolved ({e})")),
+        // Nothing to copy: the root is the live folder. The marker says so to every reader
+        // (recall, the tools), which look at nothing else.
+        return match write_marker(lroot, None, 0, 0, &Sha256::new().finalize().into()) {
+            Ok(()) => Outcome::Root,
+            Err(e) => failed(format!("the data root can't be marked ({e})")),
+        };
     }
     let root_has = match has_data(lroot, &[LOCK, MARKER, PARTIAL, NOTE]) {
         Ok(b) => b,
@@ -433,16 +494,15 @@ fn copy_all(
         Err(Walk::Link(p)) => return Err(Keep::Link(p)),
         Err(Walk::Io(e)) => return Err(fail(e)),
     }
-    let marker = serde_json::json!({
-        "from": old_shown.to_string_lossy(),
-        "at": crate::store::now_ms(),
-        "files": sums.len(),
-        "bytes": bytes,
-        "tree_sha256": hex(tree_hash.finalize().into()),
-    });
-    let text = serde_json::to_vec_pretty(&marker).map_err(|e| Keep::Failed(e.to_string()))?;
     // Last: with the marker the root is final.
-    hideout_acl::write_replace(&root.join(MARKER), &text).map_err(fail)?;
+    write_marker(
+        root,
+        Some(old_shown),
+        sums.len(),
+        bytes,
+        &tree_hash.finalize().into(),
+    )
+    .map_err(fail)?;
     if seams.dies(Step::Marker, root) {
         return Ok(Done::Died);
     }
@@ -452,6 +512,25 @@ fn copy_all(
         files: sums.len(),
         bytes,
     })
+}
+
+/// The marker, atomically (`from` is `null` when there was nothing to copy).
+fn write_marker(
+    root: &Path,
+    from: Option<&Path>,
+    files: usize,
+    bytes: u64,
+    tree: &[u8; 32],
+) -> io::Result<()> {
+    let marker = serde_json::json!({
+        "from": from.map(|p| p.to_string_lossy().into_owned()),
+        "at": crate::store::now_ms(),
+        "files": files,
+        "bytes": bytes,
+        "tree_sha256": hex(*tree),
+    });
+    let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
+    hideout_acl::write_replace(&root.join(MARKER), &text)
 }
 
 /// Copies `from` to `to` through `to.tmp` and a rename, streaming; returns length and SHA-256.
@@ -1098,16 +1177,219 @@ mod tests {
     }
 
     #[test]
-    fn no_old_data_means_the_root_is_used_as_is() {
+    fn no_old_data_marks_the_root_live_for_every_reader() {
         let base = scratch("mig-none");
         let root = base.join("root");
         let old = base.join("workbench");
         assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        let m: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(MARKER)).unwrap()).unwrap();
+        assert!(m["from"].is_null());
+        assert_eq!(m["files"], 0);
+        fs::remove_file(root.join(MARKER)).unwrap();
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(LOCK), b"").unwrap();
         assert_eq!(run(&root, &old).outcome, Outcome::Root);
-        assert!(!root.join(MARKER).exists());
+        assert!(root.join(MARKER).exists());
+        // Later data in the old folder (a downgrade ran there) is not copied over the marker.
+        put(&old, INDEX, b"{}");
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        assert!(!root.join(INDEX).exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_marker_wins_over_a_link_added_to_the_root_later() {
+        let (root, old) = setup("mig-marker-link");
+        assert!(run(&root, &old).outcome.uses_root());
+        let target = scratch("mig-marker-link-target");
+        if !make_dir_link(&target, &root.join("backup")) {
+            eprintln!("no link could be made here; skipped");
+            return;
+        }
+        let r = run(&root, &old);
+        assert_eq!(r.outcome, Outcome::Root);
+        assert!(r.lock.is_some());
+        let _ = fs::remove_dir(root.join("backup"));
+        let _ = fs::remove_dir_all(base_of(&root));
+        let _ = fs::remove_dir_all(&target);
+    }
+
+    /// The Workbench's choice and the readers' (recall, the tools) agree on every row.
+    #[test]
+    fn the_store_and_the_readers_pick_the_same_folder_in_every_row() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+        struct Row {
+            name: &'static str,
+            prep: fn(&Path, &Path) -> Option<Box<dyn std::any::Any>>,
+            /// `None`: the Workbench opens nothing.
+            live_is_root: Option<bool>,
+        }
+        fn mkdata(old: &Path) {
+            put(old, INDEX, b"{}");
+            put(old, "transcripts/a.jsonl", b"x");
+        }
+        let rows = [
+            Row {
+                name: "fresh install",
+                prep: |_, _| None,
+                live_is_root: Some(true),
+            },
+            Row {
+                name: "old data: copied",
+                prep: |_, old| {
+                    mkdata(old);
+                    None
+                },
+                live_is_root: Some(true),
+            },
+            Row {
+                name: "both have data",
+                prep: |root, old| {
+                    mkdata(old);
+                    put(root, INDEX, b"{}");
+                    None
+                },
+                live_is_root: Some(false),
+            },
+            Row {
+                name: "old locked",
+                prep: |_, old| {
+                    mkdata(old);
+                    Some(Box::new(lock(old).unwrap()))
+                },
+                live_is_root: Some(false),
+            },
+            Row {
+                name: "root locked by another, no marker",
+                prep: |root, old| {
+                    mkdata(old);
+                    fs::create_dir_all(root).unwrap();
+                    Some(Box::new(lock(root).unwrap()))
+                },
+                live_is_root: None,
+            },
+            Row {
+                name: "old unreadable",
+                prep: |_, old| {
+                    fs::remove_dir_all(old).unwrap();
+                    fs::write(old, b"a file").unwrap();
+                    None
+                },
+                live_is_root: Some(false),
+            },
+            Row {
+                name: "torn root, old gone",
+                prep: |root, old| {
+                    fs::remove_dir_all(old).unwrap();
+                    put(root, PARTIAL, b"x");
+                    None
+                },
+                live_is_root: Some(false),
+            },
+            Row {
+                name: "marker in root with a link under it",
+                prep: |root, old| {
+                    mkdata(old);
+                    put(root, MARKER, b"{}");
+                    let t = old.with_file_name("elsewhere");
+                    fs::create_dir_all(&t).unwrap();
+                    if !make_dir_link(&t, &root.join("backup")) {
+                        fs::remove_dir_all(&t).unwrap();
+                    }
+                    None
+                },
+                live_is_root: Some(true),
+            },
+        ];
+        for row in rows {
+            for hub_only in [false, true] {
+                let base = scratch("mig-table");
+                let old = base.join("workbench");
+                let root = base.join("app-data").join(crate::service::ID);
+                fs::create_dir_all(&old).unwrap();
+                fs::create_dir_all(&root).unwrap();
+                let _held = (row.prep)(&root, &old);
+                let (choice, _) = choose(&root, Some(&old));
+                let opened = match choice {
+                    Choice::Open { dir, .. } => Some(dir),
+                    Choice::Refuse(_) => None,
+                };
+                let want = row
+                    .live_is_root
+                    .map(|r| if r { root.clone() } else { old.clone() });
+                assert_eq!(opened, want, "store: {}", row.name);
+                if let Some(dir) = opened {
+                    let mut vars: HashMap<&str, OsString> = HashMap::new();
+                    vars.insert("HIDEOUT_HOME", base.clone().into());
+                    if !hub_only {
+                        vars.insert("HIDEOUT_DATA_ROOT", root.clone().into());
+                    }
+                    let (read, _) =
+                        crate::store::live_data_dir_from(|k| vars.get(k).cloned(), |p| p.is_file())
+                            .unwrap();
+                    assert_eq!(read, dir, "reader (hub only: {hub_only}): {}", row.name);
+                }
+                let _ = fs::remove_dir_all(&base);
+                let _ = fs::remove_dir_all(old.with_file_name("elsewhere"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_binarys_wiring_refuses_what_it_must_not_open() {
+        // No hub folder known: a torn root is refused, a clean one is used (and marked).
+        let base = scratch("mig-choose");
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        put(&root, PARTIAL, b"x");
+        put(&root, "transcripts/half.jsonl", b"x");
+        let (c, _) = choose(&root, None);
+        assert!(matches!(c, Choice::Refuse(_)));
+        assert!(
+            root.join(PARTIAL).exists(),
+            "the torn root is left as it is"
+        );
+        fs::remove_dir_all(&root).unwrap();
+        match choose(&root, None).0 {
+            Choice::Open { dir, lock } => {
+                assert_eq!(dir, root);
+                assert!(lock.is_some(), "the root's lock is handed on");
+                assert!(root.join(MARKER).exists());
+            }
+            Choice::Refuse(why) => panic!("{why}"),
+        }
+        let _ = fs::remove_dir_all(&base);
+        // A Workbench that lost the root's lock mid-copy opens nothing.
+        let (root, old) = setup("mig-choose-lost");
+        let held = lock(&root).unwrap();
+        assert!(matches!(choose(&root, Some(&old)).0, Choice::Refuse(_)));
+        assert!(!old.join(LOCK).exists(), "the old folder was not touched");
+        drop(held);
+        // A refused nested pair opens the old folder (a plain failure keeps the old one).
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_root_that_is_an_alias_of_a_path_inside_old_gets_no_lock_file_there() {
+        let (_, old) = setup("mig-alias");
+        let inner = old.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let alias = old.with_file_name("alias");
+        if !make_dir_link(&inner, &alias) {
+            eprintln!("no link could be made here; skipped");
+            return;
+        }
+        let r = run(&alias, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
+            "{:?}",
+            r.outcome
+        );
+        assert!(!inner.join(LOCK).exists());
+        let _ = fs::remove_dir(&alias);
+        let _ = fs::remove_dir_all(old.parent().unwrap());
     }
 
     #[cfg(windows)]
