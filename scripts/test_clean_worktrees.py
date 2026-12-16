@@ -100,6 +100,23 @@ class SafeDeletes(unittest.TestCase):
         self.assertEqual((real / 'canary.txt').read_text(), 'keep me')
         self.assertEqual((real / 'sub' / 'deep.txt').read_text(), 'keep me too')
 
+    def test_the_size_count_never_enters_a_junction(self):
+        wt = self.root / 'wt'
+        (wt / 'target').mkdir(parents=True)
+        (wt / 'target' / 'a.o').write_bytes(b'x' * 10)
+        real = self.base / 'shared-pool'
+        real.mkdir()
+        (real / 'big.bin').write_bytes(b'y' * 5000)
+        junction(wt / 'target' / 'pool', real)
+        out = powershell(f". '{HELPER}'; Get-TreeBytesNoFollow '{wt / 'target'}'")
+        self.assertEqual((out.stdout.strip().splitlines() or [''])[-1], '10', out.stdout + out.stderr)
+
+    def test_the_worktree_script_uses_the_safe_helpers_and_says_retried(self):
+        text = (HERE / 'clean-worktrees.ps1').read_text(encoding='utf-8')
+        self.assertIn('Get-TreeBytesNoFollow $dir', text)
+        self.assertNotIn('Remove-Item -LiteralPath $dir', text)
+        self.assertEqual(text.count('retried next run'), 3)
+
     def test_a_folder_past_260_characters_goes(self):
         deep = self.root / 'wt'
         while len(str(deep)) < 320:
