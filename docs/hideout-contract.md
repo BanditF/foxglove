@@ -67,10 +67,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     lock file of its own);
   - a contained module's own container SID also gets write access to it, as for `data\` (§7.7).
     The folder is not virtualized: the path is the real one;
-  - Remove keeps it today, as it keeps `data\`: the hub does not read `[lifecycle] data` yet. The
-    hub has `Registry::remove_app_data(id)`, which deletes that one module id's folder (never
-    `app-data\` itself or another id's), but nothing calls it; a user-facing keep or delete
-    choice is planned (#1972), and until it ships nothing deletes the folder;
+  - Remove keeps it unless the user picks **Delete my data too** in the Apps page's confirm
+    (#1972): the choice shows for an app whose `[lifecycle] data` is `ask` or `remove`, with
+    **Keep my data** selected; for `keep` it does not show and the data stays. Only that pick
+    deletes this one module id's folder (never `app-data\` itself or another id's), after the
+    app is stopped and its record and secrets are gone. Any other Remove (no one to ask) keeps it;
   - a `[[launch]]` program and a local service get no `HIDEOUT_` variable, this one included
     (§4.11, §4.12);
   - an older hub does not set it. A module MUST treat it as absent then and fall back to what it
@@ -897,7 +898,7 @@ The hub MUST NOT contain:
   app-data\<id>\          (v1.48) the module's data root, per module id and not per version;
                           the hub makes it for the current user only, hands it in
                           HIDEOUT_DATA_ROOT (§7.5) and never writes in it; survives updates;
-                          Remove keeps it (a keep or delete choice is planned, #1972)
+                          Remove keeps it unless the user picks Delete my data too (#1972)
   modules\<id>\.staging\  an install or update being staged
   cache\panels\<id>\      (not yet written by the hub) last panel trees and facts (§2.4)
   catalogs\<source>\      last accepted root, catalogs and signatures, per source (§12, §13)
@@ -1235,7 +1236,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `permissions` | array of strings | no | What it may touch (§6). |
 | `[activation]` | table | no | When it starts (§4.6). |
 | `[limits]` | table | no | (v1.10, hub 1.2) Its Job Object caps (§7.7): `memory_mb` (integer, 16 to 1,048,576: all its processes together, in MiB) and `cpu_percent` (integer, 1 to 100: a hard cap, in percent of the whole machine). Each absent value is the hub's default. (v1.38 clarification) `memory_mb` may ask above the default, up to the hub's most (8,192 MiB). |
-| `[lifecycle]` | table | no | `data = keep | remove | ask` (default `ask`): what remove does with `data\`. (#1972: the supervisor reads it and takes the user's answer; `keep` never deletes, `remove` and `ask` do what the user picks, no answer or an unreadable manifest keeps. The Apps page does not ask yet, so today every Remove keeps `data\` and the v1.48 `app-data\<id>\` root.) |
+| `[lifecycle]` | table | no | `data = keep | remove | ask` (default `ask`): what remove does with `data\`. (#1972: the supervisor reads it and takes the user's answer; `keep` never deletes, `remove` and `ask` do what the user picks, no answer or an unreadable manifest keeps. The Apps page asks: **Keep my data** (selected) or **Delete my data too**, no choice for `keep`, and `remove` asks like `ask`; without a person to ask, every Remove keeps `data\` and the v1.48 `app-data\<id>\` root.) |
 | `[identity]` | table | no | Package identity (§4.8). |
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
 | `[[settings]]`, `[[actions]]`, `[[secrets]]` | arrays of tables | no | As plugin.toml, plus `when` (§4.7); (v1.4, hub 1.1) settings also take `kind = "file"` and `filter`. |
@@ -3038,7 +3039,7 @@ the first failure, with its error id.
 | **disable** | Drain and stop the instance (§7.6). Its leases, holds and channels end; its panels hide. Files, data, settings, secrets and grants stay. |
 | **update** | Install the new version beside the old. If it adds permissions, wait (§6.4). Then hot swap (§7.6) at the right moment (§7.6, "when"). Record `previous`. |
 | **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`), and so is one the app's own source no longer lists (`trust.unknown-archive`, §12.5). The record then holds that version's signed files. |
-| **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). (#1972: the supervisor deletes `data\` and the module id's `app-data\<id>\` root with `Registry::delete_app_data` only after the app is stopped and its record and secrets are gone, and only when the user's answer is Delete and the policy allows it; the Apps page does not ask yet, so today every Remove keeps them.) Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
+| **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). (#1972: the supervisor deletes `data\` and the module id's `app-data\<id>\` root with `Registry::delete_app_data` only after the app is stopped and its record and secrets are gone, and only when the user's answer is Delete and the policy allows it; the Apps page's confirm is where the user answers, and every Remove that was not started from it keeps them. When the data stays after a Delete was asked for, the removed app's card says why and what to do next.) Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
 
 **Secret names (#1496).** In Credential Manager a secret is `<root>/<id>/@<addition>/<name>`,
 or `<root>/<id>/<name>` for an app whose record has no `addition` (§7.3); a declared name never

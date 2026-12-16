@@ -2644,6 +2644,12 @@ impl Supervisor {
         Some(reg.manifest(id).map(|m| m.lifecycle_data))
     }
 
+    /// Whether `id`'s maker says its data always stays when it is removed (`[lifecycle] data =
+    /// "keep"`, #1972): the Apps page shows no choice for it. `false` when that is not known.
+    pub fn keeps_data(&self, id: &str) -> bool {
+        self.data_policy_of(id) == Some(Some(DataPolicy::Keep))
+    }
+
     /// Whether the last Remove or Finish removing of `id` finished except for deleting its
     /// data, which stays. Says so once.
     pub fn take_data_kept(&self, id: &str) -> bool {

@@ -402,3 +402,25 @@ fn a_lab_id_is_refused_and_nothing_is_deleted() {
         .join("0.1.0/data/d.txt")
         .is_file());
 }
+
+/// What the Apps page needs to tell a link in the way from a file in use (#1983): nothing is in
+/// the way on a plain tree; a junction as `app-data` or as `modules\<id>` is named by its path.
+#[test]
+fn the_link_that_refuses_a_delete_is_named() {
+    let f = fixture("linkname");
+    assert_eq!(f.reg.data_link_in_way(ID), None);
+    assert_eq!(f.reg.data_link_in_way("not an id"), None);
+    let decoy = temp("linkname-decoy");
+    std::fs::remove_dir_all(f.home.join("app-data")).unwrap();
+    junction(&f.home.join("app-data"), &decoy);
+    assert_eq!(f.reg.data_link_in_way(ID), Some(f.home.join("app-data")));
+    assert!(f.reg.delete_app_data(ID).is_err());
+
+    let f = fixture("linkname2");
+    let decoy = temp("linkname2-decoy");
+    let base = f.home.join("modules").join(ID);
+    std::fs::remove_dir_all(&base).unwrap();
+    junction(&base, &decoy);
+    assert_eq!(f.reg.data_link_in_way(ID), Some(base));
+    assert_eq!(f.reg.data_link_in_way(OTHER), None);
+}

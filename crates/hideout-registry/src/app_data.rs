@@ -115,6 +115,24 @@ impl Registry {
         Ok(true)
     }
 
+    /// The link that makes [`Registry::delete_app_data`] refuse for `id`, if there is one: the
+    /// first of `app-data`, `modules` and `modules\<id>` that is a link (a junction or a
+    /// shortcut folder). Reads only; `None` when nothing is in the way or for a lab app. For
+    /// the words of a card that says why the data stays.
+    pub fn data_link_in_way(&self, id: &str) -> Option<PathBuf> {
+        if self.is_lab(id) || self.app_data_dir(id).is_none() {
+            return None;
+        }
+        let modules = self.home.join("modules");
+        [
+            self.home.join(APP_DATA_DIR),
+            modules.clone(),
+            modules.join(id),
+        ]
+        .into_iter()
+        .find(|p| is_link(p))
+    }
+
     /// Deletes everything Hideout keeps for `id` that the app wrote itself, on the user's
     /// request (Remove slice S1 of #1972): in each version folder of `modules\<id>` the `data`
     /// and `data.from-*` entries (any letter case; an adopted app's version folder included),
