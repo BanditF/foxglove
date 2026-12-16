@@ -191,8 +191,44 @@ fn refuse_link(path: &Path, ops: &dyn Ops) -> io::Result<()> {
     Ok(())
 }
 
+/// How often a move that a reader's open handle refuses is tried, and the wait between tries
+/// (4 waits: 400 ms at most, only after a failure).
+#[cfg(windows)]
+const TRIES: u32 = 5;
+#[cfg(windows)]
+const BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Moves `from` over `to`. A reader that has `to` open without delete sharing makes the move
+/// answer "access denied" or "sharing violation" for as long as it holds it, so those answers
+/// are tried again a few times (`std::fs::rename`'s POSIX-style move did not mind). A
+/// read-only destination answers the same but won't change: it is not retried.
 #[cfg(windows)]
 fn move_over(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        match move_once(from, to) {
+            Err(e) if tries < TRIES && held_open(&e) && !is_read_only(to) => {
+                tries += 1;
+                std::thread::sleep(BACKOFF);
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` or `ERROR_LOCK_VIOLATION`.
+#[cfg(windows)]
+fn held_open(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(windows)]
+fn is_read_only(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
+#[cfg(windows)]
+fn move_once(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -624,6 +660,41 @@ mod tests {
         let e = write_replace(&path, b"new").unwrap_err();
         assert!(e.to_string().contains("close the program"), "{e}");
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a.json"]);
+    }
+
+    /// A reader that has the file open without delete sharing, released a moment later: the
+    /// replace waits for it. Held past the bound: a clear error, the old file and no temp.
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_holding_the_file_is_waited_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = crate::scratch::temp_dir();
+        let path = dir.join("a.json");
+        std::fs::write(&path, b"old").unwrap();
+        let hold = || {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        let reader = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(BACKOFF * 2);
+            drop(reader);
+        });
+        write_replace(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(&dir), ["a.json"]);
+
+        let _reader = hold();
+        let e = write_replace(&path, b"newer").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("close the program"), "{e}");
+        assert!(e.to_string().contains("a.json"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(names(&dir), ["a.json"]);
     }
 

@@ -91,6 +91,14 @@ fn end(sup: &common::Reaped, id: &str) {
     }
 }
 
+/// Sets or clears the read-only attribute of `path`: a save can't replace a read-only list.
+fn read_only(path: &std::path::Path, on: bool) {
+    let mut perm = std::fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(on);
+    std::fs::set_permissions(path, perm).unwrap();
+}
+
 #[test]
 fn a_start_that_cannot_be_counted_does_not_run_and_asks_again() {
     let (home, id) = adopted_home("count");
@@ -110,14 +118,14 @@ fn a_start_that_cannot_be_counted_does_not_run_and_asks_again() {
     assert_eq!(state(&home, id), Some(RunState::Started));
     end(&sup, id);
 
-    // The OK is used. Now the count of the next start can't be written (a folder is where the
-    // inventory's new copy goes, from just before the start is counted), so the file goes on
+    // The OK is used. Now the count of the next start can't be written (the inventory is made
+    // read only just before the start is counted), so the file goes on
     // saying `started`: that must not read as a start that was counted.
-    let blocker = home.join("inventory.json.tmp");
+    let blocker = home.join("inventory.json");
     let block = blocker.clone();
     set_launch_hook(Some(Box::new(move |stage| {
         if stage == "before-count" {
-            std::fs::create_dir_all(&block).unwrap();
+            read_only(&block, true);
         }
     })));
     let turned_on = sup.turn_on(id);
@@ -127,7 +135,13 @@ fn a_start_that_cannot_be_counted_does_not_run_and_asks_again() {
         assert!(sup.pid(id).is_none(), "a second start on one OK");
     }
     set_launch_hook(None);
-    assert!(blocker.is_dir(), "the launch never reached the count");
+    assert!(
+        std::fs::metadata(&blocker)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "the launch never reached the count"
+    );
     assert!(sup.pid(id).is_none(), "a second start on one OK");
     assert_eq!(state(&home, id), Some(RunState::Started));
     // Refused as waiting for the OK, not as a crash.
@@ -136,7 +150,7 @@ fn a_start_that_cannot_be_counted_does_not_run_and_asks_again() {
         Some(serde_json::json!("ok")),
         "{turned_on:?}"
     );
-    std::fs::remove_dir_all(&blocker).unwrap();
+    read_only(&blocker, false);
 
     // With the inventory writable again the OK is still used up: the next start ends it.
     let again = sup.turn_on(id);
