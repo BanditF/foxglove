@@ -20,7 +20,9 @@
 //!   `--file-bytes`, the model file's size as the server lists it, so a replaced model file
 //!   clears the pass; a fail and a clear don't need it. `--memory-mib` is the measured graphics
 //!   memory at that size: at least what the model needs at its everyday size, at most the route's
-//!   `long_mib_max`. Everything else already in the file is kept.
+//!   `long_mib_max`. A memory reading is kept only for the same size and model file; for another it
+//!   becomes unknown (never a stale number, never 0) and the line says to add `--memory-mib`.
+//!   Everything else already in the file is kept.
 //! - The success line names the file it wrote: the folder is the app's own (`store::data_dir`,
 //!   which follows `FOXGLOVE_CONFIG_DIR` and `HIDEOUT_CONFIG_DIR`), so a lab folder in the
 //!   shell's environment shows there and can't be mistaken for the user's.
@@ -161,6 +163,7 @@ fn record(
         return stuck("the model file is full; nothing was changed".into());
     }
     let note = notes.note_mut(model);
+    let mut dropped = false;
     if result == Verdict::Pass {
         // A measured need belongs to the size and the model file it was measured with.
         let same = note.long_context == Some(size)
@@ -169,7 +172,7 @@ fn record(
                 .as_ref()
                 .is_some_and(|r| r.file_bytes == file_bytes);
         if !same {
-            note.vram_mib_long = None;
+            dropped = note.vram_mib_long.take().is_some() && memory_mib.is_none();
         }
         note.long_context = Some(size);
         if memory_mib.is_some() {
@@ -182,11 +185,16 @@ fn record(
         result,
         at: now,
     });
-    save(file, &notes, replace, &read, || match result {
+    save(file, &notes, replace, &read, || {
+        match result {
+        Verdict::Pass if dropped => format!(
+            "Recorded a pass for {model} at {size}; the earlier memory reading was for another size or model file, so memory is now unknown: add --memory-mib <n> measured at {size} to record it."
+        ),
         Verdict::Pass => format!("Recorded a pass for {model} at {size}."),
         Verdict::Fail => {
             format!("Recorded a fail for {model} at {size}; Long is not offered for it.")
         }
+    }
     })
 }
 
