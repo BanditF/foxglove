@@ -63,7 +63,9 @@ mod apps;
 mod asked;
 pub use asked::Asked;
 mod events;
+mod facts;
 mod hub_queue;
+mod leases;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
 pub use services::{all_methods as host_methods, NetLost, ServiceCall, ServiceError};
@@ -907,36 +909,6 @@ impl Router {
         out
     }
 
-    /// Clears the facts a module wrote through an ownership in `before` that it no longer
-    /// holds, unless another ownership or a `facts.write` still covers the key.
-    fn clear_unowned_facts(&mut self, before: &[(String, String)], out: &mut Vec<Out>) {
-        let owns = |m: &str, p: &str| {
-            self.fact_owners
-                .iter()
-                .any(|r| r.module == m && r.pattern == p)
-        };
-        let mut gone: Vec<String> = self
-            .fact_writers
-            .iter()
-            .filter(|(key, m)| {
-                before
-                    .iter()
-                    .any(|(o, p)| o == *m && !owns(o, p) && key_matches(p, key))
-                    && !self
-                        .fact_owners
-                        .iter()
-                        .any(|r| &r.module == *m && key_matches(&r.pattern, key))
-                    && !self.held(m).kept().can_write_fact(key)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        gone.sort();
-        for key in gone {
-            self.fact_writers.remove(&key);
-            self.set_fact(&key, Value::Null, out);
-        }
-    }
-
     /// Answers the calls waiting for `module` that its catalog entry no longer lists.
     fn refuse_unlisted_queued(&mut self, module: &str, out: &mut Vec<Out>) {
         let Some(listed) = self
@@ -1383,23 +1355,6 @@ impl Router {
             tag,
             result: Ok(json!({})),
         });
-        out
-    }
-
-    /// The hub's panel host watches facts starting with any of `prefixes` (`""` = all): each
-    /// change comes out as [`Out::Fact`]. Replaces the last list. No permission applies: the
-    /// panel host is the hub.
-    pub fn watch_facts(&mut self, prefixes: Vec<String>) -> Vec<Out> {
-        self.hub_watch = prefixes;
-        let mut out = Vec::new();
-        for (key, value) in &self.facts {
-            if self.hub_watch.iter().any(|p| key.starts_with(p.as_str())) {
-                out.push(Out::Fact {
-                    key: key.clone(),
-                    value: value.clone(),
-                });
-            }
-        }
         out
     }
 
@@ -1996,32 +1951,6 @@ impl Router {
         self.end_lost_subs(&changed, out);
     }
 
-    /// Ends the leases the connections in `changed` hold under a permission they no longer have,
-    /// after their grant narrowed: each provider is told `lease.closed {reason: "revoked"}`
-    /// (§8.5). A lease is checked against what the calls that handed it out needed.
-    fn end_lost_leases(&mut self, changed: &[ConnId], out: &mut Vec<Out>) {
-        let mut gone: Vec<(String, String)> = self
-            .leases
-            .iter()
-            .filter(|(_, l)| {
-                changed.contains(&l.holder)
-                    && l.needs
-                        .iter()
-                        .any(|n| !still_holds(&self.conns[&l.holder].caps, n))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        if gone.is_empty() {
-            return;
-        }
-        gone.sort();
-        for k in gone {
-            self.leases.remove(&k);
-            self.lease_closed(&k.0, &k.1, "revoked", out);
-        }
-        self.sync_lease_holders(out);
-    }
-
     /// Ends the handed-out channels that may no longer be held, after what apps are allowed
     /// narrowed (§8.4): an app's whose `channel.open` is no longer allowed, whether or not it
     /// still has a connection to the hub, and any whose provider may no longer offer it. A
@@ -2336,26 +2265,6 @@ impl Router {
                 .is_some_and(|m| !self.may_provide(provider, &Caps::parse(&m.granted), method))
     }
 
-    /// Ends `revoked` the leases whose provider has no route for their method any more: every
-    /// such lease of a provider `strict` names, and any other provider's once it may not
-    /// provide the method (§6.3).
-    fn end_unrouted_leases(&mut self, strict: fn(&Self, &str) -> bool, out: &mut Vec<Out>) {
-        let mut gone: Vec<(String, String)> = self
-            .leases
-            .iter()
-            .filter(|(k, l)| {
-                (strict(self, &k.0) && self.unrouted(&k.0, &l.method))
-                    || self.provider_lost(&k.0, &l.method)
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        gone.sort();
-        for k in gone {
-            self.leases.remove(&k);
-            self.lease_closed(&k.0, &k.1, "revoked", out);
-        }
-    }
-
     /// Whether the keyboard grant of `id` is on here now, whatever the file says.
     pub fn holds_keyboard(&self, id: &str) -> bool {
         self.keyboards
@@ -2478,18 +2387,6 @@ impl Router {
             && !never_name(pattern)
             && !self.grant_holds(module)
             && !self.assigned_elsewhere_by(module, pattern, true)
-    }
-
-    /// The fact cache's value for `key`.
-    pub fn fact(&self, key: &str) -> Option<&Value> {
-        self.facts.get(key)
-    }
-
-    /// Publishes a hub fact (`module.<id>.state`, `hub.safe_mode`, ...): `null` removes it.
-    pub fn publish(&mut self, key: &str, value: Value) -> Vec<Out> {
-        let mut out = Vec::new();
-        self.set_fact(key, value, &mut out);
-        out
     }
 
     /// Safe mode on or off (§7.10): the `initialize` result's `safe_mode` and the fact
@@ -3133,28 +3030,6 @@ impl Router {
         self.modules.contains_key(id)
     }
 
-    /// Tells `provider` a lease it handed out has ended (§8.5, v1.3). With no ready connection
-    /// of it (a new instance is starting), the notice waits for its `module.ready` (v1.14).
-    fn lease_closed(&mut self, provider: &str, lease: &str, reason: &str, out: &mut Vec<Out>) {
-        match self.ready_conn(provider) {
-            Some(p) => lease_closed_to(p, lease, reason, out),
-            None => self.keep_close(provider, vec![(lease.to_string(), reason.to_string())]),
-        }
-    }
-
-    /// Keeps `lease.closed` notices for `module`'s next `module.ready` (§8.5, v1.14).
-    fn keep_close(&mut self, module: &str, closes: Vec<(String, String)>) {
-        let kept = self.restart_closes.entry(module.to_string()).or_default();
-        kept.extend(closes);
-        let over = kept.len().saturating_sub(MAX_RESTART_CLOSES);
-        if over > 0 {
-            kept.drain(..over);
-            log::warn!(
-                "router: {module}: {over} lease.closed notices dropped (over {MAX_RESTART_CLOSES})"
-            );
-        }
-    }
-
     /// The provider `module`'s last connection ended (§8.5, v1.14): its live leases end with
     /// it. Their holders are not told (a later call naming one answers `lease.unknown`); the
     /// ids are kept for the module's next connection, which gets `lease.closed {reason:
@@ -3179,47 +3054,6 @@ impl Router {
         self.keep_close(module, closes);
     }
 
-    /// The live leases at provider `module` whose holder is the same caller as `conn` (its
-    /// caller key, as the in-flight caps count): a second connection of one caller shares the
-    /// room (§8.5, v1.15).
-    fn leases_of(&self, module: &str, conn: ConnId) -> usize {
-        let key = self.caller_key(conn);
-        self.leases
-            .iter()
-            .filter(|((m, _), l)| m == module && self.caller_key(l.holder) == key)
-            .count()
-    }
-
-    /// Whether `conn` holds `lease` at provider `module` (§8.5, v1.14).
-    fn holds(&self, conn: ConnId, module: &str, lease: &str) -> bool {
-        self.leases
-            .get(&(module.to_string(), lease.to_string()))
-            .is_some_and(|l| l.holder == conn)
-    }
-
-    /// A routed call naming a lease is forwarded only for its holder (§8.5, v1.14). `None` when
-    /// it may go on; else the refusal to send back. The id is not echoed (it may be anything).
-    fn lease_refusal(
-        &self,
-        conn: ConnId,
-        module: &str,
-        id: &Value,
-        params: &Value,
-    ) -> Option<Value> {
-        let lease = named_lease(params)?;
-        if self.holds(conn, module, lease) {
-            return None;
-        }
-        log::debug!("router: a call to {module} named a lease its caller doesn't hold; refused");
-        Some(refusal(
-            id,
-            code::INVALID_PARAMS,
-            "invalid params",
-            hideout_contract::lease::error_id::LEASE_UNKNOWN,
-            "That lease isn't yours or has ended.",
-        ))
-    }
-
     fn module_conn(&self, id: &str) -> Option<ConnId> {
         self.conns.iter().find_map(|(k, c)| match &c.who {
             Who::Module { id: m, .. } if m == id => Some(*k),
@@ -3240,53 +3074,6 @@ impl Router {
         self.sync_lease_holders(&mut out);
         // A registration or a grant may have given or taken the keyboard route.
         self.gaming_sync(&mut out);
-        out
-    }
-
-    /// The user's Resume (§8.5, v1.17): every live lease at `provider` whose method is of
-    /// `family` ends now, and the provider hears `lease.closed {reason: "revoked"}` for each.
-    /// Holders aren't told; a later call naming one answers `lease.unknown`.
-    pub fn end_leases(&mut self, provider: &str, family: &str) -> Vec<Out> {
-        let mut out = Vec::new();
-        let mut gone: Vec<(String, String)> = self
-            .leases
-            .iter()
-            .filter(|(k, l)| {
-                k.0 == provider && hideout_contract::lease::family(&l.method) == family
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        gone.sort();
-        if !gone.is_empty() {
-            log::info!(
-                "router: the user ended {} {family} leases at {provider}",
-                gone.len()
-            );
-        }
-        for k in gone {
-            self.leases.remove(&k);
-            self.lease_closed(
-                &k.0,
-                &k.1,
-                hideout_contract::lease::reason::REVOKED,
-                &mut out,
-            );
-        }
-        self.sync_lease_holders(&mut out);
-        out
-    }
-
-    /// The tray's Resume (§8.5, v1.18): [`Router::end_leases`], then the provider hears
-    /// `lease.end {family}` (a notification) so it ends the holds it keeps outside the hub too.
-    pub fn resume_leases(&mut self, provider: &str, family: &str) -> Vec<Out> {
-        let mut out = self.end_leases(provider, family);
-        if let Some(p) = self.ready_conn(provider) {
-            out.push(Out::Send(
-                p,
-                json!({"jsonrpc": "2.0", "method": hideout_contract::lease::LEASE_END,
-                       "params": {"family": family}}),
-            ));
-        }
         out
     }
 
@@ -3361,121 +3148,6 @@ impl Router {
         Self::quoted_name(raw, Self::LOG_NAME_MAX).unwrap_or_else(|| "(no name)".into())
     }
 
-    /// `lease.holders` (v1.21): keeps `names` as the callers `module` holds `family` for outside
-    /// the hub. Cleaned, each once, at most [`hideout_contract::lease::HOLDERS_MAX_NAMES`];
-    /// empty removes the list, unless `owed` (v1.23) keeps the family as `[]`. `Err` when the
-    /// family is not one this module may list.
-    fn set_local_holders(
-        &mut self,
-        conn: ConnId,
-        module: &str,
-        family: &str,
-        names: &[String],
-        owed: bool,
-        now: Instant,
-    ) -> Result<(), i64> {
-        use hideout_contract::lease::{
-            HOLDERS_FAMILY_MAX, HOLDERS_MAX_FAMILIES, HOLDERS_MAX_NAMES,
-        };
-        // Only a family the module has a route in: it names holds of its own, never another
-        // app's (the tray would show a pause nobody holds).
-        if family.is_empty()
-            || family.len() > HOLDERS_FAMILY_MAX
-            || family.chars().any(char::is_control)
-            || !self.routes.iter().any(|r| {
-                r.module == module && hideout_contract::lease::family(&r.pattern) == family
-            })
-        {
-            return Err(code::INVALID_PARAMS);
-        }
-        let mut clean: Vec<String> = Vec::new();
-        for n in names {
-            let n = Self::clean_holder_name(n);
-            if !clean.contains(&n) {
-                clean.push(n);
-            }
-            if clean.len() >= HOLDERS_MAX_NAMES {
-                break;
-            }
-        }
-        let by = self.local_holders_by.get(module).copied();
-        // The same list again changes nothing and costs nothing.
-        let same = by.is_some_and(|b| b.0 == conn)
-            && match self.local_holders.get(module).and_then(|f| f.get(family)) {
-                // A kept `[]` (owed) is not the same as removing it.
-                Some(old) => *old == clean && (!clean.is_empty() || owed),
-                None => clean.is_empty() && !owed,
-            };
-        if same {
-            return Ok(());
-        }
-        if by.is_some_and(|(_, at)| now.saturating_duration_since(at) < HOLDERS_GAP) {
-            return Err(code::RATE_LIMITED);
-        }
-        // Another connection's lists (an older instance) are not this one's to keep.
-        if by.is_some_and(|b| b.0 != conn) {
-            self.local_holders.remove(module);
-        }
-        let fams = self.local_holders.entry(module.to_string()).or_default();
-        if clean.is_empty() && !owed {
-            fams.remove(family);
-        } else if fams.contains_key(family) || fams.len() < HOLDERS_MAX_FAMILIES {
-            fams.insert(family.to_string(), clean);
-        } else {
-            return Err(code::INVALID_PARAMS);
-        }
-        if fams.is_empty() {
-            self.local_holders.remove(module);
-        }
-        self.local_holders_by
-            .insert(module.to_string(), (conn, now));
-        Ok(())
-    }
-
-    /// Keeps the hub fact `module.<provider>.lease_holders` (§8.5, v1.17) on the live leases:
-    /// set where somebody holds one, removed where nobody does. Called after every change.
-    fn sync_lease_holders(&mut self, out: &mut Vec<Out>) {
-        if self.leases.is_empty() && self.local_holders.is_empty() && self.holders_shown.is_empty()
-        {
-            return;
-        }
-        type Families = BTreeMap<String, std::collections::BTreeSet<String>>;
-        let mut held: BTreeMap<String, Families> = BTreeMap::new();
-        for ((provider, _), l) in &self.leases {
-            held.entry(provider.clone())
-                .or_default()
-                .entry(hideout_contract::lease::family(&l.method).to_string())
-                .or_default()
-                .insert(self.holder_name(l.holder));
-        }
-        for (provider, families) in &self.local_holders {
-            for (family, names) in families {
-                held.entry(provider.clone())
-                    .or_default()
-                    .entry(family.clone())
-                    .or_default()
-                    .extend(names.iter().cloned());
-            }
-        }
-        let gone: Vec<String> = self
-            .holders_shown
-            .iter()
-            .filter(|p| !held.contains_key(*p))
-            .cloned()
-            .collect();
-        for p in gone {
-            self.set_fact(&hideout_contract::lease::holders_key(&p), Value::Null, out);
-        }
-        self.holders_shown = held.keys().cloned().collect();
-        for (p, families) in held {
-            let key = hideout_contract::lease::holders_key(&p);
-            let value = json!(families);
-            if self.facts.get(&key) != Some(&value) {
-                self.set_fact(&key, value, out);
-            }
-        }
-    }
-
     fn receive_line(&mut self, conn: ConnId, line: &str, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         self.last_now = now;
@@ -3526,6 +3198,245 @@ impl Router {
         out
     }
 
+    /// The refusal of a request whose id is already in flight on `conn`.
+    fn duplicate_id(conn: ConnId, id: &Value) -> Out {
+        // Not routed; id null, so the first call's answer isn't mistaken (§8.1, v1.2).
+        Out::Send(
+            conn,
+            json!({"jsonrpc": "2.0", "id": null, "error": {
+                "code": code::INVALID_REQUEST,
+                "message": "Invalid Request",
+                "data": {
+                    "id": "rpc.duplicate-request-id",
+                    "reason": format!("request id {id} is already in flight on this connection"),
+                },
+            }}),
+        )
+    }
+
+    /// `secrets.get` and `secrets.set` of the module `m` on `conn`: the reply to send.
+    fn secrets_call(
+        &mut self,
+        conn: ConnId,
+        m: &str,
+        caps: &Caps,
+        id: &Value,
+        method: &str,
+        params: &Value,
+    ) -> Value {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !may_call(caps, method, params) {
+            if self.asked_ungranted.len() < MAX_ASKED_UNGRANTED
+                && self.asked_ungranted.insert((m.into(), method.into()))
+            {
+                log::info!("permissions: {m}: {method} refused, not allowed in Hideout");
+            }
+            denied(id, Some(NOT_ALLOWED_YET))
+        } else if !self.secret_declared(m, name) {
+            denied(id, Some("not one of this module's secrets"))
+        } else if method == "secrets.get" {
+            match self.connected_target(conn, m, name) {
+                Ok(t) => ok(id, json!({ "value": self.secret_store.get(&t) })),
+                Err(r) => error(id, code::INVALID_PARAMS, "invalid params", Some(&r)),
+            }
+        } else {
+            let value = params
+                .get("value")
+                .and_then(Value::as_str)
+                .map(String::from);
+            let target = self.connected_target(conn, m, name);
+            match self.write_secret(m, name, target, value.as_deref()) {
+                Ok(()) => ok(id, json!({})),
+                Err(r) => error(id, code::INVALID_PARAMS, "invalid params", Some(&r)),
+            }
+        }
+    }
+
+    /// `lease.end` (v1.17): a provider ends the live leases it handed out of one family, on the
+    /// user's word in its own page (a Resume): each closes `revoked`, as the hub's own Resume.
+    fn lease_end_call(
+        &mut self,
+        conn: ConnId,
+        module: &Option<String>,
+        id: &Value,
+        params: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        let answer = |v| Out::Send(conn, v);
+        let family = params.get("family").and_then(Value::as_str);
+        match (module, family) {
+            (Some(m), Some(f)) if !f.is_empty() => {
+                let before = self.leases.len();
+                out.extend(self.end_leases(m, f));
+                let ended = before - self.leases.len();
+                out.push(answer(ok(id, json!({ "ended": ended }))));
+            }
+            (Some(_), _) => out.push(answer(error(
+                id,
+                code::INVALID_PARAMS,
+                "invalid params",
+                Some("family is a method family"),
+            ))),
+            (None, _) => out.push(answer(denied(id, Some("only providers end leases")))),
+        }
+    }
+
+    /// `lease.holders` (v1.21): a provider names the callers it holds leases for outside the hub.
+    fn lease_holders_call(
+        &mut self,
+        conn: ConnId,
+        module: &Option<String>,
+        id: &Value,
+        params: &Value,
+        now: Instant,
+        out: &mut Vec<Out>,
+    ) {
+        let answer = |v| Out::Send(conn, v);
+        let family = params.get("family").and_then(Value::as_str);
+        let names: Option<Vec<String>> = params
+            .get("names")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().map(|n| n.as_str().map(String::from)).collect());
+        // (v1.23) Optional; a JSON bool or nothing.
+        let owed: Option<bool> = match params.get("owed") {
+            None => Some(false),
+            Some(v) => v.as_bool(),
+        };
+        let bad = |id: &Value| {
+            error(
+                id,
+                code::INVALID_PARAMS,
+                "invalid params",
+                Some("family is a method family the module has a route in; names are strings; owed is true or false"),
+            )
+        };
+        match (module, family, names, owed) {
+            (Some(m), Some(f), Some(n), Some(o)) if self.ready_conn(m).is_some() => {
+                let reply = match self.set_local_holders(conn, m, f, &n, o, now) {
+                    Ok(()) => ok(id, json!({})),
+                    Err(code::RATE_LIMITED) => error(
+                        id,
+                        code::RATE_LIMITED,
+                        "rate limited",
+                        Some("lease.holders changes come at most every 100 ms"),
+                    ),
+                    Err(_) => bad(id),
+                };
+                out.push(answer(reply));
+            }
+            (Some(_), Some(_), Some(_), Some(_)) => {
+                out.push(answer(denied(id, Some("the module isn't ready"))))
+            }
+            (Some(_), _, _, _) => out.push(answer(bad(id))),
+            (None, _, _, _) => out.push(answer(denied(id, Some("only providers name holders")))),
+        }
+    }
+
+    /// `ui.asset.put` of the module `m`: answered by the hub's panel host (§5.3), the call goes
+    /// there and its answer comes back through `host_answer`.
+    fn asset_put(
+        &mut self,
+        conn: ConnId,
+        m: &str,
+        id: Value,
+        params: Value,
+        now: Instant,
+        out: &mut Vec<Out>,
+    ) {
+        if serde_json::from_value::<hideout_contract::messages::UiAssetPut>(params.clone()).is_err()
+        {
+            out.push(Out::Send(
+                conn,
+                error(&id, code::INVALID_PARAMS, "invalid params", None),
+            ));
+            return;
+        }
+        let call = self.next_host_call;
+        self.next_host_call += 1;
+        self.host_calls.insert(
+            call,
+            HostCall {
+                caller: conn,
+                id,
+                deadline: now + self.settings.call_timeout,
+            },
+        );
+        out.push(Out::AssetPut {
+            module: m.to_string(),
+            call,
+            params,
+        });
+    }
+
+    /// An `initialize` request on `conn` (§8.2): refused once the connection is initialized.
+    fn request_initialize(
+        &mut self,
+        conn: ConnId,
+        who: &Who,
+        id: &Value,
+        params: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        if *who != Who::New {
+            out.push(Out::Send(
+                conn,
+                error(
+                    id,
+                    code::INVALID_REQUEST,
+                    "invalid request",
+                    Some("already initialized"),
+                ),
+            ));
+        } else {
+            self.initialize(conn, id, params, out);
+        }
+    }
+
+    /// A `facts.*` request: the reply, then a demand sync when the watch changed.
+    #[allow(clippy::too_many_arguments)]
+    fn facts_request(
+        &mut self,
+        conn: ConnId,
+        caps: &Caps,
+        module: Option<&str>,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        let reply = self.facts_call(conn, caps, module, id, method, params, out);
+        out.push(Out::Send(conn, reply));
+        if method == "facts.subscribe" || method == "facts.unsubscribe" {
+            self.demand_sync(out);
+        }
+    }
+
+    /// `module.register` on `conn`: the reply, then the owner told once more (§8.8, v1.20).
+    fn register_call(
+        &mut self,
+        conn: ConnId,
+        module: &Option<String>,
+        caps: &Caps,
+        id: &Value,
+        params: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        let reply = match module {
+            Some(m) => self.register(m, caps, id, params, out),
+            None => denied(id, Some("only modules register")),
+        };
+        out.push(Out::Send(conn, reply));
+        if let Some(m) = module {
+            // A (re)registration tells the owner once more (§8.8, v1.20).
+            self.demand_sent.retain(|k, _| k.0 != *m);
+            self.demand_conn.insert(m.clone(), conn);
+            self.demand_sync(out);
+        }
+    }
+
     fn request(
         &mut self,
         conn: ConnId,
@@ -3537,34 +3448,11 @@ impl Router {
     ) {
         let who = self.conns[&conn].who.clone();
         if method != "initialize" && self.in_flight(conn, &id) {
-            // Not routed; id null, so the first call's answer isn't mistaken (§8.1, v1.2).
-            out.push(Out::Send(
-                conn,
-                json!({"jsonrpc": "2.0", "id": null, "error": {
-                    "code": code::INVALID_REQUEST,
-                    "message": "Invalid Request",
-                    "data": {
-                        "id": "rpc.duplicate-request-id",
-                        "reason": format!("request id {id} is already in flight on this connection"),
-                    },
-                }}),
-            ));
+            out.push(Self::duplicate_id(conn, &id));
             return;
         }
         if method == "initialize" {
-            if who != Who::New {
-                out.push(Out::Send(
-                    conn,
-                    error(
-                        &id,
-                        code::INVALID_REQUEST,
-                        "invalid request",
-                        Some("already initialized"),
-                    ),
-                ));
-            } else {
-                self.initialize(conn, &id, &params, out);
-            }
+            self.request_initialize(conn, &who, &id, &params, out);
             return;
         }
         if who == Who::New {
@@ -3593,122 +3481,21 @@ impl Router {
             // at before the name.
             "secrets.get" | "secrets.set" if module.is_some() => {
                 let m = module.as_deref().unwrap_or_default();
-                let name = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let reply = if !may_call(&caps, method, &params) {
-                    if self.asked_ungranted.len() < MAX_ASKED_UNGRANTED
-                        && self.asked_ungranted.insert((m.into(), method.into()))
-                    {
-                        log::info!("permissions: {m}: {method} refused, not allowed in Hideout");
-                    }
-                    denied(&id, Some(NOT_ALLOWED_YET))
-                } else if !self.secret_declared(m, name) {
-                    denied(&id, Some("not one of this module's secrets"))
-                } else if method == "secrets.get" {
-                    match self.connected_target(conn, m, name) {
-                        Ok(t) => ok(&id, json!({ "value": self.secret_store.get(&t) })),
-                        Err(r) => error(&id, code::INVALID_PARAMS, "invalid params", Some(&r)),
-                    }
-                } else {
-                    let value = params
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .map(String::from);
-                    let target = self.connected_target(conn, m, name);
-                    match self.write_secret(m, name, target, value.as_deref()) {
-                        Ok(()) => ok(&id, json!({})),
-                        Err(r) => error(&id, code::INVALID_PARAMS, "invalid params", Some(&r)),
-                    }
-                };
+                let reply = self.secrets_call(conn, m, &caps, &id, method, &params);
                 out.push(answer(reply));
             }
             "facts.get" | "facts.list" | "facts.subscribe" | "facts.unsubscribe" | "facts.set" => {
-                let reply =
-                    self.facts_call(conn, &caps, module.as_deref(), &id, method, &params, out);
-                out.push(answer(reply));
-                if method == "facts.subscribe" || method == "facts.unsubscribe" {
-                    self.demand_sync(out);
-                }
+                self.facts_request(conn, &caps, module.as_deref(), &id, method, &params, out)
             }
-            "module.register" => {
-                let reply = match &module {
-                    Some(m) => self.register(m, &caps, &id, &params, out),
-                    None => denied(&id, Some("only modules register")),
-                };
-                out.push(answer(reply));
-                if let Some(m) = &module {
-                    // A (re)registration tells the owner once more (§8.8, v1.20).
-                    self.demand_sent.retain(|k, _| k.0 != *m);
-                    self.demand_conn.insert(m.clone(), conn);
-                    self.demand_sync(out);
-                }
-            }
+            "module.register" => self.register_call(conn, &module, &caps, &id, &params, out),
             // (v1.17) A provider ends the live leases it handed out of one family, on the user's
             // word in its own page (a Resume): each closes `revoked`, as the hub's own Resume.
             hideout_contract::lease::LEASE_END => {
-                let family = params.get("family").and_then(Value::as_str);
-                match (&module, family) {
-                    (Some(m), Some(f)) if !f.is_empty() => {
-                        let m = m.clone();
-                        let before = self.leases.len();
-                        out.extend(self.end_leases(&m, f));
-                        let ended = before - self.leases.len();
-                        out.push(answer(ok(&id, json!({ "ended": ended }))));
-                    }
-                    (Some(_), _) => out.push(answer(error(
-                        &id,
-                        code::INVALID_PARAMS,
-                        "invalid params",
-                        Some("family is a method family"),
-                    ))),
-                    (None, _) => out.push(answer(denied(&id, Some("only providers end leases")))),
-                }
+                self.lease_end_call(conn, &module, &id, &params, out);
             }
             // (v1.21) A provider names the callers it holds leases for outside the hub.
             hideout_contract::lease::LEASE_HOLDERS => {
-                let family = params.get("family").and_then(Value::as_str);
-                let names: Option<Vec<String>> = params
-                    .get("names")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.iter().map(|n| n.as_str().map(String::from)).collect());
-                // (v1.23) Optional; a JSON bool or nothing.
-                let owed: Option<bool> = match params.get("owed") {
-                    None => Some(false),
-                    Some(v) => v.as_bool(),
-                };
-                let bad = |id: &Value| {
-                    error(
-                        id,
-                        code::INVALID_PARAMS,
-                        "invalid params",
-                        Some("family is a method family the module has a route in; names are strings; owed is true or false"),
-                    )
-                };
-                match (&module, family, names, owed) {
-                    (Some(m), Some(f), Some(n), Some(o)) if self.ready_conn(m).is_some() => {
-                        let m = m.clone();
-                        let reply = match self.set_local_holders(conn, &m, f, &n, o, now) {
-                            Ok(()) => ok(&id, json!({})),
-                            Err(code::RATE_LIMITED) => error(
-                                &id,
-                                code::RATE_LIMITED,
-                                "rate limited",
-                                Some("lease.holders changes come at most every 100 ms"),
-                            ),
-                            Err(_) => bad(&id),
-                        };
-                        out.push(answer(reply));
-                    }
-                    (Some(_), Some(_), Some(_), Some(_)) => {
-                        out.push(answer(denied(&id, Some("the module isn't ready"))))
-                    }
-                    (Some(_), _, _, _) => out.push(answer(bad(&id))),
-                    (None, _, _, _) => {
-                        out.push(answer(denied(&id, Some("only providers name holders"))))
-                    }
-                }
+                self.lease_holders_call(conn, &module, &id, &params, now, out);
             }
             "ui.register" => {
                 let reply = match &module {
@@ -3720,36 +3507,7 @@ impl Router {
             // Answered by the hub's panel host (§5.3): the call goes there, its answer comes
             // back through `host_answer`.
             "ui.asset.put" => match &module {
-                Some(m) => {
-                    if serde_json::from_value::<hideout_contract::messages::UiAssetPut>(
-                        params.clone(),
-                    )
-                    .is_err()
-                    {
-                        out.push(answer(error(
-                            &id,
-                            code::INVALID_PARAMS,
-                            "invalid params",
-                            None,
-                        )));
-                        return;
-                    }
-                    let call = self.next_host_call;
-                    self.next_host_call += 1;
-                    self.host_calls.insert(
-                        call,
-                        HostCall {
-                            caller: conn,
-                            id,
-                            deadline: now + self.settings.call_timeout,
-                        },
-                    );
-                    out.push(Out::AssetPut {
-                        module: m.clone(),
-                        call,
-                        params,
-                    });
-                }
+                Some(m) => self.asset_put(conn, m, id, params, now, out),
                 None => out.push(answer(denied(&id, Some("only modules put assets")))),
             },
             "hub.notify" => match &module {
@@ -4044,85 +3802,124 @@ impl Router {
             }
             (None, None) => None,
         };
-        if let Some(mid) = module_id {
-            let Some(entry) = self.modules.get(&mid).cloned() else {
-                return refuse(out, code::DENIED, "denied", "unknown module");
-            };
-            // An adopted module's version is its registration's (§7.4): checked here, where the
-            // module says which version it is. The supervisor shows `install-failed`.
-            if let Some(want) = &entry.registered_version {
-                let said = params.get("version").and_then(Value::as_str);
-                if said != Some(want.as_str()) {
-                    log::warn!(
-                        "router: {mid}: trust.mismatch: registered {want}, it says {}",
-                        said.unwrap_or("nothing")
-                    );
-                    out.push(Out::Refused(mid.clone()));
-                    out.push(Out::VersionMismatch {
-                        module: mid,
-                        said: said.map(String::from),
-                        registered: want.clone(),
-                    });
-                    return refuse(out, code::DENIED, "denied", "trust.mismatch");
-                }
+        match module_id {
+            Some(mid) => {
+                self.initialize_module(conn, id, params, &mid, bridged.is_some(), v1, &api, out)
             }
-            let caps = Caps::parse(&entry.granted);
-            let version = params.get("version").cloned().unwrap_or(Value::Null);
-            // Which addition's saved secrets this connection may be served.
-            let addition = match &self.secret_additions {
-                None => Some(None),
-                Some(of) => of(&mid).ok(),
-            };
-            let revoked = self.revoked_apps.contains_key(&mid);
-            let c = self.conns.get_mut(&conn).unwrap();
-            c.caps = caps.clone();
-            c.addition = addition;
-            c.revoked |= revoked;
-            c.who = Who::Module {
-                id: mid.clone(),
-                ready: false,
-                v1,
-            };
-            if mid == LEGACY_FOXGLOVE_ID {
-                // A new connection of the legacy module with another image ends the routes the
-                // grant gave the older one (#1155-B review M1).
-                let o = self.revalidate_grant();
-                out.extend(o);
-            }
-            let result = if v1 {
-                json!({"api": api, "app": self.settings.app, "granted": caps.v1_strings()})
-            } else {
-                json!({
-                    "hub": HUB_VERSION.to_string(),
-                    "api": api,
-                    "granted": caps.strings(),
-                    "settings_dir": entry.settings_dir,
-                    "data_dir": entry.data_dir,
-                    "safe_mode": self.settings.safe_mode,
-                })
-            };
-            if !version.is_null() {
-                // Another version connecting ends a revocation notice (v1.6).
-                let key = format!("module.{mid}.revoked");
-                if self
-                    .facts
-                    .get(&key)
-                    .is_some_and(|r| r["version"] != version)
-                {
-                    self.set_fact(&key, Value::Null, out);
-                }
-                self.set_fact(&format!("module.{mid}.version"), version, out);
-            }
-            out.push(Out::Send(conn, ok(id, result)));
-            if bridged.is_some() {
-                // A bridged plugin MAY skip `module.ready` (§8.2): the Foxglove plugins speak the
-                // v1 wire and never send it. The bridge says it for them once `initialize` is
-                // answered, so the supervisor's 30 s ready timer (§7.5) doesn't end every
-                // bridged plugin as crashed (#1001).
-                self.mark_ready(conn, &mid, out);
-            }
-            return;
+            None => self.initialize_tool(conn, id, params, v1, &api, out),
         }
+    }
+
+    /// `initialize` of the module `mid` (§8.2): its grants, its answer, its version fact.
+    #[allow(clippy::too_many_arguments)]
+    fn initialize_module(
+        &mut self,
+        conn: ConnId,
+        id: &Value,
+        params: &Value,
+        mid: &str,
+        bridged: bool,
+        v1: bool,
+        api: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        let refuse = |out: &mut Vec<Out>, code: i64, message: &str, reason: &str| {
+            out.push(Out::Send(conn, error(id, code, message, Some(reason))));
+            out.push(Out::Close(conn));
+        };
+        let mid = mid.to_string();
+        let Some(entry) = self.modules.get(&mid).cloned() else {
+            return refuse(out, code::DENIED, "denied", "unknown module");
+        };
+        // An adopted module's version is its registration's (§7.4): checked here, where the
+        // module says which version it is. The supervisor shows `install-failed`.
+        if let Some(want) = &entry.registered_version {
+            let said = params.get("version").and_then(Value::as_str);
+            if said != Some(want.as_str()) {
+                log::warn!(
+                    "router: {mid}: trust.mismatch: registered {want}, it says {}",
+                    said.unwrap_or("nothing")
+                );
+                out.push(Out::Refused(mid.clone()));
+                out.push(Out::VersionMismatch {
+                    module: mid,
+                    said: said.map(String::from),
+                    registered: want.clone(),
+                });
+                return refuse(out, code::DENIED, "denied", "trust.mismatch");
+            }
+        }
+        let caps = Caps::parse(&entry.granted);
+        let version = params.get("version").cloned().unwrap_or(Value::Null);
+        // Which addition's saved secrets this connection may be served.
+        let addition = match &self.secret_additions {
+            None => Some(None),
+            Some(of) => of(&mid).ok(),
+        };
+        let revoked = self.revoked_apps.contains_key(&mid);
+        let c = self.conns.get_mut(&conn).unwrap();
+        c.caps = caps.clone();
+        c.addition = addition;
+        c.revoked |= revoked;
+        c.who = Who::Module {
+            id: mid.clone(),
+            ready: false,
+            v1,
+        };
+        if mid == LEGACY_FOXGLOVE_ID {
+            // A new connection of the legacy module with another image ends the routes the
+            // grant gave the older one (#1155-B review M1).
+            let o = self.revalidate_grant();
+            out.extend(o);
+        }
+        let result = if v1 {
+            json!({"api": api, "app": self.settings.app, "granted": caps.v1_strings()})
+        } else {
+            json!({
+                "hub": HUB_VERSION.to_string(),
+                "api": api,
+                "granted": caps.strings(),
+                "settings_dir": entry.settings_dir,
+                "data_dir": entry.data_dir,
+                "safe_mode": self.settings.safe_mode,
+            })
+        };
+        if !version.is_null() {
+            // Another version connecting ends a revocation notice (v1.6).
+            let key = format!("module.{mid}.revoked");
+            if self
+                .facts
+                .get(&key)
+                .is_some_and(|r| r["version"] != version)
+            {
+                self.set_fact(&key, Value::Null, out);
+            }
+            self.set_fact(&format!("module.{mid}.version"), version, out);
+        }
+        out.push(Out::Send(conn, ok(id, result)));
+        if bridged {
+            // A bridged plugin MAY skip `module.ready` (§8.2): the Foxglove plugins speak the
+            // v1 wire and never send it. The bridge says it for them once `initialize` is
+            // answered, so the supervisor's 30 s ready timer (§7.5) doesn't end every
+            // bridged plugin as crashed (#1001).
+            self.mark_ready(conn, &mid, out);
+        }
+    }
+
+    /// `initialize` of an outside tool (§8.2).
+    fn initialize_tool(
+        &mut self,
+        conn: ConnId,
+        id: &Value,
+        params: &Value,
+        v1: bool,
+        api: &Value,
+        out: &mut Vec<Out>,
+    ) {
+        let refuse = |out: &mut Vec<Out>, code: i64, message: &str, reason: &str| {
+            out.push(Out::Send(conn, error(id, code, message, Some(reason))));
+            out.push(Out::Close(conn));
+        };
         // An outside tool (§8.2): granted by the approver (§6.4), or asks the user in the tool dialog (S1).
         let name = params["client"]["name"].as_str().unwrap_or("").to_string();
         if name.is_empty() {
@@ -4154,26 +3951,8 @@ impl Router {
         // a script runner is asked each time it connects and nothing is kept.
         let identity = self.tool_identity(conn);
         let key = identity.clone().filter(crate::ToolId::remembered);
-        // The same file with other bytes is another program: what was kept for the old bytes
-        // is void, and so is a waiting ask.
         if let Some(id) = &identity {
-            let stale: Vec<crate::ToolId> = self
-                .approved
-                .keys()
-                .filter(|k| {
-                    k.image_path.eq_ignore_ascii_case(&id.image_path)
-                        && k.image_sha256 != id.image_sha256
-                })
-                .cloned()
-                .collect();
-            if !stale.is_empty() {
-                for k in stale {
-                    self.forget_approved(&k);
-                }
-                out.push(Out::ToolVoided(id.image_path.clone()));
-            }
-            // The same file with other bytes: an ask waiting for the old bytes is void too.
-            self.tool_queue.remove_stale(id);
+            self.void_stale_tool(id, out);
         }
         let known = key
             .as_ref()
@@ -4245,6 +4024,28 @@ impl Router {
         c.tool_asked = tool_asked;
         c.who = Who::Tool { name, holder, v1 };
         out.push(Out::Send(conn, ok(id, result)));
+    }
+
+    /// The same file with other bytes is another program: what was kept for the old bytes is
+    /// void, and so is a waiting ask.
+    fn void_stale_tool(&mut self, id: &crate::ToolId, out: &mut Vec<Out>) {
+        let stale: Vec<crate::ToolId> = self
+            .approved
+            .keys()
+            .filter(|k| {
+                k.image_path.eq_ignore_ascii_case(&id.image_path)
+                    && k.image_sha256 != id.image_sha256
+            })
+            .cloned()
+            .collect();
+        if !stale.is_empty() {
+            for k in stale {
+                self.forget_approved(&k);
+            }
+            out.push(Out::ToolVoided(id.image_path.clone()));
+        }
+        // The same file with other bytes: an ask waiting for the old bytes is void too.
+        self.tool_queue.remove_stale(id);
     }
 
     /// Whether no outside program may hold `c`, by the contract's classes: the router's own
@@ -5082,121 +4883,6 @@ impl Router {
         }
     }
 
-    /// A provider's result for caller `c` (§8.5): a `lease` in it makes `c` the holder. Returns
-    /// what `c` gets: the result, or `lease.reused` when another connection holds that id.
-    fn take_lease(
-        &mut self,
-        provider_conn: ConnId,
-        c: ConnId,
-        method: &str,
-        mut needs: Vec<Capability>,
-        result: Result<Value, Value>,
-        out: &mut Vec<Out>,
-    ) -> Result<Value, Value> {
-        let Ok(r) = &result else { return result };
-        let Some(Who::Module { id: provider, .. }) = self.conns.get(&provider_conn).map(|x| &x.who)
-        else {
-            return result;
-        };
-        let Some(lease) = named_lease(r) else {
-            return result;
-        };
-        let (provider, lease) = (provider.clone(), lease.to_string());
-        if !hideout_contract::lease::valid_id(&lease) {
-            // Not a lease to the hub (v1.14): passed on, never recorded or closed.
-            log::warn!(
-                "router: {provider} handed out a lease id that breaks the id rule; not kept"
-            );
-            return result;
-        }
-        let key = (provider.clone(), lease.clone());
-        if self.leases.get(&key).is_some_and(|l| l.holder != c) {
-            // The provider gave out a live id twice: the first holder keeps it, and the second
-            // caller is not made a holder of someone else's lease (v1.14).
-            log::warn!("router: {provider} handed out a lease id another caller holds; refused");
-            return Err(json!({
-                "code": code::BACKEND,
-                "message": "backend",
-                "data": {"id": hideout_contract::lease::error_id::LEASE_REUSED,
-                         "reason": "The provider handed out a lease that is already taken."}
-            }));
-        }
-        if !self.conns.contains_key(&c) {
-            // The caller is gone (a disconnect turns its waiter into a tombstone first, so this
-            // is belt and braces): nobody holds it.
-            let disconnect = hideout_contract::lease::reason::DISCONNECT;
-            lease_closed_to(provider_conn, &lease, disconnect, out);
-            return result;
-        }
-        // The caller's grant narrowed while this call ran (a permission switched off, or
-        // (#1470) a program the user forgot), and it no longer holds what the call needed: it
-        // is not made the holder. Nor is a withdrawn version (§12.4), whenever it asked. The
-        // lease the provider made ends at once, and the caller is told it is denied.
-        if let Some(cc) = self.conns.get(&c) {
-            let lost = needs.iter().find(|n| !still_holds(&cc.caps, n));
-            if cc.revoked || lost.is_some() {
-                let who = cc.who.clone();
-                if self.leases.remove(&key).is_some() {
-                    self.sync_lease_holders(out);
-                }
-                lease_closed_to(
-                    provider_conn,
-                    &lease,
-                    hideout_contract::lease::reason::REVOKED,
-                    out,
-                );
-                let lost = lost.or_else(|| needs.first());
-                let reason = self.needs_permission(c, &who, method, lost);
-                return Err(json!({
-                    "code": code::DENIED,
-                    "message": "denied",
-                    "data": {"reason": reason}
-                }));
-            }
-        }
-        if !self.leases.contains_key(&key) && self.leases_of(&provider, c) >= MAX_LEASES_PER_CALLER
-        {
-            // One caller can't take every lease a provider has room for (v1.15, #1120): the
-            // provider sees all routed callers as one connection, so the cap per caller lives
-            // here. The lease the provider made is ended at once; the caller is told.
-            log::warn!("router: a caller is over its {MAX_LEASES_PER_CALLER} leases at {provider}; refused");
-            lease_closed_to(
-                provider_conn,
-                &lease,
-                hideout_contract::lease::reason::REVOKED,
-                out,
-            );
-            return Err(json!({
-                "code": code::RATE_LIMITED,
-                "message": "rate-limited",
-                "data": {"id": hideout_contract::lease::error_id::LEASE_LIMIT,
-                         "reason": "Too many leases are held at this provider. Release one first."}
-            }));
-        }
-        if (provider == LEGACY_FOXGLOVE_ID && !self.routes.iter().any(|r| r.module == provider))
-            || self.provider_lost(&provider, method)
-        {
-            // The provider lost the method while this call ran, or
-            // no route covers the legacy module any more (the grant was taken away while the
-            // call ran): the lease is ended, never kept (#1155-B).
-            self.lease_closed(&provider, &lease, "revoked", out);
-            return result;
-        }
-        // The holder getting its own id again keeps what the earlier calls needed too.
-        if let Some(held) = self.leases.get(&key) {
-            add_needs(&mut needs, &held.needs);
-        }
-        self.leases.insert(
-            key,
-            Lease {
-                holder: c,
-                method: method.to_string(),
-                needs,
-            },
-        );
-        result
-    }
-
     /// Sends a call to `provider` on behalf of `waiter`.
     fn forward(
         &mut self,
@@ -5479,270 +5165,6 @@ impl Router {
                 self.conns.get(&conn).map(|c| &c.who),
                 Some(Who::Tool { .. })
             )
-    }
-
-    /// The answer to a fact call the caller may not make. A program outside Hideout gets the
-    /// tool refusal words (R2 to R5) for the key or pattern it asked for. A Hideout app is
-    /// told what it wanted to share when a write is refused; a refused read stays bare.
-    /// `set_by`: who sets the fact, for a write no permission covers (Hideout's own facts, and
-    /// the ones a program outside reads without asking), so the words don't send the user to
-    /// allow it.
-    fn fact_denied(
-        &self,
-        conn: ConnId,
-        id: &Value,
-        read: bool,
-        pattern: &str,
-        set_by: Option<&str>,
-    ) -> Value {
-        use hideout_contract::capability::{tool_class, ToolClass};
-        use hideout_contract::permission::Permission;
-        let name = match self.conns.get(&conn).map(|c| &c.who) {
-            Some(Who::Tool { name, .. }) => name,
-            Some(who @ Who::Module { .. }) if !read => {
-                let caller = self.shown_name(who);
-                let does = hideout_contract::permission::fact_words(false, pattern);
-                let reason = match set_by {
-                    Some(by) => {
-                        format!("{caller} can't {does}. {by}, so there is nothing to allow.")
-                    }
-                    None => format!(
-                        "{caller} needs permission to {does}. Allow it in Hideout's permissions for {caller}."
-                    ),
-                };
-                return denied(id, Some(&reason));
-            }
-            _ => return denied(id, None),
-        };
-        let cap = Capability::Kept(if read {
-            Permission::FactsRead(pattern.into())
-        } else {
-            Permission::FactsWrite(pattern.into())
-        });
-        let never = tool_class(&cap, None) == ToolClass::Never;
-        let does = if read && hideout_contract::permission::app_fact_pattern(pattern) {
-            // What the key would tell, and no program's name.
-            "see which other programs are running".to_string()
-        } else {
-            hideout_contract::permission::fact_words(read, pattern)
-        };
-        if let Some(who) = set_by {
-            return denied(
-                id,
-                Some(&format!(
-                    "Hideout never lets a program outside Hideout {does}. {who}, so there is nothing to allow."
-                )),
-            );
-        }
-        denied(id, Some(&self.tool_refusal_words(conn, name, never, &does)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn facts_call(
-        &mut self,
-        conn: ConnId,
-        caps: &Caps,
-        module: Option<&str>,
-        id: &Value,
-        method: &str,
-        params: &Value,
-        out: &mut Vec<Out>,
-    ) -> Value {
-        let grant = caps.kept();
-        let s = |k: &str| {
-            params
-                .get(k)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        match method {
-            "facts.get" => {
-                let key = s("key");
-                if self.kept_from(conn, &key)
-                    || (!grant.can_read_fact(&key) && !watches_app(&grant, &key))
-                {
-                    return self.fact_denied(conn, id, true, &key, None);
-                }
-                ok(
-                    id,
-                    json!({"value": self.facts.get(&key).cloned().unwrap_or(Value::Null)}),
-                )
-            }
-            "facts.list" => {
-                let pattern = s("pattern");
-                if self.kept_from(conn, &pattern)
-                    || (!grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern))
-                {
-                    return self.fact_denied(conn, id, true, &pattern, None);
-                }
-                let facts: Vec<Value> = self
-                    .facts
-                    .iter()
-                    .filter(|(k, _)| key_matches(&pattern, k) && !self.kept_from(conn, k))
-                    .map(|(k, v)| json!({"key": k, "value": v}))
-                    .collect();
-                ok(id, json!({ "facts": facts }))
-            }
-            "facts.subscribe" => {
-                let pattern = s("pattern");
-                if self.kept_from(conn, &pattern)
-                    || (!grant.can_subscribe(&pattern) && !watches_app(&grant, &pattern))
-                {
-                    return self.fact_denied(conn, id, true, &pattern, None);
-                }
-                let n = self.next_sub;
-                self.next_sub += 1;
-                self.subs.insert(n, (conn, pattern));
-                ok(id, json!({ "subscription": n }))
-            }
-            "facts.unsubscribe" => {
-                let n = params
-                    .get("subscription")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if self.subs.get(&n).is_some_and(|(c, _)| *c == conn) {
-                    self.subs.remove(&n);
-                }
-                ok(id, json!({}))
-            }
-            _ => {
-                let key = s("key");
-                // §8.8: `facts.write:<pattern>`, or `facts:` in `provides` (the registered pattern
-                // the manifest declares): registering alone writes nothing (#1150). Nor does
-                // the declaration of an app that asks for the permission and isn't allowed it
-                // (v1.26).
-                let declares = |m: &str, held: &Caps| {
-                    (self
-                        .facts_decl
-                        .get(m)
-                        .is_some_and(|d| d.iter().any(|d| key_matches(d, &key)))
-                        // The first-party link owns `device.*`, which `facts.write` never
-                        // covers (§6.6); its registration was checked by `may_own_fact`.
-                        || self.modules.get(m).is_some_and(|e| {
-                            matches!(e.holder, Holder::FirstParty | Holder::ModulesModule)
-                        }))
-                        && !self.write_off(m, held, &key)
-                };
-                let owned = module.is_some_and(|m| {
-                    self.fact_owners
-                        .iter()
-                        .any(|r| r.module == m && key_matches(&r.pattern, &key))
-                        && declares(m, caps)
-                });
-                // The app watch's facts are the hub's too (§4.6, v1.7).
-                // (v1.12) So are the microphone's `mic.*` (§8.11).
-                let hub_fact = ["module.", "hub.", "apps.", "mic."]
-                    .iter()
-                    .any(|p| key.starts_with(p));
-                // A key another app's registered pattern covers is that app's: `facts.write`
-                // held by anyone else doesn't write it (#1466 T5). A route its owner could no
-                // longer write under shuts nobody out.
-                let foreign = self.fact_owners.iter().any(|r| {
-                    module != Some(r.module.as_str())
-                        && key_matches(&r.pattern, &key)
-                        && declares(&r.module, &self.held(&r.module))
-                });
-                // A fact a program outside Hideout reads without asking is trusted as the hub's
-                // or an app's word, so no such program writes it, whatever it was allowed
-                // (#1466 M3).
-                let outside = matches!(
-                    self.conns.get(&conn).map(|c| &c.who),
-                    Some(Who::Tool { .. })
-                );
-                let free = outside && hideout_contract::permission::tool_free_fact(&key);
-                // `facts.write` never covers device.* (§6.6); a registered owner may.
-                let ok_write =
-                    !hub_fact && !free && (owned || (!foreign && grant.can_write_fact(&key)));
-                if !ok_write {
-                    // The rule `can_write_fact` reads: no permission covers this key, so there
-                    // is nothing for the user to review.
-                    let no_grant = hideout_contract::permission::fact_write_never_granted(&key);
-                    let set_by = if hub_fact {
-                        Some("Hideout sets this itself")
-                    } else if free {
-                        Some("Only Hideout and its apps set this")
-                    } else if no_grant {
-                        Some("Only the app that runs your devices sets this")
-                    } else if foreign {
-                        Some("One of your apps sets this")
-                    } else {
-                        None
-                    };
-                    if foreign && !hub_fact && !outside {
-                        // Allowing the app helps only where it asks for a write covering this
-                        // key and isn't allowed it, and every owner of the key gives way to
-                        // that write. A bare name's owner holds its area (`notes.*`), which a
-                        // write of the name alone never takes over.
-                        let allow_helps = module.is_some_and(|m| self.write_off(m, caps, &key))
-                            && self
-                                .fact_owners
-                                .iter()
-                                .filter(|r| {
-                                    module != Some(r.module.as_str())
-                                        && key_matches(&r.pattern, &key)
-                                        && declares(&r.module, &self.held(&r.module))
-                                })
-                                .all(|r| {
-                                    (r.pattern.contains('.') || r.pattern.ends_with('*'))
-                                        && self.gives_way_to_a_write(&r.module)
-                                });
-                        if allow_helps {
-                            return self.fact_denied(conn, id, false, &key, None);
-                        }
-                        // Not a withdrawn grant, so the app is told why.
-                        return denied(
-                            id,
-                            Some("Another app sets this status, so there is nothing to allow."),
-                        );
-                    }
-                    return self.fact_denied(conn, id, false, &key, set_by);
-                }
-                let value = params.get("value").cloned().unwrap_or(Value::Null);
-                match module {
-                    Some(m) if !value.is_null() => {
-                        self.fact_writers.insert(key.clone(), m.into());
-                    }
-                    _ => {
-                        self.fact_writers.remove(&key);
-                    }
-                }
-                self.set_fact(&key, value, out);
-                ok(id, json!({}))
-            }
-        }
-    }
-
-    fn set_fact(&mut self, key: &str, value: Value, out: &mut Vec<Out>) {
-        let was_open = self.app_open_now(key);
-        let changed = if value.is_null() {
-            self.facts.remove(key).is_some()
-        } else {
-            self.facts.insert(key.into(), value.clone()).as_ref() != Some(&value)
-        };
-        if !changed {
-            return;
-        }
-        if self.hub_watch.iter().any(|p| key.starts_with(p.as_str())) {
-            out.push(Out::Fact {
-                key: key.into(),
-                value: value.clone(),
-            });
-        }
-        for (n, (c, pattern)) in &self.subs {
-            if key_matches(pattern, key) && !self.withdrawn(*c) && !self.kept_from(*c, key) {
-                out.push(Out::Send(
-                    *c,
-                    json!({"jsonrpc": "2.0", "method": "facts.changed",
-                           "params": {"subscription": n, "key": key, "value": value}}),
-                ));
-            }
-        }
-        self.fact_activations(key, &value, out);
-        self.app_window_events(key, was_open, &value, out);
-        if key == crate::gaming::KEYBOARD_FACT {
-            self.gaming_sync(out);
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
