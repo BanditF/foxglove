@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 const QWEN4: &str = "qwen/qwen4-35b-a3b";
 const QUICK: &str = "acme/quick-mini";
+const QUICK_TWIN: &str = "acme/quick-mini@q4";
 const WAIT: Duration = Duration::from_secs(10);
 
 fn models(switch_s: bool) -> String {
@@ -67,6 +68,8 @@ vram_mib = 20000
 /// A machine with two models on disk (or one), recording what is asked.
 struct Fake {
     both: AtomicBool,
+    /// The server lists a second id the quick helper's pattern matches, before the first.
+    twin: AtomicBool,
     loaded: Mutex<BTreeSet<(String, String)>>,
     runs: Mutex<Vec<Vec<String>>>,
     free: Mutex<u64>,
@@ -85,6 +88,10 @@ impl Machine for Fake {
         };
         let mut all =
             vec![json!({"key": QWEN4, "size_bytes": 21u64 << 30, "loaded_instances": inst(QWEN4)})];
+        if self.both.load(Ordering::SeqCst) && self.twin.load(Ordering::SeqCst) {
+            all.push(json!({"key": QUICK_TWIN, "size_bytes": 14u64 << 30,
+                            "loaded_instances": inst(QUICK_TWIN)}));
+        }
         if self.both.load(Ordering::SeqCst) {
             all.push(
                 json!({"key": QUICK, "size_bytes": 14u64 << 30, "loaded_instances": inst(QUICK)}),
@@ -162,11 +169,18 @@ impl Rig {
     /// `both`: the server lists the second model too. `key`: a key is saved. `switch_s`: the data
     /// says what a switch takes.
     fn new(name: &str, both: bool, key: bool, switch_s: bool) -> Rig {
+        Rig::build(name, both, key, switch_s, QWEN4)
+    }
+
+    /// [`Rig::new`] with the engine's own model name (what a conversation shows when the page
+    /// lists fewer than two models).
+    fn build(name: &str, both: bool, key: bool, switch_s: bool, engine_name: &str) -> Rig {
         let dir = scratch(name);
         let den = dir.join("fox den");
         std::fs::create_dir_all(&den).unwrap();
         let fake = Arc::new(Fake {
             both: AtomicBool::new(both),
+            twin: AtomicBool::new(false),
             loaded: Mutex::default(),
             runs: Mutex::default(),
             free: Mutex::new(40_000),
@@ -184,7 +198,7 @@ impl Rig {
             }),
             Arc::new(Instant::now),
         );
-        let app = Service::new(Store::open(&dir).0, Engine::claude_local(QWEN4), "i1")
+        let app = Service::new(Store::open(&dir).0, Engine::claude_local(engine_name), "i1")
             .with_local(warm.clone(), Alarm::default());
         // No engine runs here (the app's loop isn't): closing the idle ones is nothing to do.
         warm.set_closer(Arc::new(|_| true));
@@ -843,4 +857,69 @@ fn the_pages_pass_the_contract_and_are_kept_for_the_hubs_render_tests() {
         "{} is not what the pages are now; run with HIDEOUT_BLESS=1 and review the diff",
         path.display()
     );
+}
+
+#[test]
+fn the_header_names_the_engines_model_when_only_one_is_listed() {
+    // One model listed: a new conversation is named as the page named it (the engine's name),
+    // not by the id the server lists it under.
+    let mut r = Rig::build("header", false, false, true, "Qwen four, the engine's name");
+    r.read_the_list();
+    let id = r.new_draft();
+    r.event(&id, "wb-composer", "submit", json!("Hello."));
+    let index = std::fs::read_to_string(r.dir.join("conversations.json")).unwrap();
+    let v: Value = serde_json::from_str(&index).unwrap();
+    let rows = v["conversations"]
+        .as_array()
+        .or_else(|| v.as_array())
+        .unwrap();
+    let row = rows.iter().find(|e| e["title"] == "Hello.").unwrap();
+    assert_eq!(row["model"]["name"], "Qwen four, the engine's name");
+}
+
+#[test]
+fn the_option_and_the_loaded_model_name_the_same_id() {
+    // Two listed ids match the quick helper's pattern, the longer first in the server's list:
+    // the choice names one, and the start loads that one.
+    let mut r = Rig::new("twin", true, false, true);
+    r.fake.twin.store(true, Ordering::SeqCst);
+    r.read_the_list();
+    let t = r.app.draft_tree(None);
+    assert_eq!(options(&t), json!([DEEP, QUICK_OPT]));
+    *r.fake.free.lock().unwrap() = 3_800;
+    let stop = AtomicBool::new(false);
+    let got = r
+        .warm
+        .for_turn_for(
+            Duration::from_secs(5),
+            Some("c-quick"),
+            Default::default(),
+            &stop,
+            &mut |_| {},
+            Some("catcher"),
+        )
+        .unwrap();
+    assert_eq!(got.model, QUICK);
+}
+
+#[test]
+fn the_last_role_is_read_once_and_again_after_a_save() {
+    let mut r = Rig::new("cache", true, false, true);
+    r.read_the_list();
+    let first = r.new_draft();
+    r.pick(&first, QUICK_OPT);
+    let value = |r: &mut Rig| {
+        let id = r.new_draft();
+        find(&r.draft(&id), "wb-route").unwrap()["props"]["value"].clone()
+    };
+    assert_eq!(value(&mut r), QUICK_OPT);
+    // The file changes behind the app's back: the pick it already read stands.
+    let file = r.dir.join("workbench.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("catcher", "reasoner")).unwrap();
+    assert_eq!(value(&mut r), QUICK_OPT, "read once");
+    // A save of the settings reads it fresh.
+    let id = r.new_draft();
+    r.pick(&id, DEEP);
+    assert_eq!(value(&mut r), DEEP);
 }

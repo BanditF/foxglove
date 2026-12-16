@@ -60,6 +60,10 @@ everyday_context = 32768
 # another model of ours: its sizes are swapped in, and 262144 only ever that way (`swap_only`).
 # `mib_measured` says every size has a reading; the data is refused if one is missing. switch_s is
 # Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s), rounded up to 5 s.
+# A view is a swap: each page view of a conversation of the other role wakes that role's model, so
+# going back and forth between a deep thinker tab and a quick helper tab swaps (about switch_s
+# seconds, the graphics card locked) every time. That is by design; the new conversation page says
+# "Switching takes about {n} seconds".
 [[model]]
 runtime = "lm-studio"
 kind = "chat"
