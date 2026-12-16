@@ -403,11 +403,8 @@ fn the_shipped_gemma_entry_parses_with_only_its_measured_numbers() {
     assert_eq!(g.roles, ["catcher"]);
     assert_eq!(g.capabilities, ["images"]);
     assert!(g.mib_measured);
-    assert_eq!(g.vram_mib, Some(7_923));
-    assert!(
-        g.vram_mib_at.is_empty(),
-        "no reading was taken at another size"
-    );
+    assert_eq!(g.vram_mib, Some(9_577));
+    assert_eq!(g.vram_mib_at.get("65536"), Some(&10_121));
     assert_eq!(g.switch_s, None, "nobody timed a swap: no number, never 0");
     assert!(g.swap_only.is_empty(), "it pairs with Qwen: not a swap-in");
     for r in s.rungs(g) {
