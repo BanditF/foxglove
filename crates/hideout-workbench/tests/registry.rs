@@ -52,6 +52,8 @@ fn without_g2(mut s: LocalSpec) -> LocalSpec {
     for m in &mut s.model {
         m.roles.clear();
         m.switch_s = None;
+        m.switch_min_s = None;
+        m.switch_max_s = None;
     }
     s
 }
@@ -160,6 +162,8 @@ fn the_shipped_quick_helper_carries_the_measured_numbers_and_is_a_swap_in() {
     assert!(q.mib_measured);
     assert_eq!(q.swap_only, [262_144]);
     assert_eq!(q.switch_s, Some(30));
+    assert_eq!(q.switch_min_s, Some(25));
+    assert_eq!(q.switch_max_s, None, "not measured: left out, never 0");
     // Every size it is tried at has a reading.
     for r in s.rungs(q) {
         assert!(s.need_at(q, None, r).is_some(), "{r}");

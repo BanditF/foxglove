@@ -40,9 +40,13 @@ name = "qwen/qwen4-35b-a3b"
 everyday_context = 262144
 gpu_offload = 1.0
 vram_mib = 28200
-# What switching to it from the other model measured: Inkling -> Qwen 4, unload + load, 19.4 s
-# (SD6), rounded up to 5 s. The page says "about {n} seconds" from the largest of these.
-switch_s = 20
+# What switching to it from the other model measured: Inkling -> Qwen 4, unload + load. On-call's
+# tables (#1842): usually 15 to 25 s, up to about 110 s on a slow disk (load time follows the
+# disk's read rate, not the page cache). The page says "usually {min}-{switch_s} seconds, up to
+# about {max}" from the largest of each; a model with no max says only "about {switch_s} seconds".
+switch_min_s = 15
+switch_s = 25
+switch_max_s = 110
 
 [[model]]
 runtime = "lm-studio"
@@ -59,11 +63,12 @@ everyday_context = 32768
 # 29.7 GB, so it spills: first words after 14 to 17 s, 42 to 45 GB of RAM), so it never runs beside
 # another model of ours: its sizes are swapped in, and 262144 only ever that way (`swap_only`).
 # `mib_measured` says every size has a reading; the data is refused if one is missing. switch_s is
-# Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s), rounded up to 5 s.
+# Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s): usually 25 to 30 s; its slowest is not
+# measured, so switch_max_s is left out (never 0).
 # A view is a swap: each page view of a conversation of the other role wakes that role's model, so
-# going back and forth between a deep thinker tab and a quick helper tab swaps (about switch_s
-# seconds, the graphics card locked) every time. That is by design; the new conversation page says
-# "Switching takes about {n} seconds".
+# going back and forth between a deep thinker tab and a quick helper tab swaps (usually switch_min_s to
+# switch_s seconds, the graphics card locked) every time. That is by design; the new conversation
+# page says "Switching usually takes {min}-{n} seconds, up to about {max}".
 [[model]]
 runtime = "lm-studio"
 kind = "chat"
@@ -76,6 +81,7 @@ vram_mib = 28033
 vram_mib_at = { 32768 = 20193, 65536 = 21311, 131072 = 23550 }
 mib_measured = true
 swap_only = [262144]
+switch_min_s = 25
 switch_s = 30
 
 # (#1943) gemma-4-12b-it-qat, the quick helper that reads pictures and sits beside Qwen 4. Measured

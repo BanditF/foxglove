@@ -273,6 +273,15 @@ pub struct ModelSpec {
     /// when it is missing.
     #[serde(default)]
     pub switch_s: Option<u64>,
+    /// What the quick switches measured at the fast end, in seconds: 1 to `switch_s`. The page
+    /// says "usually {min}-{switch_s} seconds". Missing: no low end is said.
+    #[serde(default)]
+    pub switch_min_s: Option<u64>,
+    /// The slowest switch measured, in seconds (a slow disk reads a model at a third of the
+    /// speed): `switch_s` to 600. Missing means not measured, never 0; the page then says only
+    /// the typical time.
+    #[serde(default)]
+    pub switch_max_s: Option<u64>,
     /// (G2b) True when `vram_mib` and `vram_mib_at` are readings of this model's own use, taken on
     /// this PC. Then the data must have a reading for every size the model is tried at: a size
     /// with no reading is never left to a guess.
@@ -398,6 +407,16 @@ impl LocalSpec {
             }
             if m.switch_s.is_some_and(|n| !(1..=SWITCH_MAX_S).contains(&n)) {
                 return bad("a model's switch time is from 1 to 600 seconds");
+            }
+            if let Some(lo) = m.switch_min_s {
+                if m.switch_s.is_none_or(|n| !(1..=n).contains(&lo)) {
+                    return bad("a model's quickest switch time is from 1 second up to its usual switch time, which must be set");
+                }
+            }
+            if let Some(hi) = m.switch_max_s {
+                if m.switch_s.is_none_or(|n| !(n..=SWITCH_MAX_S).contains(&hi)) {
+                    return bad("a model's slowest switch time is from its usual switch time up to 600 seconds, and the usual time must be set");
+                }
             }
             // (G2b) A measured model has a reading at every size it is tried at; a missing
             // reading is never taken as 0 or as "fits".
