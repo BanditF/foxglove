@@ -664,7 +664,6 @@ pub struct Router {
     /// The user's Gaming mode toggle (`[gaming] on`) and whether they turned gaming off while the
     /// keyboard's game layer held it on (memory only): see [`crate::gaming`].
     gaming_toggle: bool,
-    gaming_ignore_keyboard: bool,
     /// A game from the games list runs (the app watch), and the user turned gaming off while it
     /// did: ignored until it exits.
     gaming_game: bool,
@@ -829,7 +828,6 @@ impl Router {
             held_apps: HashMap::new(),
             fact_writers: HashMap::new(),
             gaming_toggle: false,
-            gaming_ignore_keyboard: false,
             gaming_game: false,
             gaming_ignore_game: false,
             root_areas: Vec::new(),
@@ -2433,19 +2431,17 @@ impl Router {
                 .fact_owners
                 .iter()
                 .any(|r| key_matches(&r.pattern, KEYBOARD_FACT)),
-            ignore_keyboard: self.gaming_ignore_keyboard,
             game_running: self.gaming_game,
             ignore_game: self.gaming_ignore_game,
         }
     }
 
     /// The user's click on **Gaming mode** (or the saved setting at start). On: gaming is on
-    /// until the user turns it off. Off: the toggle goes, and when the keyboard's game layer holds
-    /// gaming on, that is ignored until the layer goes off or its app leaves, so one click always
-    /// turns it off. The caller saves `[gaming] on`.
+    /// until the user turns it off. Off: the toggle goes, and a running game that holds gaming on
+    /// is set aside until it exits, so one click always turns it off (the keyboard layer holds
+    /// nothing, so there is nothing to override there). The caller saves `[gaming] on`.
     pub fn set_gaming_toggle(&mut self, on: bool) -> Vec<Out> {
         self.gaming_toggle = on;
-        self.gaming_ignore_keyboard = !on && self.gaming_inputs().keyboard_counts();
         self.gaming_ignore_game = !on && self.gaming_game;
         let mut out = Vec::new();
         self.gaming_sync(&mut out);
@@ -2463,10 +2459,7 @@ impl Router {
 
     /// Publishes `hub.gaming` and `hub.gaming.why` when what [`Self::gaming`] says changed.
     fn gaming_sync(&mut self, out: &mut Vec<Out>) {
-        // The override ends with the input it overrides.
-        if self.gaming_ignore_keyboard && !self.gaming_inputs().keyboard_counts() {
-            self.gaming_ignore_keyboard = false;
-        }
+        // The override ends with the game it overrides.
         if !self.gaming_game {
             self.gaming_ignore_game = false;
         }

@@ -339,48 +339,56 @@ fn the_toggle_names_itself_first_and_off_turns_gaming_off_whatever_the_layer_say
     assert!(!r.gaming_toggle());
 }
 
+/// The layer holds nothing, so an off click overrides nothing there: toggle on then off while
+/// the layer is on leaves the hint (`why` keyboard, the hint line), never hidden.
 #[test]
-fn turning_it_off_while_the_layer_holds_it_ignores_the_layer_until_it_changes() {
+fn toggling_on_then_off_while_the_layer_is_on_keeps_the_hint() {
     let now = Instant::now();
     let (mut r, fox) = rig(now);
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
     assert_eq!(why(&r), Some(json!("keyboard")));
-    // The click.
-    r.set_gaming_toggle(false);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    // The same layer value again changes nothing: still ignored.
-    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    assert_eq!(why(&r), None);
-    // The layer goes off, then on: a new game layer shows again, as a hint.
-    set(&mut r, fox, "keyboard.game_mode", json!(false), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    assert_eq!(why(&r), Some(json!("keyboard")));
-}
-
-#[test]
-fn the_override_ends_when_the_app_leaves_and_its_old_value_does_not_come_back() {
-    let now = Instant::now();
-    let (mut r, fox) = rig(now);
-    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
-    r.set_gaming_toggle(false);
-    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    // On again by the user: the reason is the toggle.
     r.set_gaming_toggle(true);
     assert_eq!(why(&r), Some(json!("toggle")));
     r.set_gaming_toggle(false);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    // The app leaves while ignored: the override goes with it.
+    assert_eq!(why(&r), Some(json!("keyboard")));
+    assert_eq!(
+        r.gaming().line(),
+        "off (keyboard game layer is on; it pauses nothing)"
+    );
+    // An off click with no toggle on changes nothing either.
+    r.set_gaming_toggle(false);
+    assert_eq!(why(&r), Some(json!("keyboard")));
+    // The same layer value again, and the layer going off, then on: the hint follows the layer.
+    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    assert_eq!(why(&r), Some(json!("keyboard")));
+    set(&mut r, fox, "keyboard.game_mode", json!(false), now);
+    assert_eq!(why(&r), None);
+    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    assert_eq!(why(&r), Some(json!("keyboard")));
+}
+
+#[test]
+fn an_app_that_leaves_takes_its_hint_and_its_old_value_does_not_come_back() {
+    let now = Instant::now();
+    let (mut r, fox) = rig(now);
+    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    r.set_gaming_toggle(true);
+    assert_eq!(why(&r), Some(json!("toggle")));
+    r.set_gaming_toggle(false);
+    assert_eq!(why(&r), Some(json!("keyboard")));
+    // The app leaves: the hint goes with it.
     r.disconnect(fox);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), None);
     let fox = module(&mut r, FOX, now);
     register_facts(&mut r, fox, &["keyboard.*"], now);
     assert_eq!(
         r.fact("hub.gaming"),
         Some(&json!(false)),
-        "the user's off click is not undone by the old layer value coming back"
+        "the old layer value does not come back"
     );
+    assert_eq!(why(&r), None);
     // A fresh report from the app is a new layer, and shows as a hint.
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
@@ -513,23 +521,18 @@ fn turning_it_off_while_a_game_runs_ignores_that_game_until_it_exits() {
 }
 
 #[test]
-fn a_game_and_the_game_layer_each_count_and_each_can_be_ignored_alone() {
+fn a_game_can_be_set_aside_and_the_layer_stays_a_hint() {
     let now = Instant::now();
     let (mut r, fox) = rig(now);
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
     r.set_gaming_game(true);
     assert_eq!(why(&r), Some(json!("game")));
-    // One click ignores both until each ends.
+    // One click sets the game aside; the layer was never holding anything, and stays a hint.
     r.set_gaming_toggle(false);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), Some(json!("keyboard")));
     r.set_gaming_game(false);
-    assert_eq!(
-        r.fact("hub.gaming"),
-        Some(&json!(false)),
-        "the layer is still ignored"
-    );
-    set(&mut r, fox, "keyboard.game_mode", json!(false), now);
-    set(&mut r, fox, "keyboard.game_mode", json!(true), now);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
     assert_eq!(why(&r), Some(json!("keyboard")));
 }
 
