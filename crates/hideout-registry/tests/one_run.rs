@@ -295,6 +295,14 @@ fn a_remembered_ok_from_before_the_rule_is_not_an_ok_for_a_one_run_app() {
     assert!(g.module().granted.is_empty());
 }
 
+/// Sets or clears the read-only attribute of `path`: a save can't replace a read-only list.
+fn read_only(path: &std::path::Path, on: bool) {
+    let mut perm = std::fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(on);
+    std::fs::set_permissions(path, perm).unwrap();
+}
+
 /// A start whose count can't be written down is not the counted one, so the launch asks again
 /// instead of running on an OK that stays unused.
 #[test]
@@ -303,9 +311,9 @@ fn a_start_that_cannot_be_counted_is_not_the_one_the_ok_is_for() {
     allow(&mut f, "dialog", false).unwrap();
     let (path, sha) = f.pinned();
     let args = vec!["app.py".to_string()];
-    // The inventory can't be written: a folder is where its new copy goes.
-    let blocker = f.home.join("inventory.json.tmp");
-    std::fs::create_dir_all(&blocker).unwrap();
+    // The inventory can't be written: the file is read only.
+    let blocker = f.home.join("inventory.json");
+    read_only(&blocker, true);
     for _ in 0..3 {
         assert!(f.reg.keep_followed(ID, LATER).is_err());
         assert!(!f.reg.start_counted(ID));
@@ -316,7 +324,7 @@ fn a_start_that_cannot_be_counted_is_not_the_one_the_ok_is_for() {
         );
     }
     // Once it can be written, the OK is still there for exactly one start.
-    std::fs::remove_dir_all(&blocker).unwrap();
+    read_only(&blocker, false);
     let mut next = Registry::open(&f.home, true).unwrap();
     assert_eq!(
         next.inventory.modules[ID].one_run.as_ref().map(|r| r.state),

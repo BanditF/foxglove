@@ -660,9 +660,7 @@ impl Store {
 }
 
 fn write_flushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = File::create(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
+    hideout_acl::write_temp(path, bytes)
 }
 
 #[cfg(test)]

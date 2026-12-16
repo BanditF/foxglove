@@ -16,7 +16,7 @@
 //! On other platforms the folder helpers only create the folder.
 
 mod atomic;
-pub use atomic::{replace_file, write_replace, write_replace_with};
+pub use atomic::{create_temp, replace_file, write_replace, write_replace_with, write_temp};
 mod hub_file;
 #[cfg(feature = "test-probes")]
 pub use hub_file::probes as hub_file_probes;

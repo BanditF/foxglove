@@ -524,12 +524,7 @@ impl Store {
         let mut bytes = serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let tmp = self.dir.join(format!("{INDEX}.tmp"));
-        {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
+        hideout_acl::write_temp(&tmp, &bytes)?;
         crate::store::replace_file(&tmp, &self.dir.join(INDEX))
     }
 
@@ -576,9 +571,9 @@ impl Store {
             made: d.made.clone(),
         };
         let tmp = folder.join(format!("{id}.json.tmp"));
-        std::fs::write(
+        hideout_acl::write_temp(
             &tmp,
-            serde_json::to_vec_pretty(&wire).map_err(io::Error::other)?,
+            &serde_json::to_vec_pretty(&wire).map_err(io::Error::other)?,
         )?;
         crate::store::replace_file(&tmp, &folder.join(format!("{id}.json")))
     }

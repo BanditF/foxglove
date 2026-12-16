@@ -965,15 +965,20 @@ mod tests {
 
     /// A write that fails leaves the file that couldn't be read, so the next hub finds it and
     /// still says so.
+    #[cfg(windows)]
     #[test]
     fn a_failed_write_leaves_the_unreadable_file_for_the_next_hub() {
+        use std::os::windows::fs::OpenOptionsExt as _;
         let dir = folder("failed-write");
         let path = Instances::path(&dir);
         std::fs::write(&path, "not json").unwrap();
         let all = Instances::read_at_start(&dir, Some(BOOT), START, || {});
-        // A folder where the new file is first written: that write fails.
-        let tmp = path.with_extension("json.tmp");
-        std::fs::create_dir_all(tmp.join("in the way")).unwrap();
+        // The file held open without delete sharing: the replace fails.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
         assert!(all.save(&dir).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         let aside = path.with_extension("json.bad");
@@ -981,7 +986,7 @@ mod tests {
         let next = Instances::read_at_start(&dir, Some(BOOT), START + 5, || {});
         assert_eq!(next.unread, Some(START + 5));
         // Once the write works, the records replace the file and the copy stays.
-        std::fs::remove_dir_all(&tmp).unwrap();
+        drop(held);
         next.save(&dir).unwrap();
         assert_eq!(Instances::read(&dir).unwrap(), next);
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not json");

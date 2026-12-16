@@ -211,6 +211,14 @@ fn assert_new(addition: &Option<String>, before: &[&Option<String>], case: &str)
 
 /// Both routes that add an app, through a first add, an update, a repair (the same version
 /// again), turning it off and on, a reopen, a Remove and an add after it.
+/// Sets or clears the read-only attribute of `path`: a save can't replace a read-only list.
+fn read_only(path: &std::path::Path, on: bool) {
+    let mut perm = std::fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(on);
+    std::fs::set_permissions(path, perm).unwrap();
+}
+
 #[test]
 fn an_addition_stays_over_updates_and_is_new_after_a_remove() {
     let base = root("updates");
@@ -353,11 +361,11 @@ fn a_failed_registration_never_hands_the_addition_to_another_program() {
 
     // The list can't be saved (it is written through this name): nothing changes.
     let first = register(&one, "0.1.0").unwrap();
-    let blocked = home.join("inventory.json.tmp");
-    std::fs::create_dir(&blocked).unwrap();
+    let blocked = home.join("inventory.json");
+    read_only(&blocked, true);
     assert!(register(&other, "0.1.0").is_err());
     assert_eq!(saved(), first);
-    std::fs::remove_dir(&blocked).unwrap();
+    read_only(&blocked, false);
     let second = register(&other, "0.1.0").unwrap();
     assert_new(&second, &[&first], "after a failed save");
 
@@ -528,12 +536,13 @@ fn a_list_not_saved_between_the_calls_adds_nothing_and_says_so() {
         add(&mut reg, &one, kind);
         let list = std::fs::read(home.join("inventory.json")).unwrap();
         let before = copies(&home);
-        // A folder where the save writes its new file, so that the save fails.
-        let in_the_way = home.join("inventory.json.tmp");
+        // A list that is read only, so that the save fails.
+        let in_the_way = home.join("inventory.json");
         let calls = std::cell::Cell::new(0);
         let aside = |_: &str, _: &str| {
             calls.set(calls.get() + 1);
-            std::fs::create_dir_all(&in_the_way).map_err(|e| e.to_string())
+            read_only(&in_the_way, true);
+            Ok(())
         };
         let added = if kind == "adopted" {
             reg.register_adopted(&other, NOW, &aside)
@@ -548,7 +557,7 @@ fn a_list_not_saved_between_the_calls_adds_nothing_and_says_so() {
         assert_eq!(std::fs::read(home.join("inventory.json")).unwrap(), list);
         assert_eq!(copies(&home), before, "{kind}");
         assert!(no_partial(&home), "{kind}");
-        std::fs::remove_dir(&in_the_way).unwrap();
+        read_only(&in_the_way, false);
         let mut reg = Registry::open(&home, true).unwrap();
         sets_aside(&home, &mut reg, &other, kind, "after the failed save");
     }
