@@ -38,6 +38,11 @@ impl RealMachine {
         }
     }
 
+    /// The GPU lock file this machine locks: the spec's, which is the arbiter's data (#1874).
+    pub fn gpu_lock(&self) -> &std::path::Path {
+        &self.gpu_lock
+    }
+
     /// The tool's path, expanded.
     pub fn tool(&self) -> &std::path::Path {
         &self.tool

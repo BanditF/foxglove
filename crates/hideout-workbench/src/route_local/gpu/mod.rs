@@ -48,6 +48,8 @@ impl Default for Caps {
 #[serde(deny_unknown_fields)]
 pub struct Arbiter {
     gpu_dir: PathBuf,
+    gpu_lock: PathBuf,
+    reservation: PathBuf,
     /// Graphics memory (MiB) that must stay free after a load.
     pub margin_mib: u64,
     /// Main memory (MiB) that must stay free when part of a model sits in it.
@@ -97,17 +99,9 @@ impl Arbiter {
 
     fn check(self) -> Result<Arbiter, Refused> {
         let bad = |m: &str| Err(Refused(m.to_string()));
-        if !self.gpu_dir.is_absolute() {
-            return bad("gpu_dir must be an absolute folder");
-        }
-        if odd_path(&self.gpu_dir) {
-            return bad(
-                "gpu_dir must be a plain folder on a drive: no .. and no short (8.3) names",
-            );
-        }
-        if under_appdata(&self.gpu_dir) {
-            return bad("gpu_dir must not be under AppData (packaged apps get a private copy)");
-        }
+        check_path("gpu_dir", &self.gpu_dir)?;
+        check_path("gpu_lock", &self.gpu_lock)?;
+        check_path("reservation", &self.reservation)?;
         let class =
             |c: &str| (1..=16).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase());
         if self.evict_order.is_empty() || !self.evict_order.iter().all(|c| class(c)) {
@@ -140,6 +134,17 @@ impl Arbiter {
         &self.gpu_dir
     }
 
+    /// Thicket's GPU lock file. The one place that says it: the route's spec (and so its machine)
+    /// asks here, and `tools\local-common.ps1` reads the same key.
+    pub fn gpu_lock(&self) -> &Path {
+        &self.gpu_lock
+    }
+
+    /// Thicket's gaming reservation file.
+    pub fn reservation(&self) -> &Path {
+        &self.reservation
+    }
+
     /// The caps as one value.
     pub fn caps(&self) -> Caps {
         Caps {
@@ -148,6 +153,23 @@ impl Arbiter {
             files_max: self.files_max,
         }
     }
+}
+
+/// Checks a path the data names (`what` is its key): absolute, a plain path on a drive (no `..`,
+/// no short 8.3 name, no network prefix), and not under AppData. The same rules for the folder, the
+/// lock and the reservation, and for an older route file that still names the last two.
+pub(crate) fn check_path(what: &str, p: &Path) -> Result<(), Refused> {
+    let bad = |m: &str| Err(Refused(format!("{what} {m}")));
+    if !p.is_absolute() {
+        return bad("must be an absolute path");
+    }
+    if odd_path(p) {
+        return bad("must be a plain path on a drive: no .. and no short (8.3) names");
+    }
+    if under_appdata(p) {
+        return bad("must not be under AppData (packaged apps get a private copy)");
+    }
+    Ok(())
 }
 
 /// Whether `p` reaches its folder in a way that hides where it is: a `..` part, a short (8.3)
@@ -232,6 +254,35 @@ mod tests {
             r"\\server\share\gpu",
         ] {
             assert!(a.clone().with_dir(PathBuf::from(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_lock_and_reservation_files_come_from_the_data_and_are_checked_like_the_folder() {
+        let a = Arbiter::shipped();
+        assert!(a.gpu_lock().to_string_lossy().ends_with(".lock"));
+        assert!(a.reservation().is_absolute());
+        let line = |key: &str| {
+            ARBITER_TOML
+                .lines()
+                .find(|l| l.starts_with(key))
+                .unwrap()
+                .to_string()
+        };
+        for key in ["gpu_lock", "reservation"] {
+            for bad in [
+                "relative.lock",
+                r"C:\AI\..\Users\x\a.lock",
+                r"C:\Users\x\APPDAT~1\a.lock",
+                r"\\server\share\a.lock",
+                r"C:\Users\me\AppData\Local\a.lock",
+            ] {
+                let text = ARBITER_TOML.replacen(&line(key), &format!("{key} = '{bad}'"), 1);
+                let e = Arbiter::parse(&text).unwrap_err();
+                assert!(e.0.contains(key), "{key} {bad}: {e}");
+            }
+            // A line that is missing is refused too: the data is the one source.
+            assert!(Arbiter::parse(&ARBITER_TOML.replacen(&line(key), "", 1)).is_err());
         }
     }
 

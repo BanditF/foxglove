@@ -1,13 +1,15 @@
 # MIT. Shared by tools\local-llm.ps1 and tools\local-queue.ps1 (#1832): where LM Studio's command-line tool and
 # server are. They are data, not code: the Workbench's runtime file (crates\hideout-workbench\runtimes\lm-studio.toml,
-# keys `lms`, `address` and `gpu_lock`) is the one place, so a PC with LM Studio elsewhere changes one line.
+# keys `lms` and `address`) is the one place, so a PC with LM Studio elsewhere changes one line. The GPU lock's path is named
+# in arbiter.toml beside it (key `gpu_lock`, #1874), the one place for the card's paths.
 # Dot-source it. Read-only; starts nothing.
 #
 #   Get-LmStudioRuntime  -> @{ Lms; Address; GpuLock; Source }
 #     Lms     the lms.exe path: env FOXGLOVE_LMS, else the file's `lms` (%NAME% expanded), else %USERPROFILE%\.lmstudio\bin\lms.exe
 #     Address the server's base address, this PC only (127.0.0.1, localhost or [::1]); a value that is not, or is missing,
 #             is the built-in http://127.0.0.1:1234 (the same-user boundary the file's own comment states)
-#     GpuLock the Workbench's GPU lock file (`gpu_lock`). Its built-in default is the Workbench's own file: a different
+#     GpuLock the Workbench's GPU lock file: `gpu_lock` of arbiter.toml in the runtime file's folder; a `gpu_lock` line still
+#             in the runtime file (an older copy) wins; else the built-in default. Its built-in default is the Workbench's own file: a different
 #             lock would not exclude the Workbench.
 #     Source  where the values came from, in words (for -ShowConfig and the tests)
 #   The file is: -TomlPath, else env FOXGLOVE_LM_RUNTIME_TOML, else crates\hideout-workbench\runtimes\lm-studio.toml
@@ -58,6 +60,12 @@ function Get-LmStudioRuntime([string]$TomlPath) {
             $v = Read-TomlTopString $lines 'lms'
             if ($v) { $lms = [Environment]::ExpandEnvironmentVariables($v); $source = $TomlPath }
             $g = Read-TomlTopString $lines 'gpu_lock'
+            if (-not $g) {
+                $arb = Join-Path (Split-Path -Parent $TomlPath) 'arbiter.toml'
+                if (Test-Path -LiteralPath $arb -PathType Leaf) {
+                    $g = Read-TomlTopString ([IO.File]::ReadAllLines($arb, [Text.Encoding]::UTF8)) 'gpu_lock'
+                }
+            }
             if ($g) { $gpuLock = [Environment]::ExpandEnvironmentVariables($g); $source = $TomlPath }
             $a = Read-TomlTopString $lines 'address'
             if ($a -and $a.TrimEnd('/') -match '^http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$') { $address = $a.TrimEnd('/'); $source = $TomlPath }

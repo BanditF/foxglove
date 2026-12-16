@@ -55,16 +55,13 @@ check_s = 3
 load_s = 240
 unload_s = 60
 
-# Thicket's GPU lock: an OS lock on byte 0 of this file, the authority for the GPU, with a holder
-# record beside it (<file>.holder). Never under AppData (packaged apps get a private copy).
-gpu_lock = 'C:\AI\config\arete-gpu.lock'
+# Thicket's GPU lock and gaming reservation files are named in arbiter.toml (#1874), the one place
+# for the card's paths. A copy of an older file that still has `gpu_lock` / `reservation` lines
+# keeps working: a line here wins for that copy.
 # The longest wait for it before a load is refused, and before an unload goes ahead without it (as
 # local-test-route.ps1 does, so quitting never hangs on it).
 lock_wait_s = 120
 unload_lock_wait_s = 10
-# Thicket's gaming reservation: while this file exists nothing loads (the gpu.reserved fact says the
-# same; the file covers Thicket not running).
-reservation = 'C:\AI\config\arete-gpu.reserved'
 
 # GPU memory (MiB) kept back for the context and the server when a model's need is worked out from
 # its size (local_models.toml [load] reserve_mib). A measured vram_mib wins over it.

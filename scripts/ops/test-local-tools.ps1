@@ -33,6 +33,18 @@ try {
     Check 'common: lms from the file, %NAME% expanded' ($r.Lms -eq (Join-Path $env:LT_FAKE_HOME 'bin\lms.exe'))
     Check 'common: address from the file, top-level keys only' ($r.Address -eq 'http://localhost:4321')
     Check 'common: gpu_lock from the file, %NAME% expanded' ($r.GpuLock -eq (Join-Path $env:LT_FAKE_HOME 'fake.lock'))
+    # #1874: the lock path is named in arbiter.toml beside the runtime file; a line left in an older runtime file wins; none: the default.
+    $d2 = Join-Path $tmp 'arb'; New-Item -ItemType Directory $d2 | Out-Null
+    Set-Content -Encoding UTF8 (Join-Path $d2 'lm-studio.toml') @('id = "lm-studio"', 'address = "http://localhost:4322"')
+    Set-Content -Encoding UTF8 (Join-Path $d2 'arbiter.toml') @("gpu_dir = '%LT_FAKE_HOME%\gpu'", "gpu_lock = '%LT_FAKE_HOME%\arb.lock'", '[x]', "gpu_lock = 'C:\wrong.lock'")
+    $r = Get-LmStudioRuntime -TomlPath (Join-Path $d2 'lm-studio.toml')
+    Check 'common: gpu_lock from arbiter.toml beside the runtime file, top-level key only' ($r.GpuLock -eq (Join-Path $env:LT_FAKE_HOME 'arb.lock'))
+    Set-Content -Encoding UTF8 (Join-Path $d2 'lm-studio.toml') @('id = "lm-studio"', "gpu_lock = '%LT_FAKE_HOME%\old.lock'")
+    $r = Get-LmStudioRuntime -TomlPath (Join-Path $d2 'lm-studio.toml')
+    Check 'common: an older runtime file''s own gpu_lock line still wins' ($r.GpuLock -eq (Join-Path $env:LT_FAKE_HOME 'old.lock'))
+    Remove-Item (Join-Path $d2 'arbiter.toml'); Set-Content -Encoding UTF8 (Join-Path $d2 'lm-studio.toml') @('id = "lm-studio"')
+    $r = Get-LmStudioRuntime -TomlPath (Join-Path $d2 'lm-studio.toml')
+    Check 'common: no gpu_lock anywhere is the built-in default' ($r.GpuLock -like '*arete-gpu.lock')
     $bad = Join-Path $tmp 'bad.toml'
     Set-Content -Encoding UTF8 $bad @("lms = 'x", 'address = "http://example.invalid:1234"')
     $r = Get-LmStudioRuntime -TomlPath $bad

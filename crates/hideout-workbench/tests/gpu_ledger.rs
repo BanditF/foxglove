@@ -710,6 +710,43 @@ fn an_older_busy_order_that_arrives_late_is_ignored() {
 
 // ---- the folder is named in data -----------------------------------------------------------
 
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn the_lock_and_reservation_come_from_the_data_for_the_route_and_the_machine() {
+    use hideout_workbench::route_local::{real::RealMachine, MODELS_TOML, RUNTIME_TOML};
+    let a = Arbiter::shipped();
+    let spec = LocalSpec::shipped();
+    assert_eq!(spec.gpu_lock, a.gpu_lock());
+    assert_eq!(spec.reservation, a.reservation());
+    assert_eq!(RealMachine::new(&spec).gpu_lock(), a.gpu_lock());
+    // The runtime file no longer names them: the data does.
+    assert!(!RUNTIME_TOML
+        .lines()
+        .any(|l| l.starts_with("gpu_lock") || l.starts_with("reservation")));
+    // A route file with a line that hides where it is, or sits under AppData, is refused.
+    for bad in [
+        r"gpu_lock = 'rel.lock'",
+        r"gpu_lock = 'C:\AI\..\x.lock'",
+        r"reservation = 'C:\Users\me\AppData\Local\x'",
+        r"reservation = '\\host\share\x'",
+        r"gpu_lock = 'C:\Users\x\APPDAT~1\x.lock'",
+    ] {
+        let r = LocalSpec::from_parts(&format!("{bad}\n{RUNTIME_TOML}"), MODELS_TOML);
+        assert!(r.is_err(), "{bad}");
+    }
+    // A copy of an older file that names its own lock keeps it.
+    let own = LocalSpec::from_parts(
+        &format!("gpu_lock = 'C:\\mine\\x.lock'\n{RUNTIME_TOML}"),
+        MODELS_TOML,
+    )
+    .unwrap();
+    assert_eq!(own.gpu_lock, Path::new(r"C:\mine\x.lock"));
+    assert_eq!(own.reservation, a.reservation());
+}
+
 #[test]
 fn the_resident_folder_is_named_in_data_and_nowhere_else_in_the_source() {
     let a = Arbiter::shipped();
@@ -734,6 +771,13 @@ fn the_resident_folder_is_named_in_data_and_nowhere_else_in_the_source() {
                     "config/gpu".to_string(),
                     r#".join("residents")"#.to_string(),
                     r#"join("gpu")"#.to_string(),
+                    // The lock and the reservation (#1874): their paths and their file names.
+                    a.gpu_lock().to_string_lossy().into_owned(),
+                    a.gpu_lock().to_string_lossy().replace('\\', "\\\\"),
+                    a.reservation().to_string_lossy().into_owned(),
+                    a.reservation().to_string_lossy().replace('\\', "\\\\"),
+                    file_name(a.gpu_lock()),
+                    file_name(a.reservation()),
                 ];
                 // This file's own words are in tests/, not src/.
                 if forms.iter().any(|f| text.contains(f.as_str())) {

@@ -160,9 +160,15 @@ pub struct LocalSpec {
     pub check_s: u64,
     pub load_s: u64,
     pub unload_s: u64,
+    /// Thicket's GPU lock file: from `runtimes/arbiter.toml` ([`gpu::Arbiter::gpu_lock`]), the one
+    /// place that names it. A copy of an older route file may still carry its own `gpu_lock`
+    /// line, which wins for that copy and is checked like the data's.
+    #[serde(default)]
     pub gpu_lock: PathBuf,
     pub lock_wait_s: u64,
     pub unload_lock_wait_s: u64,
+    /// Thicket's gaming reservation file: from the arbiter's data like `gpu_lock`.
+    #[serde(default)]
     pub reservation: PathBuf,
     pub reserve_mib: u64,
     /// The context sizes tried, largest first (plan W3-1): a model goes down it while the free
@@ -340,8 +346,20 @@ impl LocalSpec {
         Self::check(s)
     }
 
-    fn check(s: LocalSpec) -> Result<LocalSpec, EngineProblem> {
+    fn check(mut s: LocalSpec) -> Result<LocalSpec, EngineProblem> {
         let bad = |m: &str| Err(EngineProblem::Spec(m.to_string()));
+        // The lock and reservation files come from the arbiter's data unless an older copy of this
+        // file names its own; either way a path that hides where it is is refused.
+        let arbiter = gpu::Arbiter::shipped();
+        if s.gpu_lock.as_os_str().is_empty() {
+            s.gpu_lock = arbiter.gpu_lock().to_path_buf();
+        }
+        if s.reservation.as_os_str().is_empty() {
+            s.reservation = arbiter.reservation().to_path_buf();
+        }
+        for (what, p) in [("gpu_lock", &s.gpu_lock), ("reservation", &s.reservation)] {
+            gpu::check_path(what, p).map_err(|e| EngineProblem::Spec(e.0))?;
+        }
         if http::loopback(&s.address).is_none() {
             return bad("the route's address must be a server on this PC");
         }

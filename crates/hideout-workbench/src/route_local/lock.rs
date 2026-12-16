@@ -215,8 +215,8 @@ mod tests {
     #[test]
     fn the_holder_is_beside_the_lock() {
         assert_eq!(
-            holder_path(Path::new(r"C:\AI\config\arete-gpu.lock")),
-            PathBuf::from(r"C:\AI\config\arete-gpu.lock.holder")
+            holder_path(Path::new(r"C:\scratch\x.lock")),
+            PathBuf::from(r"C:\scratch\x.lock.holder")
         );
     }
 
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn a_held_lock_is_waited_for_until_its_limit_then_taken_once_free() {
         let dir = scratch("gpu-lock");
-        let path = dir.join("arete-gpu.lock");
+        let path = dir.join("test.lock");
         let first = acquire(&path, "first", Duration::from_secs(1), &mut || {}).unwrap();
         let holder: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(holder_path(&path)).unwrap()).unwrap();

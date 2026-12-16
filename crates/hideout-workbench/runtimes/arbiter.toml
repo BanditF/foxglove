@@ -7,6 +7,15 @@
 # a private copy). Tests and lab runs pass a scratch folder instead.
 gpu_dir = 'C:\AI\config\gpu'
 
+# Thicket's GPU lock: an OS lock on byte 0 of this file, the authority for the GPU, with a holder
+# record beside it (<file>.holder). Read through Arbiter::gpu_lock() by the route (LocalSpec) and
+# by tools\local-common.ps1 (same key). Same rules as gpu_dir: an absolute plain path on a drive,
+# never under AppData (packaged apps get a private copy).
+gpu_lock = 'C:\AI\config\arete-gpu.lock'
+# Thicket's gaming reservation: while this file exists nothing loads (the gpu.reserved fact says the
+# same; the file covers Thicket not running). Read through Arbiter::reservation().
+reservation = 'C:\AI\config\arete-gpu.reserved'
+
 # Graphics memory (MiB) left free after a load, for the desktop and the model server (G2's
 # "leaves under 2 GB free" rung rule).
 margin_mib = 2048
