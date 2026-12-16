@@ -513,7 +513,8 @@ impl LocalSpec {
         }
         // (#1845) A pairing is measured once: the same two models at the same two sizes, written
         // on either model's entry, is two rows for one reading and is refused.
-        let mut seen: Vec<((&str, u64), (&str, u64))> = Vec::new();
+        type Side<'a> = (&'a str, u64);
+        let mut seen: Vec<(Side<'_>, Side<'_>)> = Vec::new();
         for m in &s.model {
             for p in &m.pair {
                 let (a, b) = (
