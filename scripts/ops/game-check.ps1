@@ -12,7 +12,7 @@
 # anything else = can't tell) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
 # "--gaming" is ever run, windowless, with a 3 s limit. On is exit 3. Off and can't-tell (no app, an older app, a
 # timeout, any error) fall back to the rules above, so the check is never narrower than it was. Under the test hooks
-# the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE.
+# the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE (an override is ignored with one line outside test mode and the hooks, and must be a full path).
 #   powershell -File scripts\ops\game-check.ps1 [-Quiet] [-ListFile games.json] [-BuiltInFile games.toml] [-HomeDir extra-dir]
 # Test hooks (window-free tests): FOXGLOVE_OPS_GAME_PATHS = semicolon-separated fake process
 # paths, FOXGLOVE_OPS_GPU_UTIL = fake GPU utilisation percent. When either is set the real
@@ -25,7 +25,7 @@ param(
     [string]$ListFile = (Join-Path $PSScriptRoot 'games.json'),
     [string]$BuiltInFile = (Join-Path $PSScriptRoot '..\..\crates\hideout-appwatch\games.toml'),
     [string]$HomeDir,
-    [string]$HideoutExe = $env:FOXGLOVE_HIDEOUT_EXE   # default: the installed app, unless the test hooks are set
+    [string]$HideoutExe   # test override (see hub-gaming.ps1: honoured only under test mode or the test hooks); default: the installed app, unless the test hooks are set
 )
 . (Join-Path $PSScriptRoot 'ops-common.ps1')
 . (Join-Path $PSScriptRoot 'hub-gaming.ps1')
@@ -235,8 +235,8 @@ function Get-RealGpuUtil {
 if ($MyInvocation.InvocationName -ne '.') {
     $list = Get-Content -Raw -Encoding UTF8 $ListFile | ConvertFrom-Json
     $hooked = [bool]($env:FOXGLOVE_OPS_GAME_PATHS -or $env:FOXGLOVE_OPS_GPU_UTIL)
-    $hubExe = if ($HideoutExe) { $HideoutExe } elseif (-not $hooked -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' } else { $null }
-    if ((Get-HubGamingState $hubExe) -eq 'on') { if (-not $Quiet) { Write-Host "game-check: Hideout's Gaming mode is on" }; exit 3 }
+    $hubExe = Resolve-HubExePath $HideoutExe $hooked
+    if ((Get-HubGamingState $hubExe 3 $hooked) -eq 'on') { if (-not $Quiet) { Write-Host "game-check: Hideout's Gaming mode is on" }; exit 3 }
     $homes = Get-GamesHomes $HomeDir $hooked
     $hub = Get-HubGameList -Built $BuiltInFile -Homes $homes
     # A list that can't be used: on screen without -Quiet; for -Quiet callers one line in the note

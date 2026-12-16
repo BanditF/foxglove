@@ -1,7 +1,7 @@
-# MIT. Window-free, mock-only tests for the tracked ops tools (#1832): tools/local-common.ps1 (lms path and
-# server address as data), tools/local-llm.ps1 -ShowConfig, tools/local-queue.ps1's defaults under `powershell -File`,
-# and game-check.ps1's `hideout.exe --gaming` step. No real hideout.exe, lms.exe, LM Studio, GPU probe or network:
-# fixtures and stub .cmd files in a scratch folder under the worktree. Run by test-ops.ps1 (and so by check.ps1).
+# MIT. Window-free, mock-only tests for the tracked ops tools (#1832): tools/local-common.ps1 (lms path, server address and
+# GPU lock as data; env overrides default-deny), tools/local-llm.ps1 (-ShowConfig, -Model validation), tools/local-queue.ps1's
+# defaults under `powershell -File`, and game-check.ps1's `hideout.exe --gaming` step. No real hideout.exe, lms.exe, LM Studio,
+# GPU probe or network: fixtures and stub .cmd files in a scratch folder under the worktree. Run by test-ops.ps1.
 #   powershell -File scripts\ops\test-local-tools.ps1
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -18,20 +18,21 @@ New-Item -ItemType Directory $tmp | Out-Null
 $ps = (Get-Command powershell).Source
 $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 $env:LQ_DIR = $tmp
-Remove-Item Env:FOXGLOVE_LMS, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_HIDEOUT_EXE -ErrorAction SilentlyContinue
+Remove-Item Env:FOXGLOVE_LMS, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_HIDEOUT_EXE, Env:FOXGLOVE_TEST_MODE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_GPU_LOCK -ErrorAction SilentlyContinue
+$realLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $tmp 'localappdata'   # the installed-app path points at nothing here: no real hideout.exe can ever be found
+function Invoke-Pwsh([string[]]$A) { Invoke-HiddenText $ps (@('-NoProfile', '-ExecutionPolicy', 'Bypass') + $A) }
 try {
-    # --- local-common: the lms path and address are data ---
+    # --- local-common: the lms path, address and GPU lock are data ---
     . (Join-Path $tools 'local-common.ps1')
     $fix = Join-Path $tmp 'lm.toml'
     Set-Content -Encoding UTF8 $fix @(
-        '# fixture', 'id = "lm-studio"', "lms = '%LT_FAKE_HOME%\bin\lms.exe'  # comment", 'address = "http://localhost:4321"', '[service]', "lms = 'C:\wrong\lms.exe'", 'address = "http://example.invalid:1"')
+        '# fixture', 'id = "lm-studio"', "lms = '%LT_FAKE_HOME%\bin\lms.exe'  # comment", 'address = "http://localhost:4321"', "gpu_lock = '%LT_FAKE_HOME%\fake.lock'", '[service]', "lms = 'C:\wrong\lms.exe'", 'address = "http://example.invalid:1"')
     $env:LT_FAKE_HOME = Join-Path $tmp 'fakehome'
     $r = Get-LmStudioRuntime -TomlPath $fix
     Check 'common: lms from the file, %NAME% expanded' ($r.Lms -eq (Join-Path $env:LT_FAKE_HOME 'bin\lms.exe'))
     Check 'common: address from the file, top-level keys only' ($r.Address -eq 'http://localhost:4321')
-    $env:FOXGLOVE_LMS = Join-Path $tmp 'env-lms.exe'
-    Check 'common: env FOXGLOVE_LMS beats the file' ((Get-LmStudioRuntime -TomlPath $fix).Lms -eq $env:FOXGLOVE_LMS)
-    Remove-Item Env:FOXGLOVE_LMS
+    Check 'common: gpu_lock from the file, %NAME% expanded' ($r.GpuLock -eq (Join-Path $env:LT_FAKE_HOME 'fake.lock'))
     $bad = Join-Path $tmp 'bad.toml'
     Set-Content -Encoding UTF8 $bad @("lms = 'x", 'address = "http://example.invalid:1234"')
     $r = Get-LmStudioRuntime -TomlPath $bad
@@ -39,31 +40,56 @@ try {
     $r = Get-LmStudioRuntime -TomlPath (Join-Path $tmp 'missing.toml')
     Check 'common: a missing file is the defaults' ($r.Address -eq 'http://127.0.0.1:1234' -and $r.Source -eq 'built-in default')
     $r = Get-LmStudioRuntime
-    Check 'common: the checkout''s lm-studio.toml is found and read' ($r.Source -like '*lm-studio.toml' -and $r.Address -eq 'http://127.0.0.1:1234' -and $r.Lms -like '*.lmstudio\bin\lms.exe')
+    Check 'common: the checkout''s lm-studio.toml is found and read (address, lms, gpu_lock)' ($r.Source -like '*lm-studio.toml' -and $r.Address -eq 'http://127.0.0.1:1234' -and $r.Lms -like '*.lmstudio\bin\lms.exe' -and $r.GpuLock -like '*arete-gpu.lock')
 
-    # --- local-llm -ShowConfig under -File: no hard-coded path, nothing started ---
-    $llmText = Get-Content -Raw (Join-Path $tools 'local-llm.ps1')
-    Check 'llm: no user path or address hard-coded in the script' ($llmText -notmatch 'C:\\Users\\' -and $llmText -notmatch '127\.0\.0\.1')
-    $env:FOXGLOVE_LM_RUNTIME_TOML = $fix
-    $o = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $tools 'local-llm.ps1'), '-ShowConfig')
-    Check 'llm: -ShowConfig prints the file''s lms path and address, exit 0' ($LASTEXITCODE -eq 0 -and $o -match [regex]::Escape('lms=' + (Join-Path $env:LT_FAKE_HOME 'bin\lms.exe')) -and $o -match 'api=http://localhost:4321/v1')
-    $o = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $tools 'local-llm.ps1'))
+    # --- default-deny: the env overrides count only under FOXGLOVE_TEST_MODE, else ignored with one line ---
+    $llm = Join-Path $tools 'local-llm.ps1'
+    $envLms = Join-Path $tmp 'env-lms.exe'
+    $env:FOXGLOVE_LMS = $envLms; $env:FOXGLOVE_LM_RUNTIME_TOML = $fix
+    $o = Invoke-Pwsh @('-File', $llm, '-ShowConfig')
+    Check 'deny: without test mode FOXGLOVE_LMS and FOXGLOVE_LM_RUNTIME_TOML are ignored, one line each' ($LASTEXITCODE -eq 0 -and $o -notmatch [regex]::Escape($envLms) -and $o -notmatch 'localhost:4321' -and $o -match 'ignoring FOXGLOVE_LMS' -and $o -match 'ignoring FOXGLOVE_LM_RUNTIME_TOML' -and ([regex]::Matches($o, 'ignoring FOXGLOVE_LMS')).Count -eq 1)
+    $env:FOXGLOVE_TEST_MODE = '1'
+    $o = Invoke-Pwsh @('-File', $llm, '-ShowConfig')
+    Check 'deny: under test mode FOXGLOVE_LMS wins and the toml override is read' ($LASTEXITCODE -eq 0 -and $o -match [regex]::Escape('lms=' + $envLms) -and $o -match 'api=http://localhost:4321/v1' -and $o -match [regex]::Escape('gpu_lock=' + (Join-Path $env:LT_FAKE_HOME 'fake.lock')) -and $o -notmatch 'ignoring')
+    Remove-Item Env:FOXGLOVE_LMS, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_TEST_MODE
+
+    # --- local-llm: no machine path in the script, -Model checked before it reaches the lms argument line ---
+    $llmText = Get-Content -Raw $llm
+    $queueText = Get-Content -Raw (Join-Path $tools 'local-queue.ps1')
+    Check 'llm: no user path, address or GPU lock path hard-coded in the script' ($llmText -notmatch 'C:\\Users\\' -and $llmText -notmatch '127\.0\.0\.1' -and $llmText -notmatch 'C:\\AI\\' -and $llmText -notmatch 'config\\arete-gpu\.lock')
+    Check 'queue: no GPU lock path or user path hard-coded in the script' ($queueText -notmatch 'C:\\AI\\' -and $queueText -notmatch 'config\\arete-gpu\.lock' -and $queueText -notmatch 'C:\\Users\\')
+    foreach ($m in 'x --gpu off', 'a"b', 'm;n', ('m' * 129)) {
+        $o = Invoke-Pwsh @('-File', $llm, '-PromptFile', (Join-Path $tmp 'p.txt'), '-OutFile', (Join-Path $tmp 'o.txt'), '-Model', $m)
+        Check "llm: -Model '$($m.Substring(0, [Math]::Min(12, $m.Length)))' is refused before anything starts" ($LASTEXITCODE -ne 0 -and $o -match 'bad -Model')
+    }
+    $o = Invoke-Pwsh @('-File', $llm, '-PromptFile', (Join-Path $tmp 'p.txt'), '-OutFile', (Join-Path $tmp 'o.txt'), '-Fallback', 'x --gpu off')
+    Check 'llm: a bad -Fallback is refused too' ($LASTEXITCODE -ne 0 -and $o -match 'bad -Fallback')
+    $o = Invoke-Pwsh @('-File', $llm)
     Check 'llm: without files it says so (and starts nothing)' ($LASTEXITCODE -ne 0 -and $o -match 'PromptFile and OutFile are required')
-    Remove-Item Env:FOXGLOVE_LM_RUNTIME_TOML
 
     # --- local-queue under -File: the defaults that need $PSScriptRoot ---
     Set-Content (Join-Path $tmp 'gh.cmd') "@echo off`r`necho []"
-    $env:FOXGLOVE_LM_RUNTIME_TOML = $fix
-    $o = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $tools 'local-queue.ps1'), '-List', '-Gh', (Join-Path $tmp 'gh.cmd'))
+    $env:FOXGLOVE_TEST_MODE = '1'; $env:FOXGLOVE_LM_RUNTIME_TOML = $fix
+    $queue = Join-Path $tools 'local-queue.ps1'
+    $o = Invoke-Pwsh @('-File', $queue, '-List', '-Gh', (Join-Path $tmp 'gh.cmd'))
     Check 'queue: -File with no -OpsScripts finds scripts\ops (exit 0, no error)' ($LASTEXITCODE -eq 0 -and $o -notmatch 'Cannot|cannot|Exception|is not recognized')
-    $o = Invoke-HiddenText $ps @('-NoProfile', '-Command', "`$ErrorActionPreference='Stop'; . '$(Join-Path $tools 'local-queue.ps1')'; Write-Output ('OPS=' + `$OpsScripts); Write-Output ('LMS=' + `$Lms)")
+    $o = Invoke-Pwsh @('-Command', "`$ErrorActionPreference='Stop'; . '$queue'; Write-Output ('OPS=' + `$OpsScripts); Write-Output ('LMS=' + `$Lms); Write-Output ('LOCK=' + `$GpuLock)")
     Check 'queue: OpsScripts defaults to the repo''s scripts\ops' ($o -match [regex]::Escape('OPS=' + (Join-Path $tools '..\scripts\ops')))
-    Check 'queue: Lms defaults from the data file' ($o -match [regex]::Escape('LMS=' + (Join-Path $env:LT_FAKE_HOME 'bin\lms.exe')))
-    Remove-Item Env:FOXGLOVE_LM_RUNTIME_TOML
+    Check 'queue: Lms and GpuLock default from the data file' ($o -match [regex]::Escape('LMS=' + (Join-Path $env:LT_FAKE_HOME 'bin\lms.exe')) -and $o -match [regex]::Escape('LOCK=' + (Join-Path $env:LT_FAKE_HOME 'fake.lock')))
+    Remove-Item Env:FOXGLOVE_TEST_MODE, Env:FOXGLOVE_LM_RUNTIME_TOML
+    # the hub exe: a rooted override only under test mode; else the installed path (which is nothing here)
+    $stubExe = Join-Path $tmp 'hideout-new.cmd'
+    $inst = Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe'
+    $o = Invoke-Pwsh @('-Command', "`$env:FOXGLOVE_HIDEOUT_EXE='$stubExe'; . '$queue'; Write-Output ('HUB=' + `$HideoutExe)")
+    Check 'queue: FOXGLOVE_HIDEOUT_EXE is ignored without test mode, with one line' ($o -match 'ignoring the hideout.exe override' -and $o -match [regex]::Escape('HUB=' + $inst))
+    $o = Invoke-Pwsh @('-Command', "`$env:FOXGLOVE_TEST_MODE='1'; `$env:FOXGLOVE_HIDEOUT_EXE='$stubExe'; . '$queue'; Write-Output ('HUB=' + `$HideoutExe)")
+    Check 'queue: under test mode a rooted FOXGLOVE_HIDEOUT_EXE is used' ($o -match [regex]::Escape('HUB=' + $stubExe) -and $o -notmatch 'ignoring')
+    $o = Invoke-Pwsh @('-Command', "`$env:FOXGLOVE_TEST_MODE='1'; . '$queue' -HideoutExe 'hideout.exe'; Write-Output ('HUB=' + `$HideoutExe)")
+    Check 'queue: a bare relative name is refused even under test mode' ($o -match 'must be a full path' -and $o -match [regex]::Escape('HUB=' + $inst))
 
     # --- game-check: hideout.exe --gaming first, heuristics when it can't tell ---
     $gc = Join-Path $here 'game-check.ps1'
-    $new = Join-Path $tmp 'hideout-new.cmd'
+    $new = $stubExe
     Set-Content $new @('@echo off', 'echo %* >> "%LQ_DIR%\hub.log"', 'rem --gaming', 'exit /b %LQ_HUB_CODE%')
     $old = Join-Path $tmp 'hideout-old.cmd'
     Set-Content $old @('@echo off', 'echo %* >> "%LQ_DIR%\hub-old.log"', 'exit /b 3')
@@ -72,7 +98,7 @@ try {
     $env:FOXGLOVE_OPS_GPU_UTIL = '5'
     function Run-Gc([string]$Exe, [string]$Paths, [string]$Code) {
         $env:FOXGLOVE_OPS_GAME_PATHS = $Paths; $env:LQ_HUB_CODE = $Code
-        $null = Invoke-HiddenText $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gc, '-Quiet', '-HideoutExe', $Exe)
+        $null = Invoke-Pwsh @('-File', $gc, '-Quiet', '-HideoutExe', $Exe)
         $LASTEXITCODE
     }
     Check 'game-check hub: on (3) is exit 3 with no game process' ((Run-Gc $new $quiet '3') -eq 3 -and (Test-Path (Join-Path $tmp 'hub.log')))
@@ -87,10 +113,31 @@ try {
     Remove-Item Env:LQ_ALLOW_ANY_HIDEOUT_EXE
     Remove-Item (Join-Path $tmp 'hub.log') -ErrorAction SilentlyContinue
     Check 'game-check hub: a file not named hideout.exe is never run' ((Run-Gc $new $quiet '3') -eq 0 -and -not (Test-Path (Join-Path $tmp 'hub.log')))
-    $ghost = Join-Path $tmp 'nothing\hideout.exe'
-    Check 'game-check hub: no such exe falls back (exit 0)' ((Run-Gc $ghost $quiet '3') -eq 0)
-    # the byte probe itself, on a fixture that is not runnable
+    Check 'game-check hub: no such exe falls back (exit 0)' ((Run-Gc (Join-Path $tmp 'nothing\hideout.exe') $quiet '3') -eq 0)
+    Check 'game-check hub: a bare relative name is never run (exit 0)' ((Run-Gc 'hideout.exe' $quiet '3') -eq 0)
+
+    # the same rules on the functions, outside the hooks
     . (Join-Path $here 'hub-gaming.ps1')
+    $env:LQ_HUB_CODE = '3'
+    $r = @(Resolve-HubExePath $new $false 6>&1)
+    Check 'hub-gaming: an override outside test mode and the hooks is ignored with one line' (@($r | Where-Object { $_ -is [string] -and $_ -eq $inst }).Count -eq 1 -and (($r | Out-String) -match 'ignoring the hideout.exe override'))
+    $env:FOXGLOVE_HIDEOUT_EXE = $new
+    $r = @(Resolve-HubExePath '' $false 6>&1)
+    Check 'hub-gaming: FOXGLOVE_HIDEOUT_EXE outside test mode is ignored too' ((($r | Out-String) -match 'ignoring the hideout.exe override') -and $r -notcontains $new)
+    Remove-Item Env:FOXGLOVE_HIDEOUT_EXE
+    $r = @(Resolve-HubExePath $new $true 6>&1)
+    Check 'hub-gaming: under the test hooks a rooted override is used' ($r.Count -eq 1 -and $r[0] -eq $new)
+    $r = @(Resolve-HubExePath 'hideout.exe' $true 6>&1)
+    Check 'hub-gaming: a relative override is refused even under the hooks' ((($r | Out-String) -match 'must be a full path') -and $r -notcontains 'hideout.exe')
+    Remove-Item (Join-Path $tmp 'hub.log') -ErrorAction SilentlyContinue
+    $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'
+    Check 'hub-gaming: LQ_ALLOW_ANY_HIDEOUT_EXE outside test mode does not drop the name rule (not run)' ((Get-HubGamingState $new 3 $false) -eq 'unknown' -and -not (Test-Path (Join-Path $tmp 'hub.log')))
+    $env:FOXGLOVE_TEST_MODE = '1'
+    Check 'hub-gaming: LQ_ALLOW_ANY_HIDEOUT_EXE under test mode does (stub says on)' ((Get-HubGamingState $new 3 $false) -eq 'on')
+    Remove-Item Env:FOXGLOVE_TEST_MODE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE
+    Check 'hub-gaming: a bare name is unknown without running anything' ((Get-HubGamingState 'hideout.exe' 3 $true) -eq 'unknown')
+
+    # the byte probe itself, on a fixture that is not runnable
     $bin = Join-Path $tmp 'blob.bin'
     $bytes = New-Object byte[] 3000000; [Text.Encoding]::ASCII.GetBytes('--gaming').CopyTo($bytes, 1048572)   # straddles a 1 MiB read
     [IO.File]::WriteAllBytes($bin, $bytes)
@@ -98,7 +145,8 @@ try {
     [IO.File]::WriteAllBytes($bin, (New-Object byte[] 3000000))
     Check 'hub-gaming: no flag, no match' (-not (Test-ExeHasGamingFlag $bin))
 } finally {
-    Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_HUB_CODE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:LT_FAKE_HOME, Env:FOXGLOVE_LM_RUNTIME_TOML -ErrorAction SilentlyContinue
+    $env:LOCALAPPDATA = $realLocalAppData
+    Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_HUB_CODE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:LT_FAKE_HOME, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_LMS, Env:FOXGLOVE_HIDEOUT_EXE, Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($fails) { Write-Host "$fails local-tools test(s) failed"; exit 1 }

@@ -49,12 +49,15 @@ $rt = Get-LmStudioRuntime
 $lms = $rt.Lms
 $api = "$($rt.Address)/v1"
 $usage = Join-Path $PSScriptRoot "local-llm-usage.csv"
-if ($ShowConfig) { Write-Host "lms=$lms"; Write-Host "api=$api"; Write-Host "source=$($rt.Source)"; exit 0 }
+if ($ShowConfig) { Write-Host "lms=$lms"; Write-Host "api=$api"; Write-Host "gpu_lock=$($rt.GpuLock)"; Write-Host "source=$($rt.Source)"; exit 0 }
 
 if (-not $PromptFile -or -not $OutFile) { throw "PromptFile and OutFile are required" }
 if ($PromptFile.Count -ne $OutFile.Count) { throw "PromptFile and OutFile need the same count" }
 if ($Model -match "heretic|abliterated") { throw "that model variant is not allowed" }
-if (-not (Test-Path $lms)) { throw "LM Studio CLI not found at $lms" }
+# The model goes into the lms argument line: a plain model key only (no space or quote, so no extra lms flag).
+if ($Model -notmatch '^[A-Za-z0-9._/:@-]{1,128}$') { throw "bad -Model: a model key is letters, digits and . _ / : @ - only" }
+if ($Fallback -and $Fallback -notmatch '^[A-Za-z0-9._/:@-]{1,128}$') { throw "bad -Fallback: a model key is letters, digits and . _ / : @ - only" }
+if (-not (Test-Path -LiteralPath $lms)) { throw "LM Studio CLI not found at $lms" }
 
 # --- Game check: refuse if a game looks to be running. ---
 function Test-GameRunning {
@@ -100,7 +103,7 @@ function Invoke-Lms([string]$ArgLine, [int]$WaitSec = 60) {
 $ownId = if ($env:FOXGLOVE_LLM_IDENTIFIER) { $env:FOXGLOVE_LLM_IDENTIFIER } else { "local-llm-$PID" }
 if ($ownId -notmatch '^[A-Za-z0-9._-]{1,64}$') { throw "bad FOXGLOVE_LLM_IDENTIFIER" }
 if ($env:FOXGLOVE_LLM_USE_LOADED -and $env:FOXGLOVE_LLM_USE_LOADED -notmatch '^[A-Za-z0-9._/-]{1,128}$') { throw "bad FOXGLOVE_LLM_USE_LOADED" }
-$gpuLockPath = if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { 'C:\AI\config\arete-gpu.lock' }
+$gpuLockPath = if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { $rt.GpuLock }
 
 # What the server lists as loaded (`lms ps --json`): $null = no reading, else an array of @{ Id; Key }.
 function Get-Loaded {

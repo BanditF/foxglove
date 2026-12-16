@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 . (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
 $fails = 0
+# A developer's own overrides must never reach the real hideout.exe / lms.exe from a test (#1832); the tests that need one set it themselves.
+Remove-Item Env:FOXGLOVE_HIDEOUT_EXE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_LMS, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue
 function Check([string]$name, $cond) {
     if ($cond) { Write-Host "ok   $name" } else { Write-Host "FAIL $name"; $script:fails++ }
 }

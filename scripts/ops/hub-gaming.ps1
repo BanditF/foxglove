@@ -24,11 +24,26 @@ function Test-ExeHasGamingFlag([string]$Path) {
     $false
 }
 
+# Test overrides are default-deny (#1832): -HideoutExe / env FOXGLOVE_HIDEOUT_EXE and LQ_ALLOW_ANY_HIDEOUT_EXE are honoured only under
+# FOXGLOVE_TEST_MODE (any non-empty value, as test-guard.ps1) or when -Hooked (game-check's own test hooks are set); otherwise they
+# are ignored with one line. The path must be rooted (a bare name would be searched for on PATH and in the current folder).
+function Test-HubOverrideAllowed([bool]$Hooked) { $Hooked -or -not [string]::IsNullOrEmpty($env:FOXGLOVE_TEST_MODE) }
+
+function Resolve-HubExePath([string]$Explicit, [bool]$Hooked) {
+    $installed = if ($env:LOCALAPPDATA -and -not $Hooked) { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' } else { $null }
+    $want = if ($Explicit) { $Explicit } else { $env:FOXGLOVE_HIDEOUT_EXE }
+    if (-not $want) { return $installed }
+    if (-not (Test-HubOverrideAllowed $Hooked)) { Write-Host 'game-check: ignoring the hideout.exe override (it is honoured only under FOXGLOVE_TEST_MODE)'; return $installed }
+    if (-not [IO.Path]::IsPathRooted($want)) { Write-Host 'game-check: ignoring the hideout.exe override (it must be a full path)'; return $installed }
+    $want
+}
+
 # 'on' (exit 3), 'off' (exit 0) or 'unknown' (any other code, a timeout, no usable exe, an error starting it).
-function Get-HubGamingState([string]$Exe, [int]$TimeoutSec = 3) {
-    if (-not $Exe) { return 'unknown' }
+function Get-HubGamingState([string]$Exe, [int]$TimeoutSec = 3, [bool]$Hooked = $false) {
+    if (-not $Exe -or -not [IO.Path]::IsPathRooted($Exe)) { return 'unknown' }
     $leaf = Split-Path -Leaf $Exe
-    if ($leaf -ne 'hideout.exe' -and $env:LQ_ALLOW_ANY_HIDEOUT_EXE -ne '1') { return 'unknown' }
+    $anyName = ($env:LQ_ALLOW_ANY_HIDEOUT_EXE -eq '1' -and (Test-HubOverrideAllowed $Hooked))
+    if ($leaf -ne 'hideout.exe' -and -not $anyName) { return 'unknown' }
     if (-not (Test-ExeHasGamingFlag $Exe)) { return 'unknown' }
     try { $r = Invoke-Bounded -File $Exe -Arguments @('--gaming') -TimeoutSec $TimeoutSec } catch { return 'unknown' }
     switch ($r.Code) { 3 { 'on' } 0 { 'off' } default { 'unknown' } }
