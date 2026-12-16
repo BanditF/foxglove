@@ -1,27 +1,37 @@
 # MIT. The one shared game check for the ops scripts (#949), moved out of the git-ignored
-# tools/local-llm.ps1. Exit 0: no game. Exit 3: a game runs (the reason is printed unless -Quiet).
+# tools/local-llm.ps1. Exit 0: free. Exit 3: compute is held (the reason is printed unless -Quiet). Two kinds of hold,
+# told apart in the printed words only (#1994; the exit code is the same 3 every caller already reads):
+#   held: game running (foo.exe)   Gaming mode is on, or a game process runs
+#   busy: GPU 62% / busy: CPU 91%  no game, but the measured load is at or over the threshold in games.json
+#                                  (gpuBusyPercent, cpuBusyPercent; busy-check.ps1 is the one place that compares)
+# A load that cannot be read (no nvidia-smi, a failed CIM read) is said, "could not measure GPU", and is never
+# counted as 0 % or as busy: it does not hold work by itself (the check has always failed open on it).
+# The keyboard game layer holds nothing (hideout --gaming exits 0 for it): it is a hint, said on the free line.
+# -Reason prints just the reason line on the output stream (also with -Quiet) so a caller can word its own summary.
 # One list of games (#1777): the hub's. The built-in crates/hideout-appwatch/games.toml in this
 # checkout plus the user's own games.toml next to hideout.toml, with the same rules as the hub
 # (games.rs): a program is a game when its file lies in a listed folder (whole path parts) and its
 # file name has none of the not_games words; a bad user file is ignored whole, with one note.
-# On top of that, ops-only (scripts/ops/games.json): the wide library patterns, the GPU-busy reading
+# On top of that, ops-only (scripts/ops/games.json): the wide library patterns, the busy thresholds
 # and the local-LLM exception. A program is a game when EITHER rule says so, so this check is never
 # narrower than before or than the hub; a missing or bad games.toml falls back to the patterns.
 # Read-only, no launches.
 # Hub first (#1832): before any of that, `hideout.exe --gaming` (contract 1.41: exit 3 = Gaming mode on, 0 = off,
 # anything else = can't tell) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
 # "--gaming" is ever run, windowless, with a 3 s limit. On is exit 3. Off and can't-tell (no app, an older app, a
-# timeout, any error) fall back to the rules above, so the check is never narrower than it was. Under the test hooks
+# timeout, any error) fall back to the rules above, so the check is never narrower than it was. The exe's own line
+# (`on (game running)`, `off (keyboard game layer is on: a hint, nothing is held)`) is only worded, never decides. Under the test hooks
 # the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE (an override is ignored with one line outside test mode and the hooks, and must be a full path).
 #   powershell -File scripts\ops\game-check.ps1 [-Quiet] [-ListFile games.json] [-BuiltInFile games.toml] [-HomeDir extra-dir]
 # Test hooks (window-free tests): FOXGLOVE_OPS_GAME_PATHS = semicolon-separated fake process
-# paths, FOXGLOVE_OPS_GPU_UTIL = fake GPU utilisation percent. When either is set the real
-# process list and nvidia-smi are not consulted, and the user's own games.toml is NOT read unless
+# paths, FOXGLOVE_OPS_GPU_UTIL / FOXGLOVE_OPS_CPU_UTIL = fake GPU / CPU utilisation percent (a non-number = the
+# read failed). When any is set the real process list, nvidia-smi and CPU read are not consulted, and the user's own games.toml is NOT read unless
 # FOXGLOVE_OPS_GAMES_HOME names a folder to read it from, or FOXGLOVE_OPS_GAMES_DISCOVER is set (a
 # test of the default discovery, with LOCALAPPDATA pointed at scratch). The reader is a little looser
 # than the hub in places (one-line lists); that only adds games, do not tighten it.
 param(
     [switch]$Quiet,
+    [switch]$Reason,      # print only the reason line (held: / busy:) on the output stream, also with -Quiet
     [string]$ListFile = (Join-Path $PSScriptRoot 'games.json'),
     [string]$BuiltInFile = (Join-Path $PSScriptRoot '..\..\crates\hideout-appwatch\games.toml'),
     [string]$HomeDir,
@@ -29,6 +39,7 @@ param(
 )
 . (Join-Path $PSScriptRoot 'ops-common.ps1')
 . (Join-Path $PSScriptRoot 'hub-gaming.ps1')
+. (Join-Path $PSScriptRoot 'busy-check.ps1')
 
 # --- games.toml: the same file rules as crates/hideout-appwatch/src/games.rs ---
 $script:MaxBytes = 64KB; $script:MaxGames = 256; $script:MaxWords = 64
@@ -205,38 +216,39 @@ function Test-HubGame($Hub, [string]$Path) {
     return $false
 }
 
+# The one decision: a game process (held) or a measured load at/over the threshold (busy), else $null.
+# Returns the reason line, starting `held:` or `busy:`.
 function Get-GameReason {
-    param($List, [string[]]$Paths, $GpuUtil, $Hub)
+    param($List, [string[]]$Paths, $GpuUtil, $CpuUtil, $Hub)
     $pattern = ($List.libraryPatterns -join '|')
     foreach ($p in $Paths) {
-        if ($Hub -and (Test-HubGame $Hub $p)) { return "game process: $p" }
-        if ($p -and ($p -match $pattern) -and ($p -notmatch $List.notGamesPattern)) { return "game process: $p" }
+        $hit = ($Hub -and (Test-HubGame $Hub $p)) -or ($p -and ($p -match $pattern) -and ($p -notmatch $List.notGamesPattern))
+        if ($hit) { return "held: game running ($($p.Substring($p.LastIndexOf('\') + 1)))" }
     }
-    # GPU load while the local LLM runs is its own work (compute:local-llm-eligible), not a game.
-    # A game process is still caught above; only the bare GPU-percent signal is ignored here.
+    # Load while the local LLM runs is its own work (compute:local-llm-eligible), not a game or a busy PC.
+    # A game process is still caught above; only the bare GPU/CPU-percent signal is ignored here.
     $llm = $List.localLlmPattern
     if ($llm -and (@($Paths | Where-Object { $_ -and ($_ -match $llm) }).Count -gt 0)) { return $null }
-    if ($null -ne $GpuUtil -and [int]$GpuUtil -ge [int]$List.gpuBusyPercent) { return "GPU busy at $GpuUtil%" }
-    return $null
+    return (Get-BusyState $GpuUtil $CpuUtil (Get-BusyThresholds $List)).Busy
 }
 
 function Get-RealPaths {
     foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) { try { $p.Path } catch {} }
 }
 
-function Get-RealGpuUtil {
-    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-    if (-not $smi) { return $null }
-    $u = & $smi.Source --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
-    if ($u) { return [int]$u.Trim() }
-    return $null
-}
-
 if ($MyInvocation.InvocationName -ne '.') {
     $list = Get-Content -Raw -Encoding UTF8 $ListFile | ConvertFrom-Json
-    $hooked = [bool]($env:FOXGLOVE_OPS_GAME_PATHS -or $env:FOXGLOVE_OPS_GPU_UTIL)
+    $hooked = Test-BusyHooks
     $hubExe = Resolve-HubExePath $HideoutExe $hooked
-    if ((Get-HubGamingState $hubExe 3 $hooked) -eq 'on') { if (-not $Quiet) { Write-Host "game-check: Hideout's Gaming mode is on" }; exit 3 }
+    $hubReply = Get-HubGamingReply $hubExe 3 $hooked
+    if ($hubReply.State -eq 'on') {
+        # `on (you turned it on)`, `on (game running)`, or later `on (PC busy: GPU 62%)`: worded, not decided, here.
+        $inner = if ($hubReply.Text -match '^on \((.*)\)\s*$') { $Matches[1] } else { '' }
+        $line = if ($inner -match '^PC busy:\s*(.+)$') { "busy: $($Matches[1])" } elseif ($inner) { "held: Gaming mode is on ($inner)" } else { 'held: Gaming mode is on' }
+        if ($Reason) { Write-Output $line }
+        if (-not $Quiet) { Write-Host "game-check: $line" }
+        exit 3
+    }
     $homes = Get-GamesHomes $HomeDir $hooked
     $hub = Get-HubGameList -Built $BuiltInFile -Homes $homes
     # A list that can't be used: on screen without -Quiet; for -Quiet callers one line in the note
@@ -248,14 +260,24 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (-not $Quiet) { foreach ($n in $hub.Notes) { Write-Host "game-check: note: $n" } }
         elseif ($writeNote) { try { New-Item -ItemType Directory -Force (Split-Path $noteFile) | Out-Null; Set-Content -Encoding UTF8 $noteFile (($hub.Notes -join ' ') -replace '[\r\n]+', ' ') } catch {} }
     } elseif ($writeNote) { Remove-Item -LiteralPath $noteFile -ErrorAction SilentlyContinue }
-    if ($env:FOXGLOVE_OPS_GAME_PATHS -or $env:FOXGLOVE_OPS_GPU_UTIL) {
-        $paths = @($env:FOXGLOVE_OPS_GAME_PATHS -split ';' | Where-Object { $_ })
-        $gpu = if ($env:FOXGLOVE_OPS_GPU_UTIL) { [int]$env:FOXGLOVE_OPS_GPU_UTIL } else { $null }
-    } else {
-        $paths = @(Get-RealPaths)
-        $gpu = Get-RealGpuUtil
+    $paths = if ($hooked) { @($env:FOXGLOVE_OPS_GAME_PATHS -split ';' | Where-Object { $_ }) } else { @(Get-RealPaths) }
+    $gpu = Get-GpuUtil
+    $cpu = Get-CpuUtil
+    $why = Get-GameReason -List $list -Paths $paths -GpuUtil $gpu -CpuUtil $cpu -Hub $hub
+    if ($why) {
+        if ($Reason) { Write-Output $why }
+        if (-not $Quiet) { Write-Host "game-check: $why" }
+        exit 3
     }
-    $why = Get-GameReason -List $list -Paths $paths -GpuUtil $gpu -Hub $hub
-    if ($why) { if (-not $Quiet) { Write-Host "game-check: $why" }; exit 3 }
+    if (-not $Quiet) {
+        # Free. Say what was measured, and what could not be (never "0 %" for a failed read).
+        $st = Get-BusyState $gpu $cpu (Get-BusyThresholds $list)
+        $read = @(); if ($null -ne $gpu) { $read += "GPU $gpu%" }; if ($null -ne $cpu) { $read += "CPU $cpu%" }
+        $line = 'free' + $(if ($read.Count) { ': ' + ($read -join ', ') } else { '' })
+        if ($hubReply.Hint) { $line += ' (the keyboard game layer is on: a hint, nothing is held)' }
+        Write-Host "game-check: $line"
+        $um = Get-UnmeasuredWords $st.Unmeasured
+        if ($um) { Write-Host "game-check: note: $um" }
+    }
     exit 0
 }

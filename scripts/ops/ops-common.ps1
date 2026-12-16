@@ -32,8 +32,12 @@ function Start-OpsJob {
         Remove-Item Env:FOXGLOVE_OPS_KILL_LOG, Env:FOXGLOVE_OPS_KILL_NAME -ErrorAction SilentlyContinue
     }
     if (-not $SkipGameCheck) {
-        & (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet
-        if ($LASTEXITCODE -eq 3) { Stop-OpsJob -Status 'skipped' -Text 'game running' -Code 3 }
+        # -Reason: the one line `held: game running (...)` or `busy: GPU 62%` (#1994), so the summary says which.
+        $gcLine = @(& (Join-Path $PSScriptRoot 'game-check.ps1') -Quiet -Reason) | Where-Object { $_ -is [string] } | Select-Object -First 1
+        if ($LASTEXITCODE -eq 3) {
+            $gcText = if ($gcLine -match '^busy: (.+)$') { "PC busy ($($Matches[1])), not a game" } else { 'game running' }
+            Stop-OpsJob -Status 'skipped' -Text $gcText -Code 3
+        }
     }
 }
 

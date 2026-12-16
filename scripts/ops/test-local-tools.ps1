@@ -128,6 +128,62 @@ try {
     Check 'game-check hub: no such exe falls back (exit 0)' ((Run-Gc (Join-Path $tmp 'nothing\hideout.exe') $quiet '3') -eq 0)
     Check 'game-check hub: a bare relative name is never run (exit 0)' ((Run-Gc 'hideout.exe' $quiet '3') -eq 0)
 
+    # --- #1994: the hub's own line is worded, never decides: the keyboard-layer line is exit 0 and not a hold ---
+    $sayExe = Join-Path $tmp 'hideout-say.cmd'
+    Set-Content $sayExe @('@echo off', 'echo %LQ_HUB_SAY%', 'rem --gaming', 'exit /b %LQ_HUB_CODE%')
+    $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'; $env:FOXGLOVE_OPS_GAME_PATHS = $quiet; $env:FOXGLOVE_OPS_GPU_UTIL = '5'; $env:FOXGLOVE_OPS_CPU_UTIL = '10'
+    function Run-GcSay([string]$Say, [string]$Code, [string]$Paths = $quiet, [string]$Gpu = '5') {
+        $env:LQ_HUB_SAY = $Say; $env:LQ_HUB_CODE = $Code; $env:FOXGLOVE_OPS_GAME_PATHS = $Paths; $env:FOXGLOVE_OPS_GPU_UTIL = $Gpu
+        $o = Invoke-Pwsh @('-File', $gc, '-HideoutExe', $sayExe)
+        @{ Code = $LASTEXITCODE; Out = "$o" }
+    }
+    $layer = 'off (keyboard game layer is on: a hint, nothing is held)'
+    $r = Run-GcSay $layer '0'
+    Check 'hub layer-only line (exit 0): not a hold, exit 0, the free line says it is a hint' ($r.Code -eq 0 -and $r.Out -match 'free: GPU 5%, CPU 10% \(the keyboard game layer is on: a hint, nothing is held\)' -and $r.Out -notmatch 'held:|busy:')
+    $r = Run-GcSay $layer '0' $game
+    Check 'hub layer-only line + a game process: still held by the game, named' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)' -and $r.Out -notmatch 'layer')
+    $r = Run-GcSay $layer '0' $quiet '62'
+    Check 'hub layer-only line + a busy GPU: busy, not held by the layer' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 62%' -and $r.Out -notmatch 'Gaming mode')
+    . (Join-Path $here 'hub-gaming.ps1')
+    $env:LQ_HUB_SAY = $layer; $env:LQ_HUB_CODE = '0'
+    $rep = Get-HubGamingReply $sayExe 3 $true
+    Check 'hub-gaming: the layer-only line is State off with Hint, exit 0 never a hold' ($rep.State -eq 'off' -and $rep.Hint -and (Get-HubGamingState $sayExe 3 $true) -eq 'off')
+    $env:LQ_HUB_SAY = 'off'; $rep = Get-HubGamingReply $sayExe 3 $true
+    Check 'hub-gaming: a bare off has no Hint' ($rep.State -eq 'off' -and -not $rep.Hint)
+    $r = Run-GcSay 'on (you turned it on)' '3'
+    Check 'hub on (you turned it on): exit 3, held in words with the reason' ($r.Code -eq 3 -and $r.Out -match 'held: Gaming mode is on \(you turned it on\)')
+    $r = Run-GcSay 'on (game running)' '3'
+    Check 'hub on (game running): exit 3, held' ($r.Code -eq 3 -and $r.Out -match 'held: Gaming mode is on \(game running\)')
+    $r = Run-GcSay 'on (PC busy: GPU 62%)' '3'
+    Check 'hub on (PC busy: ...): exit 3, worded as busy, not as Gaming mode' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 62%' -and $r.Out -notmatch 'held')
+    $r = Run-GcSay 'on' '3'
+    Check 'hub bare on: exit 3, held' ($r.Code -eq 3 -and $r.Out -match 'held: Gaming mode is on')
+    $r = Run-GcSay 'something odd' '2'
+    Check 'hub unknown code: falls back to the measured checks (free here)' ($r.Code -eq 0 -and $r.Out -match 'free')
+    Remove-Item Env:LQ_HUB_SAY, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_OPS_CPU_UTIL -ErrorAction SilentlyContinue
+
+    # --- #1994: local-llm.ps1 holds on the same threshold, in the same words (mock readings; the fake lms.exe is only a file that exists, and
+    # every case below is refused before anything would start) ---
+    $fakeLms = Join-Path $tmp 'fake-lms.exe'; Set-Content $fakeLms 'not a program'
+    $env:FOXGLOVE_TEST_MODE = '1'; $env:FOXGLOVE_LMS = $fakeLms
+    function Run-Llm([string]$Paths, [string]$Gpu, [string]$Cpu) {
+        $env:FOXGLOVE_OPS_GAME_PATHS = $Paths; $env:FOXGLOVE_OPS_GPU_UTIL = $Gpu; $env:FOXGLOVE_OPS_CPU_UTIL = $Cpu
+        $o = Invoke-Pwsh @('-File', $llm, '-PromptFile', (Join-Path $tmp 'p.txt'), '-OutFile', (Join-Path $tmp 'o.txt'))
+        @{ Code = $LASTEXITCODE; Out = "$o" }
+    }
+    $r = Run-Llm $quiet '62' '10'
+    Check 'llm: GPU over the shared threshold -> exit 3, "busy: GPU 62%"' ($r.Code -eq 3 -and $r.Out -match 'refusing to run, busy: GPU 62%')
+    $r = Run-Llm $quiet '5' '91'
+    Check 'llm: CPU over the shared threshold -> exit 3, "busy: CPU 91%"' ($r.Code -eq 3 -and $r.Out -match 'refusing to run, busy: CPU 91%')
+    $r = Run-Llm $quiet '40' '10'
+    Check 'llm: exactly the GPU threshold (40) is busy, as in game-check' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 40%')
+    $r = Run-Llm $game '5' '10'
+    Check 'llm: a game process -> exit 3, "held: game running (game.exe)"' ($r.Code -eq 3 -and $r.Out -match 'refusing to run, held: game running \(game\.exe\)' -and $r.Out -notmatch 'busy')
+    $r = Run-Llm $quiet 'n/a' '91'
+    Check 'llm: an unreadable GPU is said, and does not hide a busy CPU' ($r.Code -eq 3 -and $r.Out -match 'could not measure GPU' -and $r.Out -match 'busy: CPU 91%')
+    Remove-Item Env:FOXGLOVE_TEST_MODE, Env:FOXGLOVE_LMS, Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_CPU_UTIL -ErrorAction SilentlyContinue
+    $env:FOXGLOVE_OPS_GPU_UTIL = '5'
+
     # the same rules on the functions, outside the hooks
     . (Join-Path $here 'hub-gaming.ps1')
     $env:LQ_HUB_CODE = '3'

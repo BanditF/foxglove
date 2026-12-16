@@ -133,17 +133,24 @@ class _Owner(threading.Thread):
 
 
 def game_problem():
-    """Why the run may not go on after its wait, or None: scripts/ops/game-check.ps1 (exit 0 no
-    game, 3 a game). A check that cannot run is no yes."""
+    """Why the run may not go on after its wait, or None: scripts/ops/game-check.ps1 (exit 0 free,
+    3 held). Its -Reason line tells a game (`held: ...`) from a busy PC (`busy: GPU 62%`, no game, #1994).
+    A check that cannot run is no yes."""
     try:
-        code = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(GAME_CHECK), '-Quiet'],
-                              capture_output=True, timeout=120,
-                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode
+        run = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(GAME_CHECK), '-Quiet', '-Reason'],
+                             capture_output=True, text=True, errors='replace', timeout=120,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         return f'the game check did not run ({e})'
+    code = run.returncode
     if code == 0:
         return None
-    return 'a game is running' if code == 3 else f'the game check failed (exit {code})'
+    if code != 3:
+        return f'the game check failed (exit {code})'
+    for line in (run.stdout or '').splitlines():
+        if line.startswith('busy: '):
+            return f'the PC is busy ({line[len("busy: "):].strip()}), no game'
+    return 'a game is running'
 
 
 def _blocked(why):

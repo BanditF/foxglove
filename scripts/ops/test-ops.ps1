@@ -40,6 +40,81 @@ try {
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Users\x\.lmstudio\llama-server.exe;C:\Epic Games\Fortnite\f.exe'
     $null = Invoke-Ps -NoProfile -File $gc -Quiet; Check 'game-check: game next to llama-server -> 3' ($LASTEXITCODE -eq 3)
 
+    # --- #1994: busy (measured GPU/CPU load) is told apart from held (a game); one threshold file, mock readings only ---
+    function Invoke-Gc([string]$Paths, [string]$Gpu, [string]$Cpu, [string[]]$More = @()) {
+        $env:FOXGLOVE_OPS_GAME_PATHS = $Paths; $env:FOXGLOVE_OPS_GPU_UTIL = $Gpu; $env:FOXGLOVE_OPS_CPU_UTIL = $Cpu
+        $o = (Invoke-Ps -NoProfile -File $gc @More) -join "`n"
+        @{ Code = $LASTEXITCODE; Out = $o }
+    }
+    $quietPath = 'C:\Program Files\Foo\foo.exe'
+    $r = Invoke-Gc $quietPath '62' '10'
+    Check 'busy: GPU over the threshold -> 3, "busy: GPU 62%", not a game' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 62%' -and $r.Out -notmatch 'held: game' -and $r.Out -notmatch 'CPU')
+    $r = Invoke-Gc $quietPath '5' '91'
+    Check 'busy: CPU over the threshold -> 3, "busy: CPU 91%"' ($r.Code -eq 3 -and $r.Out -match 'busy: CPU 91%' -and $r.Out -notmatch 'GPU 5')
+    $r = Invoke-Gc $quietPath '70' '95'
+    Check 'busy: both over -> one line naming both' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 70%, CPU 95%')
+    $r = Invoke-Gc $quietPath '5' '10'
+    Check 'free: under both -> 0, says what was read' ($r.Code -eq 0 -and $r.Out -match 'free: GPU 5%, CPU 10%' -and $r.Out -notmatch 'busy|held')
+    # the threshold comparison: AT the threshold is busy, one under is free (a > instead of >= or a swapped GPU/CPU fails these)
+    Check 'threshold: GPU exactly 40 is busy' ((Invoke-Gc $quietPath '40' '10').Code -eq 3)
+    Check 'threshold: GPU 39 is free' ((Invoke-Gc $quietPath '39' '10').Code -eq 0)
+    Check 'threshold: CPU exactly 85 is busy' ((Invoke-Gc $quietPath '10' '85').Code -eq 3)
+    Check 'threshold: CPU 84 is free' ((Invoke-Gc $quietPath '10' '84').Code -eq 0)
+    Check 'threshold: a CPU of 50 is free (the GPU limit does not apply to it)' ((Invoke-Gc $quietPath '10' '50').Code -eq 0)
+    Check 'threshold: a GPU of 60 is busy (the CPU limit does not apply to it)' ((Invoke-Gc $quietPath '60' '10').Code -eq 3)
+    # one data file: games.json holds both numbers; a file with other numbers moves the line; odd values fall back, never to 0
+    $gjson = Get-Content -Raw (Join-Path $here 'games.json') | ConvertFrom-Json
+    Check 'games.json: gpuBusyPercent 40 and cpuBusyPercent 85 are the one source' ($gjson.gpuBusyPercent -eq 40 -and $gjson.cpuBusyPercent -eq 85)
+    function New-ListFile([string]$name, $gpuv, $cpuv) {
+        $j = Get-Content -Raw (Join-Path $here 'games.json') | ConvertFrom-Json
+        if ($null -ne $gpuv) { $j.gpuBusyPercent = $gpuv } else { $j.PSObject.Properties.Remove('gpuBusyPercent') }
+        if ($null -ne $cpuv) { $j.cpuBusyPercent = $cpuv } else { $j.PSObject.Properties.Remove('cpuBusyPercent') }
+        $f = Join-Path $tmp $name; $j | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $f; $f
+    }
+    $lf = New-ListFile 'busy70-50.json' 70 50
+    Check 'threshold file: 70/50 -> GPU 62 free, CPU 55 busy' ((Invoke-Gc $quietPath '62' '10' @('-Quiet', '-ListFile', $lf)).Code -eq 0 -and (Invoke-Gc $quietPath '10' '55' @('-Quiet', '-ListFile', $lf)).Code -eq 3)
+    foreach ($bad in @(@(0, 0), @(150, 'x'), @($null, $null))) {
+        $lf = New-ListFile 'busy-bad.json' $bad[0] $bad[1]
+        Check "threshold file: odd values ($($bad -join '/')) fall back to 40/85, never 0 or off" ((Invoke-Gc $quietPath '10' '10' @('-Quiet', '-ListFile', $lf)).Code -eq 0 -and (Invoke-Gc $quietPath '41' '10' @('-Quiet', '-ListFile', $lf)).Code -eq 3 -and (Invoke-Gc $quietPath '10' '86' @('-Quiet', '-ListFile', $lf)).Code -eq 3)
+    }
+    # a game process: held, with its name, whatever the load says
+    $steamGame = 'C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe'
+    $r = Invoke-Gc $steamGame '5' '10'
+    Check 'held: a game process -> 3, "held: game running (game.exe)"' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)' -and $r.Out -notmatch 'busy')
+    $r = Invoke-Gc $steamGame '95' '99'
+    Check 'held: a game with a high load is still named a game, not busy' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)' -and $r.Out -notmatch 'busy')
+    # -Reason: one line on the output stream, also with -Quiet; nothing when free
+    $r = Invoke-Gc $quietPath '62' '10' @('-Quiet', '-Reason')
+    Check '-Reason -Quiet: exactly the busy line, exit 3' ($r.Code -eq 3 -and $r.Out.Trim() -eq 'busy: GPU 62%')
+    $r = Invoke-Gc $steamGame '5' '10' @('-Quiet', '-Reason')
+    Check '-Reason -Quiet: exactly the held line for a game' ($r.Code -eq 3 -and $r.Out.Trim() -eq 'held: game running (game.exe)')
+    $r = Invoke-Gc $quietPath '5' '10' @('-Quiet', '-Reason')
+    Check '-Reason -Quiet when free: nothing printed, exit 0' ($r.Code -eq 0 -and -not $r.Out.Trim())
+    # a failed reading is "could not measure", never 0 % and never a claim of idle; it fails open as the check always did
+    $r = Invoke-Gc $quietPath 'n/a' '10'
+    Check 'unmeasured GPU: exit 0, says could not measure GPU, no GPU percent claimed' ($r.Code -eq 0 -and $r.Out -match 'could not measure GPU' -and $r.Out -notmatch 'GPU \d' -and $r.Out -notmatch 'free: GPU')
+    $r = Invoke-Gc $quietPath '5' 'n/a'
+    Check 'unmeasured CPU: exit 0, says could not measure CPU, no CPU percent claimed' ($r.Code -eq 0 -and $r.Out -match 'could not measure CPU' -and $r.Out -notmatch 'CPU \d' -and $r.Out -notmatch ', CPU')
+    $r = Invoke-Gc $quietPath '' ''
+    Check 'unmeasured both: exit 0, both named' ($r.Code -eq 0 -and $r.Out -match 'could not measure GPU and CPU')
+    $r = Invoke-Gc $quietPath 'n/a' '91'
+    Check 'unmeasured GPU does not hide a busy CPU' ($r.Code -eq 3 -and $r.Out -match 'busy: CPU 91%')
+    $r = Invoke-Gc $quietPath '62' 'n/a'
+    Check 'unmeasured CPU does not hide a busy GPU' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 62%')
+    Check 'unmeasured with -Quiet: still silent' (-not (Invoke-Gc $quietPath 'n/a' 'n/a' @('-Quiet')).Out.Trim())
+    # the local-LLM exception: its own load is not "busy" (GPU or CPU), a game next to it still holds
+    $llamaP = 'C:\Users\x\.lmstudio\llama-server.exe'
+    $r = Invoke-Gc $llamaP '95' '99'
+    Check 'llama-server: GPU and CPU load are its own work -> 0' ($r.Code -eq 0)
+    $r = Invoke-Gc "$llamaP;$steamGame" '95' '99'
+    Check 'llama-server next to a game: held, naming the game' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)')
+    # one source, one comparison: no private threshold copy is left in the two callers
+    $gcText = Get-Content -Raw $gc; $llmText = Get-Content -Raw (Join-Path $here '..\..\tools\local-llm.ps1'); $busyText = Get-Content -Raw (Join-Path $here 'busy-check.ps1')
+    Check 'one source: game-check and local-llm use busy-check.ps1, neither keeps a number of its own' ($gcText -match 'busy-check\.ps1' -and $llmText -match 'busy-check\.ps1' -and $llmText -notmatch '-ge\s+(40|85)' -and $gcText -notmatch '-ge\s+(40|85)' -and $llmText -notmatch 'GPU busy at')
+    Check 'one source: busy-check.ps1 compares with -ge against the file''s numbers' ($busyText -match '\[int\]\$Gpu -ge \[int\]\$Th\.Gpu' -and $busyText -match '\[int\]\$Cpu -ge \[int\]\$Th\.Cpu')
+    Remove-Item Env:FOXGLOVE_OPS_CPU_UTIL -ErrorAction SilentlyContinue
+    $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files\Foo\foo.exe'; $env:FOXGLOVE_OPS_GPU_UTIL = '5'
+
     # --- game-check reads the hub's list (#1777): built-in games.toml + the user's, one source ---
     # Scratch lives inside the worktree (never %TEMP%), and no test reads the user's own games.toml:
     # the hooks make game-check skip it unless FOXGLOVE_OPS_GAMES_HOME points at a scratch folder.
