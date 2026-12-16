@@ -30,6 +30,7 @@
 //! app, a recorder in tests. Nothing here polls: each wait is one event with a time limit.
 
 pub mod across;
+pub mod gpu;
 pub mod http;
 pub mod ladder;
 pub mod lock;
@@ -500,6 +501,20 @@ impl LocalSpec {
         }
     }
 
+    /// (G3a) The graphics memory a load of `m` at `context` was measured to use on this PC, from
+    /// the data: only when the model's numbers are marked as readings (`mib_measured`), and then
+    /// the one for exactly this size. None otherwise: an estimate is never a measurement.
+    pub fn measured_mib(&self, m: &ModelSpec, context: u64) -> Option<u64> {
+        if !m.mib_measured {
+            return None;
+        }
+        match m.vram_mib_at.get(&context.to_string()) {
+            Some(v) => Some(*v),
+            None if context == m.everyday_context => m.vram_mib,
+            None => None,
+        }
+    }
+
     /// The GPU memory a model needs: its measured peak, else its size times its share plus
     /// the reserve. None when neither is known.
     pub fn need_mib(&self, m: &ModelSpec, size_mib: Option<u64>) -> Option<u64> {
@@ -585,6 +600,11 @@ pub trait Machine {
     /// never taken over on a guess.
     fn process(&self, _pid: u32) -> Proc {
         Proc::Unknown
+    }
+    /// When this PC booted, in seconds since 1970 (G3a: the resident file says it, so a file of
+    /// another boot is stale). None when it can't be read: no boot check is made.
+    fn boot_secs(&self) -> Option<u64> {
+        None
     }
     /// Takes Thicket's GPU lock for `purpose`, waiting at most `wait`. `waiting` is called
     /// once if it is held by someone else when asked. None when it stayed held.
@@ -982,6 +1002,9 @@ pub struct LocalRoute {
     ours: BTreeSet<String>,
     /// The ownership record (SD2), when the app has a data folder to keep it in.
     record: Option<record::Record>,
+    /// (G3a) This app's resident file on the graphics card: written when a load is made or
+    /// gone, nothing reads it yet.
+    gpu: Option<gpu::ledger::Own>,
     /// (SD3) The idle time in effect, in seconds: the data's `idle_s` until the user's sleep
     /// setting says otherwise. The warm-up holds the same cell, so a pick needs no route lock;
     /// a load's `--ttl` is set from it at load time.
@@ -1012,6 +1035,7 @@ impl LocalRoute {
             spec,
             ours: BTreeSet::new(),
             record: None,
+            gpu: None,
             models: None,
             sizes: Sizes::default(),
             long_failed: BTreeSet::new(),
@@ -1075,6 +1099,77 @@ impl LocalRoute {
         self
     }
 
+    /// (G3a) Keeps this app's resident file (what it holds on the graphics card) in the folder
+    /// the arbiter's data names, written at [`LocalRoute::remember`], [`LocalRoute::forget`] and
+    /// the take-over; the busy flag is written by the warm-up. Nothing reads it yet.
+    pub fn with_gpu(mut self, own: gpu::ledger::Own) -> LocalRoute {
+        self.gpu = Some(own);
+        self
+    }
+
+    /// (G3a) The resident file's writer, shared with the warm-up (None without one).
+    pub fn gpu_own(&self) -> Option<gpu::ledger::Own> {
+        self.gpu.clone()
+    }
+
+    /// (G3a) Every role of the data that `model` serves: a hold through any of them makes its
+    /// entry busy (the entry's `class` is only the first). A model of no role: none.
+    fn resident_roles(&self, model: &str) -> Vec<String> {
+        self.spec
+            .entry_for(model)
+            .map(|s| {
+                s.roles
+                    .iter()
+                    .filter(|r| self.spec.role.iter().any(|x| &x.id == *r))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// (G3a) The resident-file entry for a load of ours. Its size is the measured one for the
+    /// model and size when the data has it; else the straight-line estimate, said so; else
+    /// unknown (never 0). A model that serves no role is of class `other`.
+    pub fn resident_entry(
+        &self,
+        identifier: &str,
+        model: &str,
+        context: u64,
+        now: u64,
+    ) -> gpu::ledger::Entry {
+        let spec = self.spec.entry_for(model);
+        let (mib, mib_measured) = match spec {
+            Some(s) => match self.spec.measured_mib(s, context) {
+                Some(v) => (Some(v), true),
+                None => (self.spec.need_at(s, None, context), false),
+            },
+            None => (None, false),
+        };
+        let class = spec
+            .and_then(|s| s.roles.first())
+            .filter(|r| self.spec.role.iter().any(|x| &x.id == *r))
+            .cloned()
+            .unwrap_or_else(|| gpu::ledger::OTHER.to_string());
+        gpu::ledger::Entry {
+            runtime: self.spec.id.clone(),
+            instance: identifier.to_string(),
+            model: model.to_string(),
+            class,
+            context,
+            fit: if spec.and_then(|s| s.gpu_offload).is_some_and(|g| g < 1.0) {
+                "partial".to_string()
+            } else {
+                "all-gpu".to_string()
+            },
+            mib,
+            mib_measured,
+            ram_mib: None,
+            busy: false,
+            since: now,
+            last_use: now,
+        }
+    }
+
     /// Whether a list answer has the shape the route reads: an array at the list key, short of
     /// the most read. Anything else (an error body with status 200, a half-started server, a list
     /// cut at the limit) is no reading, never "nothing loaded".
@@ -1099,6 +1194,10 @@ impl LocalRoute {
             r.add(m, identifier, model, context);
             r.save();
         }
+        if let Some(g) = &self.gpu {
+            let e = self.resident_entry(identifier, model, context, g.now());
+            g.put_roles(e, self.resident_roles(model));
+        }
     }
 
     /// A load of ours is gone for certain (the server doesn't list it, or the unload ran).
@@ -1108,6 +1207,9 @@ impl LocalRoute {
             if r.remove(identifier) {
                 r.save();
             }
+        }
+        if let Some(g) = &self.gpu {
+            g.remove(identifier);
         }
     }
 
@@ -1144,6 +1246,7 @@ impl LocalRoute {
         let list = listed(&self.spec.list, &body);
         LocalRoute::note_sizes(&self.sizes, &list);
         let mut taken = Vec::new();
+        let mut adopted = Vec::new();
         let mut changed = false;
         let mut kept = Vec::new();
         for mut e in std::mem::take(&mut rec.entries) {
@@ -1167,6 +1270,12 @@ impl LocalRoute {
                 e.pid = me;
                 e.pid_started = my_start;
                 taken.push(e.identifier.clone());
+                adopted.push((
+                    e.identifier.clone(),
+                    e.model.clone(),
+                    e.context,
+                    e.loaded_at,
+                ));
                 changed = true;
             }
             kept.push(e);
@@ -1177,6 +1286,14 @@ impl LocalRoute {
         }
         let n = taken.len();
         self.ours.extend(taken);
+        // (G3a) What was taken over is this app's own to say from now on.
+        if let Some(g) = self.gpu.clone() {
+            for (identifier, model, context, loaded_at) in adopted {
+                let mut entry = self.resident_entry(&identifier, &model, context, g.now());
+                entry.since = loaded_at;
+                g.put_roles(entry, self.resident_roles(&model));
+            }
+        }
         Adopted {
             taken: n,
             server_up: true,
@@ -2005,6 +2122,10 @@ impl LocalRoute {
             // (The record keeps them: the next start looks at the list again.)
             for i in &wanted {
                 self.ours.remove(i);
+                // (G3a) This route no longer tracks it, so its resident file stops listing it.
+                if let Some(g) = &self.gpu {
+                    g.remove(i);
+                }
             }
             return false;
         };

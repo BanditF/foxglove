@@ -80,6 +80,10 @@ impl Machine for RealMachine {
         super::proc::state(pid)
     }
 
+    fn boot_secs(&self) -> Option<u64> {
+        super::proc::boot_secs()
+    }
+
     fn lock(&self, purpose: &str, wait: Duration, waiting: &mut dyn FnMut()) -> Option<Held> {
         lock::acquire(&self.gpu_lock, purpose, wait, waiting).map(Held::new)
     }

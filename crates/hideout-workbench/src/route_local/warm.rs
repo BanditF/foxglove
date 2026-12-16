@@ -76,7 +76,7 @@ use super::{
 };
 use crate::diag::{Decisions, NoStart, Sink};
 use crate::page::shown_name;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The hub's calls and event (contract §8.13, v1.39).
 pub const START: &str = "local.service.start";
@@ -340,6 +340,9 @@ struct Inner {
     /// (G2a) Starts in progress and conversations waiting for room, by role (told by the
     /// service with [`Warm::set_holds_by`]).
     hold_by: BTreeMap<String, usize>,
+    /// (G3a) The roles last told to the resident file as busy, and the number of that telling.
+    busy_pub: BTreeSet<String>,
+    busy_seq: u64,
 }
 
 /// (G2a) A warm-up refused because the other model is working: which role wanted it, which run,
@@ -377,6 +380,9 @@ pub struct Warm {
     closer: Arc<Mutex<Option<Closer>>>,
     /// (wake diagnosis) Why the hub's start was or wasn't asked, said when it changes.
     diag: Arc<Decisions>,
+    /// (G3a) The resident file's writer, shared with the route: told which models are busy
+    /// whenever a hold begins or ends. Nothing reads the file yet.
+    gpu: Option<super::gpu::ledger::Own>,
 }
 
 /// (W3-3) Asks the app to close the idle engines of every conversation but `who`'s; true when
@@ -411,11 +417,12 @@ impl Warm {
         clock: Clock,
     ) -> Warm {
         let now = clock();
-        let (spec, idle, roles) = {
+        let (spec, idle, roles, gpu) = {
             let r = locked(&route);
-            (r.spec.clone(), r.idle_cell(), r.roles())
+            (r.spec.clone(), r.idle_cell(), r.roles(), r.gpu_own())
         };
         Warm {
+            gpu,
             idle,
             roles,
             closer: Arc::default(),
@@ -456,6 +463,8 @@ impl Warm {
                     busy_note: None,
                     role_turns: BTreeMap::new(),
                     hold_by: BTreeMap::new(),
+                    busy_pub: BTreeSet::new(),
+                    busy_seq: 0,
                 }),
                 cv: Condvar::new(),
                 stop: AtomicBool::new(false),
@@ -513,13 +522,46 @@ impl Warm {
     pub fn set_holds_by(&self, starts: usize, room: usize, by: BTreeMap<String, usize>) {
         let mut g = self.inner();
         g.hold_by = by;
-        if g.starts == starts && g.room == room {
+        if g.starts != starts || g.room != room {
+            g.starts = starts;
+            g.room = room;
+            self.touch(&mut g);
+            Warm::busy_over(&mut g);
+        }
+        self.publish_busy(g);
+    }
+
+    /// (G3a) The roles with a hold on the model: a reply, a tool, an open card, a start, or a
+    /// wait for room. `""` when a hold exists that no role is told for (the data lists no roles).
+    fn busy_roles(g: &Inner) -> BTreeSet<String> {
+        let mut roles: BTreeSet<String> = g
+            .role_turns
+            .iter()
+            .chain(g.hold_by.iter())
+            .filter(|(_, n)| **n > 0)
+            .map(|(r, _)| r.clone())
+            .collect();
+        if roles.is_empty() && (g.turns > 0 || g.starts > 0 || g.room > 0) {
+            roles.insert(String::new());
+        }
+        roles
+    }
+
+    /// (G3a) Tells the resident file which models are busy, only when that changed since the
+    /// last telling (a change edge, no timer). The file is written after the lock is let go.
+    fn publish_busy(&self, mut g: MutexGuard<'_, Inner>) {
+        let Some(own) = self.gpu.as_ref() else {
+            return;
+        };
+        let now = Warm::busy_roles(&g);
+        if now == g.busy_pub {
             return;
         }
-        g.starts = starts;
-        g.room = room;
-        self.touch(&mut g);
-        Warm::busy_over(&mut g);
+        g.busy_pub = now.clone();
+        g.busy_seq += 1;
+        let seq = g.busy_seq;
+        drop(g);
+        own.set_busy(&now, seq);
     }
 
     /// (G2a) Nothing holds the model any more: the line about the other model working goes.
@@ -1275,7 +1317,9 @@ impl Warm {
                     g.turns += 1;
                     *g.role_turns.entry(key.clone()).or_default() += 1;
                     self.touch(&mut g);
-                    return Ok(p.for_memory(memory));
+                    let ready = p.for_memory(memory);
+                    self.publish_busy(g);
+                    return Ok(ready);
                 }
                 other => return self.not_ready(other, limit),
             }
@@ -1380,6 +1424,7 @@ impl Warm {
         g.turns += 1;
         *g.role_turns.entry(key).or_default() += 1;
         self.touch(&mut g);
+        self.publish_busy(g);
     }
 
     /// The engines' side unloaded what the route loaded (S3: the last engine closed): the next
@@ -1418,7 +1463,7 @@ impl Warm {
         }
         self.touch(&mut g);
         Warm::busy_over(&mut g);
-        drop(g);
+        self.publish_busy(g);
         (self.wake)();
     }
 
