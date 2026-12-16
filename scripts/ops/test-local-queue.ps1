@@ -68,7 +68,7 @@ function Show-Loaded([switch]$OwnOnly) { $own = $env:FOXGLOVE_LLM_IDENTIFIER; Re
 if (@('ok', 'long', 'cap') -contains $env:LQ_LLM) { Write-Host 'local-llm: x (tokens: prompt=120 completion=45 reasoning=30; cap 1500, think=False, 3 s)' }
 switch ($env:LQ_LLM) {
     'hang' { Start-Sleep -Seconds 60 }
-    'hang-foreign' { Show-Loaded; Start-Sleep -Seconds 60 }
+    'hang-foreign' { Show-Loaded; Set-Content (Join-Path $env:LQ_DIR 'ready.txt') 'loaded'; Start-Sleep -Seconds 60 }   # ready.txt: the foreign model is listed, from here a kill is meaningful
     'leave-own' { Show-Loaded -OwnOnly; "FAIL one: boom" | Set-Content $OutFile[0]; exit 0 }
     'exit4' { exit 4 }
     'exit5' { exit 5 }
@@ -514,9 +514,11 @@ switch ($env:LQ_LLM) {
 
     # killed at the cap with someone else's model loaded meanwhile: own identifier only, server left up
     Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang-foreign'; Set-Up '0'
-    Run-Queue @('-JobTimeoutSec', '4', '-BatchTimeoutSec', '100')
+    # The kill must land after the wrapper listed the foreign model (ready.txt); a 4 s cap raced a slow PowerShell start under load (#1997).
+    # The cap is long next to a start-up, never a wait for it: the kill path is the only way out of this run (the wrapper sleeps 60 s).
+    Run-Queue @('-JobTimeoutSec', '20', '-BatchTimeoutSec', '100')
     $lm = (Read-Log 'lms.log') -join "`n"
-    Check 'kill with a foreign model loaded: only the own identifier unloaded, no server stop, no --all' ($code -eq 1 -and $out -match 'killed at the 4 s cap' -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'unload thicket-job|unload other|unload qwen|--all|server stop')
+    Check 'kill with a foreign model loaded: only the own identifier unloaded, no server stop, no --all' ($code -eq 1 -and (Test-Path (Join-Path $tmp 'ready.txt')) -and $out -match 'killed at the 20 s cap' -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'unload thicket-job|unload other|unload qwen|--all|server stop')
     # killed, server found down, nothing else loaded and the hub says it started the server: not stopped
     Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang'
     Set-Content -Encoding UTF8 $hubRec '{"boot":1,"started":[{"module":"hideout-workbench","service":"lm-studio"}]}'
