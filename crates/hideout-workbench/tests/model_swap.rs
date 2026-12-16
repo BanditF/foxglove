@@ -721,3 +721,41 @@ fn inkling_with_too_little_free_and_nothing_to_swap_does_not_fit() {
     );
     assert_eq!(m.count("load"), 0);
 }
+
+/// The shipped gemma entry against Qwen 4 loaded; `free` is what the card reports beside Qwen.
+fn gemma_after_qwen(free: u64) -> (String, usize, usize) {
+    const GEMMA: &str = "gemma-4-12b-it-qat";
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": GEMMA, "size_bytes": 7_150_994_912u64, "loaded_instances": []}),
+    ];
+    let mut r = LocalRoute::new(LocalSpec::shipped());
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(Some(free));
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("starts");
+    assert_eq!(p.model, GEMMA);
+    (
+        p.model,
+        m.count("unload"),
+        m.count(&format!("load:{GEMMA}:32768")),
+    )
+}
+
+#[test]
+fn gemma_loads_beside_qwen_when_the_free_reading_holds_its_measured_need() {
+    // Its own measured need is 9577 MiB: with that much free it loads beside, nothing unloaded.
+    assert_eq!(gemma_after_qwen(9_577).1, 0);
+    assert_eq!(gemma_after_qwen(9_577).2, 1);
+}
+
+#[test]
+fn gemma_with_less_free_than_its_alone_reading_swaps_qwen_out_not_loaded_beside() {
+    // The pair measured 29684 MiB together, less than the two alone (31338), so the card beside
+    // Qwen can show about 9247 MiB free: under gemma's alone reading. The fit rule checks the free
+    // reading against that reading, not the pair total, so it refuses "beside" and swaps (Qwen is
+    // unloaded) instead. Pairing behaviour is unchanged; this pins what it does with these numbers.
+    let (_, unloads, loads) = gemma_after_qwen(9_247);
+    assert_eq!((unloads, loads), (1, 1));
+}

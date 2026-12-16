@@ -77,3 +77,26 @@ vram_mib_at = { 32768 = 20193, 65536 = 21311, 131072 = 23550 }
 mib_measured = true
 swap_only = [262144]
 switch_s = 30
+
+# (#1943) gemma-4-12b-it-qat, the quick helper that reads pictures and sits beside Qwen 4. Measured
+# by On-call on this PC (#1943, alone on the card): its own use is 9577 MiB at 32768 and 10121 MiB
+# at 65536 (+4 MiB after a prompt); the file is 7.15 GB. An earlier figure of 7923 MiB, taken by
+# subtracting Qwen from the pair's total, understated it. Beside Qwen 4 the pair measured 29684 MiB
+# together (M-G2-7), less than the 31338 the two alone add up to, so pairing is allowed because
+# that pair was measured together, not because the sizes add up. First words 0.55 s with both
+# loaded; it read an invoice image correctly (1.76 s), so it carries `images`. Not a swap-in (no
+# `swap_only`). No `switch_s`: nobody timed a swap to or from it, and the page then says no
+# number. Listed after Inkling, so a plain quick-helper request keeps its old first choice; a
+# picture request is offered only models with `images`.
+[[model]]
+runtime = "lm-studio"
+kind = "chat"
+roles = ["catcher"]
+match = "*gemma-4-12b-it-qat*"
+name = "gemma-4-12b-it-qat"
+everyday_context = 32768
+gpu_offload = 1.0
+vram_mib = 9577
+vram_mib_at = { 65536 = 10121 }
+mib_measured = true
+capabilities = ["images"]

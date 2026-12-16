@@ -76,6 +76,7 @@ pub const LOCAL_TOML: &str = concat!(
 pub const RUNTIME_LM_STUDIO: &str = "lm-studio";
 /// The kinds of model the data knows. Only `chat` is run; the others are known so a later runtime
 /// can list them, and a model of a kind its runtime doesn't list is refused when the data loads.
+pub const KNOWN_CAPABILITIES: [&str; 1] = ["images"];
 pub const KNOWN_KINDS: [&str; 4] = ["chat", "vision", "image", "video"];
 /// The most roles one model may carry, and the longest role name.
 pub const MAX_ROLES: usize = 8;
@@ -282,6 +283,11 @@ pub struct ModelSpec {
     /// reading says.
     #[serde(default)]
     pub swap_only: Vec<u64>,
+    /// What this model was measured to do, beyond text (`images`: it read a picture correctly on
+    /// this PC). A name here is a reading, never a guess from the model's listing: a picture
+    /// request is offered only to a model that has it.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 impl LocalSpec {
@@ -358,6 +364,12 @@ impl LocalSpec {
             };
             if m.roles.len() > MAX_ROLES || !m.roles.iter().all(short) {
                 return bad("a model's roles are short lowercase names");
+            }
+            if m.capabilities
+                .iter()
+                .any(|c| !KNOWN_CAPABILITIES.contains(&c.as_str()))
+            {
+                return bad("a model's capabilities are ones this app knows");
             }
         }
         if s.ladder.is_empty() || s.ladder.contains(&0) || s.ladder.windows(2).any(|w| w[0] <= w[1])

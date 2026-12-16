@@ -386,3 +386,61 @@ runtime = \"lm-studio\"
     assert!(toml::from_str::<OldDoc>(v2).is_err());
     assert!(toml::from_str::<OldDoc>("version = 1\n[[model]]\nid = \"x\"\n").is_ok());
 }
+
+// ---- #1943: gemma-4-12b-it-qat, the quick helper that reads pictures ----
+
+fn gemma(s: &LocalSpec) -> &hideout_workbench::route_local::ModelSpec {
+    s.model
+        .iter()
+        .find(|m| m.pattern == "*gemma-4-12b-it-qat*")
+        .expect("the gemma entry")
+}
+
+#[test]
+fn the_shipped_gemma_entry_parses_with_only_its_measured_numbers() {
+    let s = LocalSpec::shipped();
+    let g = gemma(&s);
+    assert_eq!(g.roles, ["catcher"]);
+    assert_eq!(g.capabilities, ["images"]);
+    assert!(g.mib_measured);
+    assert_eq!(g.vram_mib, Some(9_577));
+    assert_eq!(g.vram_mib_at.get("65536"), Some(&10_121));
+    assert_eq!(g.switch_s, None, "nobody timed a swap: no number, never 0");
+    assert!(g.swap_only.is_empty(), "it pairs with Qwen: not a swap-in");
+    for r in s.rungs(g) {
+        assert!(s.need_at(g, None, r).is_some(), "{r}");
+    }
+}
+
+#[test]
+fn the_quick_helper_role_picks_gemma_and_a_picture_request_only_models_with_images() {
+    let s = LocalSpec::shipped();
+    let any: Vec<&str> = s
+        .models_for(Some("catcher"), false)
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(any, ["inkling-2-mini", "gemma-4-12b-it-qat"]);
+    let pics: Vec<&str> = s
+        .models_for(Some("catcher"), true)
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(pics, ["gemma-4-12b-it-qat"]);
+    // The deep thinker has no pictures measured: a picture request there gets nothing.
+    assert!(s.models_for(Some("reasoner"), true).is_empty());
+    // Inkling lists vision in the server's answer but was never measured reading one: no label.
+    assert!(s
+        .model
+        .iter()
+        .filter(|m| m.name != "gemma-4-12b-it-qat")
+        .all(|m| m.capabilities.is_empty()));
+}
+
+#[test]
+fn an_unknown_capability_is_refused() {
+    let t = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/models.toml")).unwrap();
+    assert!(parts(&t).is_ok());
+    let bad = t.replace("capabilities = [\"images\"]", "capabilities = [\"audio\"]");
+    assert!(parts(&bad).is_err());
+}
