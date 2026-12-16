@@ -495,16 +495,36 @@ impl LocalSpec {
             }
             // (#1845) A measured pair names another model of ours and has plain numbers: the
             // two together are never below the other alone.
+            // The two together are always above the other alone, so a row with them equal
+            // (which would admit with nothing free) is refused.
+            let today = today_days();
             if m.pair.iter().any(|p| {
                 p.with == m.name
                     || !s.model.iter().any(|o| o.name == p.with)
                     || p.context == 0
                     || p.with_context == 0
+                    || p.mib == 0
                     || p.with_mib == 0
-                    || p.mib < p.with_mib
-                    || p.measured_on.len() != 10
+                    || p.mib <= p.with_mib
+                    || !date_days(&p.measured_on).is_some_and(|d| d <= today)
             }) {
-                return bad("a pair names another model, with sizes above 0 and its measured day");
+                return bad("a pair names another model, with sizes above 0 and a measured day that is a date not in the future");
+            }
+        }
+        // (#1845) A pairing is measured once: the same two models at the same two sizes, written
+        // on either model's entry, is two rows for one reading and is refused.
+        let mut seen: Vec<((&str, u64), (&str, u64))> = Vec::new();
+        for m in &s.model {
+            for p in &m.pair {
+                let (a, b) = (
+                    (m.name.as_str(), p.context),
+                    (p.with.as_str(), p.with_context),
+                );
+                let key = if a <= b { (a, b) } else { (b, a) };
+                if seen.contains(&key) {
+                    return bad("a pair of models at two sizes is measured once");
+                }
+                seen.push(key);
             }
         }
         // (G2) The roles: short unique names, plain words, at most one that is woken by name.
@@ -674,6 +694,46 @@ impl LocalSpec {
     pub fn entry_for(&self, id: &str) -> Option<&ModelSpec> {
         self.model.iter().find(|m| glob(&m.pattern, id))
     }
+}
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date; None when it is not a real date.
+fn date_days(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = &text[r];
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let last = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if y < 1970 || !(1..=last).contains(&d) {
+        return None;
+    }
+    // Days from civil (Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Today as days since 1970-01-01 (UTC); a clock before 1970 is day 0.
+fn today_days() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 86_400) as i64)
 }
 
 /// `*` (anything) and `?` (one character) matching, case ignored.
@@ -2439,18 +2499,19 @@ impl LocalRoute {
             .filter(|l| !self.spec.serves(&l.id, role.as_deref()));
         // (#1845) A pair measured together at these two sizes is decided by its own total
         // (`Some(fits)`); any other pair keeps the alone-need rule.
+        let free_now = m.free_vram_mib();
         let paired = other.as_ref().and_then(|o| {
             let os = self.spec.entry_for(&o.id)?;
             let pr = self
                 .spec
                 .pair_between(&spec, p.load, os, o.loaded_context?)?;
-            Some(pr.admits(m.free_vram_mib()))
+            Some(pr.admits(free_now))
         });
         let beside = match &other {
             Some(_) => match (
                 paired,
                 self.spec.need_at(&spec, entry.size_mib, p.load),
-                m.free_vram_mib(),
+                free_now,
             ) {
                 (Some(fits), _, _) => fits,
                 // Known on both sides, and it fits: loaded beside it as the start would.
@@ -2474,10 +2535,9 @@ impl LocalRoute {
                 }
             }
             _ => {
-                if let (Some(need), Some(free)) = (
-                    self.spec.need_at(&spec, entry.size_mib, p.load),
-                    m.free_vram_mib(),
-                ) {
+                if let (Some(need), Some(free)) =
+                    (self.spec.need_at(&spec, entry.size_mib, p.load), free_now)
+                {
                     if need > free && paired != Some(true) {
                         return Reload::Restart;
                     }

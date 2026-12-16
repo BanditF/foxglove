@@ -458,17 +458,100 @@ fn a_pair_row_that_names_no_model_or_has_no_plain_numbers_is_refused() {
     assert!(ok(&base));
     for (from, to) in [
         (
-            "with = \"qwen/qwen4-35b-a3b\"\ncontext = 32768",
-            "with = \"nobody\"\ncontext = 32768",
+            "with = \"qwen/qwen4-35b-a3b\"
+context = 32768",
+            "with = \"nobody\"
+context = 32768",
         ),
         ("with_mib = 21761", "with_mib = 0"),
         ("mib = 29684", "mib = 100"),
+        // The two together equal to the other alone would admit with nothing free.
+        ("mib = 29684", "mib = 21761"),
+        ("mib = 29684", "mib = 0"),
+        // The day must be a real date, and not one still to come.
         (
-            "measured_on = \"2026-12-14\"\n\n[[model.pair]]",
-            "measured_on = \"\"\n\n[[model.pair]]",
+            "measured_on = \"2026-12-14\"
+
+[[model.pair]]",
+            "measured_on = \"\"
+
+[[model.pair]]",
+        ),
+        (
+            "measured_on = \"2026-12-14\"
+
+[[model.pair]]",
+            "measured_on = \"abcdefghij\"
+
+[[model.pair]]",
+        ),
+        (
+            "measured_on = \"2026-12-14\"
+
+[[model.pair]]",
+            "measured_on = \"2026-02-30\"
+
+[[model.pair]]",
+        ),
+        (
+            "measured_on = \"2026-12-14\"
+
+[[model.pair]]",
+            "measured_on = \"2999-01-01\"
+
+[[model.pair]]",
         ),
     ] {
         assert!(base.contains(from), "{from}");
         assert!(!ok(&base.replacen(from, to, 1)), "{to}");
     }
+}
+
+#[test]
+fn the_same_two_models_at_the_same_two_sizes_twice_is_refused_either_way_round() {
+    let base = MODELS_TOML.to_string();
+    let ok = |text: &str| LocalSpec::from_parts(RUNTIME_TOML, text).is_ok();
+    // The same side again, with other numbers.
+    let again = format!(
+        "{base}
+[[model.pair]]
+with = \"qwen/qwen4-35b-a3b\"
+context = 32768
+with_context = 32768
+mib = 29000
+with_mib = 21000
+mib_measured = true
+measured_on = \"2026-12-14\"
+"
+    );
+    assert!(!ok(&again));
+    // Written on the other model's entry (Qwen's, whose last key is switch_max_s = 110).
+    let reverse = base.replacen(
+        "switch_max_s = 110
+",
+        "switch_max_s = 110
+
+[[model.pair]]
+with = \"gemma-4-12b-it-qat\"
+context = 32768
+with_context = 32768
+mib = 29684
+with_mib = 9577
+mib_measured = true
+measured_on = \"2026-12-14\"
+",
+        1,
+    );
+    assert_ne!(reverse, base);
+    assert!(!ok(&reverse));
+    // A different size pair of the same two models is a different measurement.
+    let other = reverse.replace(
+        "with_context = 32768
+mib = 29684
+with_mib = 9577",
+        "with_context = 131072
+mib = 40000
+with_mib = 9577",
+    );
+    assert!(ok(&other));
 }

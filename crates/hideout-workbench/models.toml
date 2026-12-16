@@ -89,7 +89,19 @@ switch_max_s = 115
 # (#1845) Pairs measured together on this PC (M-G2-7, 2026-12-14): `mib` is both on the card at
 # once, `with_mib` the other model alone at `with_context`. Inkling beside Qwen 4 fits the card
 # (29638 MiB) yet spills (first words 15 s, 41 to 45 GB of RAM), so the row says `spills`: it is
-# never loaded beside Qwen, however much is free.
+# never loaded beside Qwen, however much is free. Each row's `with_mib` is the Qwen-alone reading
+# of the run just before that pair (Qwen was read twice per size: 22462 and 21761 at 32768, 22424
+# and 22309 at 65536).
+[[model.pair]]
+with = "qwen/qwen4-35b-a3b"
+context = 32768
+with_context = 32768
+mib = 29210
+with_mib = 22462
+mib_measured = true
+spills = true
+measured_on = "2026-12-14"
+
 [[model.pair]]
 with = "qwen/qwen4-35b-a3b"
 context = 65536
@@ -128,7 +140,7 @@ capabilities = ["images"]
 # the two alone add up to (shared overhead), so the pair fits when `mib - with_mib` is free
 # beside Qwen (7923 and 7505 MiB), not the 9577 / 10121 gemma needs alone. A size not listed here
 # was never measured beside Qwen and keeps the alone rule. First words with both loaded at 32768:
-# 0.55 s.
+# 0.55 s. `with_mib` is the Qwen-alone reading of the run just before each pair (21761, 22309).
 [[model.pair]]
 with = "qwen/qwen4-35b-a3b"
 context = 32768
