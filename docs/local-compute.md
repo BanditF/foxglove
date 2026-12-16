@@ -58,10 +58,13 @@ artifact in the issue. Only the failing lines come back, never the log.
   it already has: after a merge batch, at the end of a sitting step, or on the Hub's go. On-call
   also runs one `gh issue list --label compute:local-llm,compute:cpu` at its own existing wakes, never
   on a timer or loop.
-- **Gate:** local jobs run whenever the user isn't gaming (the toggle or a game process, never the
-  keyboard's GAME layer, #1994), at below-normal priority (`local-llm.ps1`
-  exits 3 while a game runs; check the same before a CPU job). If a game is running, leave the issue
-  labelled, say "deferred: game active" once, and wait for the next event. No retry loop.
+- **Gate:** local jobs run whenever the user isn't gaming and the PC isn't busy, at below-normal priority
+  (`local-llm.ps1` exits 3 on either; check the same before a CPU job). Two words, two reasons (#1994):
+  **held** = Gaming mode is on (the toggle) or a game process runs; **busy** = no game, but the measured
+  GPU or CPU load is at or over the threshold (`gpuBusyPercent` 40, `cpuBusyPercent` 85 in
+  `scripts/ops/games.json`, the one place for both numbers). The keyboard's GAME layer is neither: it is a
+  hint for the UI and the lighting and holds nothing. If held, leave the issue labelled, say "deferred: game
+  active" once; if busy, "deferred: PC busy (GPU 62%)". Then wait for the next event. No retry loop.
 - **Limits:** `-TimeoutSec 300` per LLM prompt, one batch at most 30 minutes; CPU jobs at BelowNormal
   priority with a wall-clock limit written in the issue (default 30 minutes). Never leave a model
   loaded or a job running past its limit.
@@ -77,7 +80,7 @@ artifact in the issue. Only the failing lines come back, never the log.
 `pc-health-check`, `foxglove-digest` (optional `-Summarize` through the local LLM, at most 10
 lines, from the facts file only), `monthly-driver-check`, `weekly-repo-janitor` (proposals only; it also runs the hub build without lab switches and files a `from-review` issue if it fails, #1831),
 `logi-leak-probe` (before/after each flash) and `lab-health` (after a batch flash). All of them
-share `game-check.ps1` (exit 3 while a game runs). It reads the hub's list, one source: the built-in `crates/hideout-appwatch/games.toml` plus the user's `games.toml` next to `hideout.toml`, with the same folder and `not_games` rules (a bad user file is ignored with one note). `scripts/ops/games.json` keeps only the ops-only part: the wide library patterns, the GPU-busy reading and the local-LLM exception. A program is a game when either says so, so game-check is never narrower than the hub or than before (#1777), run at below-normal
+share `game-check.ps1` (exit 3 while compute is held or the PC is busy; it prints which: `held: game running (foo.exe)`, `busy: GPU 62%` or `busy: CPU 91%`, and `-Reason` prints just that line). It reads the hub's list, one source: the built-in `crates/hideout-appwatch/games.toml` plus the user's `games.toml` next to `hideout.toml`, with the same folder and `not_games` rules (a bad user file is ignored with one note). `scripts/ops/games.json` keeps only the ops-only part: the wide library patterns, the busy thresholds (`gpuBusyPercent`, `cpuBusyPercent`, compared in one place, `scripts/ops/busy-check.ps1`, which `tools/local-llm.ps1` shares) and the local-LLM exception (its own GPU/CPU load is not "busy"). The load is read once per check (`nvidia-smi`, and the CPU load of about the last second from `Win32_Processor`), never in a loop; a reading that fails is said (`could not measure GPU`), is never counted as 0 %, and does not hold work by itself. A program is a game when either says so, so game-check is never narrower than the hub or than before (#1777), run at below-normal
 priority under a hard time limit, launch no GUI, and write one summary line to
 `%LOCALAPPDATA%\Foxglove\ops\summary.log`. Tests: `scripts/ops/test-ops.ps1` (part of `check.ps1`).
 
@@ -190,10 +193,11 @@ table) and reports exit 6 in its summary line.
 Skipped with a note: no or unknown `type:`, an `input:` that is refused or not found, and issues
 already labelled `local-review` or `needs-claude`.
 
-**Limits:** a game running (game-check) or Hideout's Gaming mode being on holds the whole batch (exit 0,
-`held: ...` with the reason and the next step), checked at the start and between jobs. The keyboard's GAME
-layer does not hold it: it is a hint for the UI and the lighting, and `hideout.exe --gaming` exits 0 while only
-the layer is on (#1994; measured GPU/CPU load as a hold is a later slice). The Gaming mode check
+**Limits:** a game running (game-check), Hideout's Gaming mode being on, or a busy PC (measured GPU or CPU
+load at or over the threshold, no game) holds the whole batch (exit 0, `held: ...` with the reason and the
+next step: "game running" or "the PC is busy (GPU 62%), no game"), checked at the start and between jobs. The
+keyboard's GAME layer does not hold it: it is a hint for the UI and the lighting, and `hideout.exe --gaming`
+exits 0 while only the layer is on (#1994). The Gaming mode check
 runs `hideout.exe --gaming` (3 = on, 0 = off, anything else = can't tell). Can't tell, and any error starting
 the exe, fails open because game-check still runs; the summary line says so in plain words. The exe is run only
 if it is named `hideout.exe` (`-HideoutExe`, env `FOXGLOVE_HIDEOUT_EXE`, default

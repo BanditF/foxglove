@@ -381,11 +381,17 @@ function Start-Outside([string]$CommandLine, [string]$Dir) {
     $r.ProcessId
 }
 
-# Exit 3 from game-check.ps1: a game runs, and the lab waits.
-function Test-GameRuns {
-    & (Join-Path $script:Repo 'scripts\ops\game-check.ps1') -Quiet
-    $LASTEXITCODE -eq 3
+# Exit 3 from game-check.ps1: compute is held and the lab waits. Returns the words for it, or $null when free (#1994):
+# `a game runs` (a game process or Gaming mode) vs `the PC is busy (GPU 62%)` (a measured load, no game).
+function Get-GameHold {
+    $script:GameHold = $null
+    $line = @(& (Join-Path $script:Repo 'scripts\ops\game-check.ps1') -Quiet -Reason) | Where-Object { $_ -is [string] } | Select-Object -First 1
+    if ($LASTEXITCODE -ne 3) { return $null }
+    if ($line -match '^busy: (.+)$') { return "the PC is busy ($($Matches[1])), no game" }
+    'a game runs'
 }
+# True while compute is held; the words are then in $script:GameHold.
+function Test-GameRuns { $script:GameHold = Get-GameHold; [bool]$script:GameHold }
 
 # The user's own apps running now (read only): processes named exactly foxglove or hideout, outside the scratch.
 function Get-UserApps([string]$S) {
@@ -538,7 +544,7 @@ function Invoke-Main {
             Stop-ScratchProcess 'hideout-workbench' $S $L.GuardLog
             $apps = @(if ($st) { $st.userApps | Where-Object { $_ -and $_.path } })
             if ($apps.Count) {
-                $why = if ($env:FOXGLOVE_APP_OK -ne '1') { 'ON-CALL ONLY: set FOXGLOVE_APP_OK=1' } elseif (Test-GameRuns) { 'a game runs' } else { '' }
+                $why = if ($env:FOXGLOVE_APP_OK -ne '1') { 'ON-CALL ONLY: set FOXGLOVE_APP_OK=1' } elseif (Test-GameRuns) { $script:GameHold } else { '' }
                 if ($why) { Write-Host "the guard is gone; the user's apps are not started from here ($why). If one doesn't run, start it from the Start menu: $(($apps | ForEach-Object path) -join ', ')" }
                 else { Restore-UserApps $apps $L.GuardLog -Outside }
             }
@@ -559,7 +565,7 @@ function Invoke-Main {
         if ($RestartApp) { Stop-ScratchProcess 'hideout-workbench' $S $L.GuardLog; Write-Host 'the Workbench app stopped; opening its page starts it again'; return 0 }
         $hub = Get-LivePid $L.HubPid $L.HubExe
         if (-not $hub -or -not (Get-LiveGuard $L)) { Write-Host 'BLOCKED: no lab hub with its guard runs for this scratch (run -Launch)'; return 2 }
-        if (Test-GameRuns) { Write-Host 'BLOCKED: a game runs; the lab waits (the restart opens the lab hub''s window again)'; return 2 }
+        if (Test-GameRuns) { Write-Host "BLOCKED: $script:GameHold; the lab waits (the restart opens the lab hub's window again)"; return 2 }
         Set-Content -LiteralPath $L.RestartFlag -Value 'restart'
         Write-Host "asking the lab hub to quit: $(Request-HubQuit $L)"
         if (-not $hub.WaitForExit(60000)) { Remove-Item -LiteralPath $L.RestartFlag -Force -ErrorAction SilentlyContinue; Write-Host 'BLOCKED: the lab hub did not quit; answer its question or quit it from its tray, then run -Restart again'; return 2 }
@@ -607,7 +613,7 @@ function Invoke-Main {
     if ($hubNow) { Write-Host "BLOCKED: a lab hub already runs on this scratch (pid $($hubNow.Id)); run -Down first"; return 2 }
     if ($Launch) {
         if ($env:FOXGLOVE_APP_OK -ne '1') { Write-Host 'BLOCKED: -Launch is ON-CALL ONLY: it opens the lab hub''s window (set FOXGLOVE_APP_OK=1)'; return 2 }
-        if (Test-GameRuns) { Write-Host 'BLOCKED: a game runs; the lab waits'; return 2 }
+        if (Test-GameRuns) { Write-Host "BLOCKED: $script:GameHold; the lab waits"; return 2 }
     }
 
     # -Prepare (and the start of -Launch): the scratch profile, files only, in a folder this script makes (or made).

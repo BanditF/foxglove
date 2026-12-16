@@ -431,11 +431,20 @@ function Stop-ServerIfOurs([bool]$ServerWasUp) {
     $null = Invoke-Hard $Lms @('server', 'stop') 60
 }
 
-# game-check.ps1 says a game runs (exit 3).
+# game-check.ps1 says compute is held (exit 3). Returns $null when it is free, else the reason line it printed
+# (`held: game running (...)` or `busy: GPU 62%`, #1994), or a plain `held` when it printed none.
 function Test-GameRunning {
     $gc = Join-Path $OpsScripts 'game-check.ps1'
-    $r = Invoke-Hard (Get-Command powershell).Source @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gc, '-Quiet') 60
-    $r.Code -eq 3
+    $r = Invoke-Hard (Get-Command powershell).Source @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $gc, '-Quiet', '-Reason') 60
+    if ($r.Code -ne 3) { return $null }
+    $line = @(([string]$r.Out) -split "`r?`n" | Where-Object { $_ -match '^(held|busy): ' }) | Select-Object -First 1
+    if ($line) { $line } else { 'held: game running' }
+}
+
+# The plain-words hold for a `busy: ...` / `held: ...` line (the queue's summary and the issue comments read it).
+function Get-HoldWords([string]$Line) {
+    if ($Line -match '(?m)\bbusy: ([^\r\n]+?)\s*$') { "the PC is busy ($($Matches[1])), no game. Run this again when the load drops." }
+    else { 'game running. Close the game, then run this again.' }
 }
 
 # True only if the file's bytes contain "--gaming" (the word a 1.41+ hideout.exe carries). Read-only; never runs the exe.
@@ -489,7 +498,8 @@ $script:HubNoted = $false
 # $null if nothing says gaming, else the plain-words reason(s). Either source holds; unknown hub = game-check alone.
 function Get-GamingHold([hashtable]$Res) {
     $why = New-Object System.Collections.Generic.List[string]
-    if (Test-GameRunning) { $why.Add('game running. Close the game, then run this again.') }
+    $gl = Test-GameRunning
+    if ($gl) { $why.Add((Get-HoldWords $gl)) }
     $h = Get-HubGaming
     if ($h.State -eq 'on') { $why.Add("Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.") }
     elseif ($h.Note -and -not $script:HubNoted) {
@@ -581,7 +591,7 @@ function Invoke-Batch {
                 if ($tn) { $res.Notes += $tn }   # digits and n/a only (the regex above), so nothing untrusted reaches the summary
                 # Whatever happened, only our own load can be left behind; after a kill or a game its own unload may not have run.
                 Remove-OwnLoad $ownId ($r.Code -eq -1 -or $r.Code -eq 3)
-                if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; $idx--; break }
+                if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = Get-HoldWords ([string]$r.Out); $idx--; break }
                 # The wrapper's own holds (4: the GPU lock, 5: a Workbench model loaded) are holds, not failures.
                 if ($r.Code -eq 4) { $res.Held = $true; $res.HeldWhy = 'Paused: another job has the GPU. Run this again when it is done.'; $idx--; break }
                 if ($r.Code -eq 5) { $res.Held = $true; $res.HeldWhy = 'Paused: the Workbench is using the local model. Run this again when it is done.'; $idx--; break }

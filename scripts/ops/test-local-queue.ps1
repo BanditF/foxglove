@@ -32,11 +32,12 @@ try {
     Copy-Item (Join-Path $here 'ops-common.ps1') $stub
     # game-check: exit 3 once its call counter reaches $env:LQ_GAME_AT (0 = never).
     Set-Content -Encoding UTF8 (Join-Path $stub 'game-check.ps1') @'
-param([switch]$Quiet)
+param([switch]$Quiet, [switch]$Reason)
 $f = Join-Path $env:LQ_DIR 'game-calls.txt'
 $n = 1 + [int]$(if (Test-Path $f) { Get-Content $f } else { 0 })
 Set-Content $f $n
-if ([int]$env:LQ_GAME_AT -gt 0 -and $n -ge [int]$env:LQ_GAME_AT) { exit 3 }
+# -Reason prints the reason line (#1994): $env:LQ_GAME_SAY, default a game
+if ([int]$env:LQ_GAME_AT -gt 0 -and $n -ge [int]$env:LQ_GAME_AT) { if ($Reason) { Write-Output $(if ($env:LQ_GAME_SAY) { $env:LQ_GAME_SAY } else { 'held: game running (stub.exe)' }) }; exit 3 }
 exit 0
 '@
     # fake gh.ps1 behind gh.cmd: list prints $LQ_DIR\issues.json; comment/edit are logged, bodies kept.
@@ -74,6 +75,7 @@ switch ($env:LQ_LLM) {
     'cap' { exit 6 }
     'fail' { exit 1 }
     'game' { exit 3 }
+    'busy' { Write-Host 'local-llm: refusing to run, busy: GPU 62%'; exit 3 }
     'game-foreign' { Show-Loaded; exit 3 }
     'wide' { "short`n" + ('w' * 200) + "`nshort again" | Set-Content $OutFile[0]; exit 0 }
     'long' { 1..40 | ForEach-Object { "line $_" } | Set-Content $OutFile[0]; exit 0 }
@@ -311,6 +313,24 @@ switch ($env:LQ_LLM) {
     Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
     Run-Queue
     Check 'wrapper exit 3: held, exit 0, nothing posted' ($code -eq 0 -and $out -match 'held: game running' -and -not ((Read-Log 'gh.log') -match 'comment'))
+    # --- #1994: a measured load is told apart from a game, in plain words; both hold the same way (exit 0, held) ---
+    Reset-State; $env:LQ_GAME_AT = '1'; $env:LQ_GAME_SAY = 'busy: GPU 62%'
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check 'busy at start: held in words that say the PC is busy and not a game, nothing runs' ($code -eq 0 -and $out -match 'held: the PC is busy \(GPU 62%\), no game\. Run this again when the load drops\.' -and $out -notmatch 'game running' -and -not (Read-Log 'llm.log').Count -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+    Reset-State; $env:LQ_GAME_AT = '3'; $env:LQ_GAME_SAY = 'busy: CPU 91%'
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check 'busy between jobs (CPU): first posted, second held as busy' ($code -eq 0 -and $out -match 'the PC is busy \(CPU 91%\)' -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1)
+    Reset-State; $env:LQ_GAME_AT = '1'; $env:LQ_GAME_SAY = 'held: game running (g.exe)'
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check 'a held line still says game running' ($code -eq 0 -and $out -match 'held: game running\. Close the game' -and $out -notmatch 'busy')
+    Remove-Item Env:LQ_GAME_SAY
+    Reset-State; $env:LQ_LLM = 'busy'
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
+    Run-Queue
+    Check 'wrapper exit 3 saying busy: held as busy, not as a game' ($code -eq 0 -and $out -match 'the PC is busy \(GPU 62%\)' -and $out -notmatch 'game running' -and -not ((Read-Log 'gh.log') -match 'comment'))
 
 
     # --- the hub's gaming fact (slice 2b): `hideout.exe --gaming`, only from an exe that carries the word ---

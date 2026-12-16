@@ -7,7 +7,8 @@ local-llm.ps1: one batch of rote text work on a local LM Studio model, then noth
   Several jobs in one batch: -PromptFile a.txt,b.txt -OutFile a.out,b.out (the same count).
 
 How it works:
-  - It refuses to run while a game is running, because the model takes the GPU's VRAM. Exit code 3.
+  - It refuses to run while a game is running (`held: game running (...)`) or the GPU/CPU is busy (`busy: GPU 62%`, the
+    threshold in scripts\ops\games.json, shared with game-check.ps1), because the model takes the GPU's VRAM. Exit code 3.
     It then unloads nothing: a model it did not load is never its to unload (SD5).
   - It starts `lms server` only if it isn't already up, and loads the model with an idle TTL under its OWN
     identifier (env FOXGLOVE_LLM_IDENTIFIER from the queue, else local-llm-<pid>).
@@ -75,22 +76,32 @@ if ($Model -notmatch '^[A-Za-z0-9._/:@-]{1,128}$') { throw "bad -Model: a model 
 if ($Fallback -and $Fallback -notmatch '^[A-Za-z0-9._/:@-]{1,128}$') { throw "bad -Fallback: a model key is letters, digits and . _ / : @ - only" }
 if (-not (Test-Path -LiteralPath $lms)) { throw "LM Studio CLI not found at $lms" }
 
-# --- Game check: refuse if a game looks to be running. ---
+# --- Game check: refuse if a game looks to be running, or the PC is busy (#1994). ---
+# The busy threshold is the one in scripts\ops\games.json (gpuBusyPercent, cpuBusyPercent), compared by
+# scripts\ops\busy-check.ps1, the same code and the same words as game-check.ps1. Same test hooks
+# (FOXGLOVE_OPS_GAME_PATHS, FOXGLOVE_OPS_GPU_UTIL, FOXGLOVE_OPS_CPU_UTIL): with any set, no real process list, nvidia-smi or CPU read.
+. (Join-Path $PSScriptRoot '..\scripts\ops\busy-check.ps1')
 function Test-GameRunning {
     $libs = 'steamapps\\common', 'Epic Games', 'XboxGames','EA Games', 'Riot Games', 'Battle\.net', 'GOG Galaxy\\Games', 'Ubisoft Game Launcher\\games'
     $pattern = ($libs -join '|')
     # Always-on Steam tools that aren't games (Wallpaper Engine runs all day).
     $notGames = 'launcher|helper|crash|overlay|webhelper|wallpaper_engine|Steamworks Shared|SteamVR'
-    $hit = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        try { $_.Path -and ($_.Path -match $pattern) -and ($_.Path -notmatch $notGames) } catch { $false }
-    } | Select-Object -First 1
-    if ($hit) { return "game process: $($hit.ProcessName) ($($hit.Path))" }
-    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-    if ($smi) {
-        $util = & $smi.Source --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
-        if (-not $KeepLoaded -and $util -and [int]$util.Trim() -ge 40) { return "GPU busy at $($util.Trim())%" }
+    if (Test-BusyHooks) {
+        $hit = @($env:FOXGLOVE_OPS_GAME_PATHS -split ';' | Where-Object { $_ -and ($_ -match $pattern) -and ($_ -notmatch $notGames) }) | Select-Object -First 1
+        if ($hit) { return "held: game running ($([IO.Path]::GetFileName($hit)))" }
+    } else {
+        $hit = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            try { $_.Path -and ($_.Path -match $pattern) -and ($_.Path -notmatch $notGames) } catch { $false }
+        } | Select-Object -First 1
+        if ($hit) { return "held: game running ($($hit.ProcessName), $($hit.Path))" }
     }
-    return $null
+    # -KeepLoaded: this run's own model load is the GPU/CPU load, so the bare load signal is not asked.
+    if ($KeepLoaded) { return $null }
+    $listFile = Join-Path $PSScriptRoot '..\scripts\ops\games.json'
+    $list = try { Get-Content -Raw -Encoding UTF8 -LiteralPath $listFile | ConvertFrom-Json } catch { $null }
+    $st = Get-BusyState (Get-GpuUtil) (Get-CpuUtil) (Get-BusyThresholds $list)
+    if ($st.Unmeasured.Count) { Write-Host "local-llm: $(Get-UnmeasuredWords $st.Unmeasured)" }
+    return $st.Busy
 }
 $why = Test-GameRunning
 if ($why) {

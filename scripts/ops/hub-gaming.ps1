@@ -38,13 +38,26 @@ function Resolve-HubExePath([string]$Explicit, [bool]$Hooked) {
     $want
 }
 
-# 'on' (exit 3), 'off' (exit 0) or 'unknown' (any other code, a timeout, no usable exe, an error starting it).
-function Get-HubGamingState([string]$Exe, [int]$TimeoutSec = 3, [bool]$Hooked = $false) {
-    if (-not $Exe -or -not [IO.Path]::IsPathRooted($Exe)) { return 'unknown' }
+# The hub's answer in full: @{ State = 'on' | 'off' | 'unknown'; Text; Hint }.
+#   State: 'on' is exit 3 only (the toggle or a game; after #1994 the keyboard game layer never holds), 'off' is exit 0,
+#   anything else (another code, a timeout, no usable exe, an error starting it) is 'unknown'.
+#   Text: the first line the exe printed, e.g. `on (game running)`; '' when it printed nothing.
+#   Hint: $true when the line says the keyboard game layer is on while nothing is held
+#   (`off (keyboard game layer is on: a hint, nothing is held)`, exit 0): that is State 'off', never a hold.
+function Get-HubGamingReply([string]$Exe, [int]$TimeoutSec = 3, [bool]$Hooked = $false) {
+    $none = @{ State = 'unknown'; Text = ''; Hint = $false }
+    if (-not $Exe -or -not [IO.Path]::IsPathRooted($Exe)) { return $none }
     $leaf = Split-Path -Leaf $Exe
     $anyName = ($env:LQ_ALLOW_ANY_HIDEOUT_EXE -eq '1' -and (Test-HubOverrideAllowed $Hooked))
-    if ($leaf -ne 'hideout.exe' -and -not $anyName) { return 'unknown' }
-    if (-not (Test-ExeHasGamingFlag $Exe)) { return 'unknown' }
-    try { $r = Invoke-Bounded -File $Exe -Arguments @('--gaming') -TimeoutSec $TimeoutSec } catch { return 'unknown' }
-    switch ($r.Code) { 3 { 'on' } 0 { 'off' } default { 'unknown' } }
+    if ($leaf -ne 'hideout.exe' -and -not $anyName) { return $none }
+    if (-not (Test-ExeHasGamingFlag $Exe)) { return $none }
+    try { $r = Invoke-Bounded -File $Exe -Arguments @('--gaming') -TimeoutSec $TimeoutSec } catch { return $none }
+    $text = (([string]$r.Out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1) + '').Trim()
+    $state = switch ($r.Code) { 3 { 'on' } 0 { 'off' } default { 'unknown' } }
+    @{ State = $state; Text = $text; Hint = ($state -eq 'off' -and $text -match 'keyboard game layer') }
+}
+
+# 'on' (exit 3), 'off' (exit 0) or 'unknown' (any other code, a timeout, no usable exe, an error starting it).
+function Get-HubGamingState([string]$Exe, [int]$TimeoutSec = 3, [bool]$Hooked = $false) {
+    (Get-HubGamingReply $Exe $TimeoutSec $Hooked).State
 }
