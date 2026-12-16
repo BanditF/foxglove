@@ -62,10 +62,37 @@ const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = store::data_dir()
-        .ok_or(
-            "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and              LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
-        )?;
+    // (F6 S4) The hub's data root, when it hands one (checked by the SDK).
+    let launch = Launch::from_env();
+    let handed = launch.as_ref().and_then(|l| l.data_root.clone());
+    let (dir, source) = store::data_dir_for(handed.as_deref(), |k| std::env::var_os(k)).ok_or(
+        "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_DATA_ROOT, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
+    )?;
+    let dir = match source {
+        store::Source::Lab => dir,
+        store::Source::OlderHub => {
+            eprintln!("{ID}: older hub: using the old data folder");
+            dir
+        }
+        store::Source::Handed => {
+            // Moves the old `<hub>\workbench` into the root once, before the store opens.
+            let old = store::hub_home().map(|h| h.join("workbench"));
+            match old {
+                Some(old) => {
+                    let outcome = hideout_workbench::migrate::run(&dir, &old);
+                    if let Some(line) = outcome.line() {
+                        eprintln!("{ID}: {line}");
+                    }
+                    if outcome.uses_root() {
+                        dir
+                    } else {
+                        old
+                    }
+                }
+                None => dir,
+            }
+        }
+    };
     let (store, opened) = Store::open(&dir);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {
@@ -122,7 +149,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         settings: Some(dir.join(settings::FILE)),
         spec,
     };
-    let launch = Launch::from_env().ok_or(
+    let launch = launch.ok_or(
         "HIDEOUT_PIPE, HIDEOUT_TOKEN and HIDEOUT_INSTANCE are not set: the hub starts modules",
     )?;
     let (read, write) = connect_pipe(&launch.pipe)?;

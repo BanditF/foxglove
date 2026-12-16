@@ -1,7 +1,9 @@
 //! The Workbench's conversation store (A3 plan §2.1): `conversations.json`, the index, written
 //! atomically with one `.bak` kept, and one append-only transcript per conversation.
 //!
-//! - The folder is `<FOXGLOVE_CONFIG_DIR>\workbench\` when that is set (tests), else the hub's
+//! - (F6 S4) The folder is `<FOXGLOVE_CONFIG_DIR>\workbench\` when that is set (tests, lab), else
+//!   the data root the hub hands (`HIDEOUT_DATA_ROOT`, [`data_dir_for`]; the old folder is moved
+//!   into it by `migrate`), else, for a hub older than contract 1.48, the hub's
 //!   folder's `workbench\`: `HIDEOUT_CONFIG_DIR` (a lab hub), `HIDEOUT_HOME`, else
 //!   `%LOCALAPPDATA%\Hideout` ([`hub_home_from`]). A Workbench started by any hub but the user's
 //!   own never falls back to `%LOCALAPPDATA%`. It is never the user's own Claude folder.
@@ -226,6 +228,32 @@ pub fn data_dir() -> Option<PathBuf> {
     data_dir_from(|k| std::env::var_os(k))
 }
 
+/// Where [`data_dir_for`] found the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `FOXGLOVE_CONFIG_DIR` (tests, lab): never migrated.
+    Lab,
+    /// The data root the hub handed.
+    Handed,
+    /// The hub's folder, guessed (a hub older than contract 1.48): never migrated.
+    OlderHub,
+}
+
+/// (F6 S4) The data folder in order: `FOXGLOVE_CONFIG_DIR`, then the root the hub `handed`
+/// (`Launch.data_root`, already checked by the SDK), then today's derivation.
+pub fn data_dir_for(
+    handed: Option<&Path>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(PathBuf, Source)> {
+    if var("FOXGLOVE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
+        return data_dir_from(var).map(|d| (d, Source::Lab));
+    }
+    if let Some(root) = handed {
+        return Some((root.to_path_buf(), Source::Handed));
+    }
+    data_dir_from(var).map(|d| (d, Source::OlderHub))
+}
+
 /// [`data_dir`] with the variables from `var`.
 pub fn data_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     if let Some(dir) = var("FOXGLOVE_CONFIG_DIR").filter(|v| !v.is_empty()) {
@@ -360,7 +388,7 @@ fn parse(bytes: &[u8]) -> Parsed {
 }
 
 /// `conversations.lock` in `dir`, opened with no sharing: `None` while another holds it.
-fn lock(dir: &Path) -> Option<File> {
+pub(crate) fn lock(dir: &Path) -> Option<File> {
     let mut o = OpenOptions::new();
     o.create(true).truncate(false).write(true);
     #[cfg(windows)]
@@ -1020,6 +1048,47 @@ pub(crate) mod tests {
         assert!(!names_another_hub(r"\\.\pipe\hideout-u_0123456789abcdef"));
         assert!(!names_another_hub(r"\\.\pipe\hideout-u.0123456789ABCDEF"));
         assert!(!names_another_hub(".0123456789abcdef"));
+    }
+
+    #[test]
+    fn the_data_folder_order_is_lab_then_handed_then_the_old_derivation() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let root = Path::new(r"C:\hubpp-data\hideout.workbench");
+        let hub: &[(&str, &str)] = &[("HIDEOUT_HOME", r"C:\hub")];
+        let lab: &[(&str, &str)] = &[
+            ("FOXGLOVE_CONFIG_DIR", r"C:\lab"),
+            ("HIDEOUT_HOME", r"C:\hub"),
+        ];
+        assert_eq!(
+            data_dir_for(Some(root), env(lab)),
+            Some((PathBuf::from(r"C:\lab\workbench"), Source::Lab))
+        );
+        assert_eq!(
+            data_dir_for(Some(root), env(hub)),
+            Some((root.to_path_buf(), Source::Handed))
+        );
+        assert_eq!(
+            data_dir_for(None, env(hub)),
+            Some((PathBuf::from(r"C:\hub\workbench"), Source::OlderHub))
+        );
+        assert_eq!(data_dir_for(None, env(&[])), None);
+        // A handed root needs no other variable at all.
+        assert_eq!(
+            data_dir_for(Some(root), env(&[])),
+            Some((root.to_path_buf(), Source::Handed))
+        );
+        // An empty lab variable is unset.
+        assert_eq!(
+            data_dir_for(Some(root), env(&[("FOXGLOVE_CONFIG_DIR", "")])).map(|d| d.1),
+            Some(Source::Handed)
+        );
     }
 
     #[test]
