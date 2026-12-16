@@ -15,8 +15,8 @@
 //! - A root inside the old folder, or the old folder inside the root, is refused.
 //! - Data in the root without a marker and without the sentinel: both folders hold data. Nothing
 //!   is guessed or copied; the old folder stays live until the user resolves it. The root gets a
-//!   `migration-skipped.txt` note saying so, and the Workbench logs a line at every start (a
-//!   page note is a follow-up).
+//!   `migration-skipped.txt` note saying so, and the Workbench logs a line at every start and
+//!   shows a note on its page ([`Note`]).
 //! - A held `conversations.lock` of the old folder: another Workbench is alive; the old folder
 //!   is used this run and the copy is tried again at the next start.
 //! - A link in the old tree: not followed, copy skipped, old folder used.
@@ -28,6 +28,12 @@
 //!   an I/O error removes the partial copy and keeps the old folder in use.
 //! - The old folder is never deleted, moved or written to (a lock file that is missing is not
 //!   made there either).
+//! - A marker is final, but it is not blind: at every start, once, the old folder's
+//!   `conversations.json` is compared with the marker file's date. If it is newer (an older
+//!   Workbench ran on the old folder after the copy, e.g. after a downgrade), the root is still
+//!   used, nothing is copied or merged, the start is logged and the page says some conversations
+//!   are not listed ([`Outcome::RootOldNewer`]). A missing index, or any read error, says
+//!   nothing (the error is logged). Only file dates are read; nothing is written there.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -60,9 +66,25 @@ pub enum Keep {
     Mismatch(PathBuf),
     /// The old tree changed while it was copied (the partial copy is removed).
     Changed,
-    /// Any other failure: an unreadable folder, a nested pair, a torn root without its source,
-    /// an I/O error.
+    /// A torn copy is in the root and the old folder is empty or gone: nothing to copy from, and
+    /// the torn root is not opened (the old, empty folder is).
+    Torn,
+    /// Any other failure: an unreadable folder, a nested pair, an I/O error.
     Failed(String),
+}
+
+/// What the page says about the folder in use (see the Workbench page). `None` from
+/// [`Outcome::note`] means nothing to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// Both folders hold data; only the old one is shown.
+    Both,
+    /// The root is used, but the old folder holds newer conversations (an older Workbench).
+    OldNewer,
+    /// The copy was skipped and the old folder is used; nothing is hidden.
+    Kept,
+    /// A torn copy was refused; its conversations are not shown.
+    Torn,
 }
 
 /// What [`run`] decided.
@@ -70,6 +92,9 @@ pub enum Keep {
 pub enum Outcome {
     /// Nothing to copy (no old data), or the marker was already there.
     Root,
+    /// The marker was there and the root is used, but the old folder's conversation list is
+    /// newer than the marker (an older Workbench wrote to it afterwards). Not read or copied.
+    RootOldNewer,
     /// The old tree is now in the root, verified, marker written.
     Migrated { files: usize, bytes: u64 },
     /// Use the old folder this run.
@@ -82,7 +107,23 @@ pub enum Outcome {
 impl Outcome {
     /// Whether the store opens on the root.
     pub fn uses_root(&self) -> bool {
-        matches!(self, Outcome::Root | Outcome::Migrated { .. })
+        matches!(
+            self,
+            Outcome::Root | Outcome::RootOldNewer | Outcome::Migrated { .. }
+        )
+    }
+
+    /// What the page should say, if anything.
+    pub fn note(&self) -> Option<Note> {
+        match self {
+            Outcome::RootOldNewer => Some(Note::OldNewer),
+            Outcome::Old(Keep::BothHaveData) => Some(Note::Both),
+            Outcome::Old(Keep::Torn) => Some(Note::Torn),
+            // No folder is opened for this one (the Workbench exits), so no page.
+            Outcome::Old(Keep::RootLocked) => None,
+            Outcome::Old(_) => Some(Note::Kept),
+            _ => None,
+        }
     }
 
     /// One log line, `None` when there is nothing to say.
@@ -91,6 +132,10 @@ impl Outcome {
             Outcome::Root => return None,
             #[cfg(test)]
             Outcome::Killed => return None,
+            Outcome::RootOldNewer => {
+                "the old data folder changed after the copy (an older Workbench?); it is not read,                  and its newer conversations are not listed"
+                    .to_string()
+            }
             Outcome::Migrated { files, bytes } => format!(
                 "copied the old data folder into the data root ({files} files, {bytes} bytes; the old folder is kept)"
             ),
@@ -105,6 +150,10 @@ impl Outcome {
                     Keep::Link(p) => format!("a link in it ({}) is not followed", p.display()),
                     Keep::Mismatch(p) => format!("{} did not read back the same", p.display()),
                     Keep::Changed => "it changed while it was copied".to_string(),
+                    Keep::Torn => {
+                        "the data root holds a torn copy and the old data folder is empty"
+                            .to_string()
+                    }
                     Keep::Failed(e) => e.clone(),
                 }
             ),
@@ -278,6 +327,20 @@ fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
     Run { outcome, lock }
 }
 
+/// Whether the old folder's conversation list was changed after the marker was written (the one
+/// file-date check at start). Slack for clocks and copies that end within the same moment. A
+/// missing list is "not newer". Only metadata is read.
+fn old_is_newer(lroot: &Path, lold: &Path) -> io::Result<bool> {
+    const SLACK: std::time::Duration = std::time::Duration::from_secs(2);
+    let old = match fs::metadata(lold.join(INDEX)) {
+        Ok(m) => m.modified()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let marked = fs::metadata(lroot.join(MARKER))?.modified()?;
+    Ok(old > marked + SLACK)
+}
+
 fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> Outcome {
     let failed = |e: String| Outcome::Old(Keep::Failed(e));
     // A finished copy wins over everything below, a link added to the root later included: the
@@ -285,7 +348,17 @@ fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> 
     if lroot.join(MARKER).is_file() {
         // A sentinel left by a crash after the marker is harmless; tidy it.
         let _ = fs::remove_file(lroot.join(PARTIAL));
-        return Outcome::Root;
+        return match old_is_newer(lroot, lold) {
+            Ok(true) => Outcome::RootOldNewer,
+            Ok(false) => Outcome::Root,
+            Err(e) => {
+                // Said in the log only: the page never claims "everything is here".
+                eprintln!(
+                    "hideout-workbench: could not compare the old data folder with the copy: {e}"
+                );
+                Outcome::Root
+            }
+        };
     }
     // Before a copy: nothing is written through, or deleted behind, a link in the root.
     match find_link(lroot) {
@@ -301,9 +374,7 @@ fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> 
     };
     if !old_has {
         if torn {
-            return failed(
-                "the data root holds a torn copy and the old data folder is empty".into(),
-            );
+            return Outcome::Old(Keep::Torn);
         }
         // Nothing to copy: the root is the live folder. The marker says so to every reader
         // (recall, the tools), which look at nothing else.
@@ -907,11 +978,8 @@ mod tests {
         // The old folder is gone and empty: still not the root.
         fs::remove_file(&old).unwrap();
         let r = run(&root, &old);
-        assert!(
-            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
-            "{:?}",
-            r.outcome
-        );
+        assert_eq!(r.outcome, Outcome::Old(Keep::Torn));
+        assert_eq!(r.outcome.note(), Some(Note::Torn));
         // It comes back: the copy is redone.
         fs::rename(&held, &old).unwrap();
         assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
@@ -1419,6 +1487,7 @@ mod tests {
             Keep::Link("l".into()),
             Keep::Mismatch("m".into()),
             Keep::Changed,
+            Keep::Torn,
             Keep::Failed("e".into()),
         ] {
             assert!(Outcome::Old(k)
@@ -1427,6 +1496,123 @@ mod tests {
                 .starts_with("keeping the old data folder"));
             seen.set(seen.get() + 1);
         }
-        assert_eq!(seen.get(), 7);
+        assert_eq!(seen.get(), 8);
+    }
+
+    fn set_mtime(p: &Path, t: SystemTime) {
+        let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    fn marker_time(root: &Path) -> SystemTime {
+        fs::metadata(root.join(MARKER)).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_newer_old_folder_after_the_copy_is_noted_and_never_touched() {
+        let (root, old) = setup("mig-newer");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        // An older Workbench saved a conversation in the old folder, later than the copy.
+        put(
+            &old,
+            INDEX,
+            br#"{"version":1,"conversations":[{"id":"n"}]}"#,
+        );
+        put(&old, "transcripts/new.jsonl", b"{\"y\":2}\n");
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) + std::time::Duration::from_secs(60),
+        );
+        let (old_before, root_before) = (snapshot(&old), snapshot(&root));
+        for _ in 0..2 {
+            // Every start says so.
+            let r = run(&root, &old);
+            assert_eq!(r.outcome, Outcome::RootOldNewer);
+            assert!(r.outcome.uses_root());
+            assert!(r.lock.is_some(), "the root is opened under its lock");
+            assert_eq!(r.outcome.note(), Some(Note::OldNewer));
+            assert!(r.outcome.line().unwrap().contains("changed after the copy"));
+            drop(r);
+        }
+        // Not copied, not merged, not written, moved or deleted, and no lock file made there.
+        assert_eq!(snapshot(&old), old_before);
+        assert_eq!(snapshot(&root), root_before);
+        assert!(!old.join(LOCK).exists());
+        assert!(!root.join("transcripts/new.jsonl").exists());
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn an_old_folder_that_is_not_newer_says_nothing() {
+        let (root, old) = setup("mig-notnewer");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let m = marker_time(&root);
+        // Older than the marker, and inside the slack after it.
+        for t in [
+            m - std::time::Duration::from_secs(3600),
+            m + std::time::Duration::from_secs(1),
+        ] {
+            set_mtime(&old.join(INDEX), t);
+            let r = run(&root, &old);
+            assert_eq!(r.outcome, Outcome::Root, "{t:?}");
+            assert_eq!(r.outcome.note(), None);
+        }
+        // No list in the old folder at all.
+        fs::remove_file(old.join(INDEX)).unwrap();
+        let before = snapshot(&old);
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        assert_eq!(snapshot(&old), before);
+        // An old folder that is gone altogether.
+        fs::remove_dir_all(&old).unwrap();
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        assert!(!old.exists(), "not made again");
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_fresh_root_marked_with_no_old_data_notes_a_later_old_folder() {
+        let base = scratch("mig-newer-fresh");
+        let (root, old) = (base.join("r"), base.join("workbench"));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        assert!(root.join(MARKER).exists());
+        put(&old, INDEX, b"{}");
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_marker_date_that_cannot_be_read_is_an_error_not_a_note() {
+        let (root, old) = setup("mig-newer-err");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        // The marker file's date can't be read (removed
+        // between the check and the read): an error, which the caller logs and ignores.
+        fs::remove_file(root.join(MARKER)).unwrap();
+        assert!(old_is_newer(&long(&root), &long(&old)).is_err());
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_note_per_outcome() {
+        assert_eq!(Outcome::Root.note(), None);
+        assert_eq!(Outcome::Migrated { files: 1, bytes: 1 }.note(), None);
+        assert_eq!(Outcome::RootOldNewer.note(), Some(Note::OldNewer));
+        for (k, n) in [
+            (Keep::BothHaveData, Some(Note::Both)),
+            (Keep::Torn, Some(Note::Torn)),
+            (Keep::OldLocked, Some(Note::Kept)),
+            (Keep::Link("l".into()), Some(Note::Kept)),
+            (Keep::Mismatch("m".into()), Some(Note::Kept)),
+            (Keep::Changed, Some(Note::Kept)),
+            (Keep::Failed("e".into()), Some(Note::Kept)),
+            // The Workbench opens nothing then: no page to note on.
+            (Keep::RootLocked, None),
+        ] {
+            assert_eq!(Outcome::Old(k.clone()).note(), n, "{k:?}");
+        }
     }
 }

@@ -764,6 +764,11 @@ runs. Restart your PC so Hideout can check again.
 | the Hideout hub's settings, bound keys and tile layout | `%LOCALAPPDATA%\Hideout\hideout.toml` |
 | the apps the Hideout hub has seen run | `%LOCALAPPDATA%\Hideout\apps-seen.txt` |
 
+**Workbench conversations:** the Workbench keeps its conversations in its own data folder and
+copies them there once from the older folder (`%LOCALAPPDATA%\Hideout\workbench`); the older folder is
+never changed or deleted. If you go back to an older Hideout and then update again, conversations
+saved meanwhile stay in the older folder and aren't listed; Hideout tells you on the Workbench page.
+
 **Hideout and privacy:** Hideout notices when other apps that your apps work with (like OBS or
 iCUE) start or quit, so their tiles show up. It keeps a list of those apps on this PC only.
 **Settings → Forget seen apps** clears that list.
