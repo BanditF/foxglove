@@ -640,6 +640,35 @@ mod tests {
         assert_eq!(facts.get("keyboard.link"), None);
     }
 
+    /// #1987: game mode is true only from a layer report of this link. A board that was on GAME,
+    /// dropped and came back with nothing reported (the device now knows no layers) is on the
+    /// default layer until a fresh GAME report arrives.
+    #[test]
+    fn game_mode_after_a_reconnect_waits_for_a_fresh_game_report() {
+        let facts = Facts::default();
+        let mut s = Sources::default();
+        let names: Vec<Option<String>> = ["QWERTY", "NUMBER", "SYMBOL", "GAME", "GAME+"]
+            .iter()
+            .map(|n| Some(n.to_string()))
+            .collect();
+        publish_with(&facts, &mut s, &DeviceEvent::Connected);
+        layers(&facts, &[0], &names);
+        layers(&facts, &[0, 3], &names);
+        publish_with(
+            &facts,
+            &mut s,
+            &DeviceEvent::Disconnected {
+                reason: "display off".into(),
+            },
+        );
+        // Back: the device's cache was cleared by the drop, so it knows nothing.
+        publish_with(&facts, &mut s, &DeviceEvent::Connected);
+        publish_with(&facts, &mut s, &connect_layers(Some(Vec::new())));
+        assert_eq!(facts.get("keyboard.game_mode"), Some(Value::Bool(false)));
+        layers(&facts, &[0, 3], &names);
+        assert_eq!(facts.get("keyboard.game_mode"), Some(Value::Bool(true)));
+    }
+
     /// #1044: a connect, and a reconnect after a disconnect wiped the facts, publish the layer
     /// at once, with no layer report from the keyboard: the device's last known layers, else
     /// the default layer.

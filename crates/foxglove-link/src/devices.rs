@@ -51,6 +51,32 @@ pub fn parse_layers(r: &[u8]) -> Option<Vec<u8>> {
     Some((0..32).filter(|i| active & (1 << i) != 0).collect())
 }
 
+/// The layers the keyboard last reported on this link (#1987). A report's layers are kept only
+/// until the link drops: after that nothing is known until the board reports again, and the
+/// first report then always counts as a change, even if it equals the one before the drop.
+#[derive(Default)]
+struct LayerCache(Option<Vec<u8>>);
+
+impl LayerCache {
+    /// Takes a report; `true` when it is news.
+    fn report(&mut self, active: &[u8]) -> bool {
+        if self.0.as_deref() == Some(active) {
+            return false;
+        }
+        self.0 = Some(active.to_vec());
+        true
+    }
+
+    fn forget(&mut self) {
+        self.0 = None;
+    }
+
+    /// The last reported layers, empty while unknown.
+    fn known(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
 /// What device capabilities a keyboard has, from what it said to HELLO.
 pub fn caps(hello: &Hello) -> Caps {
     let bits = hello.capabilities;
@@ -208,7 +234,7 @@ pub struct FoxgloveLinkDevice {
     panel_size: Mutex<Option<(usize, usize)>>,
     caps: Caps,
     sink: EventSink,
-    layers: Arc<Mutex<Vec<u8>>>,
+    layers: Arc<Mutex<LayerCache>>,
     behaviors: Mutex<Vec<BehaviorInfo>>,
     underglow: Mutex<Option<u16>>,
     /// Its key in the colour calibration registry: underglow colours go through that
@@ -226,8 +252,18 @@ impl FoxgloveLinkDevice {
     /// Wraps a connected link; `hello` is what the keyboard answered when it connected.
     pub fn new(info: DeviceInfo, link: Arc<Link>, hello: Hello, sink: EventSink) -> Self {
         let events_sink = sink.clone();
+        let layers = Arc::new(Mutex::new(LayerCache::default()));
+        let events_layers = layers.clone();
         let events = link.subscribe_events(move |event| {
             if let Event::State(state) = event {
+                if state.connected.is_none() {
+                    // #1987: what the board reported before the link dropped says nothing about
+                    // the board after it (a power cycle, a replug): only a new report counts.
+                    events_layers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .forget();
+                }
                 events_sink.emit(match state.connected {
                     Some(_) => DeviceEvent::Connected,
                     None => DeviceEvent::Disconnected {
@@ -236,7 +272,6 @@ impl FoxgloveLinkDevice {
                 });
             }
         });
-        let layers = Arc::new(Mutex::new(vec![0]));
         let calibration_key = Arc::new(Mutex::new(calibration::key_for(&info.id)));
         let (report_sink, report_layers) = (sink.clone(), layers.clone());
         let report_key = calibration_key.clone();
@@ -313,8 +348,7 @@ impl FoxgloveLinkDevice {
                 });
             } else if let Some(active) = parse_layers(r) {
                 let mut current = report_layers.lock().unwrap_or_else(|e| e.into_inner());
-                if *current != active {
-                    current.clone_from(&active);
+                if current.report(&active) {
                     report_sink.emit(DeviceEvent::LayerChanged { active });
                 }
             }
@@ -657,11 +691,13 @@ impl Device for FoxgloveLinkDevice {
 
 impl Layers for FoxgloveLinkDevice {
     fn active(&self) -> PResult<Vec<u8>> {
+        // Empty: no report since the link last connected (#1987); callers take the default layer.
         Ok(self
             .layers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone())
+            .known()
+            .to_vec())
     }
 }
 
@@ -1245,6 +1281,24 @@ mod tests {
         }
         // A keymap command's busy answer is not about the lights.
         assert!(!lights_busy(&status(InvokeStatus::Busy).unwrap_err()));
+    }
+
+    /// #1987: layers reported before a link drop are not known after it; the first report after
+    /// it is news even when it repeats the old one.
+    #[test]
+    fn layers_reported_before_a_drop_are_forgotten_until_the_board_reports_again() {
+        let mut c = LayerCache::default();
+        assert!(c.known().is_empty());
+        assert!(c.report(&[0, 3]), "a first report is news");
+        assert!(!c.report(&[0, 3]), "a repeat is not");
+        assert_eq!(c.known(), &[0, 3]);
+        c.forget();
+        assert!(c.known().is_empty(), "GAME is not remembered across a drop");
+        assert!(
+            c.report(&[0, 3]),
+            "the same layers again are news after a drop"
+        );
+        assert_eq!(c.known(), &[0, 3]);
     }
 
     #[test]

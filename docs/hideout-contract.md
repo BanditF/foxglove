@@ -244,6 +244,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   - a program outside Hideout reads it with no approval (§6.4): it is a bool and names nothing;
   - the keyboard's game layer counts only while a connected app owns the `keyboard.*` fact route,
     so an app that quit in game mode never holds gaming on;
+  - "keyboard game layer" (the `why` word) means the keyboard itself reported a GAME or GAME+
+    layer active (`keyboard.game_mode`), not a game running; it is read only from a layer report
+    the keyboard sent on the current link (#1987): the layers last reported are forgotten when the
+    link drops, so a reconnect is on the default layer until the board reports GAME again. The
+    tray's **Gaming mode** off switch overrides it, as the next item says;
   - the user can always turn gaming off from the one tray item, also while the game layer holds it
     on: the hub then ignores the layer until it goes off or its app leaves, and not after a hub
     restart (the saved toggle does survive one);
