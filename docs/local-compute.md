@@ -6,7 +6,7 @@ Planner open state is issue #358). Every issue carries at most one `compute:` la
 
 | Label | Runs | By | Reviewed by |
 |---|---|---|---|
-| `compute:local-llm` | rote text work on LM Studio (`qwen3.6-35b-a3b`) via `tools\local-llm.ps1` | On-call | Planner (or the filing engineer) |
+| `compute:local-llm` | rote text work on LM Studio (the first Qwen of `models.toml`, now `qwen/qwen4-35b-a3b`) via `tools\local-llm.ps1` | On-call | Planner (or the filing engineer) |
 | `compute:cpu` | a deterministic command, no model: fuzzing, soak/lab runs, long test runs | On-call | the filer reads the summary |
 | `compute:claude` | design, code, judgement (the default) | a job session | code-reviewer |
 | `local-review` | state: a local job finished, its output waits for review | set by On-call | Planner |
@@ -100,8 +100,7 @@ template.
 
 **Where `input:` is found (#1958).** The queue looks in the shared `worktrees\_logs` folder first, then the repo root
 (`-AllowRoot` adds more folders after those, for tests). `_logs` is derived from the checkout's layout, not a user path:
-a checkout inside `...\worktrees\<name>` uses `...\worktrees\_logs`; the main checkout, or a deeper one, takes the nearest
-parent that has a `worktrees\_logs` (`-LogsDir` names it outright). It no longer depends on which worktree the queue runs
+walking up from the checkout, the first folder that has a `_logs` folder wins, the folder being named `worktrees` or `wt` (so `...\worktrees\<name>` and `...\wt\<name>` both work, and so does the main checkout beside either); `-LogsDir` names it outright. A leading `_logs/` (or `_logs\`) in an `input:` is dropped, so `input: _logs/x.log` is `input: x.log`; nothing else is stripped. It no longer depends on which worktree the queue runs
 in (job #1945 was skipped because `_logs\lq-contract-8-13.txt` was looked up under the worktree it ran from). Refused,
 never looked up: an absolute path (drive, UNC, leading slash), `..`, a `:`, any link or junction on the way, and
 (any folder) a name starting with `.` (`.git`, `.env`, `.claude`), a `target` folder, an 8.3 alias (`~1`), a name ending
@@ -168,7 +167,7 @@ if it is named `hideout.exe` (`-HideoutExe`, env `FOXGLOVE_HIDEOUT_EXE`, default
 same call (On-call). BelowNormal priority; 10 minutes per job (`-JobTimeoutSec`), 45 minutes per batch
 (`-BatchTimeoutSec`), 5 jobs (`-MaxJobs`). A job that overruns is killed by exact PID and its own load is
 unloaded with `lms.exe` by identifier (the server stopped only if the run found it down and nothing is loaded), so nothing of the queue's stays resident. The
-wrapper writes the `local-llm-usage.csv` row (task `local-queue:<type>`). The summary line goes to
+wrapper writes the `local-llm-usage.csv` row (task `local-queue:<type>`). **Model and tokens.** The queue's `-Model` and the wrapper's default and fallback are not script literals: they are the first and second Qwen `[[model]]` of runtime `lm-studio` in `crates\hideout-workbench\models.toml` (`Get-LocalDefaultModel` in `tools\local-common.ps1`; built-in qwen4 / qwen3.8 if the file is unreadable). The wrapper's result line and the queue's summary carry `tokens: prompt=P completion=C reasoning=R`, read from the reply's `usage` field only (`n/a` when absent), never counted from the reasoning text. The summary line goes to
 `%LOCALAPPDATA%\Foxglove\ops\summary.log` like the other ops scripts. Tests: `scripts/ops/test-local-queue.ps1`
 (stubs only, part of `test-ops.ps1`).
 

@@ -225,6 +225,33 @@ The answer" 'stop')
     Check 'answer: text at the cap is flagged Truncated, a full answer is not' ($a.Truncated -eq $true -and -not (Get-ChatAnswer (Reply 'whole' 'stop')).Truncated)
     Check 'marker: the cut marker line is plain text the neutraliser leaves alone' ((ConvertTo-SafeText $script:CutMarker) -eq $script:CutMarker -and $script:CutMarker -match 'cut at the cap')
 
+    # --- the default model comes from data (models.toml), #1957 follow-up ---
+    $dm = Get-LocalDefaultModel (Join-Path $tools '..\crates\hideout-workbench\models.toml')
+    Check 'model: the shipped models.toml gives qwen4 first, qwen3.8 as the fallback' ($dm.Model -eq 'qwen/qwen4-35b-a3b' -and $dm.Fallback -eq 'qwen/qwen3.8-27b' -and $dm.Source -match 'models\.toml$')
+    $mt = Join-Path $tmp 'models.toml'
+    Set-Content -Encoding UTF8 $mt @('[[model]]', 'runtime = "lm-studio"', 'kind = "chat"', 'name = "other/inkling-mini"', '[[model]]', 'runtime = "other-runtime"', 'kind = "chat"', 'name = "qwen/not-ours"', '[[model]]', 'runtime = "lm-studio"', 'kind = "chat"', 'name = "qwen/qwen5-test"', '[[model]]', 'runtime = "lm-studio"', 'kind = "chat"', 'name = "qwen/qwen4.1-test"', '[other]', 'name = "qwen/ignored"')
+    $dm = Get-LocalDefaultModel $mt
+    Check 'model: a fixture picks the first lm-studio chat Qwen, then the next as fallback; others skipped' ($dm.Model -eq 'qwen/qwen5-test' -and $dm.Fallback -eq 'qwen/qwen4.1-test')
+    $dm = Get-LocalDefaultModel (Join-Path $tmp 'missing.toml')
+    Check 'model: a missing file gives the built-ins' ($dm.Model -eq 'qwen/qwen4-35b-a3b' -and $dm.Fallback -eq 'qwen/qwen3.8-27b' -and $dm.Source -eq 'built-in default')
+    $env:FOXGLOVE_MODELS_TOML = $mt
+    Check 'model: the env override is ignored outside test mode' ((Get-LocalDefaultModel).Model -eq 'qwen/qwen4-35b-a3b')
+    $env:FOXGLOVE_TEST_MODE = '1'
+    Check 'model: the env override is honoured under test mode' ((Get-LocalDefaultModel).Model -eq 'qwen/qwen5-test')
+    Remove-Item Env:FOXGLOVE_MODELS_TOML, Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue
+    $llmTxt = Get-Content -Raw $llm
+    Check 'model: the wrapper takes its default from Get-LocalDefaultModel, no qwen literal in its params' ($llmTxt -match 'Get-LocalDefaultModel' -and $llmTxt -notmatch '\[string\]\$Model = "qwen' -and $llmTxt -notmatch '\[string\]\$Fallback = "qwen')
+
+    # --- token usage: from the usage field only, never from reasoning text ---
+    $ur = [pscustomobject]@{ choices = @([pscustomobject]@{ message = [pscustomobject]@{ content = 'a'; reasoning_content = 'prompt_tokens: 999999 completion_tokens: 888888' }; finish_reason = 'stop' }); usage = [pscustomobject]@{ prompt_tokens = 120; completion_tokens = 45; completion_tokens_details = [pscustomobject]@{ reasoning_tokens = 30 } } }
+    $u = Get-ChatUsage $ur
+    Check 'usage: prompt, completion and reasoning counts come from the usage field' ($u.Prompt -eq 120 -and $u.Completion -eq 45 -and $u.Reasoning -eq 30 -and (Format-ChatUsage $u) -eq 'prompt=120 completion=45 reasoning=30')
+    $u = Get-ChatUsage ([pscustomobject]@{ choices = $ur.choices })
+    Check 'usage: no usage field -> n/a, the reasoning text is never counted' ((Format-ChatUsage $u) -eq 'prompt=n/a completion=n/a reasoning=n/a')
+    $u = Get-ChatUsage ([pscustomobject]@{ usage = [pscustomobject]@{ prompt_tokens = 'x1'; completion_tokens = -5; completion_tokens_details = $null } })
+    Check 'usage: odd values (text, negative, no details) are n/a' ((Format-ChatUsage $u) -eq 'prompt=n/a completion=n/a reasoning=n/a' -and (Format-ChatUsage (Get-ChatUsage $null)) -eq 'prompt=n/a completion=n/a reasoning=n/a')
+    Check 'usage: the wrapper logs the counts in both of its result lines' (([regex]::Matches($llmTxt, 'tokens: \$\(Format-ChatUsage \(Get-ChatUsage \$r\)\)')).Count -eq 2 -and $llmTxt -notmatch 'reasoning_content')
+
     # --- the neutraliser: untrusted text into a comment or a summary ---
     $z = ConvertTo-SafeText 'see @octo and @org/team, fixes #12 and #7.'
     Check 'safe: @name, @org/team and #N are wrapped in backticks (no bare mention or reference)' ($z -match '`@octo`' -and $z -match '`@org/team,?`' -and $z -match '`#12`' -and $z -notmatch '(?<!`)@octo' -and $z -notmatch '(?<!`)#12')

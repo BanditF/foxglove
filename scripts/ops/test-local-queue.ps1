@@ -63,6 +63,8 @@ Copy-Item $PromptFile[0] (Join-Path $env:LQ_DIR ("prompt-" + [IO.Path]::GetFileN
 function Show-Loaded([switch]$OwnOnly) { $own = $env:FOXGLOVE_LLM_IDENTIFIER; Remove-Item (Join-Path $env:LQ_DIR 'ps-fail.flag') -ErrorAction SilentlyContinue
     $l = @(@{ identifier = $own; modelKey = $Model }); if (-not $OwnOnly) { $l += @{ identifier = 'thicket-job'; modelKey = 'other/model' } }
     ConvertTo-Json -Compress -InputObject $l | Set-Content (Join-Path $env:LQ_DIR 'ps.json') }
+# what the real wrapper prints after a reply: the usage field's counts (a mock reply here)
+if (@('ok', 'long', 'cap') -contains $env:LQ_LLM) { Write-Host 'local-llm: x (tokens: prompt=120 completion=45 reasoning=30; cap 1500, think=False, 3 s)' }
 switch ($env:LQ_LLM) {
     'hang' { Start-Sleep -Seconds 60 }
     'hang-foreign' { Show-Loaded; Start-Sleep -Seconds 60 }
@@ -120,7 +122,7 @@ switch ($env:LQ_LLM) {
         $script:code = $LASTEXITCODE
     }
     function Set-Loaded($arr) { ConvertTo-Json -Compress -InputObject @($arr) | Set-Content -Encoding UTF8 (Join-Path $tmp 'ps.json') }
-    function Loaded($id, $key = 'qwen3.6-35b-a3b') { @{ identifier = $id; modelKey = $key } }
+    function Loaded($id, $key = 'qwen/qwen4-35b-a3b') { @{ identifier = $id; modelKey = $key } }
     function Read-Log($n) { $p = Join-Path $tmp $n; if (Test-Path $p) { @(Get-Content $p) } else { @() } }
 
     # --- pure functions ---
@@ -162,8 +164,10 @@ switch ($env:LQ_LLM) {
     Check 'batch: reads the labelled open issues' ($gl -match 'issue list -R BanditF/foxglove -l compute:local-llm --state open --json number,title,body,labels')
     Check 'batch: comment then local-review label, no close' ($gl -match 'issue comment 1 ' -and $gl -match 'issue edit 1 .*--add-label local-review' -and $gl -notmatch 'close|merge')
     $cm = @(Read-Log 'comment-1.txt')
-    Check 'batch: comment is marked and at most 20 lines' ($cm[0] -eq 'Local LLM draft (needs review): qwen3.6-35b-a3b' -and $cm.Count -le 20)
-    Check 'batch: wrapper got task, model, BelowNormal priority' (@(Read-Log 'llm.log')[0] -match '^local-queue:log-triage\|qwen3\.6-35b-a3b\|300\|BelowNormal$')
+    Check 'batch: comment is marked and at most 20 lines' ($cm[0] -eq 'Local LLM draft (needs review): qwen/qwen4-35b-a3b' -and $cm.Count -le 20)
+    Check 'batch: wrapper got task, model, BelowNormal priority' (@(Read-Log 'llm.log')[0] -match '^local-queue:log-triage\|qwen/qwen4-35b-a3b\|300\|BelowNormal$')
+    Check '#1957: the default model is the data one (models.toml), not a script literal' ((Get-Content -Raw $queue) -notmatch 'qwen3\.6|qwen4' -and (Get-Content -Raw (Join-Path $here '..\..\crates\hideout-workbench\models.toml')) -match 'name = "qwen/qwen4-35b-a3b"')
+    Check '#1957: the summary carries the token counts from the usage line' ($out -match '#1 tokens prompt=120 completion=45 reasoning=30')
     Check 'batch: prompt carries the log' ((Get-Content -Raw (Join-Path $tmp 'prompt-job-1.in.txt')) -match 'test b \.\.\. FAILED')
     Check 'batch: ops summary line written' ((Get-Content (Join-Path $env:FOXGLOVE_OPS_DIR 'summary.log')) -match 'local-queue ok')
 
@@ -178,6 +182,13 @@ switch ($env:LQ_LLM) {
     New-Item -ItemType Directory -Force (Join-Path $lay 'worktrees\_logs'), (Join-Path $lay 'worktrees\wt1\tools'), (Join-Path $lay 'main\foxglove') | Out-Null
     Check 'logs dir: a checkout in worktrees\<name> uses worktrees\_logs' ((Get-DefaultLogsDir (Join-Path $lay 'worktrees\wt1')) -eq (Join-Path $lay 'worktrees\_logs'))
     Check 'logs dir: the main checkout beside a worktrees folder finds it' ((Get-DefaultLogsDir (Join-Path $lay 'worktrees\x\y')) -eq (Join-Path $lay 'worktrees\_logs'))
+    Check 'logs dir: the checkout itself beside worktrees\_logs (main\foxglove) finds it' ((Get-DefaultLogsDir (Join-Path $lay 'main\foxglove')) -eq (Join-Path $lay 'worktrees\_logs'))
+    # the `wt` layout (wt\rel-main): the first folder up the tree with a _logs folder, named worktrees or wt
+    $lay2 = Join-Path $tmp 'lay2'
+    New-Item -ItemType Directory -Force (Join-Path $lay2 'wt\_logs'), (Join-Path $lay2 'wt\rel-main\tools'), (Join-Path $lay2 'foxglove\tools') | Out-Null
+    Check 'logs dir: a checkout in wt\<name> uses wt\_logs' ((Get-DefaultLogsDir (Join-Path $lay2 'wt\rel-main')) -eq (Join-Path $lay2 'wt\_logs'))
+    Check 'logs dir: the main checkout beside a wt folder finds wt\_logs' ((Get-DefaultLogsDir (Join-Path $lay2 'foxglove')) -eq (Join-Path $lay2 'wt\_logs'))
+    Check 'logs dir: a deeper checkout in the wt layout finds it' ((Get-DefaultLogsDir (Join-Path $lay2 'wt\rel-main\tools')) -eq (Join-Path $lay2 'wt\_logs'))
     $rt = @($sharedLogs, $log)   # _logs first, then another root
     Set-Content (Join-Path $sharedLogs 'only-shared.txt') 'shared'
     Set-Content (Join-Path $sharedLogs 'both.txt') 'from shared'; Set-Content (Join-Path $log 'both.txt') 'from repo'
@@ -197,6 +208,15 @@ switch ($env:LQ_LLM) {
     Check 'input: a junction out of _logs refused' ((Resolve-JobInput 'jn\secret.txt' $rt).Why -match 'refused .*link')
     [IO.Directory]::Delete((Join-Path $sharedLogs 'jn'))   # removes the link only, never its target
 
+    # #1957: one leading `_logs/` or `_logs\` is dropped; nothing else
+    Check 'input: a leading _logs/ resolves to the same file as without it' ((Resolve-JobInput '_logs/only-shared.txt' $rt).Path -eq (Join-Path $sharedLogs 'only-shared.txt') -and (Resolve-JobInput '_logs\sub\deep.txt' $rt).Path -eq (Join-Path $sharedLogs 'sub\deep.txt'))
+    Check 'input: only ONE _logs/ is dropped, and _logsx/ or a later _logs/ is not touched' ((Resolve-JobInput '_logs/_logs/only-shared.txt' $rt).Why -match 'not found' -and (Resolve-JobInput '_logsx/only-shared.txt' $rt).Why -match 'not found' -and (Resolve-JobInput 'sub/_logs/only-shared.txt' $rt).Why -match 'not found')
+    Check 'input: _logs/ alone and _logs/.. stay refused or unusable' ((Resolve-JobInput '_logs/' $rt).Why -match 'refused' -and (Resolve-JobInput '_logs/../gate.log' $rt).Why -match 'refused')
+
+    Reset-State
+    Set-Issues @((Issue 1 "type: log-triage`ninput: _logs/only-shared.txt"))
+    Run-Queue
+    Check 'queue: input _logs/only-shared.txt posts like the bare name' ($code -eq 0 -and $out -match 'posted 1, skipped 0' -and (Get-Content -Raw (Join-Path $tmp 'prompt-job-1.in.txt')) -match 'shared')
     Reset-State
     Set-Issues @((Issue 1 "type: log-triage`ninput: only-shared.txt"))
     Push-Location $tmp   # a different cwd than the repo or _logs
@@ -252,6 +272,7 @@ switch ($env:LQ_LLM) {
     Set-Issues $oneJob
     Run-Queue
     Check '#1957: wrapper exit 6 is reported as thinking used the cap, nothing posted' ($code -eq 1 -and $out -match 'no answer: thinking used the cap' -and $out -match 'failed 1' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+    Check '#1957: a capped run still reports its token counts' ($out -match '#1 tokens prompt=120 completion=45 reasoning=30')
 
     # --- game gate: at the start, and between jobs ---
     Reset-State; $env:LQ_GAME_AT = '1'
