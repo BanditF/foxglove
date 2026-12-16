@@ -42,14 +42,19 @@ impl Registry {
         check_root(&dir).map_err(bad)?;
         let parent = dir.parent().expect("a data root has a parent");
         for p in [parent, dir.as_path()] {
-            if is_link(p) && p.exists() {
+            // Any reparse point is refused, a dangling one too (`is_link` looks at the entry
+            // itself, not its target).
+            if is_link(p) {
                 return Err(bad(format!("{} is a link", p.display())));
             }
             hideout_acl::create_private_dir_all(p)?;
-        }
-        // Made now, or there before: either way a real folder and not a link into somewhere else.
-        if is_link(&dir) || !dir.is_dir() {
-            return Err(bad(format!("{} is not a plain folder", dir.display())));
+            // A folder that was there before keeps whatever ACL it had: fix it. Checked as a
+            // plain folder again right before, so the ACL is not set through a link put there
+            // since the check above.
+            if is_link(p) || !p.is_dir() {
+                return Err(bad(format!("{} is not a plain folder", p.display())));
+            }
+            hideout_acl::ensure_private_dir(p)?;
         }
         Ok(dir)
     }
@@ -58,15 +63,27 @@ impl Registry {
     /// or another id's, and no link inside it is followed. Only for a caller that holds the
     /// user's choice to delete (`[lifecycle] data`, contract §7.4); [`Registry::remove`] never
     /// calls it, so a Remove that was not told to delete leaves the folder. Refused while `id`
-    /// runs. `Ok(false)`: there was no folder.
+    /// runs, and when `app-data` itself is a link. An id that can't name a folder is an error.
+    /// `Ok(false)`: there was no folder.
     pub fn remove_app_data(&self, id: &str) -> Result<bool, Failure> {
         if self.running.contains_key(id) {
             return Err(Failure::Running(id.into()));
         }
         let Some(dir) = self.app_data_dir(id) else {
-            return Ok(false);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{id:?} can't name a data folder"),
+            )
+            .into());
         };
         let parent = dir.parent().expect("a data root has a parent");
+        if is_link(parent) {
+            return Err(io::Error::other(format!(
+                "{} is a link; nothing is deleted through it",
+                parent.display()
+            ))
+            .into());
+        }
         match std::fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),

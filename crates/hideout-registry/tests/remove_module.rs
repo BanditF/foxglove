@@ -811,7 +811,7 @@ fn remove_keeps_the_data_root_and_delete_takes_only_that_ids_folder() {
     assert!(other.join("keep.txt").is_file(), "another id's stays");
     assert!(!again.remove_app_data(ID).unwrap());
     // An id that is not one plain piece deletes nothing.
-    assert!(!again.remove_app_data("..").unwrap());
+    assert!(again.remove_app_data("..").is_err());
     assert!(other.join("keep.txt").is_file());
 }
 
@@ -837,4 +837,90 @@ fn a_linked_data_root_is_refused_and_never_followed() {
     assert!(f.reg.remove_app_data(ID).unwrap());
     assert!(!link.exists());
     assert!(target.join("precious.txt").is_file(), "the target stays");
+}
+
+/// A folder that was there before, with a broad ACL, is made current-user-only on the ask.
+#[test]
+fn an_existing_data_root_with_a_broad_acl_is_made_private() {
+    let f = adopted("data-root-acl");
+    let dir = f.home.join("app-data").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&dir)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+    let before = hideout_acl::dacl(&dir).unwrap();
+    assert!(
+        before.aces.iter().any(|e| e.sid == "S-1-5-32-545"),
+        "{before:?}"
+    );
+
+    assert_eq!(f.reg.ensure_app_data_dir(ID).unwrap(), dir);
+
+    let after = hideout_acl::dacl(&dir).unwrap();
+    assert!(after.protected, "{after:?}");
+    assert!(
+        after.aces.iter().all(|e| e.sid != "S-1-5-32-545"),
+        "{after:?}"
+    );
+}
+
+/// A dangling junction is a link all the same: refused, not made into a folder.
+#[test]
+fn a_dangling_link_as_the_data_root_is_refused() {
+    let f = adopted("data-root-dangling");
+    let target = temp("data-root-dangling-target");
+    std::fs::create_dir_all(f.home.join("app-data")).unwrap();
+    let link = f.home.join("app-data").join(ID);
+    junction(&link, &target);
+    std::fs::remove_dir(&target).unwrap();
+    assert!(f.reg.ensure_app_data_dir(ID).is_err());
+    assert!(!target.exists(), "nothing was made behind the link");
+}
+
+/// `app-data` itself a junction: nothing is made through it and nothing outside is deleted.
+#[test]
+fn a_linked_app_data_folder_is_refused_and_nothing_outside_is_deleted() {
+    let f = adopted("data-root-parent-link");
+    let outside = temp("data-root-parent-outside");
+    std::fs::create_dir_all(outside.join(ID)).unwrap();
+    std::fs::write(outside.join(ID).join("precious.txt"), b"x").unwrap();
+    junction(&f.home.join("app-data"), &outside);
+
+    assert!(f.reg.ensure_app_data_dir(ID).is_err());
+    assert!(f.reg.remove_app_data(ID).is_err());
+    assert!(outside.join(ID).join("precious.txt").is_file());
+}
+
+/// A junction inside the root is unlinked on delete, not followed.
+#[test]
+fn an_inner_link_is_unlinked_not_followed() {
+    let f = adopted("data-root-inner-link");
+    let mine = f.reg.ensure_app_data_dir(ID).unwrap();
+    let outside = temp("data-root-inner-outside");
+    std::fs::write(outside.join("precious.txt"), b"x").unwrap();
+    junction(&mine.join("inner"), &outside);
+
+    assert!(f.reg.remove_app_data(ID).unwrap());
+    assert!(!mine.exists());
+    assert!(outside.join("precious.txt").is_file());
+}
+
+/// The delete is refused while the module runs.
+#[test]
+fn the_data_root_is_not_deleted_while_the_module_runs() {
+    let mut f = adopted("data-root-running");
+    allow_everything(&mut f.reg, &f.install.join("hub.exe"));
+    f.reg.set_enabled(ID, true).unwrap();
+    let mine = f.reg.ensure_app_data_dir(ID).unwrap();
+    let launch = f.reg.pre_launch(ID).unwrap();
+    f.reg.mark_running(&launch);
+    assert!(matches!(
+        f.reg.remove_app_data(ID),
+        Err(Failure::Running(_))
+    ));
+    assert!(mine.is_dir());
 }

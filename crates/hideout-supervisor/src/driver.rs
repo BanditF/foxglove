@@ -728,6 +728,15 @@ pub mod host;
 
 /// The launch variable that carries a module's data root (contract §7.5, v1.48).
 pub(crate) const DATA_ROOT_VAR: &str = "HIDEOUT_DATA_ROOT";
+/// Sets the data root of a child, or takes it away: never the hub's own value of the name, so a
+/// root that was not made is absent.
+fn set_data_root(cmd: &mut Command, root: Option<&Path>) {
+    match root {
+        Some(root) => cmd.env(DATA_ROOT_VAR, root),
+        None => cmd.env_remove(DATA_ROOT_VAR),
+    };
+}
+
 /// What [`Supervisor::launch`] answers when the manifest's `hub` isn't served (§7.8 needs-hub).
 const NEEDS_HUB: &str = "manifest.hub";
 /// A launch error that is the program missing: the text after it is its path.
@@ -4013,7 +4022,7 @@ impl Supervisor {
             cmd.args(&run[1..]).current_dir(&cwd).stderr(self.log(id));
             // The legacy bridge (§8.2): stdin and stdout are the router connection.
             cmd.env("HIDEOUT_INSTANCE", instance.to_string());
-            cmd.env_remove(DATA_ROOT_VAR);
+            set_data_root(&mut cmd, None);
             let hub = self.0.hub.clone();
             Child::Plain(
                 job.spawn_with(cmd, |c| hub.spawn_stdio(id, c))
@@ -4032,11 +4041,7 @@ impl Supervisor {
                 .env("HIDEOUT_HUB_PID", std::process::id().to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());
-            // Never the hub's own value of the name: a root that was not made is absent.
-            match &data_root {
-                Some(root) => cmd.env(DATA_ROOT_VAR, root),
-                None => cmd.env_remove(DATA_ROOT_VAR),
-            };
+            set_data_root(&mut cmd, data_root.as_deref());
             Child::Plain(job.spawn(cmd).map_err(|e| format!("{e}"))?)
         };
         let pid = child.id();
@@ -5732,5 +5737,36 @@ mod prepared_tests {
         assert!(map.is_empty());
         assert_eq!(next_expiry(&map), None);
         std::fs::OpenOptions::new().write(true).open(&a).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod data_root_env_tests {
+    use super::*;
+
+    fn env_of(cmd: &Command, name: &str) -> Option<Option<String>> {
+        cmd.get_envs()
+            .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    /// The plain launch path and the legacy bridge: the child carries the root when one was
+    /// made, and is told to drop the hub's own value of the name when not.
+    #[test]
+    fn a_child_gets_the_data_root_or_loses_the_hubs_value() {
+        let mut with = Command::new("x");
+        set_data_root(&mut with, Some(Path::new(r"C:\h\app-data\a.b")));
+        assert_eq!(
+            env_of(&with, DATA_ROOT_VAR),
+            Some(Some(r"C:\h\app-data\a.b".to_string()))
+        );
+        let mut without = Command::new("x");
+        without.env(DATA_ROOT_VAR, "stale");
+        set_data_root(&mut without, None);
+        assert_eq!(
+            env_of(&without, DATA_ROOT_VAR),
+            Some(None),
+            "removed, not set"
+        );
     }
 }

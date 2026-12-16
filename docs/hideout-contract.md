@@ -51,8 +51,11 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   - the folder is `<hub folder>\app-data\<module id>\` (§2.3), **per module id, not per
     version**: unlike `initialize.data_dir` (the per-version `data\`), it is long-lived. An update,
     a version folder swap and the removal of one version leave it as it is;
-  - the hub makes it before the launch, with an ACL for the current user only (§2.3), and never
-    writes into it. Only the module does. The same value goes to every instance of that id, so a
+  - the hub makes it before the launch when it can, with an ACL for the current user only (§2.3)
+    (an existing folder gets that ACL too), and never writes into it. A hub that can't make it, or
+    can't vouch for it (the path or the folder is a link, or not a plain local path), leaves the
+    variable out and starts the module all the same; a module that talks over the legacy stdio
+    bridge (§8.2) never gets it. Only the module writes there. The same value goes to every instance of that id, so a
     hand-over's old and new instance share it (the module picks its one writer, for example with a
     lock file of its own);
   - a contained module's own container SID also gets write access to it, as for `data\` (§7.7).
@@ -3141,8 +3144,9 @@ LSP-style: capabilities and versions are exchanged once.
      hub) skips the check.
    - (v1.48) `HIDEOUT_DATA_ROOT`: the absolute path of the module's data root,
      `<hub folder>\app-data\<module id>\`, per id and not per version (§2.3). The hub made it
-     before the launch, for the current user only, and never writes in it. An older hub does not
-     set it, so a module without it uses its own earlier place. It is not `initialize.data_dir`
+     before the launch, for the current user only, and never writes in it. A hub that can't make
+     it or can't vouch for it leaves the variable out, and a stdio-bridge module (§8.2) never gets
+     it. An older hub does not set it either, so a module without it uses its own earlier place. It is not `initialize.data_dir`
      (the per-version `data\`).
 2. **Connect.** The module sends `initialize {id, version, instance, token, hub, api}`. The hub
    checks the token, the pid and the exe hash (#1155-B: the verified path and hash are kept for
