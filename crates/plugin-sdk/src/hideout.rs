@@ -243,17 +243,90 @@ pub struct Launch {
     pub pipe: String,
     pub token: String,
     pub instance: String,
+    /// The module's long-lived data folder, from `HIDEOUT_DATA_ROOT`: `<hub>\app-data\<module id>\`,
+    /// made by the hub before launch. It stays the same across updates and restarts, so what a
+    /// module keeps here (conversations, a store) survives; unlike `initialize.data_dir` it is
+    /// not tied to one install. `None` when the hub is older than contract 1.48 (variable
+    /// absent) or when the value failed [`check_data_root`] (one line is logged, the module
+    /// still starts). It may sit under AppData: the hub folder is there on purpose.
+    pub data_root: Option<std::path::PathBuf>,
 }
 
 impl Launch {
     pub fn from_env() -> Option<Launch> {
-        let var = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// [`Launch::from_env`] with the environment behind a function, so tests set values
+    /// without touching the process environment.
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Option<Launch> {
+        let var = |k: &str| get(k).filter(|v| !v.is_empty());
         Some(Launch {
             pipe: var("HIDEOUT_PIPE")?,
             token: var("HIDEOUT_TOKEN")?,
             instance: var("HIDEOUT_INSTANCE")?,
+            data_root: var("HIDEOUT_DATA_ROOT").and_then(|v| {
+                let p = std::path::PathBuf::from(v);
+                match check_data_root(&p, &is_link) {
+                    Ok(()) => Some(p),
+                    Err(why) => {
+                        eprintln!("HIDEOUT_DATA_ROOT ignored: {why}");
+                        None
+                    }
+                }
+            }),
         })
     }
+}
+
+/// Whether `p` is itself a link (symlink, or on Windows any reparse point such as a junction).
+/// A path that does not exist yet is not one.
+fn is_link(p: &std::path::Path) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.file_type().is_symlink()
+    }
+}
+
+/// Checks the data root the hub handed: absolute, a plain path on a drive (no `..`, no short
+/// 8.3 name, no network or device prefix), and not a link at the final path (`is_link` says).
+/// There is no AppData rule: the hub's folder is under AppData on purpose.
+pub fn check_data_root(
+    p: &std::path::Path,
+    is_link: &dyn Fn(&std::path::Path) -> bool,
+) -> std::result::Result<(), &'static str> {
+    if !p.is_absolute() {
+        return Err("not an absolute path");
+    }
+    if odd_path(p) {
+        return Err("not a plain path on a drive (.., short 8.3 name, or network/device prefix)");
+    }
+    if is_link(p) {
+        return Err("the folder is a link");
+    }
+    Ok(())
+}
+
+/// Whether `p` reaches its folder in a way that hides where it is: a `..` part, a short (8.3)
+/// name (`APPDAT~1` could be AppData), or a network (UNC) or device prefix. Shared with the
+/// Workbench's GPU folder check.
+pub fn odd_path(p: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    p.components().any(|c| match c {
+        Component::ParentDir => true,
+        Component::Normal(n) => n.to_string_lossy().contains('~'),
+        Component::Prefix(x) => !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => false,
+    })
 }
 
 /// The router pipe's name for a user (§8.2): `\\.\pipe\hideout-<user>`, keeping ASCII letters,
@@ -800,6 +873,56 @@ fn ser(value: impl Serialize) -> std::result::Result<Value, RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn vars(root: Option<&str>) -> Option<Launch> {
+        Launch::from_vars(|k| match k {
+            "HIDEOUT_PIPE" => Some("p".into()),
+            "HIDEOUT_TOKEN" => Some("t".into()),
+            "HIDEOUT_INSTANCE" => Some("i".into()),
+            "HIDEOUT_DATA_ROOT" => root.map(Into::into),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn data_root_absent_is_none_and_launch_still_works() {
+        let l = vars(None).unwrap();
+        assert_eq!((l.pipe.as_str(), l.data_root), ("p", None));
+        assert_eq!(vars(Some("")).unwrap().data_root, None);
+    }
+
+    #[test]
+    fn data_root_good_value_is_kept_under_appdata_too() {
+        let ok = r"C:\Users\a\AppData\Local\Hideout\app-data\hideout.workbench";
+        assert_eq!(vars(Some(ok)).unwrap().data_root, Some(ok.into()));
+        let verbatim = r"\\?\C:\hub\app-data\m";
+        assert!(vars(Some(verbatim)).unwrap().data_root.is_some());
+    }
+
+    #[test]
+    fn data_root_bad_values_are_none_not_an_error() {
+        for bad in [
+            r"relative\dir",
+            r"C:\hub\..\x",
+            r"C:\HUBAPP~1\m",
+            r"\\server\share\m",
+            r"\\.\pipe\m",
+            r"\\?\UNC\server\share\m",
+            r"C:rel",
+        ] {
+            let l = vars(Some(bad)).expect("the module still starts");
+            assert_eq!(l.data_root, None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn data_root_refuses_a_link_at_the_final_path_only() {
+        let p = Path::new(r"C:\hub\app-data\m");
+        assert_eq!(check_data_root(p, &|_| true), Err("the folder is a link"));
+        assert_eq!(check_data_root(p, &|q| q == Path::new(r"C:\hub")), Ok(()));
+        assert_eq!(check_data_root(p, &|_| false), Ok(()));
+    }
 
     struct Busy;
     impl Handler for Busy {

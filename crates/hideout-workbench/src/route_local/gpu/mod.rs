@@ -163,27 +163,13 @@ pub(crate) fn check_path(what: &str, p: &Path) -> Result<(), Refused> {
     if !p.is_absolute() {
         return bad("must be an absolute path");
     }
-    if odd_path(p) {
+    if foxglove_plugin::hideout::odd_path(p) {
         return bad("must be a plain path on a drive: no .. and no short (8.3) names");
     }
     if under_appdata(p) {
         return bad("must not be under AppData (packaged apps get a private copy)");
     }
     Ok(())
-}
-
-/// Whether `p` reaches its folder in a way that hides where it is: a `..` part, a short (8.3)
-/// name (`APPDAT~1` could be AppData), or a network (UNC) prefix.
-fn odd_path(p: &Path) -> bool {
-    p.components().any(|c| match c {
-        Component::ParentDir => true,
-        Component::Normal(n) => n.to_string_lossy().contains('~'),
-        Component::Prefix(x) => !matches!(
-            x.kind(),
-            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-        ),
-        _ => false,
-    })
 }
 
 /// Whether any part of `p` is a folder called AppData.
