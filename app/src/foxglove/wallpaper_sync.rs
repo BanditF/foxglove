@@ -1069,6 +1069,7 @@ fn start_worker() {
             || with(|s| (s.state.clone(), s.targets.clone(), s.reloads)),
             Settle::APP,
             super::live_feed::fullscreen_now,
+            plays_now,
             PauseMark::app(),
         );
     });
@@ -1087,7 +1088,9 @@ fn set_layers(active: Option<Vec<u8>>) {
 
 /// The worker: waits for a change and the run it starts ([`next`]), then pushes the newest
 /// state from `read` (the state, the targets, and whether Wallpaper Engine stops wallpapers
-/// under a full-screen program). `full` says whether a full-screen program is in front. `mark`
+/// under a full-screen program). `full` says whether a full-screen program is in front;
+/// `plays` whether a paired wallpaper reports itself playing (injected: it is process-wide
+/// state the tests of other modules change, #1956). `mark`
 /// is kept set while Foxglove's pause holds Wallpaper Engine (#1142); found set at start, that
 /// pause is played first.
 fn run(
@@ -1096,6 +1099,7 @@ fn run(
     read: impl Fn() -> (State, Vec<Target>, bool),
     settle: Settle,
     full: impl FnMut() -> bool,
+    mut plays: impl FnMut() -> bool,
     mut mark: PauseMark,
 ) {
     let mut pusher = Pusher::new(apply);
@@ -1136,7 +1140,7 @@ fn run(
                 if engine_check(&mut leases, pusher.apply_mut()) {
                     mark.set(false);
                 }
-                took_over(&mut leases, &mut mark, plays_now());
+                took_over(&mut leases, &mut mark, plays());
                 if matches!(
                     ctl,
                     Ctl::Pause {
@@ -1166,7 +1170,7 @@ fn run(
             Next::Quit(ack) => {
                 // Play first (when it is ours to play), then tell the wallpapers we've gone.
                 let full = screen.now();
-                took_over(&mut leases, &mut mark, plays_now());
+                took_over(&mut leases, &mut mark, plays());
                 if leases.end_all(pusher.apply_mut(), full).is_some() {
                     announce(&leases);
                 }
@@ -1183,7 +1187,7 @@ fn run(
             mark.set(leases.paused_by_lease());
             announce(&leases);
         }
-        took_over(&mut leases, &mut mark, plays_now());
+        took_over(&mut leases, &mut mark, plays());
         if leases.paused_by_lease() {
             // Paused for a lease: the newest state goes once it plays (the sent state is kept).
             continue;
@@ -2943,6 +2947,7 @@ mod tests {
                     read,
                     settle,
                     || false,
+                    || false,
                     PauseMark::at(None),
                 );
             })
@@ -3118,6 +3123,7 @@ mod tests {
                 read,
                 gaming(),
                 screen(&full),
+                || false,
                 PauseMark::at(mark),
             );
         });
@@ -3734,6 +3740,7 @@ mod tests {
                         read,
                         gaming(),
                         full,
+                        || false,
                         PauseMark::at(None),
                     );
                 })
@@ -3827,6 +3834,7 @@ mod tests {
                     read,
                     gaming(),
                     full,
+                    || false,
                     PauseMark::at(None),
                 );
             })
@@ -4087,6 +4095,7 @@ mod tests {
                 Wire(pushes_tx),
                 read,
                 settle,
+                || false,
                 || false,
                 PauseMark::at(None),
             );
