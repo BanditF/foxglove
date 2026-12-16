@@ -701,6 +701,13 @@ impl PanelHost {
         let Some(path) = picker.and_then(|p| (p.0)(title.as_deref())) else {
             return;
         };
+        self.pick_done(key, node, path);
+    }
+
+    /// A folder chosen for the `pick` button `node` of panel `key`: the `picked` event the panel
+    /// gets. The one place the picker's answer goes, for the Windows picker and for lab control's
+    /// `add-folder` (#1940), so what follows is the same.
+    pub(crate) fn pick_done(&mut self, key: &PanelKey, node: &str, path: String) {
         self.emit(Interaction {
             key: key.clone(),
             node: node.to_string(),
@@ -708,6 +715,34 @@ impl PanelHost {
             value: Value::String(path),
             optimistic: false,
         });
+    }
+
+    /// The id of the first `pick` folder button in panel `key`'s tree that can be pressed.
+    pub fn pick_button(&self, key: &PanelKey) -> Option<String> {
+        fn walk(n: &Node) -> Option<String> {
+            let pick = n.kind == "button"
+                && n.props.get("pick").and_then(Value::as_str) == Some("folder")
+                && n.props.get("disabled").and_then(Value::as_bool) != Some(true);
+            if pick {
+                return Some(n.id.clone());
+            }
+            n.children.iter().find_map(walk)
+        }
+        self.panel(key)
+            .filter(|p| p.live())
+            .and_then(|p| walk(&p.tree))
+    }
+
+    /// Lab control's `add-folder` (#1940): `path` is the answer of the Windows folder picker for
+    /// the `pick` button of panel `key`, through [`Self::pick_done`]. Refused when the panel has
+    /// no such button now.
+    pub fn pick_with(&mut self, key: &PanelKey, path: &str) -> Result<(), String> {
+        let node = self.pick_button(key).ok_or_else(|| {
+            "this page has no Choose folder button; open the Workbench's New conversation page first"
+                .to_string()
+        })?;
+        self.pick_done(key, &node, path.to_string());
+        Ok(())
     }
 
     /// What `module`'s manifest declares (§4.7). The tray panel and the generated page sections

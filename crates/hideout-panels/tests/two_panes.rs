@@ -778,3 +778,26 @@ fn a_long_path_in_a_row_leaves_what_follows_readable() {
         assert!(drawn.ends_with('\u{2026}'), "at {width}: {drawn:?}");
     }
 }
+
+/// #1940: lab control's `add-folder` goes through the picker's own path: the same `picked` event
+/// from the same button, and none when the page has no such button.
+#[test]
+fn a_folder_given_by_lab_control_sends_what_the_picker_sends() {
+    let Some(mut page) = Page::new(600.0, chooser()) else {
+        return;
+    };
+    let (p, _) = picker(Some(FOLDER));
+    page.host.folder_picker = Some(p);
+    page.click("choose");
+    let by_picker = page.sent();
+    assert_eq!(page.host.pick_button(&key()).as_deref(), Some("choose"));
+    page.host.pick_with(&key(), FOLDER).unwrap();
+    let by_lab = page.sent();
+    assert_eq!(by_picker, by_lab);
+    assert_eq!(by_lab, [("picked".to_string(), json!(FOLDER))]);
+    let Some(mut plain) = Page::new(600.0, column("root", "T", vec![])) else {
+        return;
+    };
+    assert!(plain.host.pick_with(&key(), FOLDER).is_err());
+    assert!(plain.sent().is_empty());
+}

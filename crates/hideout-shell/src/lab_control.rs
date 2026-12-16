@@ -36,6 +36,12 @@
 //!   in the next frame, which hands it to the supervisor as a broken panel does. A hub that set
 //!   no handler (not a lab hub) refuses them.
 //!
+//! - **Project folder** (#1940: `add-folder <path>`): a folder given as the folder picker's answer
+//!   for the Choose folder button of the page on screen, through the same path the picker's
+//!   answer takes (`PanelHost::pick_done`), so the rows after it are the real ones. Refused in
+//!   the installed build, and for a path that is not a full path to a real folder (a missing
+//!   one, a file, a link or junction), each with what to do next.
+//!
 //! What it does not prove (each stays one hand check, docs/hideout-lab.md): that Windows
 //! delivers a real click, double click or key to the icon (the shell's own messages, its
 //! double-click timing and `Shell_NotifyIcon` focus handling), that the keyboard reaches the
@@ -198,6 +204,10 @@ struct Inner {
     quarantines: Vec<(String, u64)>,
     /// View changes for the hub's next frame (`set-theme`, `set-size`, G4): (what, ticket).
     views: Vec<(View, u64)>,
+    /// Project folders the hub's next frame adds (`add-folder`, #1940): (path, ticket).
+    folders: Vec<(String, u64)>,
+    /// What the frame did with each folder it took: Ok, or what to do next.
+    folder_results: HashMap<u64, Result<(), String>>,
 }
 
 /// A view change a lab script asks of the main window: its theme or its inner size.
@@ -291,6 +301,43 @@ impl Lab {
         t
     }
 
+    /// Queues a project folder for the hub's next frame (`add-folder`, #1940); its ticket.
+    pub fn queue_folder(&self, path: &str) -> u64 {
+        let mut i = self.lock();
+        i.next_ticket += 1;
+        let t = i.next_ticket;
+        i.folders.push((path.into(), t));
+        t
+    }
+
+    /// The queued folders (path, ticket), for the hub's frame to add as the picker's answer; it
+    /// reports each with [`Lab::folder_done`] in the same frame.
+    pub fn take_folders(&self) -> Vec<(String, u64)> {
+        let mut i = self.lock();
+        let all = std::mem::take(&mut i.folders);
+        let Some(took) = all.iter().map(|f| f.1).max() else {
+            return Vec::new();
+        };
+        i.taken = i.taken.max(took);
+        i.taken_pass = i.root_passes;
+        drop(i);
+        self.cv.notify_all();
+        all
+    }
+
+    /// What the frame did with the folder of `ticket`.
+    pub fn folder_done(&self, ticket: u64, result: Result<(), String>) {
+        self.lock().folder_results.insert(ticket, result);
+    }
+
+    /// The frame's answer for `ticket`, once (it is read after the pass that took it).
+    fn folder_result(&self, ticket: u64) -> Result<(), String> {
+        self.lock()
+            .folder_results
+            .remove(&ticket)
+            .unwrap_or_else(|| Err("the hub did not answer".into()))
+    }
+
     /// Queues a view change for the hub's next frame (`set-theme`, `set-size`); its ticket.
     pub fn queue_view(&self, v: View) -> u64 {
         let mut i = self.lock();
@@ -355,6 +402,7 @@ impl Lab {
                 i.settings.retain(|q| q.3 != ticket);
                 i.quarantines.retain(|q| q.1 != ticket);
                 i.views.retain(|q| q.1 != ticket);
+                i.folders.retain(|q| q.1 != ticket);
                 return Err(format!(
                     "no pass of the window within {} s (is it on screen?)",
                     timeout.as_secs()
@@ -577,6 +625,72 @@ pub fn take_settings() -> Vec<(String, String, serde_json::Value)> {
     LAB.get().map(|l| l.take_settings()).unwrap_or_default()
 }
 
+/// Folders `add-folder` queued for this frame, with their tickets (none on the user's hub).
+pub fn take_folders() -> Vec<(String, u64)> {
+    LAB.get().map(|l| l.take_folders()).unwrap_or_default()
+}
+
+/// Reports what the frame did with the folder of `ticket` (no-op without lab control).
+pub fn folder_done(ticket: u64, result: Result<(), String>) {
+    if let Some(l) = LAB.get() {
+        l.folder_done(ticket, result);
+    }
+}
+
+/// Whether this is a build that has lab switches (a developer build); the installed build has
+/// none, and `add-folder` is refused in it.
+pub const LAB_BUILD: bool = cfg!(feature = "lab-switches");
+
+/// Why `add-folder` is refused in the installed build.
+pub const ADD_FOLDER_NOT_HERE: &str = "add-folder is for developer builds only; in this build \
+use Choose folder on the Workbench page instead";
+
+/// What `add-folder <path>` accepts: a full path to a real folder, not a link. `lab_build` is
+/// [`LAB_BUILD`] (a parameter so a test can be the installed build). The error says what to do.
+pub fn check_folder(raw: &str, lab_build: bool) -> Result<String, String> {
+    if !lab_build {
+        return Err(ADD_FOLDER_NOT_HERE.into());
+    }
+    let path = raw.trim().trim_matches('"');
+    if path.is_empty() {
+        return Err("add-folder <path>: give the full path of the folder to add".into());
+    }
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err(format!(
+            "add-folder: `{path}` is not a full path; give it from the drive letter (C:\\...)"
+        ));
+    }
+    let meta = std::fs::symlink_metadata(p).map_err(|_| {
+        format!("add-folder: no folder at `{path}`; check the path or create the folder first")
+    })?;
+    if is_link(&meta) {
+        return Err(format!(
+            "add-folder: `{path}` is a link or junction; give the real folder it points to"
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "add-folder: `{path}` is a file, not a folder; give the folder that holds it"
+        ));
+    }
+    Ok(path.to_string())
+}
+
+/// A symbolic link, junction or other reparse point.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 /// View changes `set-theme` and `set-size` queued for this frame (none on the user's hub).
 pub fn take_views() -> Vec<View> {
     LAB.get().map(|l| l.take_views()).unwrap_or_default()
@@ -761,7 +875,7 @@ const WM_RBUTTONUP: u32 = 0x0205;
 pub const HELP: &str = "verbs: state | frames <ms> [<from_t>] | tray-click | tray-double-click [<gap_ms>] | \
 tray-menu | tray-menu-model | tray-key-select | menu-key <down|up|left|right|enter|esc|home|end> | menu-pick <text> | \
 set-theme <light|dark|system> | set-size <w> <h> | key <chord> [main|flyout] | text <text> | click <name>[#n]|@<i> [main|flyout] | focus <tab or page> | \
-open-flyout | close-flyout | close-window | set-setting <module> <name> <value> | \
+open-flyout | close-flyout | close-window | set-setting <module> <name> <value> | add-folder <path> | \
 update-ready <module> [<reason>] | update-waiting <module> <permission>... | updating <module> | \
 quarantine <module>";
 
@@ -1007,6 +1121,26 @@ fn run_verb(
                 serde_json::json!({"verb": verb, "t": t, "module": module, "name": name,
                 "value": value, "settled": settled}),
             )
+        }
+        // A project folder added as the folder picker's answer (#1940), for the page's Choose
+        // folder button, which UI Automation can't fill the Windows dialog of: the hub's next
+        // frame sends the page the same `picked` event the picker's answer is.
+        "add-folder" => {
+            let path = check_folder(rest, LAB_BUILD)?;
+            if !main_on {
+                return Err(
+                    "the main window is not on screen (tray-double-click or menu-pick Open Hideout)"
+                        .into(),
+                );
+            }
+            let ticket = lab.queue_folder(&path);
+            host.wake();
+            let t = lab.now_ms();
+            let passes = lab.wait_taken(ticket, PASS_TIMEOUT)?;
+            host.wake();
+            let settled = lab.wait_pass_after(passes, SETTLE_TIMEOUT);
+            lab.folder_result(ticket)?;
+            Ok(serde_json::json!({"verb": verb, "t": t, "folder": path, "settled": settled}))
         }
         // The supervisor's update states (#1096), lab modules of a lab hub only: through its
         // update step and the module's real drain call (driver_lab.rs in hideout-supervisor).
@@ -1715,6 +1849,123 @@ mod tests {
         assert!(lab.wait_taken(t, Duration::from_millis(30)).is_err());
         assert!(lab.lock().queue.is_empty());
         assert!(!lab.wait_pass_after(0, Duration::from_millis(10)));
+    }
+
+    /// A scratch folder inside the worktree (never the user's folders), removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("scratch-1940-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// #1940: `add-folder` takes a full path to a real folder in a developer build.
+    #[test]
+    fn add_folder_takes_a_real_folder() {
+        let dir = Scratch::new("ok");
+        let path = dir.0.to_str().unwrap();
+        assert_eq!(check_folder(path, true), Ok(path.to_string()));
+        assert_eq!(
+            check_folder(&format!("  \"{path}\" "), true),
+            Ok(path.into())
+        );
+    }
+
+    /// #1940: the installed build refuses, in one sentence that says what to do instead.
+    #[test]
+    fn add_folder_is_refused_in_the_installed_build() {
+        let dir = Scratch::new("installed");
+        let err = check_folder(dir.0.to_str().unwrap(), false).unwrap_err();
+        assert_eq!(err, ADD_FOLDER_NOT_HERE);
+        assert!(err.contains("developer builds") && err.contains("Choose folder"));
+        assert_eq!(err.matches(". ").count(), 0, "one sentence: {err}");
+        assert_eq!(LAB_BUILD, cfg!(feature = "lab-switches"));
+    }
+
+    /// #1940: no path, a relative one, a missing one, a file and a link are each refused, with
+    /// what to do next.
+    #[test]
+    fn add_folder_refuses_what_is_not_a_real_folder() {
+        let dir = Scratch::new("bad");
+        let base = &dir.0;
+        let file = base.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let gone = base.join("gone");
+        let cases = [
+            ("", "give the full path"),
+            (r"some\relative", "not a full path"),
+            (gone.to_str().unwrap(), "no folder at"),
+            (file.to_str().unwrap(), "is a file, not a folder"),
+        ];
+        for (raw, says) in cases {
+            let err = check_folder(raw, true).unwrap_err();
+            assert!(err.contains(says), "{raw}: {err}");
+        }
+        // A junction is a reparse point (made with `mklink /J`; no rights needed).
+        #[cfg(windows)]
+        {
+            let target = base.join("real");
+            std::fs::create_dir(&target).unwrap();
+            let link = base.join("link");
+            use std::os::windows::process::CommandExt as _;
+            let made = std::process::Command::new("cmd")
+                .creation_flags(0x0800_0000)
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            let err = check_folder(link.to_str().unwrap(), true).unwrap_err();
+            assert!(err.contains("link or junction"), "{err}");
+            assert!(err.contains("real folder"), "{err}");
+            // Remove the junction itself, not what it points to.
+            std::fs::remove_dir(&link).unwrap();
+        }
+    }
+
+    /// #1940: a verb with a bad path is refused before anything is queued for the frame.
+    /// Lab builds only: an installed build refuses every path with the developer-builds sentence.
+    #[test]
+    #[cfg(feature = "lab-switches")]
+    fn add_folder_queues_nothing_when_refused() {
+        let lab = Lab::new(ViewportId::from_hash_of("fly"));
+        let fake = Fake::default();
+        let r = json(&answer(r"add-folder X:\no\such\folder", &lab, &fake));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("no folder at"), "{r}");
+        assert!(lab.take_folders().is_empty());
+    }
+
+    /// #1940: the queued folder is taken once by the frame, which reports back what it did.
+    #[test]
+    fn a_queued_folder_is_taken_once_and_answered() {
+        let lab = Lab::new(ViewportId::from_hash_of("fly"));
+        let t = lab.queue_folder(r"C:\x");
+        assert_eq!(lab.take_folders(), vec![(r"C:\x".to_string(), t)]);
+        assert!(lab.take_folders().is_empty());
+        assert!(lab.folder_result(t).is_err(), "no answer yet");
+        lab.folder_done(t, Ok(()));
+        assert_eq!(lab.folder_result(t), Ok(()));
+        let t2 = lab.queue_folder(r"C:\y");
+        lab.take_folders();
+        lab.folder_done(t2, Err("no button".into()));
+        assert_eq!(lab.folder_result(t2), Err("no button".into()));
+        // Untaken: dropped on the timeout.
+        let t3 = lab.queue_folder(r"C:\z");
+        assert!(lab.wait_taken(t3, Duration::from_millis(30)).is_err());
+        assert!(lab.take_folders().is_empty());
     }
 
     /// `set-setting` (#995.3): the value as JSON or as text, taken by the hub's next frame.
