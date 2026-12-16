@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Rolls the modules' own logs (`logs\<id>.log`) that are over their cap, on the file system's notice (#1830).
+//! Rolls the modules' own logs (`logs\<id>.log`) that are over their cap, on the file system's
+//! notice (#1830).
 //!
 //! The module's stderr stays the plain file handle it always was (opened for append), so it
 //! works the same for a module the hub started and for one a later hub adopts. What is new is
 //! one thread for the hub's life that blocks on a directory change notification for the `logs`
-//! folder (size and last-write changes) and, when told, looks at the module logs there and rolls any over
-//! the cap with [`crate::host::roll_in_place`]. Nothing here polls, and nothing runs while no
-//! log changes. The folder is watched, not handles, so an adopted module's log is covered too.
+//! folder (size and last-write changes) and, when a `*.log` name is reported, looks at the
+//! module logs there and rolls any over the cap with [`crate::host::roll_in_place`]. Nothing
+//! here polls, and nothing runs while no log changes. The folder is watched, not handles, so
+//! an adopted module's log is covered too.
 //!
 //! Limits, stated plainly. Windows does not report a log's growth on each write: the change
 //! is reported when the file is flushed or its last handle closes (measured here: a handle that
@@ -14,16 +16,22 @@
 //! rolls a log at the hub's start (which covers adopted modules), when a module's last handle
 //! to it closes (exit, restart), and when a module flushes; it does NOT stop one module run
 //! from growing a log past the cap between those points. Bytes appended between the copy and
-//! the emptying of a roll are lost. A failed roll leaves the file as it was and is tried again
-//! on the next notification (one log line per file until it works).
+//! the emptying of a roll are lost. Two hubs overlapping while one quits may both roll: the
+//! worst case is a duplicated note line or a few lost lines.
+//!
+//! A flood of notices cannot spin it: scans are at least [`Pace::min_gap`] apart (the wait is on
+//! the quit event, so a stop is never held up), names other than `*.log` (a roll's own temp
+//! file, `.1`) are ignored, and a file whose roll failed is not tried again for
+//! [`Pace::backoff`] (checked when the next notice comes; no timer).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_OPERATION_ABORTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -34,11 +42,32 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, INFINITE,
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-/// A raw handle moved to the watcher thread, which closes it.
+/// How a roll is done: `(log, cap)`; whether it rolled.
+type Roller = Box<dyn FnMut(&Path, u64) -> io::Result<bool> + Send>;
+
+/// The watcher's pacing.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// The least time between two scans.
+    pub min_gap: Duration,
+    /// How long a file whose roll failed is left alone.
+    pub backoff: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            min_gap: Duration::from_millis(250),
+            backoff: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A raw handle lent to the watcher thread; it does not close it.
 struct H(usize);
 
 impl H {
@@ -47,7 +76,8 @@ impl H {
     }
 }
 
-/// The watcher of a hub's `logs` folder. Dropping it stops the thread and waits for it.
+/// The watcher of a hub's `logs` folder. Dropping it stops the thread, waits for it, and closes
+/// the handles.
 pub struct LogWatch {
     quit: usize,
     thread: Option<JoinHandle<()>>,
@@ -59,10 +89,20 @@ impl LogWatch {
     /// rolled first (a module adopted from the last hub may have grown one). `Err` when the
     /// folder or the events can't be had; the supervisor then runs with the start-time cap only.
     pub fn start(dir: &Path, cap: u64) -> io::Result<LogWatch> {
+        Self::start_with(
+            dir,
+            cap,
+            Pace::default(),
+            Box::new(crate::host::roll_in_place),
+        )
+    }
+
+    /// [`LogWatch::start`] with its pacing and the roll given (a test counts the attempts).
+    pub fn start_with(dir: &Path, cap: u64, pace: Pace, roller: Roller) -> io::Result<LogWatch> {
         std::fs::create_dir_all(dir)?;
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: plain calls with valid arguments; each handle made here is closed exactly once,
-        // by the thread (or below, when the thread can't start).
+        // SAFETY: plain calls with valid arguments; each handle made here is closed exactly once:
+        // `quit` by `Drop` (or below), the other two by the thread's end (or below).
         let (folder, io_ev, quit) = unsafe {
             let folder = CreateFileW(
                 wide.as_ptr(),
@@ -95,12 +135,11 @@ impl LogWatch {
         let thread = std::thread::Builder::new()
             .name("module-log-watch".into())
             .spawn(move || {
-                watch(&path, cap, &f, &i, &q);
-                // SAFETY: the thread owns these three handles.
+                watch(&path, cap, pace, roller, &f, &i, &q);
+                // SAFETY: the thread owns these two handles; `quit` is the watcher's.
                 unsafe {
                     CloseHandle(f.get());
                     CloseHandle(i.get());
-                    CloseHandle(q.get());
                 }
                 flag.store(true, Ordering::SeqCst);
             });
@@ -111,7 +150,7 @@ impl LogWatch {
                 done,
             }),
             Err(e) => {
-                // The closure (and its handles) were dropped unrun: close them here.
+                // The closure (and what it held) was dropped unrun: close all three here.
                 // SAFETY: nothing else holds them.
                 unsafe {
                     CloseHandle(folder);
@@ -131,44 +170,120 @@ impl LogWatch {
 
 impl Drop for LogWatch {
     fn drop(&mut self) {
-        // SAFETY: the event stays open until the thread, joined below, closes it.
+        // SAFETY: `quit` is closed only here, after the thread (which only waits on it) is joined.
         unsafe { SetEvent(self.quit as HANDLE) };
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // SAFETY: as above; nothing uses it any more.
+        unsafe { CloseHandle(self.quit as HANDLE) };
     }
 }
 
-/// Rolls every `*.log` in `dir` over `cap`. Files that fail are logged once until they work.
-fn scan(dir: &Path, cap: u64, failing: &mut BTreeSet<PathBuf>) {
+/// Rolls every `*.log` in `dir` over `cap`, skipping links and files in their back-off. A
+/// failure is logged once and puts the file in back-off until `now + pace.backoff`.
+fn scan(
+    dir: &Path,
+    cap: u64,
+    pace: Pace,
+    roll: &mut Roller,
+    failing: &mut BTreeMap<PathBuf, Instant>,
+) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
         let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("log") {
+        if !is_log(&path) {
             continue;
         }
-        if !e.metadata().is_ok_and(|m| m.is_file() && m.len() > cap) {
+        // `DirEntry::metadata` does not follow a link; `roll_in_place` refuses one too.
+        if !e.metadata().is_ok_and(|m| m.is_file() && m.len() > cap) || crate::host::is_link(&path)
+        {
+            failing.remove(&path);
             continue;
         }
-        match crate::host::roll_in_place(&path, cap) {
+        if failing
+            .get(&path)
+            .is_some_and(|until| Instant::now() < *until)
+        {
+            continue;
+        }
+        match roll(&path, cap) {
             Ok(_) => {
                 failing.remove(&path);
             }
             Err(err) => {
-                if failing.insert(path.clone()) {
-                    log::warn!("supervisor: {}: not rolled: {err}", path.display());
-                }
+                log::warn!(
+                    "supervisor: {}: not rolled (not tried again for {}s): {err}",
+                    path.display(),
+                    pace.backoff.as_secs()
+                );
+                failing.insert(path, Instant::now() + pace.backoff);
             }
         }
     }
 }
 
-fn watch(dir: &Path, cap: u64, folder: &H, io_ev: &H, quit: &H) {
-    let mut failing = BTreeSet::new();
-    // DWORD-aligned, as the call needs; the contents are not read: any change means "look".
+/// Whether `p` is named `*.log` (not `.log.1`, not a temp file).
+fn is_log(p: &Path) -> bool {
+    p.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case("log"))
+}
+
+/// Whether the notification in `buf` (`n` bytes) names a `*.log` file, or can't be read (an
+/// overflow comes back empty): then it is a "look".
+fn names_a_log(buf: &[u32], n: u32) -> bool {
+    if n == 0 {
+        return true;
+    }
+    let bytes: &[u8] = {
+        // SAFETY: a u32 slice is valid as bytes for its whole length.
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), std::mem::size_of_val(buf)) }
+    };
+    let n = (n as usize).min(bytes.len());
+    let mut at = 0usize;
+    // FILE_NOTIFY_INFORMATION: next offset u32, action u32, name length (bytes) u32, UTF-16 name.
+    while at + 12 <= n {
+        let u = |o: usize| u32::from_le_bytes(bytes[at + o..at + o + 4].try_into().unwrap());
+        let (next, len) = (u(0) as usize, u(8) as usize);
+        let end = at + 12 + len;
+        if end > n {
+            return true;
+        }
+        let name: Vec<u16> = bytes[at + 12..end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        if is_log(Path::new(&String::from_utf16_lossy(&name))) {
+            return true;
+        }
+        if next == 0 {
+            return false;
+        }
+        at += next;
+    }
+    false
+}
+
+/// Cancels the pending request and waits for it to end.
+///
+/// # Safety
+/// `ov` is the request made on `folder`, still alive.
+unsafe fn cancel(folder: &H, ov: &OVERLAPPED) {
+    let mut n = 0u32;
+    CancelIoEx(folder.get(), ov);
+    GetOverlappedResult(folder.get(), ov, &mut n, 1);
+}
+
+fn watch(dir: &Path, cap: u64, pace: Pace, mut roll: Roller, folder: &H, io_ev: &H, quit: &H) {
+    let mut failing = BTreeMap::new();
+    // DWORD-aligned, as the call needs.
     let mut buf = [0u32; 1024];
+    let mut look = true;
     loop {
         // SAFETY: `ov` and `buf` outlive the request: every path out of this block waits for
         // the request to finish or be cancelled first.
@@ -193,22 +308,30 @@ fn watch(dir: &Path, cap: u64, folder: &H, io_ev: &H, quit: &H) {
                 );
                 return;
             }
+            let mut n = 0u32;
             // Looked at after the request is pending: a change during the look is not lost.
-            scan(dir, cap, &mut failing);
+            if look {
+                scan(dir, cap, pace, &mut roll, &mut failing);
+            }
+            // At least `min_gap` between looks, waiting on quit so a stop is not held up.
+            if WaitForSingleObject(quit.get(), pace.min_gap.as_millis() as u32) == WAIT_OBJECT_0 {
+                cancel(folder, &ov);
+                return;
+            }
             let hs = [io_ev.get(), quit.get()];
             let r = WaitForMultipleObjects(2, hs.as_ptr(), 0, INFINITE);
-            let mut n = 0u32;
             if r != WAIT_OBJECT_0 {
                 // Quit (or a failed wait): cancel and wait out the request.
-                CancelIoEx(folder.get(), &ov);
-                GetOverlappedResult(folder.get(), &ov, &mut n, 1);
+                cancel(folder, &ov);
                 return;
             }
-            if GetOverlappedResult(folder.get(), &ov, &mut n, 0) == 0
-                && GetLastError() == ERROR_OPERATION_ABORTED
-            {
-                return;
+            if GetOverlappedResult(folder.get(), &ov, &mut n, 0) == 0 {
+                if GetLastError() == ERROR_OPERATION_ABORTED {
+                    return;
+                }
+                n = 0;
             }
+            look = names_a_log(&buf, n);
         }
     }
 }
@@ -320,7 +443,9 @@ mod tests {
         let mut module = crate::host::open_module_log(&path, cap).unwrap();
         module.write_all(&vec![b'a'; 15_000]).unwrap();
         let watch = LogWatch::start(&logs, cap).unwrap();
-        until("rolled at start", || len(&path) <= cap);
+        until("rolled at start", || {
+            std::fs::read(&path).is_ok_and(|b| b.starts_with(b"[hideout: log passed"))
+        });
         // It goes on writing through the same handle, over the cap again.
         module.write_all(&vec![b'b'; 12_000]).unwrap();
         module.write_all(b"newest\n").unwrap();
@@ -351,6 +476,148 @@ mod tests {
                 )
             })
         });
+        drop(watch);
+    }
+
+    /// A roll that always fails, counted.
+    fn counting(n: Arc<std::sync::atomic::AtomicUsize>, real: bool) -> Roller {
+        Box::new(move |p, cap| {
+            n.fetch_add(1, Ordering::SeqCst);
+            if real {
+                crate::host::roll_in_place(p, cap)
+            } else {
+                Err(io::Error::other("test: always fails"))
+            }
+        })
+    }
+
+    #[test]
+    fn a_failing_roll_is_not_retried_in_a_loop() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = scratch::Scratch::new("hideout-logwatch", "failing");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("f.log");
+        let cap = 1000u64;
+        // A folder where `.1` goes: the real roll fails after writing its temp file.
+        std::fs::create_dir_all(logs.join("f.log.1")).unwrap();
+        std::fs::write(&path, vec![b'f'; 5000]).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let pace = Pace {
+            min_gap: Duration::from_millis(50),
+            backoff: Duration::from_secs(30),
+        };
+        let watch =
+            LogWatch::start_with(&logs, cap, pace, counting(attempts.clone(), true)).unwrap();
+        until("the first attempt", || attempts.load(Ordering::SeqCst) >= 1);
+        // Nudge it with more flushed writes, for a good second: still one attempt.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1500) {
+            f.write_all(b"more\n").unwrap();
+            f.sync_all().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        // No temp files are left in the logs folder, and the live file was not touched.
+        let names: Vec<_> = std::fs::read_dir(&logs)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+        assert!(len(&path) >= 5000);
+        drop(watch);
+    }
+
+    #[test]
+    fn a_read_only_earlier_file_does_not_loop_either() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = scratch::Scratch::new("hideout-logwatch", "readonly");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("r.log");
+        std::fs::write(logs.join("r.log.1"), b"old").unwrap();
+        let mut perm = std::fs::metadata(logs.join("r.log.1"))
+            .unwrap()
+            .permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(logs.join("r.log.1"), perm).unwrap();
+        std::fs::write(&path, vec![b'r'; 5000]).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let pace = Pace {
+            min_gap: Duration::from_millis(50),
+            backoff: Duration::from_secs(30),
+        };
+        let watch =
+            LogWatch::start_with(&logs, 1000, pace, counting(attempts.clone(), true)).unwrap();
+        until("the first attempt", || attempts.load(Ordering::SeqCst) >= 1);
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for _ in 0..30 {
+            f.write_all(b"more\n").unwrap();
+            f.sync_all().unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Whether or not the system lets a read-only file be replaced, attempts stay few.
+        assert!(attempts.load(Ordering::SeqCst) <= 2);
+        drop(watch);
+        let mut perm = std::fs::metadata(logs.join("r.log.1"))
+            .unwrap()
+            .permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(logs.join("r.log.1"), perm);
+    }
+
+    #[test]
+    fn scans_are_spaced_by_the_minimum_gap_and_a_name_filter_holds() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = scratch::Scratch::new("hideout-logwatch", "gap");
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("g.log");
+        std::fs::write(&path, vec![b'g'; 5000]).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let pace = Pace {
+            min_gap: Duration::from_millis(300),
+            backoff: Duration::ZERO,
+        };
+        let watch =
+            LogWatch::start_with(&logs, 1000, pace, counting(attempts.clone(), false)).unwrap();
+        // A module that flushes constantly into a log that always fails to roll and has no
+        // back-off: attempts are at most one per gap.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(1500) {
+            f.write_all(b"more\n").unwrap();
+            f.sync_all().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            attempts.load(Ordering::SeqCst) <= 6,
+            "{}",
+            attempts.load(Ordering::SeqCst)
+        );
+        // Changes to a name that is not `*.log` ask for no look at all.
+        drop(f);
+        std::thread::sleep(Duration::from_millis(1000));
+        let before = attempts.load(Ordering::SeqCst);
+        let mut other = std::fs::File::create(logs.join("g.log.1.tmp")).unwrap();
+        for _ in 0..20 {
+            other.write_all(&[b'x'; 4096]).unwrap();
+            other.sync_all().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(attempts.load(Ordering::SeqCst), before);
         drop(watch);
     }
 

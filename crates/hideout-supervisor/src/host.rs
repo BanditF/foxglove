@@ -100,42 +100,79 @@ pub(crate) fn log_path(home: &Path, id: &str, entry: &str) -> PathBuf {
 
 /// Opens an app's own log (`logs\<id>.log`) for append, first moving it to `<name>.1` (the one
 /// earlier file kept, an older one replaced) when it already holds `cap` bytes or more (#1830).
-/// The child writes to the handle itself, so the cap is applied at each start. During a run
-/// the file is held to the cap by [`roll_in_place`], which the hub's log watcher
-/// ([`crate::log_watch`]) calls. Where the full file can't be moved aside it is emptied, so
-/// the newest run's lines are never lost to an old one. `None` only when the file can't be
-/// opened at all (the caller then discards stderr); no state of the file panics.
+/// The child writes to the handle itself, so the cap is applied at each start. Over-cap logs
+/// are also rolled by the hub's log watcher ([`crate::log_watch`]) at hub start, when a
+/// module's last handle closes and when a module flushes; growth that is never flushed is not
+/// noticed, so one run is not bounded by this. Where the full file can't be moved aside it is
+/// emptied (by a separate handle: the module's own is always append, which an in-place roll
+/// needs), so the newest run's lines are never lost to an old one. `None` only when the file
+/// can't be opened at all (the caller then discards stderr); no state of the file panics.
 pub(crate) fn open_module_log(path: &Path, cap: u64) -> Option<File> {
     let full = std::fs::metadata(path)
         .map(|m| m.len() >= cap)
         .unwrap_or(false);
-    let mut o = OpenOptions::new();
-    o.create(true);
-    if full {
-        if std::fs::rename(path, earlier(path)).is_err() {
-            o.write(true).truncate(true);
-        } else {
-            o.append(true);
-        }
-    } else {
-        o.append(true);
+    if full && std::fs::rename(path, earlier(path)).is_err() {
+        // Emptied through its own handle; if even that fails the log is appended to as it is.
+        let _ = OpenOptions::new().write(true).truncate(true).open(path);
     }
-    o.open(path).ok()
+    OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
+/// Whether `path` is a link (a symlink, a junction or any reparse point) or can't be looked at.
+/// Links are never followed by the log roll.
+#[cfg(windows)]
+pub(crate) fn is_link(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => m.file_type().is_symlink() || m.file_attributes() & REPARSE_POINT != 0,
+        Err(_) => true,
+    }
+}
+
+/// Whether two open handles are the one file (volume serial and file index).
+#[cfg(windows)]
+fn same_file(a: &File, b: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    fn id(f: &File) -> io::Result<(u32, u32, u32)> {
+        // SAFETY: a valid handle and an out-struct of the right type.
+        unsafe {
+            let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(f.as_raw_handle() as _, &mut i) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+        }
+    }
+    Ok(id(a)? == id(b)?)
 }
 
 /// The in-run half of #1830: when `path` holds more than `cap` bytes, copies its newest `cap / 2`
 /// bytes (from the next line start when one is near) to `<name>.1` (an older one replaced, in
-/// one atomic move), then empties the live file in place and writes one note line into it. The
-/// live file is never renamed or deleted, so a module's own append handle (and one it passed
-/// on, or one inherited across a hub restart) keeps appending at the new end. The copy is
-/// streamed, so memory stays small. Whether it rolled; on an error the live file is left as it
-/// was (the `.1` may already be the new copy).
+/// one atomic move), then empties the file it copied in place and writes one note line into
+/// it. The live file is never renamed or deleted, so a module's own append handle keeps
+/// appending at the new end. The copy is streamed, so memory stays small. A link at `path` is
+/// refused, and the file is emptied only while `path` still names the file that was copied (a
+/// module that restarted meanwhile has a new file, which is left alone). Whether it rolled; on
+/// an error or a skip the live file is left as it was (the `.1` may already be the new copy).
 ///
-/// Bytes the module appends between the copy and the empty step are lost. When this is called
-/// is the watcher's business ([`crate::log_watch`]): it cannot hold a running module to the cap
-/// write by write.
+/// Bytes the module appends between the copy and the empty step are lost. A hard link at
+/// `path` is not detected. When this is called is the watcher's business
+/// ([`crate::log_watch`]); it is not called on each write.
+#[cfg(windows)]
 pub(crate) fn roll_in_place(path: &Path, cap: u64) -> io::Result<bool> {
-    let mut src = File::open(path)?;
+    if is_link(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the log is a link",
+        ));
+    }
+    // Shared read, write and delete (std's default), so the module's handle and a restarting
+    // module's rename are not held up.
+    let mut src = OpenOptions::new().read(true).write(true).open(path)?;
     let len = src.metadata()?.len();
     if len <= cap {
         return Ok(false);
@@ -161,8 +198,10 @@ pub(crate) fn roll_in_place(path: &Path, cap: u64) -> io::Result<bool> {
             Err(io::Error::new(io::ErrorKind::UnexpectedEof, "log shrank"))
         }
     })?;
-    drop(src);
-    OpenOptions::new().write(true).open(path)?.set_len(0)?;
+    if is_link(path) || !same_file(&src, &File::open(path)?)? {
+        return Err(io::Error::other("the log is not the file that was copied"));
+    }
+    src.set_len(0)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -171,10 +210,10 @@ pub(crate) fn roll_in_place(path: &Path, cap: u64) -> io::Result<bool> {
         "[hideout: log passed {cap} bytes; its newest part is in {name}.1, older lines are gone]
 "
     );
-    OpenOptions::new()
-        .append(true)
-        .open(path)?
-        .write_all(note.as_bytes())?;
+    let mut out = OpenOptions::new().append(true).open(path)?;
+    if same_file(&src, &out)? {
+        out.write_all(note.as_bytes())?;
+    }
     Ok(true)
 }
 
@@ -452,6 +491,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn roll_in_place_keeps_the_newest_part_and_the_handle_keeps_appending() {
         let dir = scratch::Scratch::new("hideout-host-unit", "inplace");
@@ -499,6 +539,7 @@ mod tests {
         assert!(first.starts_with("[hideout: log passed 1000 bytes") || live.len() < 200);
     }
 
+    #[cfg(windows)]
     #[test]
     fn roll_in_place_leaves_a_small_log_and_a_failure_alone() {
         let dir = scratch::Scratch::new("hideout-host-unit", "inplace-small");
@@ -524,6 +565,74 @@ two
         assert!(roll_in_place(&path, 50).is_err());
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 100);
         assert!(roll_in_place(&dir.join("none.log"), 50).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn roll_in_place_refuses_links_and_leaves_what_they_name_alone() {
+        use std::os::windows::process::CommandExt as _;
+        let dir = scratch::Scratch::new("hideout-host-unit", "inplace-links");
+        // A junction at `.1`: refused, the live file untouched, nothing written through it.
+        let path = dir.join("j.log");
+        let target = dir.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(&path, vec![b'z'; 100]).unwrap();
+        let out = std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "mklink", "/J"])
+            .arg(earlier(&path))
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed: {out:?}");
+        assert!(roll_in_place(&path, 50).is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 100);
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        // A junction as the live name is a link too.
+        let live = dir.join("l.log");
+        let out = std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "mklink", "/J"])
+            .arg(&live)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(is_link(&live));
+        assert!(roll_in_place(&live, 50).is_err());
+        // A symlink at the live name, where this account may make one.
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, vec![b'v'; 100]).unwrap();
+        let sym = dir.join("s.log");
+        if std::os::windows::fs::symlink_file(&victim, &sym).is_ok() {
+            assert!(is_link(&sym));
+            assert!(roll_in_place(&sym, 50).is_err());
+            assert_eq!(std::fs::metadata(&victim).unwrap().len(), 100);
+        }
+        assert!(!is_link(&victim));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_start_fallback_hands_out_an_append_handle() {
+        let dir = scratch::Scratch::new("hideout-host-unit", "fallback");
+        let path = dir.join("f.log");
+        std::fs::write(&path, vec![b'z'; 50]).unwrap();
+        // The earlier slot is a folder, so the move fails and the file is emptied instead.
+        std::fs::create_dir_all(earlier(&path)).unwrap();
+        let mut f = open_module_log(&path, 10).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        f.write_all(b"0123456789").unwrap();
+        // An in-place roll empties the file; the handle then appends at the new end.
+        assert!(roll_in_place(&path, 5).is_err());
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        f.write_all(b"abc").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
     }
 
     #[test]

@@ -641,7 +641,8 @@ struct Inner {
     retired: Mutex<Vec<(Listed, Arc<Job>)>>,
     /// Tells when processes start or end in a listed job; `None` if Windows gave none.
     watch: Option<Watching>,
-    /// Holds the modules' logs to their cap during a run (#1830); ends with the supervisor.
+    /// Rolls over-cap module logs at hub start, at handle close and at flush (#1830); growth that
+    /// is never flushed is not noticed, so one run is not bounded by it. Ends with the supervisor.
     _log_watch: Option<crate::log_watch::LogWatch>,
     expected: Arc<Mutex<BTreeMap<String, Expected>>>,
     /// The program hash of each app's latest start, kept after it ends: a rebuild that wrote the
