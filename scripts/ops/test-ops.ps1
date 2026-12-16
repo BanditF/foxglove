@@ -17,6 +17,9 @@ function Invoke-Ps { Invoke-HiddenText $ps $args }   # `& powershell ...` as tex
 # ConvertTo-ArgText quotes like CommandLineToArgvW: an embedded quote and a trailing backslash both survive.
 Check 'argtext: embedded quote and trailing backslash round-trip' ((ConvertTo-ArgText 'a "b" c') -eq '"a \"b\" c"' -and (ConvertTo-ArgText 'd d\') -eq '"d d\\"' -and (ConvertTo-ArgText 'plain') -eq 'plain')
 function Invoke-TestGit { $null = Invoke-HiddenText 'git' $args }   # git, windowless; output not needed here
+# The local-queue tests (#1128, ~110 s of stub runs) are the longest part of this file, and share nothing with the rest: start them now,
+# as three parts (test-local-queue.ps1 -Part 1|2|3, each with its own scratch folder), and collect them after the checks below.
+$lqParts = 1..3 | ForEach-Object { Start-Hidden -File $ps -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $here 'test-local-queue.ps1'), '-Part', "$_") -Capture }
 
 try {
     # --- game-check: exit codes through the test hooks ---
@@ -544,8 +547,10 @@ Stop-OpsJob -Text 'done'
     $env:FOXGLOVE_OPS_DIR = Join-Path $tmp 'ops'
 
     # --- the local-compute queue (#1128), on stubs ---
-    Invoke-Ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-queue.ps1')
-    Check 'local-queue tests' ($LASTEXITCODE -eq 0)
+    # (started at the top, in three parts; all three must pass)
+    $lqOk = $true
+    foreach ($p in $lqParts) { $p.WaitForExit(); Write-Host ([string]$p.OutTask.Result + [string]$p.ErrTask.Result).TrimEnd(); if ($p.ExitCode -ne 0) { $lqOk = $false } }
+    Check 'local-queue tests' $lqOk
 }
 finally {
     Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR -ErrorAction SilentlyContinue
