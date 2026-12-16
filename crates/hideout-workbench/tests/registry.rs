@@ -450,3 +450,25 @@ fn an_unknown_capability_is_refused() {
     let bad = t.replace("capabilities = [\"images\"]", "capabilities = [\"audio\"]");
     assert!(parts(&bad).is_err());
 }
+
+#[test]
+fn a_pair_row_that_names_no_model_or_has_no_plain_numbers_is_refused() {
+    let base = MODELS_TOML.to_string();
+    let ok = |text: &str| LocalSpec::from_parts(RUNTIME_TOML, text).is_ok();
+    assert!(ok(&base));
+    for (from, to) in [
+        (
+            "with = \"qwen/qwen4-35b-a3b\"\ncontext = 32768",
+            "with = \"nobody\"\ncontext = 32768",
+        ),
+        ("with_mib = 21761", "with_mib = 0"),
+        ("mib = 29684", "mib = 100"),
+        (
+            "measured_on = \"2026-12-14\"\n\n[[model.pair]]",
+            "measured_on = \"\"\n\n[[model.pair]]",
+        ),
+    ] {
+        assert!(base.contains(from), "{from}");
+        assert!(!ok(&base.replacen(from, to, 1)), "{to}");
+    }
+}

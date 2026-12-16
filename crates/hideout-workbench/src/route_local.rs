@@ -303,6 +303,50 @@ pub struct ModelSpec {
     /// request is offered only to a model that has it.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// (#1845) What this model was measured to use beside another model of ours, loaded together
+    /// (`[[model.pair]]`). One row serves both models of the pair, whichever is the one asked.
+    #[serde(default)]
+    pub pair: Vec<Pair>,
+}
+
+/// (#1845) One measured pairing: this model at `context` and the model named `with` at
+/// `with_context`, both on the card at once. The sizes are readings taken on this PC, never
+/// estimates: a row that is not marked `mib_measured` is never used to say a pair fits.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pair {
+    /// The other model's `name`.
+    pub with: String,
+    /// This model's context in the reading.
+    pub context: u64,
+    /// The other model's context in the reading.
+    pub with_context: u64,
+    /// The card's use by both together, MiB (less than the two alone when they share overhead).
+    pub mib: u64,
+    /// The other model's own use alone at `with_context`, MiB: what is given back when it is
+    /// the one loaded, so the pair needs `mib - with_mib` free beside it.
+    pub with_mib: u64,
+    /// True when `mib` and `with_mib` are readings taken on this PC.
+    #[serde(default)]
+    pub mib_measured: bool,
+    /// True when the pair was measured to spill past the card's own memory (first words slow,
+    /// main memory growing) even though the card's numbers fit: it is never loaded together.
+    #[serde(default)]
+    pub spills: bool,
+    /// The day the pair was measured (`YYYY-MM-DD`).
+    pub measured_on: String,
+}
+
+impl Pair {
+    /// Whether the pair is known to fit with `free` MiB showing beside the model already loaded.
+    /// Only a measured, non-spilling row with a known free reading says yes: a missing reading
+    /// is never 0 and never "fits".
+    pub fn admits(&self, free: Option<u64>) -> bool {
+        if !self.mib_measured || self.spills {
+            return false;
+        }
+        free.is_some_and(|f| u128::from(f) + u128::from(self.with_mib) >= u128::from(self.mib))
+    }
 }
 
 impl LocalSpec {
@@ -449,6 +493,19 @@ impl LocalSpec {
             if m.swap_only.iter().any(|r| !s.rungs(m).contains(r)) {
                 return bad("a swap-in size is one the model is tried at");
             }
+            // (#1845) A measured pair names another model of ours and has plain numbers: the
+            // two together are never below the other alone.
+            if m.pair.iter().any(|p| {
+                p.with == m.name
+                    || !s.model.iter().any(|o| o.name == p.with)
+                    || p.context == 0
+                    || p.with_context == 0
+                    || p.with_mib == 0
+                    || p.mib < p.with_mib
+                    || p.measured_on.len() != 10
+            }) {
+                return bad("a pair names another model, with sizes above 0 and its measured day");
+            }
         }
         // (G2) The roles: short unique names, plain words, at most one that is woken by name.
         let short = |r: &String| {
@@ -562,6 +619,47 @@ impl LocalSpec {
             None if context == m.everyday_context => m.vram_mib,
             None => None,
         }
+    }
+
+    /// (#1845) The measured pairing of `cand` at `rung` with `other` loaded at `other_ctx`, from
+    /// either model's data. None when that pair was never measured at those two sizes.
+    pub fn pair_between(
+        &self,
+        cand: &ModelSpec,
+        rung: u64,
+        other: &ModelSpec,
+        other_ctx: u64,
+    ) -> Option<Pair> {
+        let direct = cand
+            .pair
+            .iter()
+            .find(|p| p.with == other.name && p.context == rung && p.with_context == other_ctx);
+        if let Some(p) = direct {
+            return Some(p.clone());
+        }
+        // The row written on the other model's entry: the same readings, read from the other
+        // side (the pair's total is the same; what is given back is the candidate's own use).
+        other
+            .pair
+            .iter()
+            .find(|p| p.with == cand.name && p.context == other_ctx && p.with_context == rung)
+            .map(|p| {
+                // `with_mib` there is the candidate's own use alone; here it must be the other's.
+                // The reverse row says "fits" only when the other's alone reading is known: that is
+                // `measured_mib` (a reading, never an estimate, never 0). Without it the row is
+                // still found (a spilling pair stays refused) but never admits.
+                let own = self.measured_mib(other, other_ctx);
+                Pair {
+                    with: other.name.clone(),
+                    context: rung,
+                    with_context: other_ctx,
+                    mib: p.mib,
+                    with_mib: own.unwrap_or(p.mib),
+                    mib_measured: p.mib_measured && own.is_some(),
+                    spills: p.spills,
+                    measured_on: p.measured_on.clone(),
+                }
+            })
     }
 
     /// The GPU memory a model needs: its measured peak, else its size times its share plus
@@ -1476,6 +1574,20 @@ impl LocalRoute {
                         if is_long && self.long_failed.contains(&(e.id.clone(), *r)) {
                             return false;
                         }
+                        // (#1845) Beside a model of ours at a size this pair was measured at, the
+                        // measured pair total decides, not the alone need: it fits when the card
+                        // holds the pair together. A pair measured to spill, or one with no
+                        // reading of its own, never fits. A pair never measured keeps the rule
+                        // below.
+                        if !swap_in {
+                            if let Some(v) = beside.and_then(|b| {
+                                let rs = self.spec.entry_for(&b.id)?;
+                                let p = self.spec.pair_between(spec, *r, rs, b.loaded_context?)?;
+                                Some(p.admits(free))
+                            }) {
+                                return v;
+                            }
+                        }
                         match (need, free) {
                             (Some(need), Some(free)) => need <= free,
                             // The everyday steps keep the W3-1 rule (unknown counts as fitting).
@@ -2325,13 +2437,24 @@ impl LocalRoute {
         let resident = other
             .clone()
             .filter(|l| !self.spec.serves(&l.id, role.as_deref()));
+        // (#1845) A pair measured together at these two sizes is decided by its own total
+        // (`Some(fits)`); any other pair keeps the alone-need rule.
+        let paired = other.as_ref().and_then(|o| {
+            let os = self.spec.entry_for(&o.id)?;
+            let pr = self
+                .spec
+                .pair_between(&spec, p.load, os, o.loaded_context?)?;
+            Some(pr.admits(m.free_vram_mib()))
+        });
         let beside = match &other {
             Some(_) => match (
+                paired,
                 self.spec.need_at(&spec, entry.size_mib, p.load),
                 m.free_vram_mib(),
             ) {
+                (Some(fits), _, _) => fits,
                 // Known on both sides, and it fits: loaded beside it as the start would.
-                (Some(need), Some(free)) => need <= free,
+                (None, Some(need), Some(free)) => need <= free,
                 _ => false,
             },
             None => false,
@@ -2355,7 +2478,7 @@ impl LocalRoute {
                     self.spec.need_at(&spec, entry.size_mib, p.load),
                     m.free_vram_mib(),
                 ) {
-                    if need > free {
+                    if need > free && paired != Some(true) {
                         return Reload::Restart;
                     }
                 }

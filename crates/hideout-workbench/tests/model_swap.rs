@@ -750,12 +750,113 @@ fn gemma_loads_beside_qwen_when_the_free_reading_holds_its_measured_need() {
     assert_eq!(gemma_after_qwen(9_577).2, 1);
 }
 
+/// The shipped data with Qwen 4 at the size the pair with gemma was measured at (32768): the
+/// shipped Qwen entry starts at 262144, a size no pair was measured at. `models` is the quick
+/// helper's listing.
+fn qwen_at_pair_size(models: Vec<Value>) -> (LocalRoute, Fake) {
+    let mut spec = LocalSpec::shipped();
+    let q = spec.model.iter_mut().find(|m| m.name == QWEN4).unwrap();
+    q.everyday_context = 32_768;
+    q.vram_mib = Some(21_761);
+    q.vram_mib_at.clear();
+    q.mib_measured = true;
+    let m = Fake::new();
+    *m.models.borrow_mut() = models;
+    let mut r = LocalRoute::new(spec);
+    let p = start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    assert_eq!(p.model, QWEN4);
+    m.clear_log();
+    (r, m)
+}
+
+fn gemma_models() -> Vec<Value> {
+    vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": "gemma-4-12b-it-qat", "size_bytes": 7_150_994_912u64, "loaded_instances": []}),
+    ]
+}
+
+/// What a start for the quick helper does with `free` showing beside Qwen: (unloads, loads beside).
+fn gemma_beside_qwen(free: Option<u64>) -> (usize, usize) {
+    let (mut r, m) = qwen_at_pair_size(gemma_models());
+    m.free.set(free);
+    let p = start(&mut r, &m, Some("catcher"), false, &yes).expect("starts");
+    assert_eq!(p.model, "gemma-4-12b-it-qat");
+    (m.count("unload"), m.count("load:gemma-4-12b-it-qat:32768"))
+}
+
 #[test]
-fn gemma_with_less_free_than_its_alone_reading_swaps_qwen_out_not_loaded_beside() {
-    // The pair measured 29684 MiB together, less than the two alone (31338), so the card beside
-    // Qwen can show about 9247 MiB free: under gemma's alone reading. The fit rule checks the free
-    // reading against that reading, not the pair total, so it refuses "beside" and swaps (Qwen is
-    // unloaded) instead. Pairing behaviour is unchanged; this pins what it does with these numbers.
-    let (_, unloads, loads) = gemma_after_qwen(9_247);
-    assert_eq!((unloads, loads), (1, 1));
+fn a_pair_measured_together_loads_beside_on_the_pair_total_not_the_alone_reading() {
+    // The pair measured 29684 MiB together with Qwen alone at 21761, so it needs 7923 MiB free
+    // beside Qwen, not the 9577 gemma needs alone: 9247 free loads beside, nothing unloaded.
+    assert_eq!(gemma_beside_qwen(Some(9_247)), (0, 1));
+    assert_eq!(gemma_beside_qwen(Some(7_923)), (0, 1));
+    // One MiB short of the measured pair: Qwen is swapped out.
+    assert_eq!(gemma_beside_qwen(Some(7_922)), (1, 1));
+}
+
+#[test]
+fn a_pair_with_no_free_reading_never_fits_beside() {
+    // Unknown is never 0 and never "fits": the pair is not loaded beside, Qwen is given back.
+    assert_eq!(gemma_beside_qwen(None), (1, 1));
+}
+
+#[test]
+fn a_pair_row_not_marked_measured_never_fits() {
+    let mut spec = LocalSpec::shipped();
+    for m in spec.model.iter_mut() {
+        for p in m.pair.iter_mut() {
+            p.mib_measured = false;
+        }
+    }
+    let p = &spec.model.iter().find(|m| !m.pair.is_empty()).unwrap().pair[0];
+    assert!(!p.admits(Some(99_999)));
+}
+
+#[test]
+fn a_pair_measured_to_spill_is_never_loaded_beside_however_much_is_free() {
+    // Inkling beside Qwen 4 at 65536 fit the card (29638 MiB) and spilled; the row says so.
+    let spec = LocalSpec::shipped();
+    let ink = spec
+        .model
+        .iter()
+        .find(|m| m.name == "inkling-2-mini")
+        .unwrap();
+    let qwen = spec.model.iter().find(|m| m.name == QWEN4).unwrap();
+    let p = spec
+        .pair_between(ink, 65_536, qwen, 65_536)
+        .expect("measured");
+    assert!(p.spills && p.mib_measured);
+    assert!(!p.admits(Some(99_999)));
+    // The same row read from Qwen's side: it is written once, on Inkling's entry.
+    assert!(spec
+        .pair_between(qwen, 65_536, ink, 65_536)
+        .is_some_and(|p| p.spills));
+}
+
+#[test]
+fn a_spilling_pair_is_not_picked_beside_in_a_start() {
+    let mut spec = LocalSpec::shipped();
+    let q = spec.model.iter_mut().find(|m| m.name == QWEN4).unwrap();
+    q.everyday_context = 65_536;
+    q.vram_mib = Some(22_424);
+    q.vram_mib_at.clear();
+    q.mib_measured = true;
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![
+        json!({"key": QWEN4, "size_bytes": 32_036_540_704u64, "loaded_instances": []}),
+        json!({"key": INKLING, "size_bytes": 20 * GIB, "loaded_instances": []}),
+    ];
+    let mut r = LocalRoute::new(spec);
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    // 22000 free: Inkling's 65536 (21311 alone) would fit beside by the alone rule.
+    m.free.set(Some(22_000));
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    assert_eq!(
+        m.count(&format!("load:{INKLING}:65536")),
+        0,
+        "{:?}",
+        m.log()
+    );
 }
