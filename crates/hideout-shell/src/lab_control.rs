@@ -1936,7 +1936,9 @@ mod tests {
     }
 
     /// #1940: a verb with a bad path is refused before anything is queued for the frame.
+    /// Lab builds only: an installed build refuses every path with the developer-builds sentence.
     #[test]
+    #[cfg(feature = "lab-switches")]
     fn add_folder_queues_nothing_when_refused() {
         let lab = Lab::new(ViewportId::from_hash_of("fly"));
         let fake = Fake::default();
