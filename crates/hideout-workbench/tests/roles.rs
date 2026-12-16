@@ -35,14 +35,15 @@ const QUICK_TWIN: &str = "acme/quick-mini@q4";
 const WAIT: Duration = Duration::from_secs(10);
 
 fn models(switch_s: bool) -> String {
-    // The deep thinker: usually 15-25 s, up to 110 s; the quick helper: 20-30 s, no max measured.
+    // The deep thinker: usually 15-25 s, up to 110 s; the quick helper: 20-30 s, up to 115 s.
     let (n, q) = if switch_s {
         (
             "switch_min_s = 15
 switch_s = 25
 switch_max_s = 110",
             "switch_min_s = 20
-switch_s = 30",
+switch_s = 30
+switch_max_s = 115",
         )
     } else {
         ("", "")
@@ -337,7 +338,7 @@ fn find<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
 const DEEP: &str = "This PC, deep thinker (qwen/qwen4-35b-a3b)";
 const QUICK_OPT: &str = "This PC, quick helper (acme/quick-mini)";
 const ANTHROPIC: &str = "Anthropic, with your API key";
-const NOTE20: &str = "Claude on this PC runs one of these at a time. Switching usually takes 20-30 seconds, up to about 2 minutes.";
+const NOTE20: &str = "Claude on this PC runs one of these at a time. Switching usually takes 20 to 30\u{a0}seconds, up to about 2\u{a0}minutes.";
 const NOTE: &str = "Claude on this PC runs one of these at a time.";
 
 fn options(tree: &Value) -> Value {
@@ -420,32 +421,55 @@ const HEAD: &str = "Claude on this PC runs one of these at a time.";
 
 #[test]
 fn the_swap_time_is_a_range_when_a_slowest_time_is_known() {
-    // One model: usually 15-25 seconds, up to about 2 minutes (110 s).
+    // One model: usually 15 to 25 seconds, up to about 2 minutes (110 s).
     let one = [offered(Some(15), Some(25), Some(110))];
     assert_eq!(
         said(&one),
-        format!("{HEAD} Switching usually takes 15-25 seconds, up to about 2 minutes.")
+        format!(
+            "{HEAD} Switching usually takes 15 to 25\u{a0}seconds, up to about 2\u{a0}minutes."
+        )
     );
-    // Two models: the largest typical and the largest slowest.
-    let two = [
+    // Two models, both with a slowest time: the largest typical and the largest slowest, a limit.
+    let all = [
+        offered(Some(15), Some(25), Some(110)),
+        offered(Some(25), Some(30), Some(95)),
+    ];
+    assert_eq!(
+        said(&all),
+        format!(
+            "{HEAD} Switching usually takes 25 to 30\u{a0}seconds, up to about 2\u{a0}minutes."
+        )
+    );
+    // Only some have one: the largest known is not a limit, so it is not promised as one.
+    let some = [
         offered(Some(15), Some(25), Some(110)),
         offered(Some(25), Some(30), None),
     ];
+    let text = said(&some);
     assert_eq!(
-        said(&two),
-        format!("{HEAD} Switching usually takes 25-30 seconds, up to about 2 minutes.")
+        text,
+        format!(
+            "{HEAD} Switching usually takes 25 to 30\u{a0}seconds, sometimes 2\u{a0}minutes or more."
+        )
     );
+    assert!(!text.contains("up to"), "{text}");
+    // The slowest rounds up: 130 s is 3 minutes, never "about 2".
+    assert_eq!(keyroute::long_time(130), "3\u{a0}minutes");
+    assert_eq!(keyroute::long_time(90), "2\u{a0}minutes");
     // Under 90 seconds the slowest stays in seconds, to the next 5.
     assert_eq!(
         said(&[offered(Some(15), Some(25), Some(62))]),
-        format!("{HEAD} Switching usually takes 15-25 seconds, up to about 65 seconds.")
+        format!(
+            "{HEAD} Switching usually takes 15 to 25\u{a0}seconds, up to about 65\u{a0}seconds."
+        )
     );
-    assert_eq!(keyroute::long_time(90), "2 minutes");
-    assert_eq!(keyroute::long_time(70), "70 seconds");
+    assert_eq!(keyroute::long_time(70), "70\u{a0}seconds");
     // No low end: the typical one alone.
     assert_eq!(
         said(&[offered(None, Some(25), Some(110))]),
-        format!("{HEAD} Switching usually takes about 25 seconds, up to about 2 minutes.")
+        format!(
+            "{HEAD} Switching usually takes about 25\u{a0}seconds, up to about 2\u{a0}minutes."
+        )
     );
 }
 
@@ -458,13 +482,16 @@ fn an_unknown_slowest_time_is_never_said_as_0_or_a_range() {
     let t = switch_time(&none).unwrap();
     assert_eq!(t.max_s, None);
     let text = said(&none);
-    assert_eq!(text, format!("{HEAD} Switching takes about 30 seconds."));
+    assert_eq!(
+        text,
+        format!("{HEAD} Switching takes about 30\u{a0}seconds.")
+    );
     assert!(!text.contains("up to") && !text.contains(" 0 "), "{text}");
     // A 0 in the data's place is no reading either.
     let zero = [offered(Some(0), Some(30), Some(0))];
     assert_eq!(
         said(&zero),
-        format!("{HEAD} Switching takes about 30 seconds.")
+        format!("{HEAD} Switching takes about 30\u{a0}seconds.")
     );
     // No typical time on any model: no number at all.
     assert_eq!(said(&[offered(None, None, Some(110))]), HEAD);
@@ -782,11 +809,13 @@ fn the_new_words_say_none_of_the_internal_words() {
             low_s: Some(15),
             typical_s: 25,
             max_s: Some(110),
+            max_known_for_all: true,
         })),
         keyroute::switch_note(Some(SwitchTime {
             low_s: None,
             typical_s: 20,
             max_s: None,
+            max_known_for_all: false,
         })),
         keyroute::switch_note(None),
         hideout_workbench::route_local::warm::words::busy("deep thinker", "quick helper"),
@@ -1050,4 +1079,22 @@ fn the_last_role_is_read_once_and_again_after_a_save() {
     let id = r.new_draft();
     r.pick(&id, DEEP);
     assert_eq!(value(&mut r), DEEP);
+}
+
+#[test]
+fn the_shipped_data_says_the_measured_range_for_both_models() {
+    let spec = LocalSpec::shipped();
+    let both: Vec<Offered> = spec
+        .model
+        .iter()
+        .filter(|m| m.switch_s.is_some())
+        .map(|m| offered(m.switch_min_s, m.switch_s, m.switch_max_s))
+        .collect();
+    assert_eq!(both.len(), 2, "Qwen 4 and Inkling carry a switch time");
+    assert_eq!(
+        said(&both),
+        format!(
+            "{HEAD} Switching usually takes 25 to 30\u{a0}seconds, up to about 2\u{a0}minutes."
+        )
+    );
 }

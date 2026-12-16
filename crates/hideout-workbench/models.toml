@@ -42,8 +42,8 @@ gpu_offload = 1.0
 vram_mib = 28200
 # What switching to it from the other model measured: Inkling -> Qwen 4, unload + load. On-call's
 # tables (#1842): usually 15 to 25 s, up to about 110 s on a slow disk (load time follows the
-# disk's read rate, not the page cache). The page says "usually {min}-{switch_s} seconds, up to
-# about {max}" from the largest of each; a model with no max says only "about {switch_s} seconds".
+# disk's read rate, not the page cache). The page says "usually {min} to {switch_s} seconds, up to
+# about {max}" from the largest of each; with no max on any, only "about {switch_s} seconds".
 switch_min_s = 15
 switch_s = 25
 switch_max_s = 110
@@ -63,12 +63,13 @@ everyday_context = 32768
 # 29.7 GB, so it spills: first words after 14 to 17 s, 42 to 45 GB of RAM), so it never runs beside
 # another model of ours: its sizes are swapped in, and 262144 only ever that way (`swap_only`).
 # `mib_measured` says every size has a reading; the data is refused if one is missing. switch_s is
-# Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s): usually 25 to 30 s; its slowest is not
-# measured, so switch_max_s is left out (never 0).
+# Qwen 4 -> Inkling at 262144 (25.4, 25.5, 27.6 s): usually 25 to 30 s. Slowest (On-call, #1944):
+# Qwen -> Inkling 70-100 s, Inkling -> Qwen 77-115 s (113 s seen once), so switch_max_s = 115.
 # A view is a swap: each page view of a conversation of the other role wakes that role's model, so
 # going back and forth between a deep thinker tab and a quick helper tab swaps (usually switch_min_s to
 # switch_s seconds, the graphics card locked) every time. That is by design; the new conversation
-# page says "Switching usually takes {min}-{n} seconds, up to about {max}".
+# page says "Switching usually takes {min} to {n} seconds, up to about {max}"
+# when every model offered has a max, else "sometimes {max} or more".
 [[model]]
 runtime = "lm-studio"
 kind = "chat"
@@ -83,6 +84,7 @@ mib_measured = true
 swap_only = [262144]
 switch_min_s = 25
 switch_s = 30
+switch_max_s = 115
 
 # (#1943) gemma-4-12b-it-qat, the quick helper that reads pictures and sits beside Qwen 4. Measured
 # by On-call on this PC (#1943, alone on the card): its own use is 9577 MiB at 32768 and 10121 MiB

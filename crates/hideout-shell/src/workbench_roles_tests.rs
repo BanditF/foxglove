@@ -36,7 +36,7 @@ fn shown(name: &str, size: (u32, u32)) -> Bench {
 }
 
 const NOTE: &str =
-    "Claude on this PC runs one of these at a time. Switching usually takes 20-30 seconds, up to about 2 minutes.";
+    "Claude on this PC runs one of these at a time. Switching usually takes 20 to 30\u{a0}seconds, up to about 2\u{a0}minutes.";
 
 #[test]
 fn the_pages_are_taken_and_say_what_they_carry() {

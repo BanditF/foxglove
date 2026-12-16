@@ -269,12 +269,12 @@ pub struct ModelSpec {
     #[serde(default)]
     pub vram_mib_at: BTreeMap<String, u64>,
     /// (G2) What switching to this model from another of ours measured, in seconds (unload and
-    /// load together): 1 to 600. The page says "about {n} seconds" from it, and says no number
-    /// when it is missing.
+    /// load together): 1 to 600. The page says "about {n} seconds" from it (or "usually {min} to {n}
+    /// seconds" with the two below), and says no number when it is missing.
     #[serde(default)]
     pub switch_s: Option<u64>,
     /// What the quick switches measured at the fast end, in seconds: 1 to `switch_s`. The page
-    /// says "usually {min}-{switch_s} seconds". Missing: no low end is said.
+    /// says "usually {min} to {switch_s} seconds". Missing: no low end is said.
     #[serde(default)]
     pub switch_min_s: Option<u64>,
     /// The slowest switch measured, in seconds (a slow disk reads a model at a third of the

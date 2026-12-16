@@ -216,6 +216,9 @@ pub struct SwitchTime {
     pub typical_s: u64,
     /// The slowest time, when any model has one (never 0).
     pub max_s: Option<u64>,
+    /// True when every offered model has a slowest time. When only some do, the largest known
+    /// is a floor for the worst case, not a limit.
+    pub max_known_for_all: bool,
 }
 
 /// The time to say for the offered roles. None when any of them has no typical time (the app says
@@ -223,10 +226,13 @@ pub struct SwitchTime {
 pub fn switch_time(offered: &[Offered]) -> Option<SwitchTime> {
     let mut typical = 0;
     let (mut low, mut max): (Option<u64>, Option<u64>) = (None, None);
+    let mut all_max = true;
     for o in offered {
         typical = typical.max(o.switch_s?);
         low = low.max(o.switch_min_s.filter(|n| *n > 0));
-        max = max.max(o.switch_max_s.filter(|n| *n > 0));
+        let m = o.switch_max_s.filter(|n| *n > 0);
+        all_max &= m.is_some();
+        max = max.max(m);
     }
     if typical == 0 {
         return None;
@@ -236,5 +242,6 @@ pub fn switch_time(offered: &[Offered]) -> Option<SwitchTime> {
         low_s: low.map(|n| n.div_ceil(5) * 5).filter(|n| *n < typical_s),
         typical_s,
         max_s: max.map(|n| n.max(typical_s)),
+        max_known_for_all: all_max,
     })
 }
