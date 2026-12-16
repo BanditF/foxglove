@@ -239,6 +239,11 @@ pub enum Source {
     OlderHub,
 }
 
+/// [`data_dir_for`] with the process's environment (the one place the app's start reads it).
+pub fn data_dir_for_env(handed: Option<&Path>) -> Option<(PathBuf, Source)> {
+    data_dir_for(handed, |k| std::env::var_os(k))
+}
+
 /// (F6 S4) The data folder in order: `FOXGLOVE_CONFIG_DIR`, then the root the hub `handed`
 /// (`Launch.data_root`, already checked by the SDK), then today's derivation.
 pub fn data_dir_for(

@@ -70,7 +70,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // (F6 S4) The hub's data root, when it hands one (checked by the SDK).
     let launch = Launch::from_env();
     let handed = launch.as_ref().and_then(|l| l.data_root.clone());
-    let (dir, source) = store::data_dir_for(handed.as_deref(), |k| std::env::var_os(k)).ok_or(
+    let (dir, source) = store::data_dir_for_env(handed.as_deref()).ok_or(
         "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_DATA_ROOT, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
     )?;
     let mut root_lock = None;

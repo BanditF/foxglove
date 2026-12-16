@@ -60,6 +60,15 @@ OPEN = {
     ('crates/hideout-workbench/src/store.rs', 'data_dir'):
         "the Workbench app's own store folder: FOXGLOVE_CONFIG_DIR (the lab's and tests' isolated "
         "folder), else hub_home's folder; it moves where its own files go, grants nothing",
+    ('crates/hideout-workbench/src/store.rs', 'data_dir_for_env'):
+        "the Workbench app's start: FOXGLOVE_CONFIG_DIR (the lab's and tests' isolated folder), else "
+        "the data root the hub hands (Launch.data_root, already validated by the SDK path check), else "
+        "data_dir's fallback; it moves where its own files go, grants nothing",
+    ('crates/hideout-workbench/src/store.rs', 'live_data_dir'):
+        "the same resolution for the app's own recall command and tools (no hub child): "
+        "FOXGLOVE_CONFIG_DIR, a handed HIDEOUT_DATA_ROOT checked with the SDK path check and only "
+        "trusted with its migrated.json, else hub_home's folder; it only picks which of the app's "
+        "own folders is read, grants nothing",
     ('crates/hideout-workbench/src/store.rs', 'hub_home'):
         "the hub folder the Workbench app's store and engine runtime folder sit in: "
         "HIDEOUT_CONFIG_DIR (a lab hub's scratch profile, inherited), else HIDEOUT_HOME (tests), "
