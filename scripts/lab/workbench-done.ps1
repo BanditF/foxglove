@@ -132,7 +132,8 @@ function Get-UserStoreView($Env = $null, [scriptblock]$Reachable = { param($p) T
     $share = '\\localhost\{0}$' -f $Matches[1].ToUpperInvariant()
     $path = '{0}\{1}\Hideout\workbench' -f $share, $Matches[2]
     if (-not (& $Reachable ($share + '\'))) { return @{ Path = $null; Note = "$share can't be read from this shell" } }
-    @{ Path = $path; Note = '' }
+    # (F6 S4) After the copy the user's own Workbench keeps its folder in the hub's app-data\hideout.workbench; both are read.
+    @{ Path = $path; Root = ('{0}\{1}\Hideout\app-data\hideout.workbench' -f $share, $Matches[2]); Note = '' }
 }
 
 function Get-Layout([string]$S) {
@@ -187,6 +188,8 @@ function ConvertTo-TomlLiteral([string]$Text) {
 # write there. Read only; the user's own Workbench may change its folder meanwhile, so only this id counts.
 function Test-UserStoreHas([string]$Folder, [string]$Id) {
     if (-not $Id) { return $false }
+    # $Folder may name both of the user's folders (old and handed root), separated by '|'.
+    if ($Folder -like '*|*') { foreach ($f in ($Folder -split '\|')) { if (Test-UserStoreHas $f $Id) { return $true } }; return $false }
     if (Test-Path -LiteralPath (Join-Path $Folder "transcripts\$Id.jsonl")) { return $true }
     $idx = Join-Path $Folder 'conversations.json'
     (Test-Path -LiteralPath $idx) -and ((Get-Content -Raw -LiteralPath $idx) -match [regex]::Escape($Id))
@@ -628,7 +631,7 @@ function Invoke-Main {
         [IO.File]::WriteAllText($L.Hello, $script:Hello)
         $view = Get-UserStoreView
         $st = [pscustomobject]@{ kind = $script:StateKind; created = (Get-Date -Format s); helloSha = (Get-Sha $L.Hello)
-                                 userStore = $view.Path; userStoreNote = $view.Note; engineInstall = $engine
+                                 userStore = $(if ($view.Path) { $view.Path + '|' + $view.Root } else { $null }); userStoreNote = $view.Note; engineInstall = $engine
                                  conversation = $null; session = $null; userApps = @() }
     }
     if ($st.userStore) { Write-Host "the user's own Workbench folder is read at $($st.userStore)" } else { Write-Host "the user's own Workbench folder can't be read ($($st.userStoreNote)): that check will say skipped" }

@@ -2,7 +2,7 @@
 //! atomically with one `.bak` kept, and one append-only transcript per conversation.
 //!
 //! - (F6 S4) The folder is `<FOXGLOVE_CONFIG_DIR>\workbench\` when that is set (tests, lab), else
-//!   the data root the hub hands (`HIDEOUT_DATA_ROOT`, [`data_dir_for`]; the old folder is moved
+//!   the data root the hub hands (`HIDEOUT_DATA_ROOT`, [`data_dir_for`]; the old folder is copied
 //!   into it by `migrate`), else, for a hub older than contract 1.48, the hub's
 //!   folder's `workbench\`: `HIDEOUT_CONFIG_DIR` (a lab hub), `HIDEOUT_HOME`, else
 //!   `%LOCALAPPDATA%\Hideout` ([`hub_home_from`]). A Workbench started by any hub but the user's
@@ -254,6 +254,36 @@ pub fn data_dir_for(
     data_dir_from(var).map(|d| (d, Source::OlderHub))
 }
 
+/// (F6 S4) The folder a process that is not the hub's child (`recall`) must read, the way the
+/// running app resolves it: `FOXGLOVE_CONFIG_DIR`, a handed `HIDEOUT_DATA_ROOT`, else the hub's
+/// `app-data\hideout.workbench` once it holds `migrated.json`, else the old `<hub>\workbench`.
+/// `exists` says whether a file is there.
+pub fn live_data_dir_from(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, Source)> {
+    let handed = var("HIDEOUT_DATA_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| foxglove_plugin::hideout::check_data_root(p, &|_| false).is_ok());
+    if let Some(found) = data_dir_for(handed.as_deref(), &var) {
+        if found.1 != Source::OlderHub {
+            return Some(found);
+        }
+    }
+    let hub = hub_home_from(&var)?;
+    let root = hub.join("app-data").join(crate::service::ID);
+    if exists(&root.join(crate::migrate::MARKER)) {
+        return Some((root, Source::Handed));
+    }
+    Some((hub.join("workbench"), Source::OlderHub))
+}
+
+/// [`live_data_dir_from`] with the process's environment and file system.
+pub fn live_data_dir() -> Option<(PathBuf, Source)> {
+    live_data_dir_from(|k| std::env::var_os(k), |p| p.is_file())
+}
+
 /// [`data_dir`] with the variables from `var`.
 pub fn data_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     if let Some(dir) = var("FOXGLOVE_CONFIG_DIR").filter(|v| !v.is_empty()) {
@@ -407,11 +437,17 @@ impl Store {
 
     /// [`Store::open`] with another replace step (tests tear writes with it).
     pub fn open_with(dir: &Path, replace: Replace) -> (Store, Opened) {
+        Store::open_holding(dir, replace, None)
+    }
+
+    /// [`Store::open_with`] on a lock the caller already holds (`migrate` takes the folder's lock
+    /// before it decides and keeps it up to here, so no other Workbench gets in between).
+    pub fn open_holding(dir: &Path, replace: Replace, taken: Option<File>) -> (Store, Opened) {
         let _ = std::fs::create_dir_all(dir);
         let main = dir.join(INDEX);
         let bak = dir.join(format!("{INDEX}.bak"));
         let read = |p: &Path| std::fs::read(p).ok();
-        let held = lock(dir);
+        let held = taken.or_else(|| lock(dir));
         let mut store = Store {
             dir: dir.to_path_buf(),
             index: Index::default(),
@@ -1089,6 +1125,45 @@ pub(crate) mod tests {
             data_dir_for(Some(root), env(&[("FOXGLOVE_CONFIG_DIR", "")])).map(|d| d.1),
             Some(Source::Handed)
         );
+    }
+
+    #[test]
+    fn readers_without_a_hub_follow_the_marker() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let hub: &[(&str, &str)] = &[("HIDEOUT_HOME", r"C:\hub")];
+        let root = PathBuf::from(r"C:\hub\app-data\hideout.workbench");
+        let (no, yes) = (|_: &Path| false, |p: &Path| p.ends_with("migrated.json"));
+        assert_eq!(
+            live_data_dir_from(env(hub), no),
+            Some((PathBuf::from(r"C:\hub\workbench"), Source::OlderHub))
+        );
+        assert_eq!(
+            live_data_dir_from(env(hub), yes),
+            Some((root.clone(), Source::Handed))
+        );
+        let lab: &[(&str, &str)] = &[
+            ("FOXGLOVE_CONFIG_DIR", r"C:\lab"),
+            ("HIDEOUT_HOME", r"C:\hub"),
+        ];
+        assert_eq!(
+            live_data_dir_from(env(lab), yes),
+            Some((PathBuf::from(r"C:\lab\workbench"), Source::Lab))
+        );
+        let handed: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"C:\x\root")];
+        assert_eq!(
+            live_data_dir_from(env(handed), no),
+            Some((PathBuf::from(r"C:\x\root"), Source::Handed))
+        );
+        // A bad handed value is ignored, as the SDK ignores it.
+        let bad: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"..\x"), ("HIDEOUT_HOME", r"C:\hub")];
+        assert_eq!(live_data_dir_from(env(bad), yes).map(|d| d.0), Some(root));
     }
 
     #[test]

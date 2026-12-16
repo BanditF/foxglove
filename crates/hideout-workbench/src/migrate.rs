@@ -1,33 +1,47 @@
-//! (F6 S4) The move of the Workbench's old folder (`<hub>\workbench`) into the data root the
+//! (F6 S4) The copy of the Workbench's old folder (`<hub>\workbench`) into the data root the
 //! hub hands (`HIDEOUT_DATA_ROOT`), done before the store opens.
 //!
 //! The rules, in the order they are checked (plan `f6-data-root-plan.md` section 3):
-//! - A `migrated.json` in the root is final: the root is used, the old folder is ignored.
-//! - No data in the old folder: nothing to move, the root is used.
-//! - Data in the root without a marker and without a `migrating.partial` sentinel: both
-//!   folders hold data. Nothing is guessed or copied; the old folder keeps being used.
-//! - A held `conversations.lock` (the old folder's or the root's): another Workbench is alive.
-//!   The old folder is used this run; the move is tried again at the next start.
-//! - A link (symlink, junction) anywhere in the old tree: it is not followed; the move is
-//!   skipped and the old folder is used.
-//! - Else the sentinel is written, the whole old tree is copied (one `name.tmp`, then a
-//!   rename, per file; streamed, so memory is bounded), every copy is read back and compared
-//!   by length and SHA-256, and only then `migrated.json` is written, last and atomically,
-//!   and the sentinel removed. A torn copy (sentinel, no marker) is cleaned and redone; a
-//!   mismatch or an I/O error removes the partial copy and keeps the old folder in use.
-//! - The old folder is never deleted, moved or written to (a lock file that is missing is
-//!   not made there either).
+//! - The root's `conversations.lock` is taken first and handed back in [`Run`], to be kept up to
+//!   the store's open: nothing below is decided on a stale read, and no second Workbench can
+//!   clean a finished copy. A held lock with a marker means the root is used (the store then
+//!   opens read-only); without one the old folder is used.
+//! - A link anywhere in a root that already exists is refused (the old folder is used).
+//! - A `migrated.json` marker in the root is final: the root is used, the old folder is ignored.
+//! - A folder that can't be read is never "empty": an unreadable old folder is used as the live
+//!   one and logged, whatever the root holds. A root with a `migrating.partial` sentinel and no
+//!   marker is a torn copy and is never opened as the store.
+//! - No data in the (readable) old folder and no torn copy: nothing to copy, the root is used.
+//! - A root inside the old folder, or the old folder inside the root, is refused.
+//! - Data in the root without a marker and without the sentinel: both folders hold data. Nothing
+//!   is guessed or copied; the old folder stays live until the user resolves it. The root gets a
+//!   `migration-skipped.txt` note saying so, and the Workbench logs a line at every start (a
+//!   page note is a follow-up).
+//! - A held `conversations.lock` of the old folder: another Workbench is alive; the old folder
+//!   is used this run and the copy is tried again at the next start.
+//! - A link in the old tree: not followed, copy skipped, old folder used.
+//! - Else the sentinel is written, the whole old tree is copied (`name.tmp`, then a rename, per
+//!   file; streamed, so memory is bounded), every copy is read back and compared by length and
+//!   SHA-256, the old tree is listed again (paths, lengths, mtimes) to see it did not change
+//!   meanwhile, and only then `migrated.json` is written, last and atomically, and the sentinel
+//!   removed. A torn copy is cleaned (sentinel last) and redone; a mismatch, a changed source or
+//!   an I/O error removes the partial copy and keeps the old folder in use.
+//! - The old folder is never deleted, moved or written to (a lock file that is missing is not
+//!   made there either).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
-/// The marker of a finished move. Written last.
+/// The marker of a finished copy. Written last.
 pub const MARKER: &str = "migrated.json";
 /// Present in the root from the first copied byte until the marker exists.
 pub const PARTIAL: &str = "migrating.partial";
+/// Written in the root when both folders hold data (which one is live, and why).
+pub const NOTE: &str = "migration-skipped.txt";
 const LOCK: &str = "conversations.lock";
 const INDEX: &str = "conversations.json";
 
@@ -38,26 +52,30 @@ pub enum Keep {
     BothHaveData,
     /// A Workbench holds the old folder's lock.
     OldLocked,
-    /// A Workbench holds the root's lock.
+    /// A Workbench holds the root's lock (and no copy is finished).
     RootLocked,
-    /// A link in the old tree (not followed).
+    /// A link in the old tree or in the root (not followed).
     Link(PathBuf),
     /// A copy did not read back the same (the partial copy is removed).
     Mismatch(PathBuf),
-    /// Any other I/O failure (the partial copy is removed).
+    /// The old tree changed while it was copied (the partial copy is removed).
+    Changed,
+    /// Any other failure: an unreadable folder, a nested pair, a torn root without its source,
+    /// an I/O error.
     Failed(String),
 }
 
 /// What [`run`] decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Nothing to move (no old data), or the marker was already there.
+    /// Nothing to copy (no old data), or the marker was already there.
     Root,
     /// The old tree is now in the root, verified, marker written.
     Migrated { files: usize, bytes: u64 },
     /// Use the old folder this run.
     Old(Keep),
-    /// Test seam only: the copy was stopped as if the process died.
+    /// Test seam only: the run was stopped as if the process died.
+    #[cfg(test)]
     Killed,
 }
 
@@ -70,62 +88,184 @@ impl Outcome {
     /// One log line, `None` when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         Some(match self {
-            Outcome::Root | Outcome::Killed => return None,
+            Outcome::Root => return None,
+            #[cfg(test)]
+            Outcome::Killed => return None,
             Outcome::Migrated { files, bytes } => format!(
-                "moved the old data folder into the data root ({files} files, {bytes} bytes; the old folder is kept)"
+                "copied the old data folder into the data root ({files} files, {bytes} bytes; the old folder is kept)"
             ),
             Outcome::Old(k) => format!(
                 "keeping the old data folder: {}",
                 match k {
-                    Keep::BothHaveData => "both folders hold data".to_string(),
+                    Keep::BothHaveData => format!(
+                        "both folders hold data and nothing was copied (see {NOTE} in the data root)"
+                    ),
                     Keep::OldLocked => "another Workbench holds the old folder".to_string(),
                     Keep::RootLocked => "another Workbench holds the data root".to_string(),
                     Keep::Link(p) => format!("a link in it ({}) is not followed", p.display()),
                     Keep::Mismatch(p) => format!("{} did not read back the same", p.display()),
-                    Keep::Failed(e) => format!("the copy failed ({e})"),
+                    Keep::Changed => "it changed while it was copied".to_string(),
+                    Keep::Failed(e) => e.clone(),
                 }
             ),
         })
     }
 }
 
-/// Test seams: called after each file is copied (index in copy order, the copy's path); `false`
-/// stops the run as if the process died (nothing is cleaned up).
-pub struct Seams<'a> {
-    pub after_copy: &'a dyn Fn(usize, &Path) -> bool,
+/// The result of [`run`]: what to open, and the root's lock when the root is to be opened (keep
+/// it up to the store's open; see `Store::open_holding`).
+pub struct Run {
+    pub outcome: Outcome,
+    pub lock: Option<File>,
 }
 
-/// Moves `old` into `root` when the rules allow it, and says which folder to open.
-pub fn run(root: &Path, old: &Path) -> Outcome {
-    run_with(
-        root,
-        old,
-        &Seams {
-            after_copy: &|_, _| true,
-        },
-    )
+/// A point of the run, for the test seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum Step {
+    /// The sentinel is written.
+    Sentinel,
+    /// The n-th file (copy order) is copied; the path is the copy.
+    Copy(usize),
+    /// The n-th copy is read back and found good.
+    Verify(usize),
+    /// Everything is verified, the source is not yet listed again.
+    Verified,
+    /// The marker is written, the sentinel not yet removed.
+    Marker,
+    /// An entry of a torn root is removed (the n-th).
+    Clean(usize),
 }
 
-/// [`run`] with test seams.
-pub fn run_with(root: &Path, old: &Path, seams: &Seams) -> Outcome {
-    let (lroot, lold) = (long(root), long(old));
-    if lroot.join(MARKER).is_file() {
-        return Outcome::Root;
+/// Test seams: called at each [`Step`] with the path concerned; `false` stops the run as if the
+/// process died (nothing is cleaned up, no lock is kept).
+#[cfg(test)]
+struct Seams<'a> {
+    step: &'a dyn Fn(Step, &Path) -> bool,
+}
+#[cfg(not(test))]
+struct Seams<'a>(std::marker::PhantomData<&'a ()>);
+
+impl Seams<'_> {
+    fn none() -> Seams<'static> {
+        #[cfg(test)]
+        {
+            Seams { step: &|_, _| true }
+        }
+        #[cfg(not(test))]
+        {
+            Seams(std::marker::PhantomData)
+        }
     }
-    if !has_data(&lold, &[LOCK]) {
+    /// Whether the run dies here (never outside tests).
+    fn dies(&self, _s: Step, _p: &Path) -> bool {
+        #[cfg(test)]
+        {
+            !(self.step)(_s, _p)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+}
+
+/// Copies `old` into `root` when the rules allow it, and says which folder to open.
+pub fn run(root: &Path, old: &Path) -> Run {
+    run_with(root, old, &Seams::none())
+}
+
+fn keep(k: Keep) -> Run {
+    Run {
+        outcome: Outcome::Old(k),
+        lock: None,
+    }
+}
+
+fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
+    let (lroot, lold) = (long(root), long(old));
+    // Before anything is made: a root in the old folder (or the old folder in the root) would
+    // be written into the old folder, or copy itself. Compared as text, case-blind.
+    let norm = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let (nr, no) = (norm(&lroot), norm(&lold));
+    if nr.starts_with(&no) || no.starts_with(&nr) {
+        return keep(Keep::Failed(
+            "the data root and the old data folder are nested".into(),
+        ));
+    }
+    if !lroot.exists() {
+        // The root is made private (the hub makes it too; this is for a hub that did not).
+        if let Err(e) = hideout_acl::create_private_dir_all(root) {
+            return keep(Keep::Failed(format!("the data root can't be made ({e})")));
+        }
+    }
+    // The root's lock first: everything below is read under it.
+    let Some(root_lock) = crate::store::lock(root) else {
+        // Another Workbench is on the root. A finished copy, or nothing to copy, means it is
+        // the root's own; else it may be copying, and this one waits on the old folder.
+        let done = lroot.join(MARKER).is_file()
+            || (!lroot.join(PARTIAL).exists() && matches!(has_data(&lold, &[LOCK]), Ok(false)));
+        return if done {
+            Run {
+                outcome: Outcome::Root,
+                lock: None,
+            }
+        } else {
+            keep(Keep::RootLocked)
+        };
+    };
+    let outcome = decide(root, old, &lroot, &lold, seams);
+    let lock = outcome.uses_root().then_some(root_lock);
+    Run { outcome, lock }
+}
+
+fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> Outcome {
+    let failed = |e: String| Outcome::Old(Keep::Failed(e));
+    match find_link(lroot) {
+        Ok(None) => {}
+        Ok(Some(p)) => return Outcome::Old(Keep::Link(p)),
+        Err(e) => return failed(format!("the data root can't be read ({e})")),
+    }
+    if lroot.join(MARKER).is_file() {
+        // A sentinel left by a crash after the marker is harmless; tidy it.
+        let _ = fs::remove_file(lroot.join(PARTIAL));
         return Outcome::Root;
     }
     let torn = lroot.join(PARTIAL).exists();
-    if !torn && has_data(&lroot, &[LOCK, MARKER, PARTIAL]) {
+    // An unreadable old folder is never "empty": it stays the live one.
+    let old_has = match has_data(lold, &[LOCK]) {
+        Ok(b) => b,
+        Err(e) => return failed(format!("the old data folder can't be read ({e})")),
+    };
+    if !old_has {
+        return if torn {
+            failed("the data root holds a torn copy and the old data folder is empty".into())
+        } else {
+            Outcome::Root
+        };
+    }
+    match (fs::canonicalize(lroot), fs::canonicalize(lold)) {
+        (Ok(r), Ok(o)) if r.starts_with(&o) || o.starts_with(&r) => {
+            return failed("the data root and the old data folder are nested".into())
+        }
+        (Ok(_), Ok(_)) => {}
+        (Err(e), _) | (_, Err(e)) => return failed(format!("a folder can't be resolved ({e})")),
+    }
+    let root_has = match has_data(lroot, &[LOCK, MARKER, PARTIAL, NOTE]) {
+        Ok(b) => b,
+        Err(e) => return failed(format!("the data root can't be read ({e})")),
+    };
+    if !torn && root_has {
+        let text = format!(
+            "Both data folders hold conversations and nothing was copied.\r\n\
+             The Workbench keeps using the old folder:\r\n  {}\r\n\
+             The conversations in this folder are not shown until the two are reconciled:\r\n  {}\r\n",
+            old.display(),
+            root.display()
+        );
+        let _ = fs::write(lroot.join(NOTE), text);
         return Outcome::Old(Keep::BothHaveData);
     }
-    if fs::create_dir_all(&lroot).is_err() {
-        return Outcome::Old(Keep::Failed("the data root can't be made".into()));
-    }
-    // The root's own lock: two Workbenches on the root never copy at once.
-    let Some(_root_lock) = crate::store::lock(root) else {
-        return Outcome::Old(Keep::RootLocked);
-    };
     // The old folder's lock is taken only when its file exists (no Workbench ever ran without
     // making it), so that the old folder is not written to.
     let _old_lock = if lold.join(LOCK).exists() {
@@ -136,35 +276,58 @@ pub fn run_with(root: &Path, old: &Path, seams: &Seams) -> Outcome {
     } else {
         None
     };
-    let tree = match walk(&lold) {
+    let tree = match walk(lold) {
         Ok(t) => t,
         Err(Walk::Link(p)) => return Outcome::Old(Keep::Link(p)),
-        Err(Walk::Io(e)) => return Outcome::Old(Keep::Failed(e.to_string())),
+        Err(Walk::Io(e)) => return failed(format!("the old data folder can't be read ({e})")),
     };
     if torn {
-        if let Err(e) = clean(&lroot) {
-            return Outcome::Old(Keep::Failed(e.to_string()));
+        match clean(lroot, seams) {
+            Ok(true) => return kill(),
+            Ok(false) => {}
+            Err(e) => return failed(format!("a torn copy can't be cleaned ({e})")),
         }
     }
-    match copy_all(&lroot, &lold, old, &tree, seams) {
-        Ok(Done::Finished { files, bytes }) => Outcome::Migrated { files, bytes },
-        Ok(Done::Killed) => Outcome::Killed,
+    match copy_all(lroot, lold, old, &tree, seams) {
+        Ok(Done::Finished { files, bytes }) => {
+            let _ = fs::remove_file(lroot.join(NOTE));
+            Outcome::Migrated { files, bytes }
+        }
+        Ok(Done::Died) => kill(),
         Err(why) => {
-            let _ = clean(&lroot);
+            // Never leave a partial copy that could be taken for data.
+            let _ = clean(lroot, &Seams::none());
             Outcome::Old(why)
         }
     }
 }
 
-enum Done {
-    Finished { files: usize, bytes: u64 },
-    Killed,
+#[cfg(test)]
+fn kill() -> Outcome {
+    Outcome::Killed
+}
+#[cfg(not(test))]
+fn kill() -> Outcome {
+    unreachable!("only a test seam stops a run")
 }
 
+enum Done {
+    Finished { files: usize, bytes: u64 },
+    Died,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct File1 {
+    rel: PathBuf,
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Tree {
     dirs: Vec<PathBuf>,
-    /// Relative paths, the index last.
-    files: Vec<PathBuf>,
+    /// The index last.
+    files: Vec<File1>,
 }
 
 enum Walk {
@@ -195,13 +358,17 @@ fn walk(base: &Path) -> Result<Tree, Walk> {
             } else if r == Path::new(LOCK) {
                 // The lock is a held handle, not data.
             } else {
-                tree.files.push(r);
+                tree.files.push(File1 {
+                    rel: r,
+                    len: m.len(),
+                    mtime: m.modified().ok(),
+                });
             }
         }
     }
     tree.dirs.sort();
-    tree.files.sort();
-    if let Some(i) = tree.files.iter().position(|f| f == Path::new(INDEX)) {
+    tree.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    if let Some(i) = tree.files.iter().position(|f| f.rel == Path::new(INDEX)) {
         let idx = tree.files.remove(i);
         tree.files.push(idx);
     }
@@ -215,26 +382,29 @@ fn copy_all(
     tree: &Tree,
     seams: &Seams,
 ) -> Result<Done, Keep> {
-    let fail = |e: io::Error| Keep::Failed(e.to_string());
+    let fail = |e: io::Error| Keep::Failed(format!("the copy failed ({e})"));
     // The sentinel first: from here on a folder with data and no marker is a torn copy of ours.
     fs::write(root.join(PARTIAL), b"copy in progress\n").map_err(fail)?;
+    if seams.dies(Step::Sentinel, root) {
+        return Ok(Done::Died);
+    }
     for d in &tree.dirs {
         fs::create_dir_all(root.join(d)).map_err(fail)?;
     }
     let mut sums = Vec::with_capacity(tree.files.len());
     let mut bytes = 0u64;
-    for (i, rel) in tree.files.iter().enumerate() {
-        let to = root.join(rel);
-        let (len, hash) = copy_file(&old.join(rel), &to).map_err(fail)?;
+    for (i, f) in tree.files.iter().enumerate() {
+        let to = root.join(&f.rel);
+        let (len, hash) = copy_file(&old.join(&f.rel), &to).map_err(fail)?;
         bytes += len;
-        sums.push((rel.clone(), len, hash));
-        if !(seams.after_copy)(i, &to) {
-            return Ok(Done::Killed);
+        sums.push((f.rel.clone(), len, hash));
+        if seams.dies(Step::Copy(i), &to) {
+            return Ok(Done::Died);
         }
     }
     // Read every copy back (a fresh read, not the bytes still in memory).
     let mut tree_hash = Sha256::new();
-    for (rel, len, hash) in &sums {
+    for (i, (rel, len, hash)) in sums.iter().enumerate() {
         let to = root.join(rel);
         let (l2, h2) = hash_file(&to).map_err(fail)?;
         if (l2, h2) != (*len, *hash) {
@@ -249,6 +419,19 @@ fn copy_all(
             )
             .as_bytes(),
         );
+        if seams.dies(Step::Verify(i), &to) {
+            return Ok(Done::Died);
+        }
+    }
+    if seams.dies(Step::Verified, root) {
+        return Ok(Done::Died);
+    }
+    // The source must be what it was when the copy began.
+    match walk(old) {
+        Ok(again) if &again == tree => {}
+        Ok(_) => return Err(Keep::Changed),
+        Err(Walk::Link(p)) => return Err(Keep::Link(p)),
+        Err(Walk::Io(e)) => return Err(fail(e)),
     }
     let marker = serde_json::json!({
         "from": old_shown.to_string_lossy(),
@@ -260,6 +443,9 @@ fn copy_all(
     let text = serde_json::to_vec_pretty(&marker).map_err(|e| Keep::Failed(e.to_string()))?;
     // Last: with the marker the root is final.
     hideout_acl::write_replace(&root.join(MARKER), &text).map_err(fail)?;
+    if seams.dies(Step::Marker, root) {
+        return Ok(Done::Died);
+    }
     // A stale sentinel after a crash here is harmless: the marker is checked first.
     let _ = fs::remove_file(root.join(PARTIAL));
     Ok(Done::Finished {
@@ -273,8 +459,13 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<(u64, [u8; 32])> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
+    // A leftover of a dead run is replaced, never followed or appended to.
+    let _ = fs::remove_file(&tmp);
     let mut src = File::open(from)?;
-    let mut dst = File::create(&tmp)?;
+    let mut dst = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut len = 0u64;
@@ -312,11 +503,14 @@ fn hex(b: [u8; 32]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Removes everything in `root` but the lock file.
-fn clean(root: &Path) -> io::Result<()> {
+/// Removes everything in `root` but the lock file, the sentinel last (a crash in between leaves
+/// a root that is still known to be torn). `Ok(true)`: a test seam stopped it.
+fn clean(root: &Path, seams: &Seams) -> io::Result<bool> {
+    let mut n = 0;
     for e in fs::read_dir(root)? {
         let e = e?;
-        if e.file_name() == LOCK {
+        let name = e.file_name();
+        if name == LOCK || name == PARTIAL {
             continue;
         }
         if e.file_type()?.is_dir() {
@@ -324,27 +518,65 @@ fn clean(root: &Path) -> io::Result<()> {
         } else {
             fs::remove_file(e.path())?;
         }
+        if seams.dies(Step::Clean(n), root) {
+            return Ok(true);
+        }
+        n += 1;
     }
-    Ok(())
+    match fs::remove_file(root.join(PARTIAL)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(false),
+    }
 }
 
-/// Whether `dir` holds any file (or link) but the top-level `ignore`d names.
-fn has_data(dir: &Path, ignore: &[&str]) -> bool {
+/// Whether `dir` holds any file (or link) but the top-level `ignore`d names. A folder that does
+/// not exist holds none; one that can't be read is an error, never "empty".
+fn has_data(dir: &Path, ignore: &[&str]) -> io::Result<bool> {
     let mut stack = vec![(dir.to_path_buf(), true)];
     while let Some((d, top)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
+        let rd = match fs::read_dir(&d) {
+            Ok(rd) => rd,
+            Err(e) if top && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for e in rd {
+            let e = e?;
             let name = e.file_name();
             if top && ignore.iter().any(|i| name == *i) {
                 continue;
             }
-            match fs::symlink_metadata(e.path()) {
-                Ok(m) if m.is_dir() && !is_link_meta(&m) => stack.push((e.path(), false)),
-                _ => return true,
+            let m = fs::symlink_metadata(e.path())?;
+            if m.is_dir() && !is_link_meta(&m) {
+                stack.push((e.path(), false));
+            } else {
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
+}
+
+/// The first link (symlink or reparse point) anywhere in `dir`, if any. A missing folder has none.
+fn find_link(dir: &Path) -> io::Result<Option<PathBuf>> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let rd = match fs::read_dir(&d) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for e in rd {
+            let e = e?;
+            let m = fs::symlink_metadata(e.path())?;
+            if is_link_meta(&m) {
+                return Ok(Some(e.path()));
+            }
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn is_link(p: &Path) -> bool {
@@ -379,11 +611,16 @@ fn long(p: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::store::{lock, tests::scratch};
+    use std::cell::{Cell, RefCell};
 
     fn put(dir: &Path, rel: &str, body: &[u8]) {
         let p = dir.join(rel);
         fs::create_dir_all(long(p.parent().unwrap())).unwrap();
         fs::write(long(&p), body).unwrap();
+    }
+
+    fn base_of(root: &Path) -> PathBuf {
+        root.parent().unwrap().parent().unwrap().to_path_buf()
     }
 
     fn setup(name: &str) -> (PathBuf, PathBuf) {
@@ -398,154 +635,332 @@ mod tests {
         (root, old)
     }
 
+    fn run_seam(root: &Path, old: &Path, f: &dyn Fn(Step, &Path) -> bool) -> Run {
+        run_with(root, old, &Seams { step: f })
+    }
+
     /// Every file under `d` with its bytes, lock excluded, for byte-identical checks.
     fn snapshot(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut out = Vec::new();
         if let Ok(t) = walk(&long(d)) {
             for f in t.files {
-                out.push((f.clone(), fs::read(long(d).join(&f)).unwrap()));
+                out.push((f.rel.clone(), fs::read(long(d).join(&f.rel)).unwrap()));
             }
         }
         out
+    }
+
+    fn no_data(root: &Path) -> bool {
+        !has_data(&long(root), &[LOCK, NOTE]).unwrap()
     }
 
     #[test]
     fn clean_migrate_copies_verifies_and_writes_the_marker_last() {
         let (root, old) = setup("mig-clean");
         let before = snapshot(&old);
-        let seen = std::cell::RefCell::new(Vec::new());
-        let o = run_with(
-            &root,
-            &old,
-            &Seams {
-                after_copy: &|i, p| {
-                    // Until the last file is copied there is no marker, and the index is last.
-                    assert!(!root.join(MARKER).exists());
-                    assert!(root.join(PARTIAL).exists());
-                    seen.borrow_mut()
-                        .push((i, p.file_name().unwrap().to_owned()));
-                    true
-                },
-            },
-        );
+        let last = RefCell::new(PathBuf::new());
+        let r = run_seam(&root, &old, &|s, p| {
+            // Until the marker step there is no marker, and the sentinel stands.
+            if s != Step::Marker {
+                assert!(!root.join(MARKER).exists(), "{s:?}");
+                assert!(root.join(PARTIAL).exists(), "{s:?}");
+            }
+            if matches!(s, Step::Copy(_)) {
+                *last.borrow_mut() = p.to_path_buf();
+            }
+            true
+        });
+        let total = before.iter().map(|b| b.1.len() as u64).sum();
         assert_eq!(
-            o,
+            r.outcome,
             Outcome::Migrated {
                 files: 3,
-                bytes: before.iter().map(|b| b.1.len() as u64).sum()
+                bytes: total
             }
         );
-        assert_eq!(seen.borrow().last().unwrap().1, INDEX);
+        assert!(r.lock.is_some(), "the lock is kept for the store");
+        assert_eq!(last.borrow().file_name().unwrap(), INDEX);
         let m: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join(MARKER)).unwrap()).unwrap();
         assert_eq!(m["files"], 3);
         assert_eq!(m["tree_sha256"].as_str().unwrap().len(), 64);
-        assert!(m["from"].as_str().unwrap().ends_with("workbench"));
         assert!(!root.join(PARTIAL).exists());
         assert_eq!(snapshot(&root).len(), 4); // three files and the marker
-        assert_eq!(
-            fs::read(root.join(INDEX)).unwrap(),
-            before.last().unwrap().1
-        );
-        // The old folder is byte-identical and still there.
         assert_eq!(snapshot(&old), before);
         assert!(!old.join(LOCK).exists());
         assert!(!root.join("transcripts").join("a.jsonl.tmp").exists());
-        // The store opens on the root and sees the index.
-        assert!(o.uses_root());
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn the_store_opens_on_the_held_lock_and_a_second_run_cannot_clean_it() {
+        // Two instances on one root (a hand-over): A finishes and keeps its lock up to its
+        // store's open; B starts in that gap and must neither clean nor copy.
+        let (root, old) = setup("mig-race-gap");
+        let a = run(&root, &old);
+        assert!(a.outcome.uses_root());
+        assert!(lock(&root).is_none(), "A still holds the root lock");
+        let before = snapshot(&root);
+        let b = run(&root, &old);
+        assert_eq!(b.outcome, Outcome::Root);
+        assert!(b.lock.is_none());
+        assert_eq!(snapshot(&root), before);
+        let (store, opened) =
+            crate::store::Store::open_holding(&root, crate::store::replace_file, a.lock);
+        assert!(opened.writable(), "{opened:?}");
+        drop(store);
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_second_run_while_the_first_copies_leaves_the_root_alone() {
+        let (root, old) = setup("mig-race-mid");
+        let b_out = RefCell::new(None);
+        let a = run_seam(&root, &old, &|s, _| {
+            if s == Step::Copy(0) {
+                // B starts with A's sentinel present and no marker: the stale-flag clean of
+                // the review. A holds the root lock, so B does nothing.
+                *b_out.borrow_mut() = Some(run(&root, &old).outcome);
+            }
+            true
+        });
+        assert!(matches!(a.outcome, Outcome::Migrated { files: 3, .. }));
+        assert_eq!(b_out.into_inner(), Some(Outcome::Old(Keep::RootLocked)));
+        assert_eq!(snapshot(&root).len(), 4);
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[test]
     fn a_marker_in_the_root_means_no_second_copy() {
         let (root, old) = setup("mig-marker");
-        assert!(run(&root, &old).uses_root());
+        assert!(run(&root, &old).outcome.uses_root());
         put(&old, "transcripts/new.jsonl", b"later");
         fs::write(old.join(INDEX), b"changed").unwrap();
-        assert_eq!(run(&root, &old), Outcome::Root);
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
         assert!(!root.join("transcripts/new.jsonl").exists());
         assert_ne!(fs::read(root.join(INDEX)).unwrap(), b"changed");
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[test]
-    fn a_torn_copy_is_cleaned_and_redone() {
-        let (root, old) = setup("mig-torn");
-        let o = run_with(
-            &root,
-            &old,
-            &Seams {
-                after_copy: &|i, _| i < 1,
-            },
-        );
-        assert_eq!(o, Outcome::Killed);
-        assert!(!root.join(MARKER).exists());
-        assert!(root.join(PARTIAL).exists());
-        // A stray file from the dead run is gone after the redo.
-        put(&root, "stray.bin", b"x");
-        let o = run(&root, &old);
-        assert!(matches!(o, Outcome::Migrated { files: 3, .. }), "{o:?}");
-        assert!(!root.join("stray.bin").exists());
-        assert!(root.join(MARKER).exists());
+    fn a_stale_sentinel_beside_a_marker_leaves_the_root_usable() {
+        let (root, old) = setup("mig-stale");
+        assert!(run(&root, &old).outcome.uses_root());
+        fs::write(root.join(PARTIAL), b"x").unwrap();
+        let before = snapshot(&root);
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
         assert!(!root.join(PARTIAL).exists());
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        assert_eq!(
+            snapshot(&root).len(),
+            before.len() - 1,
+            "only the sentinel went"
+        );
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_crash_at_every_step_is_finished_by_the_next_start() {
+        // Steps: sentinel, each copy, each verify, verified, marker; then the same for the
+        // restart after a crash in the clean of a torn root.
+        let probe = |name: &str, die_at: &dyn Fn(Step) -> bool| {
+            let (root, old) = setup(name);
+            let before = snapshot(&old);
+            let r = run_seam(&root, &old, &|s, _| !die_at(s));
+            assert_eq!(r.outcome, Outcome::Killed, "{name}");
+            // The dead run's lock is gone with it. Until the marker, the root is never used.
+            let next = run(&root, &old);
+            assert!(
+                matches!(
+                    next.outcome,
+                    Outcome::Migrated { files: 3, .. } | Outcome::Root
+                ),
+                "{name}: {:?}",
+                next.outcome
+            );
+            drop(next);
+            assert_eq!(
+                fs::read(root.join(INDEX)).unwrap(),
+                before.last().unwrap().1,
+                "{name}"
+            );
+            assert!(root.join(MARKER).exists(), "{name}");
+            assert!(!root.join(PARTIAL).exists(), "{name}");
+            assert_eq!(snapshot(&old), before, "{name}");
+            let _ = fs::remove_dir_all(base_of(&root));
+        };
+        probe("mig-crash-sentinel", &|s| s == Step::Sentinel);
+        for i in 0..3 {
+            probe(&format!("mig-crash-copy{i}"), &|s| s == Step::Copy(i));
+            probe(&format!("mig-crash-verify{i}"), &|s| s == Step::Verify(i));
+        }
+        probe("mig-crash-verified", &|s| s == Step::Verified);
+        probe("mig-crash-marker", &|s| s == Step::Marker);
+        // Dying in the clean of a torn root: the sentinel stays (it goes last), so the
+        // restart is still a redo.
+        let (root, old) = setup("mig-crash-clean");
+        let first = run_seam(&root, &old, &|s, _| s != Step::Copy(0));
+        assert_eq!(first.outcome, Outcome::Killed);
+        drop(first);
+        let second = run_seam(&root, &old, &|s, _| !matches!(s, Step::Clean(0)));
+        assert_eq!(second.outcome, Outcome::Killed);
+        drop(second);
+        assert!(root.join(PARTIAL).exists());
+        let third = run(&root, &old);
+        assert!(matches!(third.outcome, Outcome::Migrated { files: 3, .. }));
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_torn_root_is_not_used_when_the_old_folder_is_unreadable_or_gone() {
+        let (root, old) = setup("mig-torn-old-gone");
+        let first = run_seam(&root, &old, &|s, _| s != Step::Copy(1));
+        assert_eq!(first.outcome, Outcome::Killed);
+        drop(first);
+        // The old folder can't be listed (a file where the folder was): an error, not "empty".
+        let held = old.with_file_name("workbench-moved");
+        fs::rename(&old, &held).unwrap();
+        fs::write(&old, b"not a folder").unwrap();
+        let r = run(&root, &old);
+        assert!(!r.outcome.uses_root(), "{:?}", r.outcome);
+        assert!(matches!(r.outcome, Outcome::Old(Keep::Failed(_))));
+        // The torn root was not cleaned, nor used; no conversation can be written into it.
+        assert!(root.join(PARTIAL).exists());
+        // The old folder is gone and empty: still not the root.
+        fs::remove_file(&old).unwrap();
+        let r = run(&root, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
+            "{:?}",
+            r.outcome
+        );
+        // It comes back: the copy is redone.
+        fs::rename(&held, &old).unwrap();
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn an_unreadable_old_folder_is_not_empty() {
+        let base = scratch("mig-unreadable");
+        let root = base.join("app-data").join("hideout.workbench");
+        let old = base.join("workbench");
+        fs::write(&old, b"a file where the folder should be").unwrap();
+        let r = run(&root, &old);
+        assert!(!r.outcome.uses_root(), "{:?}", r.outcome);
+        assert!(r.outcome.line().is_some());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn a_held_old_lock_means_no_copy() {
         let (root, old) = setup("mig-lock");
         let held = lock(&old).unwrap();
-        assert_eq!(run(&root, &old), Outcome::Old(Keep::OldLocked));
-        assert!(!has_data(&root, &[LOCK]));
+        assert_eq!(run(&root, &old).outcome, Outcome::Old(Keep::OldLocked));
+        assert!(no_data(&root));
         drop(held);
-        assert!(run(&root, &old).uses_root());
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        assert!(run(&root, &old).outcome.uses_root());
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[test]
-    fn a_held_root_lock_means_no_copy() {
+    fn a_held_root_lock_means_no_copy_unless_it_is_finished_or_nothing_is_to_copy() {
         let (root, old) = setup("mig-rootlock");
         let held = lock(&root).unwrap();
-        assert_eq!(run(&root, &old), Outcome::Old(Keep::RootLocked));
+        assert_eq!(run(&root, &old).outcome, Outcome::Old(Keep::RootLocked));
         drop(held);
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        assert!(run(&root, &old).outcome.uses_root());
+        let held = lock(&root).unwrap();
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        drop(held);
+        // A fresh install's second instance: nothing to copy, the root is its own.
+        let base = scratch("mig-rootlock-fresh");
+        let (root2, old2) = (base.join("r"), base.join("workbench"));
+        fs::create_dir_all(&root2).unwrap();
+        let held = lock(&root2).unwrap();
+        assert_eq!(run(&root2, &old2).outcome, Outcome::Root);
+        drop(held);
+        let _ = fs::remove_dir_all(base_of(&root));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn both_folders_with_data_keep_the_old_one() {
+    fn both_folders_with_data_keep_the_old_one_and_leave_a_note() {
         let (root, old) = setup("mig-both");
         put(&root, INDEX, b"{\"version\":1,\"conversations\":[]}");
         let before = snapshot(&root);
-        assert_eq!(run(&root, &old), Outcome::Old(Keep::BothHaveData));
-        assert_eq!(snapshot(&root), before);
+        let r = run(&root, &old);
+        assert_eq!(r.outcome, Outcome::Old(Keep::BothHaveData));
+        assert!(r.lock.is_none());
+        let mut after = snapshot(&root);
+        after.retain(|f| f.0 != Path::new(NOTE));
+        assert_eq!(after, before);
         assert!(!root.join(MARKER).exists());
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        let note = fs::read_to_string(root.join(NOTE)).unwrap();
+        assert!(note.contains("workbench") && note.contains("hideout.workbench"));
+        assert!(r.outcome.line().unwrap().contains(NOTE));
+        // The note is not data: it never turns an empty root into "has data".
+        assert_eq!(run(&root, &old).outcome, Outcome::Old(Keep::BothHaveData));
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[test]
     fn a_hash_mismatch_rolls_back_and_keeps_the_old_folder() {
         let (root, old) = setup("mig-hash");
         let before = snapshot(&old);
-        let o = run_with(
-            &root,
-            &old,
-            &Seams {
-                after_copy: &|i, p| {
-                    if i == 1 {
-                        fs::write(p, b"flipped").unwrap();
-                    }
-                    true
-                },
-            },
+        let r = run_seam(&root, &old, &|s, p| {
+            if s == Step::Copy(1) {
+                fs::write(p, b"flipped").unwrap();
+            }
+            true
+        });
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Mismatch(_))),
+            "{:?}",
+            r.outcome
         );
-        assert!(matches!(o, Outcome::Old(Keep::Mismatch(_))), "{o:?}");
-        assert!(!o.uses_root());
+        assert!(!r.outcome.uses_root());
         assert!(!root.join(MARKER).exists());
-        assert!(!has_data(&root, &[LOCK]));
+        assert!(no_data(&root));
+        assert!(!root.join(PARTIAL).exists());
         assert_eq!(snapshot(&old), before);
-        // The next start tries again and succeeds.
-        assert!(matches!(run(&root, &old), Outcome::Migrated { .. }));
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_source_that_changes_during_the_copy_is_not_migrated() {
+        for how in ["longer", "new file", "same length, later mtime"] {
+            let (root, old) = setup("mig-changed");
+            let r = run_seam(&root, &old, &|s, _| {
+                if s == Step::Verified {
+                    match how {
+                        "longer" => {
+                            fs::write(old.join("transcripts/a.jsonl"), b"more bytes!").unwrap()
+                        }
+                        "new file" => put(&old, "transcripts/b.jsonl", b"new"),
+                        _ => {
+                            let f = File::options()
+                                .write(true)
+                                .open(old.join("engine/e/cfg.json"))
+                                .unwrap();
+                            f.set_modified(SystemTime::now() + std::time::Duration::from_secs(60))
+                                .unwrap();
+                        }
+                    }
+                }
+                true
+            });
+            assert_eq!(r.outcome, Outcome::Old(Keep::Changed), "{how}");
+            assert!(no_data(&root), "{how}");
+            assert!(!root.join(PARTIAL).exists(), "{how}");
+            assert!(!root.join(MARKER).exists(), "{how}");
+            // Next start, nothing moves any more: it is copied.
+            assert!(
+                matches!(run(&root, &old).outcome, Outcome::Migrated { .. }),
+                "{how}"
+            );
+            let _ = fs::remove_dir_all(base_of(&root));
+        }
     }
 
     #[test]
@@ -558,18 +973,119 @@ mod tests {
             eprintln!("no link could be made here; skipped");
             return;
         }
-        let o = run(&root, &old);
-        assert!(matches!(o, Outcome::Old(Keep::Link(_))), "{o:?}");
-        assert!(!has_data(&root, &[LOCK]));
+        let r = run(&root, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Link(_))),
+            "{:?}",
+            r.outcome
+        );
+        assert!(no_data(&root));
         assert!(target.join("secret.txt").exists());
         let _ = fs::remove_dir(&link);
-        let _ = fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+        let _ = fs::remove_dir_all(base_of(&root));
         let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn a_link_inside_the_root_is_refused() {
+        let (root, old) = setup("mig-rootlink");
+        let target = scratch("mig-rootlink-target");
+        put(&target, "keep.txt", b"outside");
+        if !make_dir_link(&target, &root.join("transcripts")) {
+            eprintln!("no link could be made here; skipped");
+            return;
+        }
+        let r = run(&root, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Link(_))),
+            "{:?}",
+            r.outcome
+        );
+        // Nothing was written through the link, nothing deleted behind it.
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        assert!(target.join("keep.txt").exists());
+        let _ = fs::remove_dir(root.join("transcripts"));
+        let _ = fs::remove_dir_all(base_of(&root));
+        let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn a_root_inside_the_old_folder_or_the_other_way_round_is_refused() {
+        let (_, old) = setup("mig-nested");
+        let inside = old.join("app-data").join("hideout.workbench");
+        let before = snapshot(&old);
+        let r = run(&inside, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
+            "{:?}",
+            r.outcome
+        );
+        let r = run(&old, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
+            "{:?}",
+            r.outcome
+        );
+        let parent = old.parent().unwrap().to_path_buf();
+        let r = run(&parent, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Old(Keep::Failed(_))),
+            "{:?}",
+            r.outcome
+        );
+        // Nothing in the old folder was written but the empty folder that was asked for.
+        assert_eq!(snapshot(&old), before);
+        assert!(!inside.exists(), "nothing was made inside the old folder");
+        assert!(!old.join(PARTIAL).exists());
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn empty_and_multi_chunk_files_are_copied_exactly() {
+        let (root, old) = setup("mig-sizes");
+        put(&old, "transcripts/empty.jsonl", b"");
+        let big: Vec<u8> = (0..(64 * 1024 * 2 + 777))
+            .map(|i| (i * 31 % 251) as u8)
+            .collect();
+        put(&old, "transcripts/big.bin", &big);
+        let r = run(&root, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Migrated { files: 5, .. }),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(fs::read(root.join("transcripts/empty.jsonl")).unwrap(), b"");
+        assert_eq!(fs::read(root.join("transcripts/big.bin")).unwrap(), big);
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_stale_tmp_file_in_the_root_is_replaced() {
+        let (root, old) = setup("mig-staletmp");
+        let first = run_seam(&root, &old, &|s, _| s != Step::Sentinel);
+        assert_eq!(first.outcome, Outcome::Killed);
+        drop(first);
+        put(&root, "transcripts/a.jsonl.tmp", b"junk from a dead run");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        assert_eq!(
+            fs::read(root.join("transcripts/a.jsonl")).unwrap(),
+            b"{\"x\":1}\n"
+        );
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[cfg(windows)]
     fn make_dir_link(target: &Path, link: &Path) -> bool {
+        // A junction, made with the system's own call (no process, so no console).
+        use std::os::windows::fs::symlink_dir;
+        symlink_dir(target, link).is_ok() || junction(target, link)
+    }
+    #[cfg(windows)]
+    fn junction(target: &Path, link: &Path) -> bool {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a window-free fallback where symlinks need a privilege.
         std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
             .args(["/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
@@ -586,10 +1102,10 @@ mod tests {
         let base = scratch("mig-none");
         let root = base.join("root");
         let old = base.join("workbench");
-        assert_eq!(run(&root, &old), Outcome::Root);
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(LOCK), b"").unwrap();
-        assert_eq!(run(&root, &old), Outcome::Root);
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
         assert!(!root.join(MARKER).exists());
         let _ = fs::remove_dir_all(&base);
     }
@@ -600,27 +1116,35 @@ mod tests {
         let (root, old) = setup("mig-long");
         let deep = format!("{}/f.txt", vec!["d".repeat(40); 8].join("/"));
         put(&old, &deep, b"deep");
-        let o = run(&root, &old);
-        assert!(matches!(o, Outcome::Migrated { files: 4, .. }), "{o:?}");
+        let r = run(&root, &old);
+        assert!(
+            matches!(r.outcome, Outcome::Migrated { files: 4, .. }),
+            "{:?}",
+            r.outcome
+        );
         assert_eq!(fs::read(long(&root.join(&deep))).unwrap(), b"deep");
-        let _ = fs::remove_dir_all(long(root.parent().unwrap().parent().unwrap()));
+        let _ = fs::remove_dir_all(long(&base_of(&root)));
     }
 
     #[test]
     fn log_lines_exist_for_every_skip() {
         assert!(Outcome::Root.line().is_none());
+        let seen = Cell::new(0);
         for k in [
             Keep::BothHaveData,
             Keep::OldLocked,
             Keep::RootLocked,
             Keep::Link("l".into()),
             Keep::Mismatch("m".into()),
+            Keep::Changed,
             Keep::Failed("e".into()),
         ] {
             assert!(Outcome::Old(k)
                 .line()
                 .unwrap()
                 .starts_with("keeping the old data folder"));
+            seen.set(seen.get() + 1);
         }
+        assert_eq!(seen.get(), 7);
     }
 }

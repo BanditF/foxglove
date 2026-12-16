@@ -277,15 +277,26 @@ function Test-ServerUp {
 # --- sharing the model server (SD5) ---
 
 # The hub's folder, found as the hub finds it (HIDEOUT_CONFIG_DIR, HIDEOUT_HOME, else %LOCALAPPDATA%\Hideout).
-function Get-HubHome {
-    if ($env:HIDEOUT_CONFIG_DIR) { return $env:HIDEOUT_CONFIG_DIR }
-    if ($env:HIDEOUT_HOME) { return $env:HIDEOUT_HOME }
-    Join-Path $env:LOCALAPPDATA 'Hideout'
+function Get-HubHome($Env = $null) {
+    $e = { param($k) if ($Env) { $Env[$k] } else { [Environment]::GetEnvironmentVariable($k) } }
+    if (& $e 'HIDEOUT_CONFIG_DIR') { return (& $e 'HIDEOUT_CONFIG_DIR') }
+    if (& $e 'HIDEOUT_HOME') { return (& $e 'HIDEOUT_HOME') }
+    Join-Path (& $e 'LOCALAPPDATA') 'Hideout'
+}
+# (F6 S5) The Workbench's data folder as the Workbench itself resolves it (store::live_data_dir): the test/lab
+# FOXGLOVE_CONFIG_DIR\workbench, else the hub's app-data\hideout.workbench once its migrated.json exists, else the old
+# <hub>\workbench. HIDEOUT_DATA_ROOT is not read here: only a hub hands it, never this script's caller.
+function Get-WorkbenchDataDir($Env = $null) {
+    $fox = if ($Env) { $Env['FOXGLOVE_CONFIG_DIR'] } else { $env:FOXGLOVE_CONFIG_DIR }
+    if ($fox) { return (Join-Path $fox 'workbench') }
+    $hub = if ($Env) { Get-HubHome $Env } else { Get-HubHome }
+    $root = Join-Path (Join-Path $hub 'app-data') 'hideout.workbench'
+    if (Test-Path -LiteralPath (Join-Path $root 'migrated.json')) { return $root }
+    Join-Path $hub 'workbench'
 }
 function Get-WorkbenchRecordPath {
     if ($WorkbenchRecord) { return $WorkbenchRecord }
-    $d = if ($env:FOXGLOVE_CONFIG_DIR) { Join-Path $env:FOXGLOVE_CONFIG_DIR 'workbench' } else { Join-Path (Get-HubHome) 'workbench' }
-    Join-Path $d 'local-loads.json'
+    Join-Path (Get-WorkbenchDataDir) 'local-loads.json'
 }
 function Get-HubRecordPath { if ($HubRecord) { $HubRecord } else { Join-Path (Get-HubHome) 'local-services.json' } }
 

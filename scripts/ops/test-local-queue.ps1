@@ -130,6 +130,14 @@ switch ($env:LQ_LLM) {
     $oneJob = @((Issue 1 "type: log-triage`ninput: gate.log"))   # shared by every part
     . $queue -OpsScripts $stub
     if ($Part -in 0, 1) {
+    # (F6 S5) the Workbench's record: lab override, else the hub's app-data root once migrated.json is there, else the old folder
+    $wbHub = Join-Path $tmp 'wbhub'; New-Item -ItemType Directory -Force (Join-Path $wbHub 'app-data\hideout.workbench'), (Join-Path $wbHub 'workbench') | Out-Null
+    $wbEnv = @{ HIDEOUT_HOME = $wbHub }
+    Check 'record: before the move it is the old folder' ((Get-WorkbenchDataDir $wbEnv) -eq (Join-Path $wbHub 'workbench'))
+    Set-Content (Join-Path $wbHub 'app-data\hideout.workbench\migrated.json') '{}'
+    Check 'record: after the move it is the hub app-data root' ((Get-WorkbenchDataDir $wbEnv) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
+    Check 'record: HIDEOUT_DATA_ROOT is never read' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = 'C:\elsewhere' }) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
+    Check 'record: FOXGLOVE_CONFIG_DIR still wins' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; FOXGLOVE_CONFIG_DIR = 'C:\lab' }) -eq 'C:\lab\workbench')
     $s = Get-JobSpec ([pscustomobject]@{ number = 7; title = 'x'; body = "intro`r`ntype: log-triage`r`ninput: ``C:\a\b.log```r`nprompt: focus on rust"; labels = @(@{ name = 'compute:local-llm' }) })
     Check 'spec: type, input and prompt parsed' ($s.Type -eq 'log-triage' -and $s.Input -eq 'C:\a\b.log' -and $s.Prompt -eq 'focus on rust')
     Check 'skip: runnable job has no reason' (-not (Get-SkipReason $s))

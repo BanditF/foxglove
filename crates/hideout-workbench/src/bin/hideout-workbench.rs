@@ -27,8 +27,13 @@ fn main() {
     // exits. No window, no hub, no server; the rest of this file is the app.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("recall") {
-        let code = match store::data_dir() {
-            Some(dir) => hideout_workbench::recall::main(&args[1..], &dir),
+        // (F6 S4) The folder the running app uses: the handed root, or the hub's app-data root
+        // once the old folder was copied into it, else the old folder.
+        let code = match store::live_data_dir() {
+            Some((dir, _)) => {
+                eprintln!("{ID}: recall uses {}", dir.display());
+                hideout_workbench::recall::main(&args[1..], &dir)
+            }
             None => {
                 eprintln!("{ID}: no data folder to keep the model file in");
                 1
@@ -68,6 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (dir, source) = store::data_dir_for(handed.as_deref(), |k| std::env::var_os(k)).ok_or(
         "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_DATA_ROOT, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
     )?;
+    let mut root_lock = None;
     let dir = match source {
         store::Source::Lab => dir,
         store::Source::OlderHub => {
@@ -75,15 +81,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             dir
         }
         store::Source::Handed => {
-            // Moves the old `<hub>\workbench` into the root once, before the store opens.
+            // Copies the old `<hub>\workbench` into the root once, before the store opens. The
+            // root's lock is kept up to the store's open (no other Workbench gets in between).
             let old = store::hub_home().map(|h| h.join("workbench"));
             match old {
                 Some(old) => {
-                    let outcome = hideout_workbench::migrate::run(&dir, &old);
-                    if let Some(line) = outcome.line() {
+                    let run = hideout_workbench::migrate::run(&dir, &old);
+                    if let Some(line) = run.outcome.line() {
                         eprintln!("{ID}: {line}");
                     }
-                    if outcome.uses_root() {
+                    if run.outcome.uses_root() {
+                        root_lock = run.lock;
                         dir
                     } else {
                         old
@@ -93,7 +101,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     };
-    let (store, opened) = Store::open(&dir);
+    let (store, opened) = Store::open_holding(&dir, store::replace_file, root_lock);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {
         eprintln!("{ID}: the conversation list opened as {opened:?}");
