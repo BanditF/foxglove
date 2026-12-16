@@ -143,22 +143,15 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
         # package in its graph has a permissive licence, and no path dependency points under app/.
         Step 'hub: dependency licences' { python scripts/check_hub_deps.py }
         Step 'crates: clippy' { cargo clippy --workspace --all-targets -- -D warnings }
-        # The installed hub is built without the `lab-switches` feature (scripts/build-hideout-installer.ps1):
-        # every crate that has the feature must compile warning-free and pass its tests that way, and no
-        # crate in the hub's graph may have the feature on. Tests that need a switch are gated on the
-        # feature; none may reach the user's own hub folder (they name their folder with
-        # HubPaths::in_folder, never through HIDEOUT_CONFIG_DIR, which this build ignores).
-        Step 'hub: build without lab switches' {
-            $off = '-p', 'hideout', '-p', 'hideout-registry', '-p', 'hideout-router', '-p', 'hideout-services', '-p', 'hideout-shell', '-p', 'hideout-supervisor', '--no-default-features'
-            cargo clippy @off --all-targets -- -D warnings
-            if (!$LASTEXITCODE) { cargo test -q @off --lib --bins --tests }
-            if (!$LASTEXITCODE) {
-                foreach ($c in 'hideout-registry', 'hideout-router', 'hideout-shell', 'hideout-supervisor', 'hideout-services') {
-                    $t = @(cargo tree --locked --offline -p hideout --no-default-features -e features -i $c)
-                    if ($LASTEXITCODE) { throw "cargo tree -i $c failed" }
-                    if ($t -match 'feature "lab-switches"') { throw "$c has lab-switches on in the installed hub's build" }
-                }
-            }
+        # The janitor's weekly run of the stage below, and its from-review issue (#1831), on fakes: no cargo, no gh.
+        Step 'scripts: janitor feature-off tests' { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/test-janitor-feature-off.ps1 }
+        # The hub built without the `lab-switches` feature (scripts/hub-feature-off.ps1, ~2-6 min) runs only
+        # when the diff touches code that feature gates (scripts/feature_off_filter.py has the rule), and
+        # every week in the janitor (#1831). One line says which, and why.
+        $featureOff = (python scripts/feature_off_filter.py | Select-Object -Last 1)
+        Write-Host "hub: build without lab switches: $featureOff" -ForegroundColor Yellow
+        if ($featureOff -notlike 'SKIP:*') {  # a filter that failed runs the stage
+            Step 'hub: build without lab switches' { & "$PSScriptRoot\hub-feature-off.ps1" }
         }
         # cargo-nextest runs each test in its own process (about 90 s faster than cargo test on the
         # crates); without it, plain cargo test. nextest skips doc tests, so those run on their own.
