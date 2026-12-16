@@ -137,10 +137,7 @@ impl View {
             (true, Some(w)) => format!("on ({})", w.words()),
             (true, None) => "on".into(),
             (false, Some(Why::Keyboard)) => {
-                format!(
-                    "off ({} is on: a hint, nothing is held)",
-                    Why::Keyboard.words()
-                )
+                format!("off ({} is on; it pauses nothing)", Why::Keyboard.words())
             }
             (false, _) => "off".into(),
         }
@@ -224,7 +221,7 @@ mod tests {
         assert!(!v.on);
         assert_eq!(
             v.line(),
-            "off (keyboard game layer is on: a hint, nothing is held)"
+            "off (keyboard game layer is on; it pauses nothing)"
         );
     }
 

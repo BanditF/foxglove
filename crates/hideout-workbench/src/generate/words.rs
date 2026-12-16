@@ -69,9 +69,11 @@ pub fn making(title: &str, waiting: usize) -> String {
     }
 }
 
-/// "Paused while you're gaming: {n} waiting."
+/// "Paused while you're gaming: {n} waiting. Making carries on by itself when Gaming mode is off in the tray menu."
 pub fn paused(waiting: usize) -> String {
-    format!("Paused while you're gaming: {waiting} waiting.")
+    format!(
+        "Paused while you're gaming: {waiting} waiting. Making carries on by itself when Gaming mode is off in the tray menu."
+    )
 }
 
 // ---- S11 to S13 ----

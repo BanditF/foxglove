@@ -49,7 +49,10 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   is in use (§8.8, §7.4). `hub.gaming.why` may read `keyboard` while `hub.gaming` is false: that
   is a hint for Hideout's own tray and `--gaming`. A reader of `hub.gaming` needs no change; an app
   that wants the layer for its own UI reads `keyboard.game_mode`. Measured load (a later slice) will
-  join the hold, and the games list and the user's toggle stay.
+  join the hold, and the games list and the user's toggle stay. The hint line of `--gaming` reads
+  `off (keyboard game layer is on; it pauses nothing)`; the tray's **Gaming mode** item and the
+  strip say "game running" only for a running game, and the user's off click no longer hides the
+  hint (the hub has no layer override any more).
 - **1.48** (`HIDEOUT_DATA_ROOT`: a data folder per module id, handed at launch), hub stays
   **1.17**: a started module gets one more launch variable (§7.5), `HIDEOUT_DATA_ROOT`, the
   absolute path of a folder the hub made for that module id. No new message, call, permission,
@@ -3132,7 +3135,8 @@ not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its reques
 200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
 the reason in words (`you turned it on`, `game running`), and exits **0** when gaming is off
 and **3** when it is on. While only the keyboard's game layer is on it prints `off (keyboard game
-layer is on: a hint, nothing is held)` and exits 0: the layer is no reason to hold work. **Only 0 means off and only 3 means on; every other code means "can't
+layer is on; it pauses nothing)` and exits 0: the layer is no reason to hold work. Any argument
+after `--gaming` (`--help` included) prints a short usage block and exits 2, never 0. **Only 0 means off and only 3 means on; every other code means "can't
 tell"** and MUST NOT be read as off: **5** no hub is running (nothing changed), **2** a usage
 error or a running hub too old to know the word, **4** the pipe was busy, **1** a foreign pipe or an
 answer that couldn't be read. An older `hideout.exe` (before 1.41) doesn't know `--gaming` and does
@@ -4236,9 +4240,10 @@ never turns `hub.gaming` on: it is no evidence that compute is tied up.) What mu
   does not undo the user's off click;
 - a change is a `facts.changed` to each subscriber of `hub.gaming`, the same call and event as any
   fact, so a reader needs no poll;
-- turning Gaming mode off while a game runs ignores that game until it exits. The hint of the game
-  layer is hidden the same way until the layer goes off, or the app that reports it leaves. That is
-  held in memory only.
+- turning Gaming mode off while a game runs ignores that game until it exits. The layer holds
+  nothing, so there is nothing for an off click to override: the hint (`hub.gaming.why` `keyboard`)
+  is never hidden by it, and shows while the layer is on and its app is connected. The ignore of a
+  game is held in memory only.
 
 (v1.42) **The games list.** What counts as a game is data, not code. The hub holds two lists and
 joins them: the built-in one (shipped inside Hideout: the Steam folders of Escape from Tarkov,
@@ -4299,8 +4304,9 @@ Provided by the Vulpes module.
 - A gaming reservation is never a method. It changes only through the user's own click on Vulpes's
   Free GPU action or panel button (`action.invoke` or `ui.event` with a user source).
 - Gaming is a shared signal: Vulpes publishes `gpu.reserved`, the link publishes
-  `keyboard.game_mode`; neither acts on the other's alone. (v1.41) The hub combines the game
-  layer with the user's Gaming mode into `hub.gaming` (§8.8). What must hold: `hub.gaming`
+  `keyboard.game_mode`; neither acts on the other's alone. (v1.41, #1994) The hub's
+  `hub.gaming` is the user's Gaming mode or a running game (§8.8); the game layer is only a hint
+  (`hub.gaming.why` `keyboard`) and holds nothing. What must hold: `hub.gaming`
   changes nothing by itself either, since it is a fact; an app that reads it pauses its own local
   model loads only. Game mode still never presses, hides or greys an action, and never starts or
   ends a GPU reservation.

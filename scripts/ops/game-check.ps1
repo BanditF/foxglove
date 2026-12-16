@@ -20,7 +20,7 @@
 # anything else = can't tell) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
 # "--gaming" is ever run, windowless, with a 3 s limit. On is exit 3. Off and can't-tell (no app, an older app, a
 # timeout, any error) fall back to the rules above, so the check is never narrower than it was. The exe's own line
-# (`on (game running)`, `off (keyboard game layer is on: a hint, nothing is held)`) is only worded, never decides. Under the test hooks
+# (`on (game running)`, `off (keyboard game layer is on; it pauses nothing)`) is only worded, never decides. Under the test hooks
 # the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE (an override is ignored with one line outside test mode and the hooks, and must be a full path).
 #   powershell -File scripts\ops\game-check.ps1 [-Quiet] [-ListFile games.json] [-BuiltInFile games.toml] [-HomeDir extra-dir]
 # Test hooks (window-free tests): FOXGLOVE_OPS_GAME_PATHS = semicolon-separated fake process

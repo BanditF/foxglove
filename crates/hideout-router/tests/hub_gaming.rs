@@ -267,7 +267,7 @@ fn the_keyboard_game_layer_is_a_hint_and_holds_nothing_while_its_app_is_connecte
     );
     assert_eq!(
         r.gaming().line(),
-        "off (keyboard game layer is on: a hint, nothing is held)"
+        "off (keyboard game layer is on; it pauses nothing)"
     );
     assert!(set(&mut r, fox, "keyboard.game_mode", json!(false), now)["result"].is_object());
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
