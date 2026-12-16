@@ -31,6 +31,6 @@ crates/hideout-workbench/src/route_local.rs	url	http://(127\.0\.0\.1|10\.0\.0\.2
 crates/hideout-workbench/tests/comfy_pin.rs	url	github\.com|192\.168\.1\.5	Pin data and addresses given to the pin checker, as text; nothing fetches them
 crates/hideout-workbench/tests/recall.rs	url	"http://x"	A fake address argument for a stub
 crates/hideout/src/https.rs	url	ftp://x/|https://u:p@h/|https://h:x/	Refused address forms given to the https checker, as text
-crates/hideout/src/modules_page.rs	url	github\.com/BanditF/foxglove/releases/tag/	A release tag address handed to a validator as text
+crates/hideout/src/modules_page/tests.rs	url	github\.com/BanditF/foxglove/releases/tag/	A release tag address handed to a validator as text
 crates/plugin-trust/src/publish.rs	url	github\.com/BanditF/foxglove/releases/download/	An asset address handed to a checker as text
 scripts/ops/test-comfyui-install.ps1	url	Test-FakeHost \(\[Uri\]'http	Address literals parsed by [Uri] and judged by the guard function only; nothing connects
