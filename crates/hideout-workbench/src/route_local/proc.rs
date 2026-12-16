@@ -51,6 +51,24 @@ pub fn state(pid: u32) -> Proc {
     }
 }
 
+/// When this PC booted, in seconds since 1970 (G3a: a resident file of another boot is stale).
+/// None when it can't be read.
+#[cfg(windows)]
+pub fn boot_secs() -> Option<u64> {
+    // SAFETY: a plain call with no arguments.
+    let up_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    now.checked_sub(up_ms / 1000)
+}
+
+#[cfg(not(windows))]
+pub fn boot_secs() -> Option<u64> {
+    None
+}
+
 /// Elsewhere nothing is known: no leftover is ever taken over.
 #[cfg(not(windows))]
 pub fn state(_pid: u32) -> Proc {

@@ -1,0 +1,29 @@
+# Sharing the graphics card (plan G3a): what the Workbench writes about its own use of the card,
+# and the numbers the budget uses. Data, not code: the folder below is named only here, and one
+# function reads it (route_local::gpu::Arbiter). Nothing reads other apps' files yet.
+#
+# The folder every app that shares the card keeps its resident file in: one file per app,
+# written only by that app, named after the app's own id. Never under AppData (packaged apps get
+# a private copy). Tests and lab runs pass a scratch folder instead.
+gpu_dir = 'C:\AI\config\gpu'
+
+# Graphics memory (MiB) left free after a load, for the desktop and the model server (G2's
+# "leaves under 2 GB free" rung rule).
+margin_mib = 2048
+# Main memory (MiB) kept free when part of a model sits in it (used only once a split load exists).
+ram_reserve_mib = 8192
+
+# Who gives room first, first class first; within a class the least recently used goes first.
+# "other" is any class not listed. Each is 1 to 16 lower-case letters, listed once.
+evict_order = ["generator", "catcher", "reasoner", "other"]
+
+# Seconds a request for room waits for the other app's answer, and seconds a message waits for a
+# busy model of ours to finish (the waiting itself comes in later slices; read nowhere yet).
+handoff_wait_s = 30
+busy_wait_s = 120
+
+# What a reader accepts: a file's size in bytes, the entries one file may list, and the files read
+# in the folder. Anything over is skipped (and said once in the log), never read in part.
+file_max_bytes = 16384
+entries_max = 16
+files_max = 64

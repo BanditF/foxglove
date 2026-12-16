@@ -82,9 +82,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // One route for the warm-up and the engines' starts: one lock, one record of the load.
     // (SD2) The record of what it loaded, in its own data folder: a Workbench that was killed
     // leaves its model listed there for the next one to let go.
+    // (G3a) This app's own resident file on the graphics card, in the folder the arbiter's data
+    // names: what it holds, for the other apps that share the card. Nothing reads it yet.
+    let arbiter = hideout_workbench::route_local::gpu::Arbiter::shipped();
+    let me = std::process::id();
+    let started = match hideout_workbench::route_local::Machine::process(&*machine, me) {
+        hideout_workbench::route_local::Proc::Running { started } => Some(started),
+        _ => None,
+    };
+    let own = hideout_workbench::route_local::gpu::ledger::Own::new(
+        arbiter.gpu_dir(),
+        arbiter.caps(),
+        hideout_workbench::route_local::gpu::ledger::App::Workbench,
+        (me, started),
+        hideout_workbench::route_local::Machine::boot_secs(&*machine),
+    );
     let shared_route = Arc::new(Mutex::new(
         LocalRoute::new(route)
             .with_record(dir.join(hideout_workbench::route_local::record::FILE))
+            .with_gpu(own)
             .with_models(dir.join(hideout_workbench::route_local::models::FILE)),
     ));
     // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.

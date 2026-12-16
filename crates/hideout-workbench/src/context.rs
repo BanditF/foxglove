@@ -194,6 +194,11 @@ fn damage_of(problems: &[String]) -> Damage {
 /// The file's bytes: None when there is no file. A link, anything but a regular file, or one
 /// over [`FILE_CAP`] is refused, and the read never takes more than the cap.
 pub(crate) fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
+    read_capped_to(file, FILE_CAP)
+}
+
+/// [`read_capped`] with the cap given (the graphics-card files have their own, from data).
+pub(crate) fn read_capped_to(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     use std::io::Read;
     let meta = match std::fs::symlink_metadata(file) {
         Ok(m) => m,
@@ -203,20 +208,20 @@ pub(crate) fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, Unreadable> {
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(Unreadable::damaged("the file isn't a plain file"));
     }
-    if meta.len() > FILE_CAP {
+    if meta.len() > cap {
         return Err(Unreadable::damaged("the file is too big"));
     }
     let f = std::fs::File::open(file).map_err(|e| Unreadable::io(&e))?;
     // The opened file is checked too, so a swap after the look above changes nothing.
     match f.metadata() {
-        Ok(m) if m.is_file() && m.len() <= FILE_CAP => {}
+        Ok(m) if m.is_file() && m.len() <= cap => {}
         _ => return Err(Unreadable::damaged("the file isn't a plain file")),
     }
     let mut bytes = Vec::new();
-    f.take(FILE_CAP + 1)
+    f.take(cap + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Unreadable::io(&e))?;
-    if bytes.len() as u64 > FILE_CAP {
+    if bytes.len() as u64 > cap {
         return Err(Unreadable::damaged("the file is too big"));
     }
     Ok(Some(bytes))
