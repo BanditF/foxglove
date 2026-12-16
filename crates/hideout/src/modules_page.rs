@@ -14,6 +14,7 @@ pub const TITLE: &str = hideout_shell::modules_list::TITLE;
 
 #[cfg(windows)]
 use hideout_supervisor::data_choice::DataChoice;
+#[cfg(windows)]
 use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
 
 /// Where the page reads facts from (the router's cache); `None` on a hub without a router.

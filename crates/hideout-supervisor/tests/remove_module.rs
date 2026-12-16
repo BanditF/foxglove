@@ -701,26 +701,61 @@ fn a_remove_that_finds_no_record_deletes_no_data() {
 }
 
 /// What must hold: the data is deleted only after the app is stopped and its record is gone,
-/// not when the Remove is asked.
+/// not when the Remove is asked. Looked at from inside the Remove: when it reaches the record
+/// ("removing") the data is still there and the app has stopped; when it reaches the delete
+/// ("deleting data") the data is still there, the app is stopped and the record is gone.
 #[test]
 fn the_data_of_a_running_app_goes_only_after_it_stopped_and_was_removed() {
-    let id = format!("example.lab.rm-order-{}", std::process::id());
+    let id = format!("example.rm.order-{}", std::process::id());
     let home = home_with(&id, true);
     let files = put_data(&home, &id);
     let sup = Supervisor::start(&home, hub());
     let pid = sup.pid(&id).expect("the module was not started");
-    let proc = Process::open(pid).unwrap();
+    let proc = Arc::new(Process::open(pid).unwrap());
+    let seen = Arc::new(Mutex::new(Vec::<(String, bool, bool, bool)>::new()));
+    let alone = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let (seen, proc, home, id, files) = (
+            seen.clone(),
+            proc.clone(),
+            home.clone(),
+            id.clone(),
+            files.clone(),
+        );
+        set_launch_hook(Some(Box::new(move |at| {
+            if at == format!("removing {id}") || at == format!("deleting data {id}") {
+                seen.lock().unwrap().push((
+                    at.to_string(),
+                    files[0].exists() && files[2].exists(),
+                    proc.running(),
+                    installed(&home, &id),
+                ));
+            }
+        })));
+    }
     let (tx, done) = mpsc::channel();
-    sup.set_remove_done(std::sync::Arc::new(move |id: &str, r| {
+    sup.set_remove_done(Arc::new(move |id: &str, r| {
         let _ = tx.send((id.to_string(), r));
     }));
     sup.remove(&id, Some(DataChoice::Delete)).unwrap();
-    // Asked, and the app still stopping: nothing is deleted yet.
-    assert!(files[0].exists() || !proc.running(), "deleted while it ran");
+    // Asked: whatever the app is doing, nothing is deleted yet.
+    assert!(
+        (files[0].exists() && files[2].exists()) || (!proc.running() && !installed(&home, &id)),
+        "deleted at the ask"
+    );
     let _ = proc.wait();
     let (_, result) = done.recv_timeout(Duration::from_secs(30)).expect("no end");
+    set_launch_hook(None);
+    drop(alone);
     assert_eq!(result, Ok(()));
-    assert!(!installed(&home, &id));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            (format!("removing {id}"), true, false, true),
+            (format!("deleting data {id}"), true, false, false),
+        ]
+    );
     assert!(!files[0].exists() && !files[2].exists() && files[1].exists());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -825,4 +860,154 @@ fn a_failed_remove_deletes_the_data_at_finish_removing() {
     assert!(!files[0].exists() && !files[2].exists() && files[1].exists());
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: an app installed again between its Remove and the delete keeps its data (the
+/// delete re-checks the saved list under its hold), and says so.
+#[test]
+fn an_app_installed_again_before_the_delete_keeps_its_data() {
+    let id = format!("example.rm.again-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    let saved = Saved::default();
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    let _hook = {
+        let (home, id, saved) = (home.clone(), id.clone(), saved.clone());
+        AtStage::run(format!("deleting data {id}"), move || {
+            add_again(&home, &id, &saved);
+        })
+    };
+    let r = sup.remove(&id, Some(DataChoice::Delete));
+    assert!(r.is_err(), "{r:?}");
+    assert!(sup.take_data_kept(&id));
+    assert!(installed(&home, &id));
+    assert!(files.iter().all(|f| f.exists()));
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: Finish removing after the app was installed again deletes nothing and does
+/// not finish.
+#[test]
+fn finish_removing_after_a_reinstall_deletes_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let id = format!("example.rm.finish-again-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    let copy = home
+        .join("modules")
+        .join(&id)
+        .join("0.1.0")
+        .join("ping.exe");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .unwrap();
+    let saved = Saved::default();
+    let sup = Supervisor::start(&home, hub_with(&saved));
+    assert!(sup.remove(&id, Some(DataChoice::Delete)).is_err());
+    drop(held);
+    add_again(&home, &id, &saved);
+    assert!(matches!(
+        sup.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Err(NotFinished::Other(_))
+    ));
+    assert!(installed(&home, &id));
+    assert!(files.iter().all(|f| f.exists()));
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: an app whose manifest can't be read is asked to Delete and keeps its data,
+/// end to end.
+#[test]
+fn an_unreadable_manifest_keeps_the_data_on_delete() {
+    let id = format!("example.rm.nomanifest-{}", std::process::id());
+    let home = home_with(&id, false);
+    let files = put_data(&home, &id);
+    std::fs::write(
+        home.join("modules")
+            .join(&id)
+            .join("0.1.0")
+            .join("module.toml"),
+        "not = [a manifest",
+    )
+    .unwrap();
+    let sup = Supervisor::start(&home, hub());
+    sup.remove(&id, Some(DataChoice::Delete)).unwrap();
+    assert!(!installed(&home, &id));
+    assert!(files.iter().all(|f| f.exists()));
+    assert!(!sup.take_data_kept(&id));
+    drop(sup);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// A Remove that failed after the record went (its copy is held), with data put by `put_data`.
+fn failed_remove(id: &str, answer: Option<DataChoice>) -> (PathBuf, [PathBuf; 3], Supervisor) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = home_with(id, false);
+    let files = put_data(&home, id);
+    let copy = home.join("modules").join(id).join("0.1.0").join("ping.exe");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .unwrap();
+    let sup = Supervisor::start(&home, hub());
+    assert!(sup.remove(id, answer).is_err());
+    drop(held);
+    (home, files, sup)
+}
+
+/// What must hold: a hub restarted between the Remove and Finish removing has no policy: it
+/// deletes nothing and says why, instead of finishing.
+#[test]
+fn after_a_restart_finish_removing_keeps_the_data_and_says_so() {
+    let id = format!("example.rm.restart-{}", std::process::id());
+    let (home, files, sup) = failed_remove(&id, Some(DataChoice::Delete));
+    drop(sup);
+    let fresh = Supervisor::start(&home, hub());
+    assert_eq!(
+        fresh.finish_removal(&id, false, Some(DataChoice::Delete)),
+        Err(NotFinished::DataKept(
+            hideout_supervisor::driver::DATA_KEPT_RESTARTED.into()
+        ))
+    );
+    assert!(files.iter().all(|f| f.exists()));
+    // Asked to keep, it finishes as before.
+    assert_eq!(
+        fresh.finish_removal(&id, false, Some(DataChoice::Keep)),
+        Ok(())
+    );
+    assert!(files.iter().all(|f| f.exists()));
+    drop(fresh);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+/// What must hold: a second Remove of the same id (refused, no record) does not wipe what the
+/// first read, and the latest answer decides: Delete after a Keep deletes, Keep after a Delete
+/// keeps.
+#[test]
+fn a_second_remove_does_not_change_what_finish_removing_may_delete() {
+    for (name, second, finish, deleted) in [
+        ("kd", Some(DataChoice::Keep), Some(DataChoice::Delete), true),
+        (
+            "dk",
+            Some(DataChoice::Delete),
+            Some(DataChoice::Keep),
+            false,
+        ),
+        ("dn", None, None, false),
+    ] {
+        let id = format!("example.rm.second-{name}-{}", std::process::id());
+        let (home, files, sup) = failed_remove(&id, Some(DataChoice::Keep));
+        assert!(sup.remove(&id, second).is_err(), "no record: refused");
+        let done = sup.finish_removal(&id, false, finish);
+        assert_eq!(done, Ok(()), "{name}");
+        assert_eq!(files[0].exists(), !deleted, "{name}");
+        assert_eq!(files[2].exists(), !deleted, "{name}");
+        drop(sup);
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
 }
