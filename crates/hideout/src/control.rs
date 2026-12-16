@@ -1289,14 +1289,14 @@ mod tests {
     /// The usage block says what 0, 3 and every other code mean, in the owner's words.
     #[test]
     fn the_gaming_usage_block_says_what_each_exit_code_means() {
-        assert!(GAMING_USAGE.starts_with("usage: hideout --gaming
-"));
+        assert!(GAMING_USAGE.starts_with("usage: hideout --gaming"));
         assert!(GAMING_USAGE.contains("exit 3: paused"));
         assert!(GAMING_USAGE.contains("exit 0: not paused"));
         assert!(GAMING_USAGE.contains("can't tell. Don't read it as off."));
-        assert!(GAMING_USAGE.ends_with('
-'));
-        for bad in ["module", "plugin", "hash", "grant", "provider", "runner", "vendor", "token"] {
+        assert!(GAMING_USAGE.ends_with(char::from(10)));
+        for bad in [
+            "module", "plugin", "hash", "grant", "provider", "runner", "vendor", "token",
+        ] {
             assert!(!GAMING_USAGE.to_lowercase().contains(bad), "{bad}");
         }
     }
