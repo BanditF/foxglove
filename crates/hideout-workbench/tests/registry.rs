@@ -453,7 +453,7 @@ fn an_unknown_capability_is_refused() {
 
 #[test]
 fn a_pair_row_that_names_no_model_or_has_no_plain_numbers_is_refused() {
-    let base = MODELS_TOML.to_string();
+    let base = MODELS_TOML.replace("\r\n", "\n");
     let ok = |text: &str| LocalSpec::from_parts(RUNTIME_TOML, text).is_ok();
     assert!(ok(&base));
     for (from, to) in [
@@ -509,7 +509,7 @@ context = 32768",
 
 #[test]
 fn the_same_two_models_at_the_same_two_sizes_twice_is_refused_either_way_round() {
-    let base = MODELS_TOML.to_string();
+    let base = MODELS_TOML.replace("\r\n", "\n");
     let ok = |text: &str| LocalSpec::from_parts(RUNTIME_TOML, text).is_ok();
     // The same side again, with other numbers.
     let again = format!(
