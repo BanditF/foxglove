@@ -6,6 +6,10 @@
 //! tests and renders write the store's files), and the job client is a test double behind one
 //! switch in shipped data (`generate.toml`, `fake_jobs = false`).
 //!
+//! Promise for the runner (G5b): the Making line says a Waiting job carries on by itself when
+//! `hub.gaming` goes false, so the runner must start it with no press then (an acceptance row).
+//! A chat turn is the opposite (nothing is sent again by itself): don't mix the two.
+//!
 //! - [`store`]: `<data>\generate\jobs.json` and a record per job.
 //! - [`words`]: the plan's words, in one place.
 //! - [`page`]: the section, a tile, a job's page.

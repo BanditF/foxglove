@@ -447,7 +447,7 @@ fn every_input_combination_gives_the_derived_value() {
                 if layer {
                     r.publish("keyboard.game_mode", json!(true));
                 }
-                // (A click off with the layer on is the user's override, tested above.)
+                // (An off click with the layer on keeps the hint, tested above.)
                 if toggle {
                     r.set_gaming_toggle(true);
                 }

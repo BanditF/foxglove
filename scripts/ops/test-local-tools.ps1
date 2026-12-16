@@ -139,7 +139,7 @@ try {
     }
     $layer = 'off (keyboard game layer is on; it pauses nothing)'
     $r = Run-GcSay $layer '0'
-    Check 'hub layer-only line (exit 0): not a hold, exit 0, the free line says it is a hint' ($r.Code -eq 0 -and $r.Out -match 'free: GPU 5%, CPU 10% \(the keyboard game layer is on: a hint, nothing is held\)' -and $r.Out -notmatch 'held:|busy:')
+    Check 'hub layer-only line (exit 0): not a hold, exit 0, the free line says it is a hint' ($r.Code -eq 0 -and $r.Out -match 'free: GPU 5%, CPU 10% \(the keyboard game layer is on; it pauses nothing\)' -and $r.Out -notmatch 'held:|busy:')
     $r = Run-GcSay $layer '0' $game
     Check 'hub layer-only line + a game process: still held by the game, named' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)' -and $r.Out -notmatch 'layer')
     $r = Run-GcSay $layer '0' $quiet '62'

@@ -661,8 +661,7 @@ pub struct Router {
     /// The app that wrote each fact an app wrote, so a write permission that goes off takes its
     /// values with it (§8.8).
     fact_writers: HashMap<String, String>,
-    /// The user's Gaming mode toggle (`[gaming] on`) and whether they turned gaming off while the
-    /// keyboard's game layer held it on (memory only): see [`crate::gaming`].
+    /// The user's Gaming mode toggle (`[gaming] on`): see [`crate::gaming`].
     gaming_toggle: bool,
     /// A game from the games list runs (the app watch), and the user turned gaming off while it
     /// did: ignored until it exits.
@@ -2405,8 +2404,8 @@ impl Router {
     }
 
     /// A module that wrote `keyboard.game_mode` and has no connection left takes its word back:
-    /// the value is unknown, not off, so a reconnect never brings an old layer back and never
-    /// undoes the user's off click. No reason is needed: gaming follows the fact at once.
+    /// the value is unknown, not off, so a reconnect never brings an old layer back (the
+    /// hint). No reason is needed: gaming follows the fact at once.
     fn clear_game_layer_of(&mut self, id: &str, out: &mut Vec<Out>) {
         use crate::gaming::KEYBOARD_FACT;
         if self.fact_writers.get(KEYBOARD_FACT).map(String::as_str) == Some(id) {

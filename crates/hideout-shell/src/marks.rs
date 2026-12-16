@@ -28,6 +28,9 @@ pub struct GamingItem {
     pub text: String,
 }
 
+/// The longest tray tooltip Windows shows (127 characters and the end mark).
+const TIP_MAX: usize = 127;
+
 /// The longest module name a tray line shows whole.
 const NAME_MAX: usize = 30;
 
@@ -340,7 +343,8 @@ impl Marks {
         self.search = s;
     }
 
-    /// Whether gaming is on now, whatever the reason (the strip says so).
+    /// Whether `hub.gaming` is on now, whatever the reason (the strip and the item use
+    /// [`Self::gaming_strip_text`] and [`Self::gaming_item`]).
     pub fn gaming_on(&self) -> bool {
         self.gaming
     }
@@ -544,7 +548,14 @@ impl Marks {
         let mut tip = format!("{product} \u{b7} {line}");
         if let Some(suffix) = self.gaming_tip_suffix() {
             // A reminder for the user who never opens the menu; the glyph and line stay as they
-            // are. Paused, needs-you and safe mode keep their own tooltips above.
+            // are. Paused, needs-you and safe mode keep their own tooltips above. Windows cuts a
+            // tray tooltip at 127 characters: the gaming part goes first, so a long line is
+            // shortened instead of losing it.
+            let room = TIP_MAX.saturating_sub(suffix.chars().count());
+            if tip.chars().count() > room {
+                let keep: String = tip.chars().take(room.saturating_sub(1)).collect();
+                tip = format!("{}\u{2026}", keep.trim_end());
+            }
             tip.push_str(&suffix);
         }
         (State::Normal, line, tip)
@@ -1410,6 +1421,75 @@ mod tests {
         assert!(!m.gaming_on());
         assert_eq!(m.gaming_strip_text(), None);
         assert!(!m.look().2.contains("Gaming"), "{}", m.look().2);
+    }
+
+    /// A long status line is shortened so the gaming words survive the 127-character tooltip.
+    #[test]
+    fn a_long_line_is_cut_before_the_gaming_words_in_the_tooltip() {
+        let mut m = Marks::default();
+        m.name("a.art", &"A very long app name ".repeat(8));
+        m.fact("module.a.art.state", &json!("starting"));
+        m.fact("hub.gaming", &json!(true));
+        m.fact("hub.gaming.why", &json!("game"));
+        let tip = m.look().2;
+        assert!(tip.chars().count() <= TIP_MAX, "{tip}");
+        assert!(
+            tip.ends_with(" \u{b7} Gaming mode is on (game running)"),
+            "{tip}"
+        );
+        assert!(tip.contains('\u{2026}'), "{tip}");
+    }
+
+    /// No word the owner shouldn't meet is in any gaming string.
+    #[test]
+    fn the_gaming_words_use_none_of_the_internal_words() {
+        let mut m = Marks::default();
+        use hideout_router::gaming::{View, Why};
+        let mut all = vec![GAMING_LABEL.to_string()];
+        for why in ["toggle", "game", "keyboard", "something new"] {
+            for on in [true, false] {
+                m.fact("hub.gaming", &json!(on));
+                m.fact("hub.gaming.why", &json!(why));
+                all.push(m.gaming_item().text);
+                all.extend(m.gaming_strip_text());
+                all.push(m.look().2);
+            }
+        }
+        for why in [Why::Toggle, Why::Game, Why::Keyboard] {
+            all.push(
+                View {
+                    on: false,
+                    why: Some(why),
+                }
+                .line(),
+            );
+            all.push(
+                View {
+                    on: true,
+                    why: Some(why),
+                }
+                .line(),
+            );
+        }
+        for s in &all {
+            let s = s.to_lowercase();
+            for bad in [
+                "module",
+                "plugin",
+                "hash",
+                "grant",
+                "provider",
+                "runner",
+                "vendor",
+                "token",
+                "sdk",
+                "acp",
+                "lm studio",
+                "vram",
+            ] {
+                assert!(!s.contains(bad), "{bad} in {s}");
+            }
+        }
     }
 
     /// Turned off while a game runs: the hub says false, the item is plain and unchecked.

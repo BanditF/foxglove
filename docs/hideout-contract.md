@@ -4236,8 +4236,7 @@ never turns `hub.gaming` on: it is no evidence that compute is tied up.) What mu
 - `keyboard.game_mode` is a hint only, and shows (as `hub.gaming.why` `keyboard`) only while a live
   app owns the route. An app that loses its last connection (or is removed) takes its value back:
   the hub clears `keyboard.game_mode` then (unknown, not off). So an old value never shows a hint,
-  and it never comes back when the app reconnects: only a fresh `true` from the app does, and it
-  does not undo the user's off click;
+  and it never comes back when the app reconnects: only a fresh `true` from the app does;
 - a change is a `facts.changed` to each subscriber of `hub.gaming`, the same call and event as any
   fact, so a reader needs no poll;
 - turning Gaming mode off while a game runs ignores that game until it exits. The layer holds

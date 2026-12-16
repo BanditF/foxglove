@@ -77,7 +77,7 @@ const GAMING_OLD_HUB: &str =
 /// as "off" to every script.
 const GAMING_USAGE: &str = "usage: hideout --gaming
 Says whether Hideout is pausing heavy work, like loading a local AI model, because you're gaming.
-  on (reason), exit 3: paused. You turned Gaming mode on in the tray menu, or a game is running.
+  on, exit 3: paused (with the reason, when Hideout gives it). You turned Gaming mode on in the tray menu, or a game is running.
   off, exit 0: not paused. The keyboard's game layer alone never pauses anything.
   Any other exit code: Hideout can't tell. Don't read it as off.
 ";
@@ -1295,7 +1295,18 @@ mod tests {
         assert!(GAMING_USAGE.contains("can't tell. Don't read it as off."));
         assert!(GAMING_USAGE.ends_with(char::from(10)));
         for bad in [
-            "module", "plugin", "hash", "grant", "provider", "runner", "vendor", "token",
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "lm studio",
+            "vram",
         ] {
             assert!(!GAMING_USAGE.to_lowercase().contains(bad), "{bad}");
         }

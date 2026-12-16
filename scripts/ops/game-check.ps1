@@ -6,7 +6,7 @@
 #                                  (gpuBusyPercent, cpuBusyPercent; busy-check.ps1 is the one place that compares)
 # A load that cannot be read (no nvidia-smi, a failed CIM read) is said, "could not measure GPU", and is never
 # counted as 0 % or as busy: it does not hold work by itself (the check has always failed open on it).
-# The keyboard game layer holds nothing (hideout --gaming exits 0 for it): it is a hint, said on the free line.
+# The keyboard game layer holds nothing (hideout --gaming exits 0 for it): it pauses nothing, and the free line says so.
 # -Reason prints just the reason line on the output stream (also with -Quiet) so a caller can word its own summary.
 # One list of games (#1777): the hub's. The built-in crates/hideout-appwatch/games.toml in this
 # checkout plus the user's own games.toml next to hideout.toml, with the same rules as the hub
@@ -274,7 +274,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $st = Get-BusyState $gpu $cpu (Get-BusyThresholds $list)
         $read = @(); if ($null -ne $gpu) { $read += "GPU $gpu%" }; if ($null -ne $cpu) { $read += "CPU $cpu%" }
         $line = 'free' + $(if ($read.Count) { ': ' + ($read -join ', ') } else { '' })
-        if ($hubReply.Hint) { $line += ' (the keyboard game layer is on: a hint, nothing is held)' }
+        if ($hubReply.Hint) { $line += ' (the keyboard game layer is on; it pauses nothing)' }
         Write-Host "game-check: $line"
         $um = Get-UnmeasuredWords $st.Unmeasured
         if ($um) { Write-Host "game-check: note: $um" }
