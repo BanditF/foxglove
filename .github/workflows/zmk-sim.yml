@@ -46,12 +46,34 @@ jobs:
       - name: Run relay scenarios
         run: bash tests/relay-sim/run.sh
 
+  # A failed container pull gives only a registry error. This says what to do instead (#2001).
+  image-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Anonymous pull check for the mirrored build image
+        env:
+          IMAGE: ghcr.io/banditf/zmk-build-arm@sha256:0979a8de325e3d822e48bd8d1d9efaee2984ad3750253119f920a342f0ce5cde
+        run: |
+          for attempt in 1 2 3 4; do
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+              echo "build image is pullable anonymously"
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          echo "::error title=Build image not available::$IMAGE cannot be pulled anonymously from ghcr.io. Either the mirror has not run yet (Actions > Mirror build image > Run workflow), or its package is still private: the owner opens github.com/users/BanditF/packages/container/zmk-build-arm/settings > Danger Zone > Change visibility > Public. See docs/ci-build-image.md."
+          exit 1
+
   simulator:
+    needs: image-check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      # Same version tag as ZMK v0.3.0 .github/workflows/test.yml.
-      image: docker.io/zmkfirmware/zmk-build-arm:3.5
+      # The mirror of docker.io/zmkfirmware/zmk-build-arm:3.5 (the tag ZMK v0.3.0 test.yml uses),
+      # by digest; docs/ci-build-image.md.
+      image: ghcr.io/banditf/zmk-build-arm@sha256:0979a8de325e3d822e48bd8d1d9efaee2984ad3750253119f920a342f0ce5cde
     defaults:
       run:
         shell: bash

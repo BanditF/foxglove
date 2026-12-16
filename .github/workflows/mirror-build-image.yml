@@ -1,0 +1,60 @@
+name: Mirror build image
+# Copies the ZMK build container from Docker Hub to ghcr.io/banditf/zmk-build-arm once, by digest, so
+# the firmware workflows never pull from Docker Hub (anonymous pull limit, 429, #2001). Uses only the
+# run's own GITHUB_TOKEN. Nothing here runs on push or PR. Steps, one-time public step: docs/ci-build-image.md.
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly: a no-op when both digests are already in ghcr (heals a deleted package version).
+    - cron: "37 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-build-image
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SRC: docker.io/zmkfirmware/zmk-build-arm
+      DST: ghcr.io/banditf/zmk-build-arm
+      # Keep in step with the image: lines in zmk-sim.yml and zmk-build-user-config.yml
+      # (scripts/test_workflow_image_pins.py fails when they differ). Tag -> digest of the Docker Hub index.
+      PINS: |
+        3.5 sha256:0979a8de325e3d822e48bd8d1d9efaee2984ad3750253119f920a342f0ce5cde
+        stable sha256:edb1c953438c6f720ddb79c3762f3972013b7fbbaf4fff3592fc869983e7afc5
+    steps:
+      - name: Log in to ghcr.io with the run's token
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Copy each pinned digest
+        run: |
+          echo "$PINS" | while read -r tag digest; do
+            [ -n "$tag" ] || continue
+            if docker buildx imagetools inspect "$DST@$digest" >/dev/null 2>&1; then
+              echo "$DST@$digest already mirrored"
+            else
+              ok=
+              for attempt in 1 2 3 4 5; do
+                if docker buildx imagetools create --tag "$DST:$tag" "$SRC@$digest"; then ok=1; break; fi
+                echo "attempt $attempt failed (Docker Hub limit?); waiting"; sleep $((attempt * 30))
+              done
+              [ -n "$ok" ] || { echo "::error title=Mirror failed::could not copy $SRC@$digest"; exit 1; }
+            fi
+            # An index copied as is keeps its digest; if it does not, the workflows' pins would be wrong.
+            got=$(docker buildx imagetools inspect "$DST@$digest" --format '{{.Manifest.Digest}}')
+            [ "$got" = "$digest" ] || { echo "::error title=Digest mismatch::$DST@$digest resolved to $got"; exit 1; }
+            echo "$DST:$tag = $digest"
+          done
+      - name: Remind the owner of the one-time step
+        run: |
+          echo "::notice title=Package visibility::A new ghcr package is private. Owner: github.com/users/BanditF/packages/container/zmk-build-arm/settings > Change visibility > Public (docs/ci-build-image.md)."

@@ -22,7 +22,7 @@ on:
 
 jobs:
   build:
-    uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml@v0.3.0
+    uses: ./.github/workflows/zmk-build-user-config.yml
 
   # Names the UF2s by version, half and profile (foxglove-fw-v0.2.0-1a2b3c4-left-dev.uf2), gathers
   # the release's assets (foxglove-0.2.0-left.uf2, -right.uf2, -settings-reset.uf2, SHA256SUMS,
