@@ -3791,6 +3791,20 @@ impl Hub {
                 }
             }
         }
+        // Lab control's `add-folder` (#1940): the folder picker's answer for the page on screen.
+        for (path, ticket) in crate::lab_control::take_folders() {
+            let on_screen = self.on_screen(ctx);
+            let result = match on_screen
+                .iter()
+                .find(|k| self.panels.pick_button(k).is_some())
+            {
+                Some(key) => self.panels.pick_with(key, &path),
+                None => Err("the page on screen has no Choose folder button; open the \
+                    Workbench's New conversation page first"
+                    .to_string()),
+            };
+            crate::lab_control::folder_done(ticket, result);
+        }
         // Lab control's `quarantine` (#1096): the panel host's own quarantine; the hand-off
         // below takes it to the supervisor.
         for module in crate::lab_control::take_quarantines() {
