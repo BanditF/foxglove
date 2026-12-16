@@ -44,6 +44,7 @@ the time is retired or narrowed.
 | Log-line extraction | accepted (mechanical) | keep |
 | WARN triage (cause guessing) | n/a | retired 11/09, marked everything harmless |
 | Terms and stale-path greps | correct, but no consumer | do not queue |
+| Whole-contract-vs-code checks (#1929, #1930, #1945) | 0 of 3: Qwen4 spent the whole 6,000-token cap thinking and wrote nothing | retired 12/16 as a local job type: it judges across a whole contract and the code, so it is `compute:claude` (thinking-off rote types and thinking-on `test-vectors` / `docs-prescreen` are what the queue keeps; #1957) |
 
 ## What qualifies for `compute:cpu`
 A command with a pass/fail or counted result that costs no tokens while it runs: fuzz a parser, a
@@ -90,12 +91,55 @@ game state and does nothing else).
 **Tag an issue** with `compute:local-llm` and put these markers on their own lines in the body:
 ```
 type: log-triage          (or pr-body-draft, release-notes, test-vectors, docs-prescreen)
-input: C:\...\gate.log    (a file inside the repo, the sibling worktrees folder or _logs)
+input: lq-gate-8-13.txt   (a RELATIVE path: looked up in the shared worktrees\_logs first, then the repo root)
 prompt: one-line extra instruction
 ```
 `log-triage` needs `input:` (the last 24,000 characters of a gate or lab log; the model lists failures
 and causes quoted from it). The other types need `input:` or `prompt:` and pass them through a thin
-template. Skipped with a note: no or unknown `type:`, a path outside the allowed folders, and issues
+template.
+
+**Where `input:` is found (#1958).** The queue looks in the shared `worktrees\_logs` folder first, then the repo root
+(`-AllowRoot` adds more folders after those, for tests). `_logs` is derived from the checkout's layout, not a user path:
+a checkout inside `...\worktrees\<name>` uses `...\worktrees\_logs`; the main checkout, or a deeper one, takes the nearest
+parent that has a `worktrees\_logs` (`-LogsDir` names it outright). It no longer depends on which worktree the queue runs
+in (job #1945 was skipped because `_logs\lq-contract-8-13.txt` was looked up under the worktree it ran from). Refused,
+never looked up: an absolute path (drive, UNC, leading slash), `..`, a `:`, and any link or junction on the way.
+
+**Skips are never silent (#1959).** Every issue the queue does not run is named in the summary with its reason, and a
+comment-ready line `Local queue skipped #N: <reason>.` is printed for each: `no type: marker`, `unknown type '...'`,
+`needs input: or prompt:`, `labelled needs-claude` / `already has local-review`, `input: file not found (looked in
+_logs, then the repo)`, `input: refused (absolute path ...)` / `(".." ...)` / `(a link on the way)`. An issue that was
+runnable but not reached because the batch held or hit a cap is listed as `#N not run: not ready (batch stopped early)`,
+never as skipped. The queue does not comment on the issue by itself (no repeat comments); the line is for whoever reads
+the summary to paste.
+
+**Thinking per job type (#1957).** On 12/15-12/16 jobs #1929, #1930 and #1945 each spent all 6,000 tokens on reasoning in
+about 41 s on Qwen4 and wrote no text: the old wrapper put `/no_think` on the prompt, which Qwen4 ignored, and the
+cap counts thinking and answer together. Thinking and the cap are now data, `tools\local-jobs.toml` (one table per job
+type, `[defaults]` under them; the wrapper finds the type from `-Task local-queue:<type>`; `-Think on|off`, `-MaxTokens`
+and `-NoThinkMethod` beat the file):
+
+| Job type | Thinking | Cap | Why |
+|---|---|---|---|
+| `log-triage`, `pr-body-draft`, `release-notes` (and `digest`, `drafts`, `changelog` for direct runs) | off | 1,200-1,500 | rote: the answer is a rewrite of the input |
+| `test-vectors`, `docs-prescreen` | on | 6,000 | they judge (mark spec gaps, find contradictions); a thinking pass helps and the cap leaves room |
+
+How thinking is switched off (read from the Qwen3 model card and LM Studio's chat-completions page, no downloads): the
+model card documents a **soft switch** (`/no_think` in the prompt) and a **hard switch** (`enable_thinking=false` in the
+chat template, sent per request as `chat_template_kwargs`, which vLLM and SGLang document). LM Studio's page lists
+neither and says nothing about reasoning output, so neither is guaranteed there. `no_think_method` in the file chooses:
+`both` (the default: the soft line plus `chat_template_kwargs {enable_thinking: false}`; an unknown field is ignored by a
+server that lacks it), `soft` (prompt only) or `template` (request field only). Whichever On-call finds working on
+Qwen4 becomes the file's value; the other stays the documented fallback. If neither works, the third option is a
+smaller `max_tokens` with thinking on only for the two judging types, or a separate reasoning budget.
+
+**No answer is not an empty draft.** A reply with `finish_reason` `length` and no text left after the reasoning (or
+a `<think>` that never closed) is reported by the wrapper as `no answer: thinking used the cap`, writes no output file and
+ends with exit code 6; the queue counts it as a failure with a note naming the job type and the setting to change,
+and posts nothing. Real Qwen verification of this (a short job: answer text present, tokens used in
+`local-llm-usage.csv`) is On-call's, not the tests' (they use mock replies only).
+
+Skipped with a note: no or unknown `type:`, an `input:` that is refused or not found, and issues
 already labelled `local-review` or `needs-claude`.
 
 **Limits:** a game running (game-check) or Hideout's Gaming mode being on holds the whole batch (exit 0,

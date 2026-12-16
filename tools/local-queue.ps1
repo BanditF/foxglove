@@ -10,9 +10,12 @@
 #
 # Issue body markers, one per line (docs/local-compute.md):
 #   type: log-triage | pr-body-draft | release-notes | test-vectors | docs-prescreen
-#   input: <path>     a file inside the repo, its sibling worktrees folder or _logs (log-triage needs it)
+#   input: <path>     a RELATIVE path, looked up in the shared worktrees\_logs folder first, then the repo root (log-triage
+#                     needs it). Refused: absolute paths, "..", links and anything that leaves those folders (#1958)
 #   prompt: <text>    one line of extra instruction (the other types need input or prompt or both)
-# Skipped: labelled local-review (already done) or needs-claude, and unknown or missing types.
+# Skipped: labelled local-review (already done) or needs-claude, and unknown or missing types. Every skipped issue is
+# named with its reason in the summary (no type: marker / input: file not found / input: refused ... / not run) and in
+# a comment-ready line, so none is skipped silently (#1959). Thinking per job type: tools\local-jobs.toml (#1957).
 #
 # Safety: exits 0 with "held: ..." if game-check says 3 OR Hideout's Gaming mode is on, at the start
 # AND between jobs (the model takes VRAM). The Gaming mode check runs `hideout.exe --gaming`
@@ -53,7 +56,8 @@ param(
     [string]$OpsScripts,                                # default: ..\scripts\ops next to this script (computed below: $PSScriptRoot is empty in a param default under -File)
     [string]$Gh = 'gh',
     [string]$Lms,                                       # default: env FOXGLOVE_LMS, else lm-studio.toml's lms (tools\local-common.ps1)
-    [string[]]$AllowRoot = @(),                         # extra folders an input: path may point into
+    [string[]]$AllowRoot = @(),                         # extra folders a relative input: path is looked up in (after _logs and the repo)
+    [string]$LogsDir,                                   # the shared _logs folder; default: worktrees\_logs found from the repo's layout
     [string]$GpuLock,                                   # default: env FOXGLOVE_GPU_LOCK, else the route file's gpu_lock (tools\local-common.ps1)
     [string]$WorkbenchRecord,                           # default: the Workbench's <data>\local-loads.json
     [string]$HubRecord,                                 # default: the hub's local-services.json
@@ -114,23 +118,68 @@ function Get-SkipReason($Spec) {
     $null
 }
 
-# Pure: the full path if $Path lies inside one of $Roots (no .. escapes), else $null.
-function Resolve-AllowedInput([string]$Path, [string[]]$Roots) {
-    try { $full = [IO.Path]::GetFullPath($Path) } catch { return $null }
-    foreach ($r in $Roots) {
-        $root = [IO.Path]::GetFullPath($r).TrimEnd('\') + '\'
-        if ($full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { return $full }
+# Pure-ish (reads the disk for folders only): the shared _logs folder for a checkout at $RepoRoot. A checkout inside
+# <...>\worktrees\<name> uses <...>\worktrees\_logs; the main checkout and deeper layouts look at each parent for a
+# `worktrees\_logs` (or a parent that is itself `worktrees`) that exists, nearest first. None exists: where it would be.
+function Get-DefaultLogsDir([string]$RepoRoot) {
+    $repo = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+    $a = Split-Path -Parent $repo
+    $fallback = if ($a -and (Split-Path -Leaf $a) -eq 'worktrees') { Join-Path $a '_logs' } elseif ($a) { Join-Path $a 'worktrees\_logs' } else { $null }
+    while ($a) {
+        $c = if ((Split-Path -Leaf $a) -eq 'worktrees') { Join-Path $a '_logs' } else { Join-Path $a 'worktrees\_logs' }
+        if (Test-Path -LiteralPath $c -PathType Container) { return $c }
+        $a = Split-Path -Parent $a
     }
-    $null
+    $fallback
 }
 
+# The folders an input: path is looked up in, in order: the shared _logs, the repo root, then -AllowRoot extras.
 function Get-InputRoots([string[]]$Extra) {
     $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-    $roots = @($repo)
-    $parent = Split-Path -Parent $repo
-    if ((Split-Path -Leaf $parent) -eq 'worktrees') { $roots += $parent }
-    foreach ($c in (Join-Path $parent 'worktrees'), (Join-Path $parent '_logs')) { if (Test-Path $c) { $roots += $c } }
-    $roots + @($Extra | Where-Object { $_ })
+    $logs = if ($LogsDir) { $LogsDir } else { Get-DefaultLogsDir $repo }
+    @(@($logs, $repo) + @($Extra) | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') })
+}
+
+# True if any existing part of $Full below $Root is a link (symlink or junction).
+function Test-LinkBelow([string]$Root, [string]$Full) {
+    $cur = $Root
+    foreach ($seg in $Full.Substring($Root.Length).Trim('\').Split('\')) {
+        if (-not $seg) { continue }
+        $cur = Join-Path $cur $seg
+        $it = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+        if ($it -and ($it.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+    }
+    $false
+}
+
+# The input: file for a marker. @{ Path; Why }: Path when found, else Why in plain words. Refused (never looked up): empty,
+# absolute (a drive, a UNC or a leading slash), a colon anywhere, "..", a link on the way. Looked up: each root in order, the
+# first that has the file; a path that resolves outside its root is refused.
+function Resolve-JobInput([string]$Path, [string[]]$Roots) {
+    if (-not $Path -or $Path.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { return @{ Path = $null; Why = 'input: refused (not a usable path)' } }
+    if ([IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('/') -or $Path.StartsWith('\')) { return @{ Path = $null; Why = 'input: refused (absolute path; use a path relative to _logs or the repo)' } }
+    if ($Path.Contains(':')) { return @{ Path = $null; Why = 'input: refused (":" in the path)' } }
+    if (@($Path -split '[\\/]' | Where-Object { $_ -eq '..' }).Count) { return @{ Path = $null; Why = 'input: refused (".." leaves the allowed folders)' } }
+    foreach ($r in $Roots) {
+        try { $full = [IO.Path]::GetFullPath((Join-Path $r $Path)) } catch { continue }
+        $root = $r.TrimEnd('\')
+        if (-not $full.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { return @{ Path = $null; Why = 'input: refused (leaves the allowed folders)' } }
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+        if (Test-LinkBelow $root $full) { return @{ Path = $null; Why = 'input: refused (a link on the way)' } }
+        return @{ Path = $full; Why = $null }
+    }
+    @{ Path = $null; Why = 'input: file not found (looked in _logs, then the repo)' }
+}
+
+# Why an issue is skipped, or $null: the spec's own reasons, then its input. @{ Why; In }.
+function Get-JobPlan($Spec, [string[]]$Roots) {
+    $why = Get-SkipReason $Spec
+    $in = $null
+    if (-not $why -and $Spec.Input) {
+        $r = Resolve-JobInput $Spec.Input $Roots
+        if ($r.Why) { $why = $r.Why } else { $in = $r.Path }
+    }
+    @{ Why = $why; In = $in }
 }
 
 # Pure: the prompt text. $Material is already read (tail for logs, head otherwise).
@@ -420,8 +469,7 @@ function Show-Plan($Queue) {
     if (-not $Queue.Count) { Write-Host 'queue empty (no open compute:local-llm issues)'; return }
     $n = 0
     foreach ($s in $Queue) {
-        $why = Get-SkipReason $s
-        if (-not $why -and $s.Input -and -not (Resolve-AllowedInput $s.Input (Get-InputRoots $AllowRoot))) { $why = 'input: path outside the allowed folders' }
+        $why = (Get-JobPlan $s (Get-InputRoots $AllowRoot)).Why
         if (-not $why) { $n++; if ($n -gt $MaxJobs) { $why = "over -MaxJobs $MaxJobs" } }
         $state = if ($why) { "skip ($why)" } else { 'would run' }
         Write-Host ("#{0} [{1}] {2}: {3}" -f $s.Number, $(if ($s.Type) { $s.Type } else { '-' }), $s.Title, $state)
@@ -431,30 +479,34 @@ function Show-Plan($Queue) {
 function Invoke-Batch {
     $queue = Get-Queue
     $started = Get-Date
-    $res = @{ Posted = 0; Skipped = 0; Failed = 0; Held = $false; HeldWhy = ''; Notes = @() }
+    $res = @{ Posted = 0; Skipped = 0; Failed = 0; Held = $false; HeldWhy = ''; Notes = @(); SkipLines = @() }
     $llm = if ($LlmScript) { $LlmScript } elseif ($env:FOXGLOVE_LOCAL_LLM) { $env:FOXGLOVE_LOCAL_LLM } else { Join-Path $PSScriptRoot 'local-llm.ps1' }
     $roots = Get-InputRoots $AllowRoot
     $work = Join-Path (Get-OpsDir) 'local-queue'
     New-Item -ItemType Directory -Force $work | Out-Null
     $ran = 0; $serverWasUp = $null; $killed = $false
+    # #1959: every skipped issue is decided and named up front, so none is lost to an early stop (a hold, a cap).
+    $todo = New-Object System.Collections.Generic.List[object]
+    foreach ($s in $queue) {
+        $plan = Get-JobPlan $s $roots
+        if ($plan.Why) {
+            $res.Skipped++; $res.Notes += "#$($s.Number) skipped: $($plan.Why)"
+            $res.SkipLines += "Local queue skipped #$($s.Number): $($plan.Why)."
+        } else { $todo.Add(@{ Spec = $s; In = $plan.In }) }
+    }
+    $idx = 0
     try {
-        foreach ($s in $queue) {
-            $why = Get-SkipReason $s
-            $in = $null
-            if (-not $why -and $s.Input) {
-                $in = Resolve-AllowedInput $s.Input $roots
-                if (-not $in) { $why = 'input: path outside the allowed folders' }
-                elseif (-not (Test-Path -LiteralPath $in -PathType Leaf)) { $why = 'input: file not found' }
-            }
-            if ($why) { $res.Skipped++; $res.Notes += "#$($s.Number) skipped: $why"; continue }
-            if ($ran -ge $MaxJobs) { $res.Notes += "max jobs ($MaxJobs) reached"; break }
+        foreach ($t in $todo) {
+            $s = $t.Spec; $in = $t.In
+            $idx++
+            if ($ran -ge $MaxJobs) { $res.Notes += "max jobs ($MaxJobs) reached"; $idx--; break }
             $left = [int]($BatchTimeoutSec - ((Get-Date) - $started).TotalSeconds)
-            if ($left -le 30) { $res.Notes += 'batch time cap reached'; break }
+            if ($left -le 30) { $res.Notes += 'batch time cap reached'; $idx--; break }
             $hold = Get-GamingHold $res
-            if ($hold) { $res.Held = $true; $res.HeldWhy = $hold; break }
+            if ($hold) { $res.Held = $true; $res.HeldWhy = $hold; $idx--; break }
             # The GPU lock for the whole job, the Workbench's own lock: one try, no wait. Held = the batch holds.
             $lock = Enter-GpuLock $GpuLock 'local-queue'
-            if (-not $lock.Fs) { $res.Held = $true; $res.HeldWhy = "Paused: $($lock.Why). Run this again when it is done."; break }
+            if (-not $lock.Fs) { $res.Held = $true; $res.HeldWhy = "Paused: $($lock.Why). Run this again when it is done."; $idx--; break }
             try {
                 $ownId = "local-queue-$PID-$($ran + 1)"
                 # Read after the lock is ours: what is loaded, and (first job) whether the server was up. A tool that
@@ -462,7 +514,7 @@ function Invoke-Batch {
                 $loaded = Get-Loaded
                 if ($null -eq $serverWasUp) { $serverWasUp = ($loaded.Answered -or (Test-ServerUp)) }
                 $gate = Get-JobGate $loaded (Read-WorkbenchIds (Get-WorkbenchRecordPath)) $Model (Test-WrapperOwnsIdentifier $llm) "local-queue-$PID-"
-                if ($gate.Hold) { $res.Held = $true; $res.HeldWhy = $gate.Hold; break }
+                if ($gate.Hold) { $res.Held = $true; $res.HeldWhy = $gate.Hold; $idx--; break }
                 $ran++
                 $material = if ($in) { Read-Material $in $s.Type } else { '' }
                 $pf = Join-Path $work "job-$($s.Number).in.txt"; $of = Join-Path $work "job-$($s.Number).out.txt"
@@ -480,10 +532,15 @@ function Invoke-Batch {
                 } finally { Remove-Item Env:FOXGLOVE_LLM_IDENTIFIER, Env:FOXGLOVE_GPU_LOCK_HELD, Env:FOXGLOVE_LLM_USE_LOADED -ErrorAction SilentlyContinue }
                 # Whatever happened, only our own load can be left behind; after a kill or a game its own unload may not have run.
                 Remove-OwnLoad $ownId ($r.Code -eq -1 -or $r.Code -eq 3)
-                if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; break }
+                if ($r.Code -eq 3) { $res.Held = $true; $res.HeldWhy = 'game running. Close the game, then run this again.'; $idx--; break }
                 # The wrapper's own holds (4: the GPU lock, 5: a Workbench model loaded) are holds, not failures.
-                if ($r.Code -eq 4) { $res.Held = $true; $res.HeldWhy = 'Paused: another job has the GPU. Run this again when it is done.'; break }
-                if ($r.Code -eq 5) { $res.Held = $true; $res.HeldWhy = 'Paused: the Workbench is using the local model. Run this again when it is done.'; break }
+                if ($r.Code -eq 4) { $res.Held = $true; $res.HeldWhy = 'Paused: another job has the GPU. Run this again when it is done.'; $idx--; break }
+                if ($r.Code -eq 5) { $res.Held = $true; $res.HeldWhy = 'Paused: the Workbench is using the local model. Run this again when it is done.'; $idx--; break }
+                if ($r.Code -eq 6) {
+                    # #1957: the model spent the whole token cap thinking and wrote no text. Nothing is posted.
+                    $res.Failed++; $res.Notes += "#$($s.Number) no answer: thinking used the cap (set think = false or a bigger max_tokens for '$($s.Type)' in tools\local-jobs.toml)"
+                    continue
+                }
                 if ($r.Code -eq -1) {
                     $killed = $true; $res.Failed++; $res.Notes += "#$($s.Number) killed at the $cap s cap"
                     Stop-ServerIfOurs ([bool]$serverWasUp)
@@ -504,6 +561,12 @@ function Invoke-Batch {
     } finally {
         Remove-Item (Join-Path $work 'job-*') -ErrorAction SilentlyContinue
     }
+    # Issues that were runnable but not reached (a hold, a cap): named too, as not run, never as skipped.
+    for ($k = $idx; $k -lt $todo.Count; $k++) {
+        $n = $todo[$k].Spec.Number
+        $res.Notes += "#${n} not run: not ready (batch stopped early)"
+        $res.SkipLines += "Local queue did not run #${n}: not ready (batch stopped early); it stays queued for the next run."
+    }
     $res
 }
 
@@ -523,6 +586,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($hold) { Stop-OpsJob -Status 'held' -Text (@($hold) + $startRes.Notes -join '; ') -Code 0 }
     $script:HubNoted = $false   # the batch notes a can't-tell once more, in its own summary
     $r = Invoke-Batch
+    foreach ($l in $r.SkipLines) { Write-Host $l }   # comment-ready: one line per skipped issue, with its reason
     $note = "posted $($r.Posted), skipped $($r.Skipped), failed $($r.Failed)" + $(if ($r.Notes.Count) { '; ' + ($r.Notes -join '; ') } else { '' })
     if ($r.Held) { Stop-OpsJob -Status 'held' -Text "$($r.HeldWhy); $note" -Code 0 }
     if ($r.Failed) { Stop-OpsJob -Status 'warn' -Text $note -Code 1 }
