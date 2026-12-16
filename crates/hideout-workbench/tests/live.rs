@@ -1036,7 +1036,7 @@ fn send_uses_the_warm_up_and_idle_counts_only_between_turns() {
     let mut a = a.with_local(warm.clone(), Alarm::default());
     let loads = |w: &World| w.machine.runs().iter().filter(|r| r[0] == "load").count();
 
-    // The Workbench page in sight warms up: the server answers, so the hub is asked nothing.
+    // The page in sight starts nothing (#1946); a wake does. The server answers, so the hub is asked nothing.
     let out = hub(
         &mut a,
         json!({"jsonrpc": "2.0", "method": "ui.visibility",
@@ -1046,6 +1046,7 @@ fn send_uses_the_warm_up_and_idle_counts_only_between_turns() {
         !out.iter().any(|m| m["method"] == "local.service.start"),
         "{out:?}"
     );
+    assert!(warm.begin()); // (#1946) the page in sight starts none: the user's wake does
     until(&mut a, "the warm-up", |_| {
         matches!(warm.warmth(), Warmth::Ready { .. })
     });

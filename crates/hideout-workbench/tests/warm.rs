@@ -247,7 +247,7 @@ impl Rig {
 #[test]
 fn a_page_in_sight_starts_the_server_through_the_hub_then_loads() {
     let r = rig(false);
-    assert!(r.warm.visibility("workbench", "visible"));
+    assert!(r.warm.begin());
     assert_eq!(
         r.warm.words(),
         Some((words::WAKING.to_string(), "active")),
@@ -276,7 +276,7 @@ fn a_page_in_sight_starts_the_server_through_the_hub_then_loads() {
 #[test]
 fn a_server_that_answers_already_is_never_asked_for_and_never_stopped() {
     let r = rig(true);
-    assert!(r.warm.visibility("workbench", "visible"));
+    assert!(r.warm.begin());
     r.until("ready", |_| r.ready());
     assert!(
         r.warm.take_asks().is_empty(),
@@ -302,7 +302,7 @@ fn a_server_that_answers_already_is_never_asked_for_and_never_stopped() {
 #[test]
 fn idle_unloads_after_the_ttl_and_stops_only_a_server_the_hub_started() {
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.fake.up.store(true, Ordering::SeqCst);
     r.warm.on_server(Server::Running, true);
@@ -333,7 +333,7 @@ fn idle_unloads_after_the_ttl_and_stops_only_a_server_the_hub_started() {
 #[test]
 fn a_turn_holds_idle_off_and_another_jobs_model_keeps_the_server() {
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.fake.up.store(true, Ordering::SeqCst);
     r.warm.on_server(Server::Running, true);
@@ -365,7 +365,7 @@ fn a_turn_holds_idle_off_and_another_jobs_model_keeps_the_server() {
 #[test]
 fn send_during_the_warm_up_waits_for_it() {
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     let (tx, got) = mpsc::channel();
     let w = r.warm.clone();
@@ -399,7 +399,7 @@ fn send_with_nothing_warm_starts_the_warm_up_and_waits() {
 fn a_hub_that_refuses_or_fails_falls_back_to_s2s_refusal() {
     for word in [Server::Refused, Server::Failed] {
         let r = rig(false);
-        r.warm.visibility("workbench", "visible");
+        r.warm.begin();
         r.asks_until(&[Ask::Start]);
         r.warm.on_server(word, false);
         r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
@@ -421,7 +421,7 @@ fn nothing_warms_while_the_gpu_is_set_aside_for_a_game() {
     // The hub's fact.
     let r = rig(true);
     r.warm.on_reserved(true);
-    assert!(!r.warm.visibility("workbench", "visible"));
+    assert!(!r.warm.begin());
     assert_eq!(r.warm.warmth(), Warmth::Reserved);
     assert_eq!(r.warm.words().unwrap().0, words::RESERVED);
     assert_eq!(r.fake.lists(), 0, "not even a read");
@@ -434,12 +434,18 @@ fn nothing_warms_while_the_gpu_is_set_aside_for_a_game() {
     );
     // Free again with the page in sight: it warms.
     r.warm.on_reserved(false);
+    assert_eq!(
+        r.warm.warmth(),
+        Warmth::Cold,
+        "(#1946) nothing wakes by itself"
+    );
+    assert!(r.warm.begin());
     r.until("ready", |_| r.ready());
 
     // Thicket's file, without the fact.
     let r = rig(true);
     r.fake.reserved_file.store(true, Ordering::SeqCst);
-    assert!(!r.warm.visibility("workbench", "visible"));
+    assert!(!r.warm.begin());
     assert_eq!(r.warm.warmth(), Warmth::Reserved);
     assert_eq!(r.fake.lists(), 0);
     assert!(r.fake.runs().is_empty());
@@ -448,7 +454,7 @@ fn nothing_warms_while_the_gpu_is_set_aside_for_a_game() {
 #[test]
 fn a_reservation_during_the_start_stops_it_before_the_load() {
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.warm.on_reserved(true);
     r.until("reserved", |w| w.warmth() == Warmth::Reserved);
@@ -458,7 +464,7 @@ fn a_reservation_during_the_start_stops_it_before_the_load() {
 #[test]
 fn a_reservation_unloads_a_ready_model() {
     let r = rig(true);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.until("ready", |_| r.ready());
     r.warm.on_reserved(true);
     assert_eq!(r.warm.warmth(), Warmth::Reserved);
@@ -605,11 +611,11 @@ fn the_app_warms_on_sight_sends_the_hubs_call_and_draws_the_status_line() {
     assert_eq!(
         local_line(&app.page_tree()),
         None,
-        "nothing said before it is in sight"
+        "nothing said before the user types"
     );
     app.notification(
-        "ui.visibility",
-        json!({"panel": "workbench", "state": "visible"}),
+        "ui.activity",
+        json!({"panel": "workbench", "node": "wb-composer", "kind": "typing"}),
     );
     assert_eq!(r.warm.warmth(), Warmth::Starting);
     assert_eq!(local_line(&app.page_tree()).as_deref(), Some(words::WAKING));
@@ -685,8 +691,8 @@ fn an_api_key_route_has_no_warm_up() {
     assert!(app.warm().is_none());
     use foxglove_plugin::hideout::Handler;
     app.notification(
-        "ui.visibility",
-        json!({"panel": "workbench", "state": "visible"}),
+        "ui.activity",
+        json!({"panel": "workbench", "node": "wb-composer", "kind": "typing"}),
     );
     assert_eq!(r.warm.warmth(), Warmth::Cold);
     assert_eq!(r.fake.lists(), 0);
@@ -714,24 +720,24 @@ fn the_warm_states_pass_the_contract_and_are_kept() {
     };
     // Starting: the hub was asked and hasn't answered.
     let starting = rig(false);
-    starting.warm.visibility("workbench", "visible");
+    starting.warm.begin();
     starting.asks_until(&[Ask::Start]);
     let ready = rig(true);
-    ready.warm.visibility("workbench", "visible");
+    ready.warm.begin();
     ready.until("ready", |_| ready.ready());
     let reserved = rig(true);
     reserved.warm.on_reserved(true);
-    reserved.warm.visibility("workbench", "visible");
+    reserved.warm.begin();
     let gaming = rig(true);
     gaming.warm.on_gaming(true);
-    gaming.warm.visibility("workbench", "visible");
+    gaming.warm.begin();
     let failed = rig(false);
-    failed.warm.visibility("workbench", "visible");
+    failed.warm.begin();
     failed.asks_until(&[Ask::Start]);
     failed.warm.on_server(Server::Failed, false);
     failed.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
     let denied = rig(false);
-    denied.warm.visibility("workbench", "visible");
+    denied.warm.begin();
     denied.asks_until(&[Ask::Start]);
     denied.warm.on_server(Server::Denied, false);
     denied.until("denied", |w| matches!(w.warmth(), Warmth::Failed(_)));
@@ -822,8 +828,8 @@ fn a_failed_start_says_retry_and_a_refused_permission_says_where_to_allow_it() {
     let mut app = Service::new(Store::open(&dir).0, Engine::claude_local(QWEN4), "i1")
         .with_local(r.warm.clone(), warm::Alarm::default());
     app.notification(
-        "ui.visibility",
-        json!({"panel": "workbench", "state": "visible"}),
+        "ui.activity",
+        json!({"panel": "workbench", "node": "wb-composer", "kind": "typing"}),
     );
     r.asks_until(&[Ask::Start]);
     // The hub refuses: no permission.
@@ -870,7 +876,7 @@ fn the_warm_up_walks_the_ladder_and_send_gets_the_same_prepared_with_its_line() 
     // 25,000 MiB free: the 65,536 step. The warm-up loads once; Send is handed what it got.
     let r = rig(true);
     r.fake.free.store(25_000, Ordering::SeqCst);
-    assert!(r.warm.visibility("workbench", "visible"));
+    assert!(r.warm.begin());
     r.until("ready", |_| r.ready());
     let runs = r.fake.runs();
     assert_eq!(runs.len(), 1, "{runs:?}");
@@ -901,7 +907,7 @@ fn idle_spec(idle: u64) -> LocalSpec {
 /// A rig on a running server whose model is loaded and ready, the idle time `idle`.
 fn ready_rig(idle: u64) -> Rig {
     let r = rig_with(true, idle_spec(idle));
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.until("ready", |_| r.ready());
     r
 }
@@ -909,7 +915,7 @@ fn ready_rig(idle: u64) -> Rig {
 /// A rig whose server the hub started (so phase 2 may stop it), ready.
 fn hub_rig(idle: u64) -> Rig {
     let r = rig_with(false, idle_spec(idle));
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.fake.up.store(true, Ordering::SeqCst);
     r.warm.on_server(Server::Running, true);
@@ -972,6 +978,7 @@ fn the_timer_is_the_datas_idle_time_and_every_input_counts_it_again() {
     }
     // A page that stays in sight is not input: `visible` is an edge.
     let r = ready_rig(30);
+    r.warm.visibility("workbench", "visible");
     let at = r.warm.deadline().unwrap();
     r.advance(20);
     assert!(!r.warm.visibility("workbench", "visible"));
@@ -1039,7 +1046,7 @@ fn nothing_unloads_while_a_hold_lasts_and_idle_counts_from_its_end() {
     }
     // A start waiting for the server (the warm-up) holds it too: the timer isn't counting.
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.advance(100_000);
     // (SD3) The only deadline is the long-wake words' one, never an idle time; it rings once.
@@ -1226,7 +1233,7 @@ fn another_apps_model_is_never_unloaded_and_a_server_that_isnt_the_hubs_never_st
     // Another job loaded the model: the warm-up uses it as it is, idle has nothing of ours.
     let r = rig(true);
     r.fake.other_loaded.store(true, Ordering::SeqCst);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.until("ready", |_| r.ready());
     assert_eq!(loads(&r), 0, "used as it is");
     drain(&r);
@@ -1586,8 +1593,20 @@ fn activity(panel: &str, node: &str, kind: &str) -> Value {
 }
 
 #[test]
-fn focus_and_typing_wake_a_sleeping_model_through_the_same_warm_up_as_a_page_in_sight() {
-    for kind in ["focus", "typing"] {
+fn typing_wakes_a_sleeping_model_but_focus_does_not() {
+    {
+        // (#1946) The page may focus its composer by itself when it opens.
+        let r = rig(true);
+        let (mut app, dir) = app_on(&r, "focus");
+        app.notification("ui.activity", activity("workbench", "wb-composer", "focus"));
+        assert_eq!(r.warm.warmth(), Warmth::Cold);
+        assert_eq!(loads(&r), 0);
+        assert!(r.fake.runs().is_empty() && r.fake.lists() == 0);
+        assert!(r.warm.take_asks().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let kind = "typing";
+    {
         let r = rig(true);
         let (mut app, dir) = app_on(&r, kind);
         assert_eq!(r.warm.warmth(), Warmth::Cold);
@@ -1698,7 +1717,10 @@ fn activity_counts_the_idle_timer_again_and_cancels_a_spindown_that_has_not_unlo
     assert!(r.warm.tick());
     r.until("unloaded", |_| unloads(&r) == 1);
     // Cold again: the next typing wakes it, once.
-    app.notification("ui.activity", activity("workbench", "wb-composer", "focus"));
+    app.notification(
+        "ui.activity",
+        activity("workbench", "wb-composer", "typing"),
+    );
     r.until("ready again", |_| r.ready());
     assert_eq!(loads(&r), 2);
     // A spindown that waits for the lock is cancelled, and nothing is unloaded or loaded.
@@ -1726,7 +1748,7 @@ fn activity_starts_no_load_while_a_turn_runs_and_does_not_retry_a_failed_warm_up
     assert!(r.warm.deadline().is_some());
     // A failed warm-up is tried again by Retry or Send, not by every key press.
     let r = rig(false);
-    r.warm.visibility("workbench", "visible");
+    r.warm.begin();
     r.asks_until(&[Ask::Start]);
     r.warm.on_server(Server::Failed, false);
     r.until("failed", |w| matches!(w.warmth(), Warmth::Failed(_)));
@@ -1779,16 +1801,13 @@ fn the_warm_up_says_once_why_it_did_not_ask_the_hub_to_start() {
     let r = rig(true);
     let (sink, got) = diag_recorder();
     r.warm.set_diag(sink);
-    assert!(r.warm.visibility("workbench", "visible"));
+    assert!(r.warm.begin());
     r.until("ready", |_| r.ready());
     assert!(!r.warm.visibility("workbench.c1", "visible"));
     assert!(!r.warm.visibility("workbench.c2", "visible"));
     assert_eq!(
         *got.lock().unwrap(),
-        vec![
-            "workbench: local start not asked: the server answers already",
-            "workbench: local start not asked: the model is ready",
-        ]
+        vec!["workbench: local start not asked: the server answers already",]
     );
 
     // The graphics card set aside: said once for two pages; free again, the start is asked.
@@ -1796,9 +1815,10 @@ fn the_warm_up_says_once_why_it_did_not_ask_the_hub_to_start() {
     let (sink, got) = diag_recorder();
     r.warm.set_diag(sink);
     r.warm.on_reserved(true);
-    assert!(!r.warm.visibility("workbench", "visible"));
+    assert!(!r.warm.begin());
     assert!(!r.warm.visibility("workbench.c1", "visible"));
     r.warm.on_reserved(false);
+    assert!(r.warm.begin());
     r.asks_until(&[Ask::Start]);
     assert_eq!(
         *got.lock().unwrap(),
@@ -1815,8 +1835,9 @@ fn the_warm_up_says_once_why_it_did_not_ask_the_hub_to_start() {
     let (sink, got) = diag_recorder();
     r.warm.set_diag(sink);
     r.warm.on_gaming(true);
-    assert!(!r.warm.visibility("workbench", "visible"));
+    assert!(!r.warm.begin());
     r.warm.on_gaming(false);
+    assert!(r.warm.begin());
     r.asks_until(&[Ask::Start]);
     assert!(!r.warm.begin());
     assert!(!r.warm.begin());
@@ -1847,8 +1868,8 @@ fn a_failed_hub_call_and_a_failed_server_are_logged_without_content() {
         .with_local(r.warm.clone(), warm::Alarm::default())
         .with_diag(sink);
     app.notification(
-        "ui.visibility",
-        json!({"panel": "workbench", "state": "visible"}),
+        "ui.activity",
+        json!({"panel": "workbench", "node": "wb-composer", "kind": "typing"}),
     );
     r.asks_until(&[Ask::Start]);
     app.notification(
@@ -1882,5 +1903,80 @@ fn a_failed_hub_call_and_a_failed_server_are_logged_without_content() {
     assert!(lines
         .iter()
         .all(|l| l.chars().count() <= hideout_workbench::diag::MAX_LINE));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// (#1946) Opening the Workbench page, or the page of a conversation, loads no model and asks the
+// hub for nothing: only a Send (or Retry, or typing) wakes.
+#[test]
+fn opening_a_page_asks_for_no_server_and_loads_no_model_and_a_send_still_wakes() {
+    for server_up in [false, true] {
+        for panel in ["workbench", "workbench.c1"] {
+            let r = rig(server_up);
+            assert!(!r.warm.visibility(panel, "visible"), "{panel}: no warm-up");
+            assert_eq!(r.warm.warmth(), Warmth::Cold, "{panel}");
+            assert_eq!(r.fake.lists(), 0, "{panel}: not even a read");
+            assert!(r.fake.runs().is_empty(), "{panel}: no load");
+            assert!(r.warm.take_asks().is_empty(), "{panel}: no hub call");
+            // The same page in sight again, and a hidden page: still nothing.
+            r.warm.visibility(panel, "hidden");
+            assert!(!r.warm.visibility(panel, "visible"));
+            assert!(r.fake.runs().is_empty() && r.warm.take_asks().is_empty());
+            // A Send still wakes: it starts the warm-up and gets the model.
+            let got = std::thread::scope(|s| {
+                let h = s.spawn(|| r.warm.for_turn(WAIT));
+                if !server_up {
+                    assert_eq!(r.asks_until(&[Ask::Start]), [Ask::Start]);
+                    r.fake.up.store(true, Ordering::SeqCst);
+                    r.warm.on_server(Server::Running, true);
+                }
+                h.join().unwrap()
+            });
+            assert!(got.is_ok(), "{panel}: send wakes: {got:?}");
+            assert_eq!(loads(&r), 1, "{panel}");
+        }
+    }
+}
+
+#[test]
+fn opening_a_page_while_gaming_or_reserved_does_nothing_and_the_end_of_it_loads_nothing() {
+    let r = rig(true);
+    r.warm.on_gaming(true);
+    assert!(!r.warm.visibility("workbench", "visible"));
+    assert_eq!(r.fake.lists(), 0, "not even a read");
+    assert!(r.fake.runs().is_empty());
+    assert!(r.warm.take_asks().is_empty());
+    // Gaming mode ends with the page still in sight: cold, nothing loads.
+    r.warm.on_gaming(false);
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    assert_eq!(r.fake.lists(), 0);
+    assert!(r.fake.runs().is_empty());
+    // The same for the reservation.
+    r.warm.on_reserved(true);
+    r.warm.visibility("workbench", "visible");
+    r.warm.on_reserved(false);
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    assert!(r.fake.runs().is_empty() && r.warm.take_asks().is_empty());
+    // And a Send while gaming still refuses with Gaming's words, loading nothing.
+    r.warm.on_gaming(true);
+    assert_eq!(
+        r.warm.for_turn(WAIT),
+        Err(NotPrepared::Refused(Failure::Gaming))
+    );
+    assert!(r.fake.runs().is_empty());
+}
+
+#[test]
+fn the_apps_page_events_for_open_load_nothing() {
+    let r = rig(false);
+    let (mut app, dir) = app_on(&r, "open");
+    for panel in ["workbench", "workbench.c1"] {
+        app.notification("ui.visibility", json!({"panel": panel, "state": "visible"}));
+    }
+    app.notification("ui.activity", activity("workbench", "wb-composer", "focus"));
+    assert_eq!(r.warm.warmth(), Warmth::Cold);
+    assert_eq!(r.fake.lists(), 0);
+    assert!(r.fake.runs().is_empty());
+    assert!(r.warm.take_asks().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

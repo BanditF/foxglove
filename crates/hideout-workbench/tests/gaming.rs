@@ -405,11 +405,17 @@ fn gaming(app: &mut Service, on: bool) -> Vec<Value> {
 }
 
 fn visible(app: &mut Service) -> Vec<Value> {
-    hub(
+    let out = hub(
         app,
         json!({"jsonrpc": "2.0", "method": "ui.visibility",
                "params": {"panel": PANEL, "state": "visible"}}),
-    )
+    );
+    // (#1946) A page coming into sight starts no warm-up: these tests need one running, so
+    // the user's wake is stood in for here.
+    if let Some(w) = app.warm() {
+        w.begin();
+    }
+    out
 }
 
 fn send_new(app: &mut Service, w: &World, text: &str) -> String {
@@ -663,13 +669,13 @@ fn the_prewarm_loads_nothing_and_asks_the_hub_for_nothing_while_gaming() {
     );
     w.machine.assert_untouched("a child page's prewarm");
     assert_eq!(warm.warmth(), Warmth::Gaming);
-    // Gaming off with the page in sight: the warm-up starts as it does after a release.
+    // Gaming off with the page in sight (#1946): cold, and nothing loads until a Send.
     w.machine.up.store(true, Ordering::SeqCst);
     gaming(&mut a, false);
-    until(&mut a, "the warm-up", |_| {
-        matches!(warm.warmth(), Warmth::Ready { .. })
-    });
-    assert_eq!(w.machine.count("load"), 1);
+    assert_eq!(warm.warmth(), Warmth::Cold);
+    w.machine
+        .assert_untouched("gaming ending with the page in sight");
+    assert_eq!(w.machine.count("load"), 0);
     a.shutdown();
 }
 
@@ -939,14 +945,12 @@ fn gaming_beginning_during_the_prewarm_load_is_not_ready_and_the_model_is_unload
     );
     assert!(w.machine.wait_for("unload", 1));
     assert!(!w.machine.loaded_now());
-    // The app is told, then told it is over: the page in sight warms up again.
+    // The app is told, then told it is over: (#1946) nothing loads again by itself.
     *w.machine.in_load.lock().unwrap() = None;
     gaming(&mut a, true);
     gaming(&mut a, false);
-    until(&mut a, "the warm-up", |_| {
-        matches!(warm.warmth(), Warmth::Ready { .. })
-    });
-    assert_eq!(w.machine.count("load"), 2);
+    assert_eq!(warm.warmth(), Warmth::Cold);
+    assert_eq!(w.machine.count("load"), 1);
     a.shutdown();
 }
 

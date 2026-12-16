@@ -1414,6 +1414,7 @@ fn a_key_engine_closing_never_unloads_what_the_warm_up_loaded() {
     let mut r = Rig::build("holds", &quick(), Some(fake_key()), true, None);
     let warm = r.warm.clone().unwrap();
     r.notify("ui.visibility", json!({"panel": PANEL, "state": "visible"}));
+    warm.begin(); // (#1946) the page in sight starts none: stand in for the user's wake
     r.until("the warm-up", |_| {
         matches!(warm.warmth(), Warmth::Ready { .. })
     });
@@ -1693,6 +1694,7 @@ fn the_pages_pass_the_contract_and_are_kept_for_the_hubs_render_tests() {
     r.w.machine.hold_loads();
     let d = r.new_draft();
     r.notify("ui.visibility", json!({"panel": PANEL, "state": "visible"}));
+    warm.begin(); // (#1946) the page in sight starts none: stand in for the user's wake
     r.until("the wake to begin", |_| warm.warmth() == Warmth::Starting);
     kept.insert("new_runs_on_local".into(), r.draft(&d));
     r.w.machine.let_go();

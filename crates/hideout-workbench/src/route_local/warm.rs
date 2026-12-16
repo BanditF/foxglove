@@ -2,10 +2,12 @@
 //! slice S2b, #1762).
 //!
 //! What must hold:
-//! - **Prewarm.** A Workbench page coming into sight (`ui.visibility visible`) with the local
-//!   route starts the warm-up: when the server doesn't answer, the hub is asked to start it
-//!   (`local.service.start`), then S2's [`LocalRoute::prepare`] loads the model under Thicket's
-//!   GPU lock. An API-key route never warms ([`prewarms`]).
+//! - **No prewarm on page open (#1946).** A Workbench page coming into sight
+//!   (`ui.visibility visible`) starts no warm-up: no hub start, no model load; it only counts as
+//!   input for the idle timer. A wake begins from the user's own Send ([`Warm::for_turn`]), a
+//!   Retry, or typing in the composer ([`Warm::activity`]): when the server doesn't answer, the
+//!   hub is asked to start it (`local.service.start`), then S2's [`LocalRoute::prepare`] loads
+//!   the model under Thicket's GPU lock. An API-key route never warms ([`prewarms`]).
 //! - **Games.** Nothing warms while the GPU is set aside for a game: the hub's `gpu.reserved`
 //!   fact or Thicket's reservation file, the same two S2 and Thicket read. The hub has no fact
 //!   for "a game is running" (`keyboard.game_mode` is a keyboard layer, and the contract says
@@ -28,9 +30,9 @@
 //!   said it started it and no model is loaded at all, under the GPU lock, and a Send before
 //!   the ask goes out cancels it. The hub refuses to stop what it didn't start, as a second guard.
 //!   Only the loads of this app (`hideout-workbench-{pid}-{n}`) are ever unloaded.
-//! - **Typing wakes (SD4).** `ui.activity` for the composer (the hub's report that it took the
-//!   focus or its text changed, never any text) is input: [`Warm::activity`] counts the timer
-//!   again and starts the same warm-up a page coming into sight does, gated by Gaming mode and
+//! - **Typing wakes (SD4).** `ui.activity` `typing` for the composer (the hub's report that its
+//!   text changed, never any text; taking the focus wakes nothing, #1946) is input: [`Warm::activity`] counts the timer
+//!   again and starts the warm-up when nothing is loaded, gated by Gaming mode and
 //!   the reservation like every wake. A hub that doesn't send it changes nothing: the page's
 //!   visibility and the Send wake as before.
 //! - **Sleep setting and wake words (SD3).** The idle time in effect is the user's sleep setting
@@ -766,29 +768,28 @@ impl Warm {
         LocalSpec::secs(s.service.start_s + s.check_s * 3 + s.lock_wait_s + s.load_s) + HUB_SLACK
     }
 
-    /// A Workbench page's `ui.visibility`: one coming into sight starts the warm-up. True when
-    /// it started one.
+    /// A Workbench page's `ui.visibility`: one coming into sight counts as input (the idle timer
+    /// counts again) and nothing else (#1946): opening the page never asks the hub for the
+    /// server and never loads a model, so nothing is resident, and no 23 GB load happens, before
+    /// the user sends. Always false: it starts no warm-up. A Send wakes ([`Warm::for_turn`]).
     pub fn visibility(&self, panel: &str, state: &str) -> bool {
         self.visibility_for(panel, state, None)
     }
 
     /// [`Warm::visibility`] for a page of `role` (G2a): the warm-up is for that role.
     pub fn visibility_for(&self, panel: &str, state: &str, role: Option<&str>) -> bool {
-        let came = {
-            let mut g = self.inner();
-            if state == "visible" {
-                let came = g.seen.insert(panel.to_string());
-                if came {
-                    // A page coming into sight is input: the timer counts from now.
-                    self.touch(&mut g);
-                }
-                came
-            } else {
-                g.seen.remove(panel);
-                false
+        // (#1946) The role no longer matters here: no warm-up starts for it.
+        let _ = role;
+        let mut g = self.inner();
+        if state == "visible" {
+            if g.seen.insert(panel.to_string()) {
+                // A page coming into sight is input: the timer counts from now.
+                self.touch(&mut g);
             }
-        };
-        came && self.begin_for(role)
+        } else {
+            g.seen.remove(panel);
+        }
+        false
     }
 
     /// (SD4) The user took the composer or typed in it (`ui.activity`): input that counts the
@@ -1112,7 +1113,7 @@ impl Warm {
 
     /// `hub.gaming` was told (a missing fact is off). The same as the reservation: on, a
     /// warm-up stops before its lock and load and the model loaded here is unloaded when no turn
-    /// runs; off, a page on screen warms up again.
+    /// runs; off, nothing loads until the next Send (#1946).
     pub fn on_gaming(&self, on: bool) {
         self.machine.set_gaming(on);
         let mut g = self.inner();
@@ -1178,11 +1179,9 @@ impl Warm {
                 g.warmth = Warmth::Cold;
                 g.changed = true;
             }
-            let seen = !g.seen.is_empty();
+            // (#1946) Not woken again here, even with a page in sight: that is a model loading
+            // that nobody asked for. The next Send (or typing) wakes it.
             drop(g);
-            if again && seen {
-                self.begin();
-            }
             return;
         };
         self.shared.stop.store(true, Ordering::SeqCst);
