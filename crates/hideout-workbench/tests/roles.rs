@@ -1098,3 +1098,30 @@ fn the_shipped_data_says_the_measured_range_for_both_models() {
         )
     );
 }
+
+#[test]
+fn the_shipped_note_follows_the_models_the_server_lists() {
+    use hideout_workbench::route_local::roles::Roles;
+    use std::sync::{Arc, Mutex};
+    let say = |ids: &[&str]| {
+        let list = ids.iter().map(|i| (i.to_string(), None)).collect();
+        let roles = Roles::new(
+            Arc::new(LocalSpec::shipped()),
+            Arc::new(Mutex::new(Some(list))),
+        );
+        said(&roles.offered())
+    };
+    // Qwen 4 and Inkling: both have every time, so the limit is promised.
+    let pair = format!(
+        "{HEAD} Switching usually takes 25 to 30\u{a0}seconds, up to about 2\u{a0}minutes."
+    );
+    assert_eq!(say(&["qwen/qwen4-35b-a3b", "inkling-2-mini"]), pair);
+    // Gemma listed beside them is never the quick helper while Inkling is there (one model per
+    // role, the first in the data), so the note does not change.
+    assert_eq!(
+        say(&["qwen/qwen4-35b-a3b", "inkling-2-mini", "gemma-4-12b-it-qat"]),
+        pair
+    );
+    // Gemma alone as the quick helper has no switch time: no number is said.
+    assert_eq!(say(&["qwen/qwen4-35b-a3b", "gemma-4-12b-it-qat"]), HEAD);
+}
