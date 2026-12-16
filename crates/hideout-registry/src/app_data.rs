@@ -105,6 +105,87 @@ impl Registry {
         remove_tree(&dir)?;
         Ok(true)
     }
+
+    /// Deletes everything Hideout keeps for `id` that the app wrote itself, on the user's
+    /// request (Remove slice S1 of #1972): in each version folder of `modules\<id>` the `data`
+    /// and `data.from-*` folders (any letter case; an adopted app's version folder included,
+    /// and a version folder left empty goes too), and then `app-data\<id>` through
+    /// [`Registry::remove_app_data`]. Never `settings*`, the install payload, an inventory
+    /// entry or anything outside those folders. No link is followed: a link named `data`, or
+    /// one inside it, is only unlinked; a version folder or `modules\<id>` that is a link is
+    /// not entered. Refused while `id` runs (the error says to stop the app first); nothing is
+    /// deleted then. [`Registry::remove`] never calls it. `Ok(false)`: there was nothing.
+    pub fn delete_app_data(&self, id: &str) -> Result<bool, Failure> {
+        if self.running.contains_key(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("{id} is running; stop the app first, then delete its data"),
+            )
+            .into());
+        }
+        if !plain_id(id) || self.app_data_dir(id).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{id:?} can't name a data folder"),
+            )
+            .into());
+        }
+        let modules = self.home.join("modules");
+        let base = modules.join(id);
+        let mut any = false;
+        if std::fs::symlink_metadata(&base).is_ok() {
+            if is_link(&modules) || is_link(&base) {
+                return Err(io::Error::other(format!(
+                    "{} is a link; nothing is deleted through it",
+                    base.display()
+                ))
+                .into());
+            }
+            // The guard: the id folder is a real folder directly inside `modules`.
+            if base.canonicalize()?.parent() != Some(modules.canonicalize()?.as_path()) {
+                return Err(io::Error::other(format!(
+                    "{} is not directly inside {}",
+                    base.display(),
+                    modules.display()
+                ))
+                .into());
+            }
+            for entry in std::fs::read_dir(&base)? {
+                let version = entry?.path();
+                // A link, or a file, in place of a version folder is not entered.
+                if is_link(&version) || !std::fs::symlink_metadata(&version)?.is_dir() {
+                    continue;
+                }
+                for item in std::fs::read_dir(&version)? {
+                    let item = item?;
+                    if !is_data_name(&item.file_name()) {
+                        continue;
+                    }
+                    let path = item.path();
+                    if is_link(&path) {
+                        crate::unlink(&path)?;
+                    } else if std::fs::symlink_metadata(&path)?.is_dir() {
+                        remove_tree(&path)?;
+                    } else {
+                        // A file of that name: the app's too.
+                        std::fs::remove_file(&path)?;
+                    }
+                    any = true;
+                }
+                // Left empty: gone. A folder that still holds anything stays (`remove_dir`
+                // refuses it).
+                let _ = std::fs::remove_dir(&version);
+            }
+            let _ = std::fs::remove_dir(&base);
+        }
+        Ok(self.remove_app_data(id)? || any)
+    }
+}
+
+/// `data` or `data.from-<folder>`, in any letter case: the app's data inside a version folder.
+fn is_data_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    name == crate::DATA_DIR || name.starts_with("data.from-")
 }
 
 /// The checks of a path handed to a module, as `Arbiter::gpu_dir` makes them (AppData allowed).

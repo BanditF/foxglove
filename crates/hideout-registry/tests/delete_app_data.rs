@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MIT
+//! Delete an app's data on request (#1981, slice 1 of #1972): each version's `data` and
+//! `data.from-*` plus `app-data\<id>`, never `settings*`, never through a link, refused while the
+//! app runs, and never `app-data` itself or another app's folders. Window-free; mock-only.
+
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
+use std::os::windows::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+
+use hideout_registry::{Launch, Registry};
+
+const NOW: &str = "2026-12-16T12:00:00Z";
+const ID: &str = "example.del.one";
+const OTHER: &str = "example.del.two";
+
+fn temp(name: &str) -> PathBuf {
+    let dir = crate::scratch::temp_dir()
+        .join("hideout-delete-data-tests")
+        .join(format!("{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn put(dir: &Path, rel: &str, body: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+/// A junction (no admin needed), made with the shell.
+fn junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
+        .args(["/c", "mklink", "/J"])
+        .arg(link.to_string_lossy().replace('/', "\\"))
+        .arg(target.to_string_lossy().replace('/', "\\"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn install(reg: &mut Registry, src: &Path, id: &str) {
+    std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
+    let dir = src.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.exe"), format!("{id}: not a program")).unwrap();
+    std::fs::write(
+        dir.join("module.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
+             family = \"third-party\"\nhub = \"1.0\"\nvisibility = \"private\"\n\
+             run = [\"a.exe\"]\n"
+        ),
+    )
+    .unwrap();
+    reg.install(&dir, NOW, &|_, _| Ok(())).unwrap();
+}
+
+struct Fx {
+    home: PathBuf,
+    reg: Registry,
+}
+
+/// Two installed apps, each with data, settings and an `app-data` folder.
+fn fixture(name: &str) -> Fx {
+    let home = temp(&format!("{name}-home"));
+    let src = temp(&format!("{name}-src"));
+    let mut reg = Registry::open(&home, true).unwrap();
+    for id in [ID, OTHER] {
+        install(&mut reg, &src, id);
+        let base = home.join("modules").join(id);
+        put(&base.join("0.1.0"), "data/d.txt", "d");
+        put(&base.join("0.1.0"), "Data.From-old/o.txt", "o");
+        put(&base.join("0.1.0"), "settings/s.json", "s");
+        put(&base.join("0.0.9"), "DATA/d9.txt", "d9");
+        put(&base.join("0.0.9"), "settings.bad-3/s.json", "b");
+        reg.ensure_app_data_dir(id).unwrap();
+        put(&home.join("app-data").join(id), "x/y.bin", "y");
+    }
+    Fx { home, reg }
+}
+
+#[test]
+fn deletes_only_this_apps_data_and_keeps_settings_and_the_rest() {
+    let f = fixture("basic");
+    let (h, other) = (&f.home, OTHER);
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    let base = h.join("modules").join(ID);
+    assert!(!base.join("0.1.0/data").exists() && !base.join("0.1.0/Data.From-old").exists());
+    assert!(!base.join("0.0.9/DATA").exists());
+    assert!(base.join("0.1.0/settings/s.json").is_file());
+    assert!(base.join("0.0.9/settings.bad-3/s.json").is_file());
+    assert!(base.join("0.1.0/a.exe").is_file() && base.join("0.1.0/module.toml").is_file());
+    assert!(!h.join("app-data").join(ID).exists());
+    // app-data itself and the other app's folders are untouched.
+    assert!(h.join("app-data").is_dir());
+    assert!(h.join("app-data").join(other).join("x/y.bin").is_file());
+    let o = h.join("modules").join(other);
+    assert!(o.join("0.1.0/data/d.txt").is_file() && o.join("0.0.9/DATA/d9.txt").is_file());
+    assert!(o.join("0.1.0/Data.From-old/o.txt").is_file());
+    // Still registered: only data went.
+    assert!(f.reg.inventory.modules.contains_key(ID));
+}
+
+#[test]
+fn a_version_folder_left_empty_goes_and_a_missing_folder_is_ok() {
+    let f = fixture("empty");
+    let base = f.home.join("modules").join(ID);
+    // 0.0.9 holds data and settings.bad: stays. A version holding only data goes.
+    put(&base.join("0.0.5"), "data/z.txt", "z");
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(!base.join("0.0.5").exists() && base.join("0.0.9").is_dir());
+    // Again: nothing left, nothing fails.
+    assert!(!f.reg.delete_app_data(ID).unwrap());
+    // An app that was never installed: nothing, no error.
+    assert!(!f.reg.delete_app_data("example.del.never").unwrap());
+    assert!(f.home.join("app-data").is_dir());
+}
+
+#[test]
+fn keep_is_the_default_remove_leaves_both() {
+    let mut f = fixture("keep");
+    f.reg.remove(ID).unwrap();
+    let base = f.home.join("modules").join(ID);
+    assert!(base.join("0.1.0/data/d.txt").is_file());
+    assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
+    // Delete after Remove still reaches the kept folders of the removed app.
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(!base.join("0.1.0/data").exists());
+    assert!(base.join("0.1.0/settings/s.json").is_file());
+    assert!(!f.home.join("app-data").join(ID).exists());
+}
+
+#[test]
+fn a_running_app_is_refused_with_what_to_do_and_nothing_is_deleted() {
+    let mut f = fixture("running");
+    f.reg.mark_running(&Launch {
+        id: ID.into(),
+        version: "0.1.0".into(),
+        dir: f.home.join("modules").join(ID).join("0.1.0"),
+        run: None,
+        granted: vec![],
+        activation: vec!["enable".into()],
+        stdio: false,
+    });
+    let err = f.reg.delete_app_data(ID).unwrap_err().to_string();
+    assert!(err.contains("stop the app first"), "{err}");
+    let base = f.home.join("modules").join(ID);
+    assert!(base.join("0.1.0/data/d.txt").is_file());
+    assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
+    f.reg.mark_stopped(ID);
+    assert!(f.reg.delete_app_data(ID).unwrap());
+}
+
+/// A junction named `data`, one inside a data folder, and a junction as `app-data\<id>`: only the
+/// links go, every target stays.
+#[test]
+fn no_link_is_followed() {
+    let f = fixture("links");
+    let decoy = temp("links-decoy");
+    put(&decoy, "precious.txt", "keep");
+    let base = f.home.join("modules").join(ID);
+    std::fs::remove_dir_all(base.join("0.1.0/data")).unwrap();
+    junction(&base.join("0.1.0/data"), &decoy);
+    junction(&base.join("0.0.9/DATA/inner"), &decoy);
+    let decoy2 = temp("links-decoy2");
+    put(&decoy2, "precious2.txt", "keep");
+    std::fs::remove_dir_all(f.home.join("app-data").join(ID)).unwrap();
+    junction(&f.home.join("app-data").join(ID), &decoy2);
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(
+        decoy.join("precious.txt").is_file(),
+        "deleted through a link"
+    );
+    assert!(
+        decoy2.join("precious2.txt").is_file(),
+        "deleted through a link"
+    );
+    assert!(!base.join("0.1.0/data").exists() && !base.join("0.0.9/DATA").exists());
+    assert!(!f.home.join("app-data").join(ID).exists());
+}
+
+/// A version folder that is a junction is not entered, and `modules\<id>` as a junction is
+/// refused: the target keeps its `data`.
+#[test]
+fn a_linked_version_folder_or_id_folder_is_never_entered() {
+    let f = fixture("vlinks");
+    let decoy = temp("vlinks-decoy");
+    put(&decoy, "data/precious.txt", "keep");
+    let base = f.home.join("modules").join(ID);
+    junction(&base.join("0.5.0"), &decoy);
+    assert!(f.reg.delete_app_data(ID).unwrap());
+    assert!(decoy.join("data/precious.txt").is_file());
+    std::fs::remove_dir(base.join("0.5.0")).unwrap();
+
+    // `modules\<id>` itself a junction to a folder holding a version with data.
+    let f = fixture("vlinks2");
+    let decoy = temp("vlinks2-decoy");
+    put(&decoy, "0.1.0/data/precious.txt", "keep");
+    let base = f.home.join("modules").join(ID);
+    std::fs::remove_dir_all(&base).unwrap();
+    junction(&base, &decoy);
+    assert!(f.reg.delete_app_data(ID).is_err());
+    assert!(decoy.join("0.1.0/data/precious.txt").is_file());
+}
+
+/// `app-data` itself a junction: refused, and the folders it points at stay.
+#[test]
+fn app_data_as_a_junction_is_refused() {
+    let f = fixture("adlink");
+    let decoy = temp("adlink-decoy");
+    put(&decoy, &format!("{ID}/precious.txt"), "keep");
+    std::fs::remove_dir_all(f.home.join("app-data")).unwrap();
+    junction(&f.home.join("app-data"), &decoy);
+    assert!(f.reg.delete_app_data(ID).is_err());
+    assert!(decoy.join(ID).join("precious.txt").is_file());
+}
+
+#[test]
+fn an_id_that_cannot_name_a_folder_is_refused() {
+    let f = fixture("badid");
+    for bad in ["", "..", "a/b", "a\\b", "con", "../app-data"] {
+        assert!(f.reg.delete_app_data(bad).is_err(), "{bad:?}");
+    }
+    assert!(f.home.join("app-data").join(ID).join("x/y.bin").is_file());
+}
