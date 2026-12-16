@@ -13,6 +13,7 @@ zmk/
 # The model wrapper and its shared helper are versioned too (#1832); its usage csv and .bak copies stay local.
 !/tools/local-llm.ps1
 !/tools/local-common.ps1
+!/tools/local-jobs.toml
 # On-call's ComfyUI install script (G4a) is versioned.
 !/tools/comfyui-install.ps1
 .west/
