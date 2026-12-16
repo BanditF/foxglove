@@ -37,6 +37,8 @@ const OLD_PID: u32 = 4242;
 
 #[derive(Default)]
 struct Fake {
+    /// The server's list can't be read while this is set.
+    down: std::sync::atomic::AtomicBool,
     loaded: Mutex<Vec<(String, String)>>,
     procs: Mutex<BTreeMap<u32, Proc>>,
 }
@@ -53,6 +55,9 @@ impl Fake {
 
 impl Machine for Fake {
     fn list(&self, _: Duration) -> Option<Value> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let loaded = self.loaded.lock().unwrap();
         let of = |model: &str| -> Vec<Value> {
             loaded
@@ -408,6 +413,7 @@ fn a_file_round_trips_through_the_reader() {
     ));
     o.put(busy.clone());
     o.put(entry("hideout-workbench-1-3", "other", None, false));
+    o.set_busy(&BTreeSet::from(["catcher".to_string()]), 1);
     let s = scan(&dir, caps(), &*f, Some(BOOT));
     assert_eq!((s.skipped, s.stale.len(), s.over_cap), (0, 0, false));
     assert_eq!(s.residents.len(), 1);
@@ -589,7 +595,7 @@ fn stale_files_are_ignored_by_gone_by_start_time_and_by_boot_and_never_deleted()
         "th-3-1",
         &other_json("th-3-1", 3, Some(30), Some(BOOT + 3)),
     );
-    // Alive, and says no start time: kept (it can't be shown stale).
+    // Alive, and says no start time: kept (it can't be shown stale), but foreign.
     put_other(&dir, "th-4-1", &other_json("th-4-1", 4, None, None));
     let before = names(&dir);
     let s = scan(&dir, caps(), &*f, Some(BOOT));
@@ -598,7 +604,14 @@ fn stale_files_are_ignored_by_gone_by_start_time_and_by_boot_and_never_deleted()
     let mut stale = s.stale.clone();
     stale.sort();
     assert_eq!(stale, ["th-1-1", "th-2-1", "th-9-1"]);
-    assert!(s.residents.iter().all(|r| !r.foreign));
+    for r in &s.residents {
+        assert_eq!(
+            r.foreign,
+            r.owner == "th-4-1",
+            "{}: no start time is no identity",
+            r.owner
+        );
+    }
     assert_eq!(names(&dir), before, "the reader deletes nothing");
     // With no boot to compare, the other boot is not told apart.
     let s = scan(&dir, caps(), &*f, None);
@@ -736,4 +749,162 @@ fn the_resident_folder_is_named_in_data_and_nowhere_else_in_the_source() {
     )
     .unwrap();
     assert!(toml.contains(&dir));
+}
+
+// ---- review fixes (PR 1932) ---------------------------------------------------------------
+
+const TWO_ROLES: &str = r#"
+[[role]]
+id = "reasoner"
+words = "deep thinker"
+
+[[role]]
+id = "catcher"
+words = "quick helper"
+
+[[model]]
+roles = ["reasoner", "catcher"]
+match = "*qwen4-35b-a3b*"
+name = "qwen/qwen4-35b-a3b"
+everyday_context = 262144
+vram_mib = 28200
+"#;
+
+fn warm_of(route: LocalRoute, f: &Arc<Fake>) -> Warm {
+    Warm::shared(
+        Arc::new(Mutex::new(route)),
+        f.clone(),
+        Arc::new(|| {}),
+        Arc::new(std::time::Instant::now),
+    )
+}
+
+#[test]
+fn a_hold_through_any_role_of_a_model_makes_it_busy() {
+    use hideout_workbench::route_local::RUNTIME_TOML;
+    let rec = scratch("rec7");
+    let dir = scratch("roles");
+    let f = Fake::new();
+    let o = own(&dir);
+    let spec = LocalSpec::from_parts(RUNTIME_TOML, TWO_ROLES).unwrap();
+    let mut r = LocalRoute::new(spec)
+        .with_record(rec.join("local-loads.json"))
+        .with_gpu(o.clone());
+    r.prepare(&*f, false, &stop(), &mut |_| {}).unwrap();
+    assert_eq!(read_own(&o)["entries"][0]["class"], "reasoner");
+    let warm = warm_of(r, &f);
+    let busy = || read_own(&o)["entries"][0]["busy"].as_bool().unwrap();
+    // The model's class is the first role; a reply through its second still holds it.
+    warm.turn_began_for(Some("catcher"));
+    assert!(busy(), "the second role's reply holds the model");
+    warm.turn_ended_for(Some("catcher"));
+    assert!(!busy());
+    warm.set_holds_by(1, 0, BTreeMap::from([("catcher".to_string(), 1)]));
+    assert!(busy());
+}
+
+#[test]
+fn a_load_made_under_a_hold_is_written_busy_and_goes_idle_with_the_hold() {
+    let rec = scratch("rec8");
+    let dir = scratch("underhold");
+    let f = Fake::new();
+    let o = own(&dir);
+    let r = spec_route(&rec, &o);
+    let warm = warm_of(r, &f);
+    // A reply is held on the deep thinker before its model is in the file (a start under way).
+    warm.turn_began_for(Some("reasoner"));
+    assert!(!o.path().exists(), "nothing loaded yet");
+    // The load happens now, on the route the warm-up shares.
+    let mut r2 = spec_route(&rec, &o);
+    r2.prepare(&*f, false, &stop(), &mut |_| {}).unwrap();
+    assert_eq!(
+        read_own(&o)["entries"][0]["busy"],
+        true,
+        "written busy, not idle until the next edge"
+    );
+    warm.turn_ended_for(Some("reasoner"));
+    assert_eq!(read_own(&o)["entries"][0]["busy"], false);
+}
+
+#[test]
+fn an_unload_with_an_unreadable_list_also_leaves_the_file() {
+    let rec = scratch("rec9");
+    let dir = scratch("unreadable");
+    let f = Fake::new();
+    let o = own(&dir);
+    let mut r = spec_route(&rec, &o);
+    r.prepare(&*f, false, &stop(), &mut |_| {}).unwrap();
+    assert!(o.path().exists());
+    f.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.release(&*f);
+    assert!(
+        !o.path().exists(),
+        "a model this route no longer tracks is not listed"
+    );
+}
+
+#[test]
+fn leftover_stale_files_do_not_use_up_the_cap_and_the_listing_is_bounded() {
+    let dir = scratch("leftovers");
+    let f = Fake::new();
+    f.proc(7, Proc::Running { started: 1 });
+    // 100 leftovers of dead runs (pid 9 is gone), named so they sort before the live ones.
+    for i in 0..100 {
+        let owner = format!("a-9-{i:03}");
+        put_other(&dir, &owner, &other_json(&owner, 9, Some(1), Some(BOOT)));
+    }
+    for i in 0..64 {
+        let owner = format!("th-7-{i:03}");
+        put_other(&dir, &owner, &other_json(&owner, 7, Some(1), Some(BOOT)));
+    }
+    let s = scan(&dir, caps(), &*f, Some(BOOT));
+    assert_eq!(
+        s.residents.len(),
+        64,
+        "every live file, behind 100 stale ones"
+    );
+    assert_eq!(s.stale.len(), 100);
+    assert!(!s.over_cap);
+    // A flood of names is bounded: at most four times the cap are looked at.
+    let dir = scratch("flood");
+    for i in 0..400 {
+        let owner = format!("a-9-{i:03}");
+        std::fs::write(dir.join(format!("{owner}.json")), b"{}").unwrap();
+    }
+    let s = scan(&dir, caps(), &*f, Some(BOOT));
+    assert!(s.over_cap);
+    assert_eq!(s.skipped, 256, "only 4 x 64 names were opened");
+}
+
+#[test]
+fn numbers_in_a_file_are_bounded() {
+    let dir = scratch("numbers");
+    let f = Fake::new();
+    f.proc(7, Proc::Running { started: 1 });
+    let good = other_json("th-7-1", 7, Some(1), Some(BOOT));
+    put_other(&dir, "th-7-1", &good);
+    let cases = [
+        ("mib", json!(0)),
+        ("mib", json!(1_048_577u64)),
+        ("mib", json!(u64::MAX)),
+        ("ram_mib", json!(u64::MAX)),
+        ("context", json!(u64::MAX)),
+    ];
+    for (i, (field, v)) in cases.iter().enumerate() {
+        let owner = format!("th-7-n{i}");
+        let mut x = good.clone();
+        x["owner"] = json!(owner);
+        x["entries"][0][field] = v.clone();
+        put_other(&dir, &owner, &x);
+    }
+    // An estimate of 0 is still a number the file may say; only a "measured" 0 is no reading.
+    let mut x = good.clone();
+    x["owner"] = json!("th-7-est");
+    x["entries"][0]["mib"] = json!(0);
+    x["entries"][0]["mib_measured"] = json!(false);
+    put_other(&dir, "th-7-est", &x);
+    let s = scan(&dir, caps(), &*f, Some(BOOT));
+    let kept: BTreeSet<&str> = s.residents.iter().map(|r| r.owner.as_str()).collect();
+    assert_eq!(kept, BTreeSet::from(["th-7-1", "th-7-est"]));
+    assert_eq!(s.skipped, cases.len(), "{s:?}");
 }

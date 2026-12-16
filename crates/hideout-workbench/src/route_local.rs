@@ -1112,6 +1112,21 @@ impl LocalRoute {
         self.gpu.clone()
     }
 
+    /// (G3a) Every role of the data that `model` serves: a hold through any of them makes its
+    /// entry busy (the entry's `class` is only the first). A model of no role: none.
+    fn resident_roles(&self, model: &str) -> Vec<String> {
+        self.spec
+            .entry_for(model)
+            .map(|s| {
+                s.roles
+                    .iter()
+                    .filter(|r| self.spec.role.iter().any(|x| &x.id == *r))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// (G3a) The resident-file entry for a load of ours. Its size is the measured one for the
     /// model and size when the data has it; else the straight-line estimate, said so; else
     /// unknown (never 0). A model that serves no role is of class `other`.
@@ -1180,7 +1195,8 @@ impl LocalRoute {
             r.save();
         }
         if let Some(g) = &self.gpu {
-            g.put(self.resident_entry(identifier, model, context, g.now()));
+            let e = self.resident_entry(identifier, model, context, g.now());
+            g.put_roles(e, self.resident_roles(model));
         }
     }
 
@@ -1275,7 +1291,7 @@ impl LocalRoute {
             for (identifier, model, context, loaded_at) in adopted {
                 let mut entry = self.resident_entry(&identifier, &model, context, g.now());
                 entry.since = loaded_at;
-                g.put(entry);
+                g.put_roles(entry, self.resident_roles(&model));
             }
         }
         Adopted {
@@ -2106,6 +2122,10 @@ impl LocalRoute {
             // (The record keeps them: the next start looks at the list again.)
             for i in &wanted {
                 self.ours.remove(i);
+                // (G3a) This route no longer tracks it, so its resident file stops listing it.
+                if let Some(g) = &self.gpu {
+                    g.remove(i);
+                }
             }
             return false;
         };

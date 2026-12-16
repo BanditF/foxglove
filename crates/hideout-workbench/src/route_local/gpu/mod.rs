@@ -100,6 +100,11 @@ impl Arbiter {
         if !self.gpu_dir.is_absolute() {
             return bad("gpu_dir must be an absolute folder");
         }
+        if odd_path(&self.gpu_dir) {
+            return bad(
+                "gpu_dir must be a plain folder on a drive: no .. and no short (8.3) names",
+            );
+        }
         if under_appdata(&self.gpu_dir) {
             return bad("gpu_dir must not be under AppData (packaged apps get a private copy)");
         }
@@ -143,6 +148,20 @@ impl Arbiter {
             files_max: self.files_max,
         }
     }
+}
+
+/// Whether `p` reaches its folder in a way that hides where it is: a `..` part, a short (8.3)
+/// name (`APPDAT~1` could be AppData), or a network (UNC) prefix.
+fn odd_path(p: &Path) -> bool {
+    p.components().any(|c| match c {
+        Component::ParentDir => true,
+        Component::Normal(n) => n.to_string_lossy().contains('~'),
+        Component::Prefix(x) => !matches!(
+            x.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+        ),
+        _ => false,
+    })
 }
 
 /// Whether any part of `p` is a folder called AppData.
@@ -201,6 +220,18 @@ mod tests {
             ("margin_mib = 2048", "margin_mib = 2048\nmystery = 1"),
         ] {
             assert!(Arbiter::parse(&edit(from, to)).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_hides_where_it_is_is_refused() {
+        let a = Arbiter::shipped();
+        for bad in [
+            r"C:\AI\..\Users\x\gpu",
+            r"C:\Users\x\APPDAT~1\Local\gpu",
+            r"\\server\share\gpu",
+        ] {
+            assert!(a.clone().with_dir(PathBuf::from(bad)).is_err(), "{bad}");
         }
     }
 

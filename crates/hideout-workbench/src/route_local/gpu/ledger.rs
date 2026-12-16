@@ -33,6 +33,13 @@ pub const OWNER_MAX: usize = 48;
 /// Seconds the boot time may differ between two readings of the same boot (the uptime clock and
 /// the wall clock are read a moment apart).
 pub const BOOT_SLACK_S: u64 = 60;
+/// The largest card or main memory size (MiB) a file may say: 1 TiB, as the data's own bound.
+pub const MIB_MAX: u64 = 1024 * 1024;
+/// The largest context a file may say.
+pub const CONTEXT_MAX: u64 = 1 << 30;
+/// How many listed names a scan keeps per file it may read: stale files and junk names are looked
+/// at (cheaply) without counting toward the cap, up to this many times the cap.
+pub const LOOK_FACTOR: usize = 4;
 /// The class of a model that serves no role of the data.
 pub const OTHER: &str = "other";
 
@@ -139,8 +146,11 @@ impl Entry {
                 .fit
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            // A "measured" claim without a number is no measurement.
-            && (!self.mib_measured || self.mib.is_some())
+            // A "measured" claim without a number, or with 0, is no measurement.
+            && (!self.mib_measured || self.mib.is_some_and(|m| m > 0))
+            && self.mib.is_none_or(|m| m <= MIB_MAX)
+            && self.ram_mib.is_none_or(|m| m <= MIB_MAX)
+            && self.context <= CONTEXT_MAX
     }
 }
 
@@ -204,26 +214,35 @@ pub fn scan(dir: &Path, caps: Caps, m: &dyn Machine, boot: Option<u64>) -> Scan 
     let Ok(read) = std::fs::read_dir(dir) else {
         return out;
     };
-    // The folder's order is whatever the disk says: sort so the cap keeps the same files.
-    let mut names: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
-    names.sort();
-    let mut looked = 0usize;
-    for path in names {
-        let Some(owner) = path
-            .file_name()
-            .and_then(|n| n.to_str())
+    // Only names that can be an owner's file are kept, and only the first `files_max *
+    // LOOK_FACTOR` of them in name order (a bounded set: a folder of millions of names costs no
+    // more than the cap). The order is the name's, not the disk's, so the cap keeps the same files.
+    let keep = caps.files_max.saturating_mul(LOOK_FACTOR);
+    let mut names: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    for e in read.flatten() {
+        let name = e.file_name();
+        let Some(owner) = name
+            .to_str()
             .and_then(|n| n.strip_suffix(".json"))
             .filter(|o| owner_ok(o))
-            .map(str::to_string)
         else {
             // Another kind of file or a folder (requests, replies, a temporary file): not ours.
             continue;
         };
-        if looked >= caps.files_max {
+        names.insert((owner.to_string(), e.path()));
+        if names.len() > keep {
+            names.pop_last();
+            out.over_cap = true;
+        }
+    }
+    // Live files count toward the cap; stale ones (a dead run's leftovers, never deleted by a
+    // reader) do not, so leftovers can't push real files out.
+    let mut live_files = 0usize;
+    for (owner, path) in names {
+        if live_files >= caps.files_max {
             out.over_cap = true;
             break;
         }
-        looked += 1;
         match read_one(&path, &owner, caps) {
             Err(why) => {
                 said_once(&path, why);
@@ -231,14 +250,17 @@ pub fn scan(dir: &Path, caps: Caps, m: &dyn Machine, boot: Option<u64>) -> Scan 
             }
             Ok(file) => match live(&file, m, boot) {
                 None => out.stale.push(owner),
-                Some(l) => out.residents.push(Resident {
-                    owner,
-                    app: file.app,
-                    pid: file.pid,
-                    answers: file.answers,
-                    entries: file.entries,
-                    foreign: l == Live::Unknown,
-                }),
+                Some(l) => {
+                    live_files += 1;
+                    out.residents.push(Resident {
+                        owner,
+                        app: file.app,
+                        pid: file.pid,
+                        answers: file.answers,
+                        entries: file.entries,
+                        foreign: l == Live::Unknown,
+                    });
+                }
             },
         }
     }
@@ -288,7 +310,10 @@ fn live(f: &File, m: &dyn Machine, boot: Option<u64>) -> Option<Live> {
         Proc::Gone => None,
         Proc::Running { started } => match f.pid_started {
             Some(s) if s != started => None,
-            _ => Some(Live::Running),
+            Some(_) => Some(Live::Running),
+            // No start time to compare: a running process id proves nothing about this file's
+            // owner (a reused id, or a file that borrows one). Kept, but foreign.
+            None => Some(Live::Unknown),
         },
         Proc::Unknown => Some(Live::Unknown),
     }
@@ -333,6 +358,23 @@ struct State {
     caps: Caps,
     /// The newest busy order applied (an older one that arrives late is ignored).
     seq: u64,
+    /// The classes busy as of that order: a load made under a hold is written busy.
+    busy: BTreeSet<String>,
+    /// Every role each held instance serves (its `class` is only the first): a hold through any
+    /// of them makes it busy. Not part of the file.
+    roles: std::collections::BTreeMap<String, BTreeSet<String>>,
+}
+
+impl State {
+    /// Whether an entry is busy under the busy set `busy` (`""` is every entry).
+    fn busy_for(&self, e: &Entry) -> bool {
+        self.busy.contains("")
+            || self.busy.contains(&e.class)
+            || self
+                .roles
+                .get(&e.instance)
+                .is_some_and(|r| r.iter().any(|x| self.busy.contains(x)))
+    }
 }
 
 impl Own {
@@ -362,6 +404,8 @@ impl Own {
                 },
                 caps,
                 seq: 0,
+                busy: BTreeSet::new(),
+                roles: Default::default(),
             })),
             clock: system_clock(),
         }
@@ -400,6 +444,12 @@ impl Own {
     /// Notes a load (replacing one of the same instance) and writes the file. An entry that isn't
     /// valid is not written (one log line). Past the entries cap the oldest goes.
     pub fn put(&self, e: Entry) {
+        self.put_roles(e, Vec::new());
+    }
+
+    /// [`Own::put`] for a model that serves `roles` (its class is the first): a hold through any
+    /// of them makes it busy. The entry is written busy when a hold is already on it.
+    pub fn put_roles(&self, mut e: Entry, roles: Vec<String>) {
         let mut s = self.state();
         if !e.valid() {
             log::warn!("workbench: a graphics-card entry wasn't valid and isn't written");
@@ -407,8 +457,12 @@ impl Own {
         }
         s.file.entries.retain(|x| x.instance != e.instance);
         while s.file.entries.len() >= s.caps.entries_max {
-            s.file.entries.remove(0);
+            let gone = s.file.entries.remove(0);
+            s.roles.remove(&gone.instance);
         }
+        s.roles
+            .insert(e.instance.clone(), roles.into_iter().collect());
+        e.busy = s.busy_for(&e);
         s.file.entries.push(e);
         s.save();
     }
@@ -419,6 +473,7 @@ impl Own {
         let mut s = self.state();
         let n = s.file.entries.len();
         s.file.entries.retain(|x| x.instance != instance);
+        s.roles.remove(instance);
         let had = s.file.entries.len() != n;
         if had {
             s.save();
@@ -436,16 +491,18 @@ impl Own {
             return;
         }
         s.seq = seq;
-        let all = busy.contains("");
+        s.busy = busy.clone();
         let mut changed = false;
-        for e in &mut s.file.entries {
-            let b = all || busy.contains(&e.class);
+        let mut entries = std::mem::take(&mut s.file.entries);
+        for e in &mut entries {
+            let b = s.busy_for(e);
             if e.busy != b {
                 e.busy = b;
                 e.last_use = now;
                 changed = true;
             }
         }
+        s.file.entries = entries;
         if changed {
             s.save();
         }
