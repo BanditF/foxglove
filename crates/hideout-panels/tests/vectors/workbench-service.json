@@ -649,17 +649,9 @@
         },
         {
           "type": "label",
-          "id": "wb-store",
-          "props": {
-            "text": "Another Workbench is saving your conversations. Restart Hideout, then press Send again.",
-            "tone": "attention"
-          }
-        },
-        {
-          "type": "label",
           "id": "wb-folder",
           "props": {
-            "text": "Hideout found your conversations in two places and is showing only the older one. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.",
+            "text": "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.",
             "tone": "attention"
           }
         },

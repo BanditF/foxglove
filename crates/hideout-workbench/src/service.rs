@@ -127,13 +127,13 @@ pub mod words {
     pub const IN_USE: &str =
         "Another Workbench is saving your conversations. Restart Hideout, then press Send again.";
     /// (#1989) Both folders hold conversations; only the older one is shown.
-    pub const FOLDER_BOTH: &str = "Hideout found your conversations in two places and is showing only the older one. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.";
+    pub const FOLDER_BOTH: &str = "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.";
     /// (#1990) An older Hideout saved conversations in the older folder after the move.
-    pub const FOLDER_OLD_NEWER: &str = "Some conversations were saved by an older version of Hideout and aren't listed here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder.";
+    pub const FOLDER_OLD_NEWER: &str = "An older version of Hideout saved conversations or messages in the older folder after the move, and they aren't shown here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder.";
     /// (#1989) The move was skipped; everything is listed.
-    pub const FOLDER_KEPT: &str = "Hideout couldn't move your conversations to their new folder, so it kept them where they were. All of them are listed. Restart Hideout to try again; if this note stays, keep working as usual.";
+    pub const FOLDER_KEPT: &str = "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual.";
     /// (#1989) An unfinished copy was refused.
-    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't remove any Hideout folders; restart Hideout, and if they are still missing, ask for help before starting over.";
+    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help.";
     pub const FOLDER: &str = "Folder";
     pub const NONE_CHOSEN: &str = "None chosen";
     pub const CHOOSE: &str = "Choose folder…";

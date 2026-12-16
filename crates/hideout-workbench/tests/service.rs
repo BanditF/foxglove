@@ -716,19 +716,19 @@ fn the_folder_note_says_its_exact_words_on_every_page_state_and_never_refuses_se
     // The exact words (the plan's table), as users read them.
     assert_eq!(
         words::FOLDER_BOTH,
-        "Hideout found your conversations in two places and is showing only the older one. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder."
+        "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder."
     );
     assert_eq!(
         words::FOLDER_OLD_NEWER,
-        "Some conversations were saved by an older version of Hideout and aren't listed here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder."
+        "An older version of Hideout saved conversations or messages in the older folder after the move, and they aren't shown here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder."
     );
     assert_eq!(
         words::FOLDER_KEPT,
-        "Hideout couldn't move your conversations to their new folder, so it kept them where they were. All of them are listed. Restart Hideout to try again; if this note stays, keep working as usual."
+        "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual."
     );
     assert_eq!(
         words::FOLDER_TORN,
-        "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't remove any Hideout folders; restart Hideout, and if they are still missing, ask for help before starting over."
+        "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help."
     );
     for (note, text, attention) in cases {
         for with_list in [false, true] {

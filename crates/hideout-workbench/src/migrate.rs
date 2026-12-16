@@ -133,7 +133,7 @@ impl Outcome {
             #[cfg(test)]
             Outcome::Killed => return None,
             Outcome::RootOldNewer => {
-                "the old data folder changed after the copy (an older Workbench?); it is not read,                  and its newer conversations are not listed"
+                "the old data folder changed after the copy (an older Workbench?); it is not read, and its newer conversations are not listed"
                     .to_string()
             }
             Outcome::Migrated { files, bytes } => format!(
@@ -337,7 +337,9 @@ fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
 
 /// Whether the old folder's conversation list was changed after the marker was written (the one
 /// file-date check at start). Slack for clocks and copies that end within the same moment. A
-/// missing list is "not newer". Only metadata is read.
+/// missing list is "not newer". Only metadata is read. Both dates come from one volume (the
+/// root and the old folder sit under the hub's home), so the clocks of two machines or file
+/// systems never meet; a later move of the root to another volume would weaken this check.
 fn old_is_newer(lroot: &Path, lold: &Path) -> io::Result<bool> {
     const SLACK: std::time::Duration = std::time::Duration::from_secs(2);
     let old = match fs::metadata(lold.join(INDEX)) {
@@ -362,7 +364,8 @@ fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> 
             Err(e) => {
                 // Said in the log only: the page never claims "everything is here".
                 eprintln!(
-                    "hideout-workbench: could not compare the old data folder with the copy: {e}"
+                    "{}: could not compare the old data folder with the copy: {e}",
+                    crate::service::ID
                 );
                 Outcome::Root
             }
@@ -1532,6 +1535,7 @@ mod tests {
             marker_time(&root) + std::time::Duration::from_secs(60),
         );
         let (old_before, root_before) = (snapshot(&old), snapshot(&root));
+        let index_time = fs::metadata(old.join(INDEX)).unwrap().modified().unwrap();
         for _ in 0..2 {
             // Every start says so.
             let r = run(&root, &old);
@@ -1545,6 +1549,11 @@ mod tests {
         // Not copied, not merged, not written, moved or deleted, and no lock file made there.
         assert_eq!(snapshot(&old), old_before);
         assert_eq!(snapshot(&root), root_before);
+        assert_eq!(
+            fs::metadata(old.join(INDEX)).unwrap().modified().unwrap(),
+            index_time,
+            "not touched"
+        );
         assert!(!old.join(LOCK).exists());
         assert!(!root.join("transcripts/new.jsonl").exists());
         let _ = fs::remove_dir_all(base_of(&root));
@@ -1656,6 +1665,23 @@ mod tests {
         drop(first);
         fs::remove_dir_all(&old).unwrap();
         assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::Torn));
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_date_that_cannot_be_read_gives_no_note_through_the_real_decision() {
+        // The old "folder" is a file, so its list can't be looked at: not "not found".
+        let (root, old) = setup("mig-newer-decide");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let moved = old.with_file_name("workbench-moved");
+        fs::rename(&old, &moved).unwrap();
+        fs::write(&old, b"not a folder").unwrap();
+        let before = fs::read(&old).unwrap();
+        let r = run(&root, &old);
+        // Either way the root is used and the page says nothing (the log has the error).
+        assert_eq!(r.outcome, Outcome::Root);
+        assert_eq!(r.outcome.note(), None);
+        assert_eq!(fs::read(&old).unwrap(), before);
         let _ = fs::remove_dir_all(base_of(&root));
     }
 }

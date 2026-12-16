@@ -71,7 +71,10 @@ fn newer() -> Service {
 
 /// (#1989) Both data folders hold conversations: the older one is shown and the page says so.
 fn folder_both() -> Service {
-    empty().with_folder_note(Some(hideout_workbench::migrate::Note::Both))
+    let dir = scratch("folder-both");
+    let s = Service::new(Store::open(&dir).0, Engine::claude_local(MODEL), "i1");
+    let _ = std::fs::remove_dir_all(&dir);
+    s.with_folder_note(Some(hideout_workbench::migrate::Note::Both))
 }
 
 /// Three folders, six conversations, one working and one waiting.
