@@ -78,7 +78,7 @@ function Get-LmStudioRuntime([string]$TomlPath) {
 
 # --- per-job-type settings (#1957) -------------------------------------------------------------------------------
 # tools\local-jobs.toml is the data: [defaults] and one [<job type>] table each. Read-only.
-#   Get-LocalJobSettings <type> [-TomlPath]  -> @{ Think; MaxTokens; NoThinkMethod; Source }
+#   Get-LocalJobSettings <type> [-TomlPath]  -> @{ Think; MaxTokens; NoThinkMethod; MaxLines; MaxLineChars; Source }   (MaxLines, MaxLineChars 0 = no limit)
 # The file is -TomlPath, else env FOXGLOVE_LOCAL_JOBS_TOML (test mode only, like the other overrides), else the one next to
 # this script. A missing or odd value falls back to the built-in: think on, 2048 tokens, method 'both'. A task name
 # "local-queue:<type>" is the type after the colon.
@@ -100,7 +100,7 @@ function Read-LocalJobsToml([string]$Path) {
 }
 
 function Get-LocalJobSettings([string]$Type, [string]$TomlPath) {
-    $s = @{ Think = $true; MaxTokens = 2048; NoThinkMethod = 'both'; Source = 'built-in default' }
+    $s = @{ Think = $true; MaxTokens = 2048; NoThinkMethod = 'both'; MaxLines = 0; MaxLineChars = 0; Source = 'built-in default' }
     if (-not $TomlPath) { $TomlPath = Get-Override 'FOXGLOVE_LOCAL_JOBS_TOML' }
     if (-not $TomlPath -and $script:LocalCommonDir) { $TomlPath = Join-Path $script:LocalCommonDir 'local-jobs.toml' }
     if ($Type -match '^[^:]*:(.+)$') { $Type = $Matches[1] }
@@ -112,12 +112,39 @@ function Get-LocalJobSettings([string]$Type, [string]$TomlPath) {
                 $t = $tables[$name]
                 if ($t.ContainsKey('think') -and $t['think'] -is [bool]) { $s.Think = $t['think'] }
                 if ($t.ContainsKey('max_tokens') -and $t['max_tokens'] -is [int] -and $t['max_tokens'] -ge 64 -and $t['max_tokens'] -le 32768) { $s.MaxTokens = $t['max_tokens'] }
+                if ($t.ContainsKey('max_lines') -and $t['max_lines'] -is [int] -and $t['max_lines'] -ge 1 -and $t['max_lines'] -le 1000) { $s.MaxLines = $t['max_lines'] }
+                if ($t.ContainsKey('max_line_chars') -and $t['max_line_chars'] -is [int] -and $t['max_line_chars'] -ge 20 -and $t['max_line_chars'] -le 5000) { $s.MaxLineChars = $t['max_line_chars'] }
                 if ($t.ContainsKey('no_think_method') -and @('soft', 'template', 'both') -contains $t['no_think_method']) { $s.NoThinkMethod = $t['no_think_method'] }
             }
             $s.Source = $TomlPath
         } catch { }
     }
     $s
+}
+
+# #1957: the line limit of a job type, checked after the reply (one pass: nothing is cut and nothing is re-run). Pure.
+# Two limits, both optional (0 = none): $MaxLines non-empty lines, and $MaxChars characters on any one line (the width a
+# reader sees once a long line wraps). The cut marker and an earlier over-limit mark are not the model's lines. Over either:
+# the text gets 'over the line limit: <N lines (limit M)>; <W lines over K characters (longest C)>' as its first line.
+# Returns @{ Text; Lines; Over; Why } (Why = the text after 'over the line limit: ', digits only).
+function Add-LineLimitMark([string]$Text, [int]$MaxLines, [int]$MaxChars = 0) {
+    $mark = '^over the line limit: '
+    $n = 0; $wide = 0; $longest = 0
+    foreach ($l in ($Text -split "`r?`n")) {
+        $t = $l.Trim()
+        if ($t -and $t -ne $script:CutMarker -and $t -notmatch $mark) {
+            $n++
+            if ($t.Length -gt $longest) { $longest = $t.Length }
+            if ($MaxChars -ge 1 -and $t.Length -gt $MaxChars) { $wide++ }
+        }
+    }
+    $parts = @()
+    if ($MaxLines -ge 1 -and $n -gt $MaxLines) { $parts += "$n lines (limit $MaxLines)" }
+    if ($wide) { $parts += "$wide lines over $MaxChars characters (longest $longest)" }
+    $first = @(($Text -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+    $why = $parts -join '; '
+    if (-not $parts.Count -or ($first.Count -and $first[0].Trim() -match $mark)) { return @{ Text = $Text; Lines = $n; Over = [bool]$parts.Count; Why = $why } }
+    @{ Text = "over the line limit: $why`n" + $Text; Lines = $n; Over = $true; Why = $why }
 }
 
 # The chat request for one prompt. Pure. With thinking off: soft = "/no_think" first line of the prompt, template =
@@ -176,7 +203,12 @@ function ConvertTo-SafeText([string]$Text, [int]$Max = 0, [switch]$Inline) {
     if ($Inline) { $t = [regex]::Replace($t, '\s+', ' ').Trim() }
     $t = [regex]::Replace($t, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
     if ($Max -gt 0 -and $t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...' }
-    $t = $t.Replace('`', "'").Replace('[', '(').Replace(']', ')')
+    # Brackets: only a markdown link or image, [text](url) or [text][ref], is defused (its [ ] become ( )), and not inside a
+    # backtick span. Code, regexes and attributes ([a-z0-9-]{1,32}, #[cfg(windows)], a[0]) keep their brackets (#1957).
+    $linkRe = '!?\[((?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*)\]([\(\[][^\)\]\r\n]*[\)\]])'
+    $defuse = { param($m) $rest = $m.Groups[2].Value; if ($rest[0] -eq '[') { $rest = '(' + $rest.Substring(1, $rest.Length - 2) + ')' }; '(' + $m.Groups[1].Value + ')' + $rest }
+    $t = (([regex]::Split($t, '(`[^`\r\n]*`)') | ForEach-Object { if ($_.Length -ge 2 -and $_[0] -eq [char]96 -and $_[$_.Length - 1] -eq [char]96) { $_ } else { [regex]::Replace($_, $linkRe, $defuse) } }) -join '')
+    $t = $t.Replace('`', "'")
     [regex]::Replace($t, '(?i)(https?://[^\s''"<>)]+|www\.[^\s''"<>)]+|(?<!\w)@[A-Za-z0-9_][A-Za-z0-9_/.-]*|#\d+)', { param($m) '`' + $m.Value + '`' })
 }
 

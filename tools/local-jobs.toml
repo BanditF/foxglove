@@ -6,11 +6,17 @@
 #   think           true: the model reasons first (slow, and can spend the whole cap on it: nothing is left for the answer)
 #                   false: thinking is switched off in the request (see no_think_method)
 #   max_tokens      the cap for thinking + answer together (64 to 32768)
+#   max_lines       optional: the most non-empty lines the answer should have. A reply over it is NOT cut and NOT re-run: its
+#                   first line becomes 'over the line limit: ...' and the queue summary names the job.
+#   max_line_chars  optional: the most characters on any one line (what a reader sees wrapped). Over it the same mark is set.
 #   no_think_method how thinking is switched off, for Qwen3-class models:
 #                     soft      "/no_think" at the top of the prompt (the Qwen3 model card's soft switch)
 #                     template  chat_template_kwargs { enable_thinking: false } in the request (the card's hard switch,
 #                               which vLLM and SGLang document; LM Studio's page does not list it)
 #                     both      both of the above (the default: Qwen4 ignored the soft switch alone, #1957)
+#
+# Thinking off is not thinking gone: Qwen4 still spent 24 to 724 reasoning tokens per job with it off (#1957, On-call's
+# real runs), and the cap counts them. So a cap is the answer plus a few hundred reasoning tokens.
 #
 # Rote types (a clear recipe, the answer is a rewrite of the input) have thinking OFF. The types that judge
 # (docs-prescreen finds contradictions, test-vectors marks gaps in a spec) keep it ON, with a bigger cap.
@@ -22,15 +28,19 @@ no_think_method = "both"
 
 [log-triage]
 think = false
-max_tokens = 1500
+max_tokens = 1800
+max_lines = 10
+max_line_chars = 160
 
 [pr-body-draft]
 think = false
-max_tokens = 1500
+max_tokens = 2000
+max_lines = 25
 
 [release-notes]
 think = false
-max_tokens = 1200
+max_tokens = 1500
+max_lines = 15
 
 [test-vectors]
 think = true
@@ -44,16 +54,22 @@ max_tokens = 6000
 # The digest job (scripts/ops/foxglove-digest.ps1) runs with -Task foxglove-digest: this table must exist (a test checks it).
 [foxglove-digest]
 think = false
-max_tokens = 1500
+max_tokens = 1800
+max_lines = 10
+max_line_chars = 160
 
 [digest]
 think = false
-max_tokens = 1500
+max_tokens = 1800
+max_lines = 10
+max_line_chars = 160
 
 [drafts]
 think = false
-max_tokens = 1500
+max_tokens = 2000
+max_lines = 25
 
 [changelog]
 think = false
-max_tokens = 1200
+max_tokens = 1500
+max_lines = 15

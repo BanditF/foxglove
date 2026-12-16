@@ -86,7 +86,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (-not $llm) { Stop-OpsJob -Status 'ok' -Text "$note; no local-llm.ps1 found, no summary" }
         $prompt = Join-Path $dir 'digest-prompt.txt'
         $out = Join-Path $dir 'digest-summary.txt'
-        Set-Content -Encoding UTF8 $prompt ("Summarise the facts below in at most 10 short lines: what merged, what is open, what waits on the user, host health. Use ONLY these facts; invent nothing.`n`n" + $facts)
+        Set-Content -Encoding UTF8 $prompt ("Summarise the facts below in at most 10 lines, each at most 160 characters, one finding per line, no sub-bullets: what merged, what is open, what waits on the user, host health. Use ONLY these facts; invent nothing. Copy code, regexes and paths exactly; never replace [ ] with ( ).`n`n" + $facts)
         $r = Invoke-Bounded -File 'powershell' -TimeoutSec 600 -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $llm, '-PromptFile', $prompt, '-OutFile', $out, '-TimeoutSec', '300', '-Task', 'foxglove-digest')
         if ($r.Code -eq 3) { Stop-OpsJob -Status 'skipped' -Text "$note; game running, no summary" -Code 3 }
         if ($r.Code -eq 6) { Stop-OpsJob -Status 'warn' -Text "$note; local LLM: no answer, thinking used the cap (see tools\local-jobs.toml, foxglove-digest)" -Code 1 }

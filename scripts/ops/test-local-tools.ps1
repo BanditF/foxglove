@@ -167,12 +167,37 @@ try {
         $js = Get-LocalJobSettings $t $real
         Check "jobs: $t keeps thinking on with a bigger cap" ($js.Think -eq $true -and $js.MaxTokens -ge 4096)
     }
+    foreach ($t in 'log-triage', 'digest', 'foxglove-digest') {
+        $js = Get-LocalJobSettings $t $real
+        Check "jobs: $t has max_lines 10, max_line_chars 160 and a cap with room for reasoning (1800)" ($js.MaxLines -eq 10 -and $js.MaxLineChars -eq 160 -and $js.MaxTokens -eq 1800)
+    }
+    Check 'jobs: a type with no max_lines has no limit' ((Get-LocalJobSettings 'unheard-of' $real).MaxLines -eq 0 -and (Get-LocalJobSettings 'unheard-of' $real).MaxLineChars -eq 0)
     $js = Get-LocalJobSettings 'unheard-of' $real
     Check 'jobs: an unknown type takes [defaults] (think on, 2048, both)' ($js.Think -eq $true -and $js.MaxTokens -eq 2048 -and $js.NoThinkMethod -eq 'both')
     $jf = Join-Path $tmp 'jobs.toml'
     Set-Content -Encoding UTF8 $jf @('[defaults]', 'think = false', 'max_tokens = 999999', 'no_think_method = "hocus"', '[x]', 'max_tokens = 300  # c', 'no_think_method = "template"')
     $js = Get-LocalJobSettings 'x' $jf
     Check 'jobs: a file value is read, an out-of-range cap or odd method is ignored' ($js.Think -eq $false -and $js.MaxTokens -eq 300 -and $js.NoThinkMethod -eq 'template')
+    Set-Content -Encoding UTF8 $jf @('[a]', 'max_lines = 7', 'max_line_chars = 90', '[b]', 'max_lines = 0', 'max_line_chars = 3')
+    $js = Get-LocalJobSettings 'a' $jf
+    Check 'jobs: max_lines and max_line_chars are read' ($js.MaxLines -eq 7 -and $js.MaxLineChars -eq 90)
+    $js = Get-LocalJobSettings 'b' $jf
+    Check 'jobs: an out-of-range max_lines or max_line_chars is ignored' ($js.MaxLines -eq 0 -and $js.MaxLineChars -eq 0)
+    $r = Add-LineLimitMark ((1..12 | ForEach-Object { "l$_" }) -join "`n") 10
+    Check 'limit: 12 lines over 10 gets the mark first, nothing cut' ($r.Over -and $r.Text.StartsWith("over the line limit: 12 lines (limit 10)`nl1`n") -and $r.Text.EndsWith('l12') -and $r.Lines -eq 12)
+    $r = Add-LineLimitMark "a`n`n`nb`n" 2
+    Check 'limit: blank lines are not counted' (-not $r.Over -and $r.Text -eq "a`n`n`nb`n")
+    $r = Add-LineLimitMark ("ok`n" + ('x' * 161) + "`n" + ('y' * 160)) 10 160
+    Check 'limit: a line over max_line_chars marks (161 is over, 160 is not)' ($r.Over -and $r.Text.StartsWith('over the line limit: 1 lines over 160 characters (longest 161)'))
+    $r = Add-LineLimitMark ((1..12 | ForEach-Object { 'z' * 200 }) -join "`n") 10 160
+    Check 'limit: count and width together' ($r.Text.StartsWith('over the line limit: 12 lines (limit 10); 12 lines over 160 characters (longest 200)'))
+    $r = Add-LineLimitMark ($script:CutMarker + "`n" + ((1..10 | ForEach-Object { "l$_" }) -join "`n")) 10
+    Check 'limit: the cut marker is not one of the model lines' (-not $r.Over)
+    $again = Add-LineLimitMark (Add-LineLimitMark ((1..12 | ForEach-Object { "l$_" }) -join "`n") 10).Text 10
+    Check 'limit: marking twice does not stack marks' ($again.Text.StartsWith('over the line limit: 12 lines (limit 10)') -and ([regex]::Matches($again.Text, 'over the line limit').Count -eq 1))
+    Check 'limit: no limit set (0) never marks' (-not (Add-LineLimitMark ((1..50 | ForEach-Object { "l$_" }) -join "`n") 0).Over)
+    $llmText3 = Get-Content -Raw $llm
+    Check 'llm: the wrapper applies the line limit with Add-LineLimitMark' ($llmText3 -match 'Add-LineLimitMark \$text \$jobSet\.MaxLines \$jobSet\.MaxLineChars')
     $js = Get-LocalJobSettings 'x' (Join-Path $tmp 'missing.toml')
     Check 'jobs: a missing file is the built-in defaults' ($js.Think -eq $true -and $js.MaxTokens -eq 2048 -and $js.Source -eq 'built-in default')
     $env:FOXGLOVE_LOCAL_JOBS_TOML = $jf
@@ -257,6 +282,14 @@ The answer" 'stop')
     Check 'safe: @name, @org/team and #N are wrapped in backticks (no bare mention or reference)' ($z -match '`@octo`' -and $z -match '`@org/team,?`' -and $z -match '`#12`' -and $z -notmatch '(?<!`)@octo' -and $z -notmatch '(?<!`)#12')
     $z = ConvertTo-SafeText 'go [here](http://fake.test/x) or www.example.invalid/y or https://fake.test/z'
     Check 'safe: links and URLs are defused' ($z -notmatch '\]\(' -and $z -match '`http://fake.test/x`' -and $z -match '`www.example.invalid/y`' -and $z -match '`https://fake.test/z`')
+    $z = ConvertTo-SafeText 'regex ^[a-z0-9-]{1,32}$ and #[cfg(windows)] and a[0] and [x]'
+    Check 'safe: a regex, an attribute and plain brackets keep their [ ] (#1957 review)' ($z -eq 'regex ^[a-z0-9-]{1,32}$ and #[cfg(windows)] and a[0] and [x]')
+    $z = ConvertTo-SafeText 'see [docs](http://fake.test/d) and [t][ref] and ![img](x.png)'
+    Check 'safe: a markdown link, a reference link and an image are defused' ($z -notmatch '\[' -and $z -notmatch '\]' -and $z -match '\(docs\)' -and $z -match '\(t\)\(ref\)' -and $z -match '`http://fake.test/d`')
+    $z = ConvertTo-SafeText 'a [x [0]](y) link'
+    Check 'safe: a link whose text has a bracket is defused' ($z -notmatch '\]\(')
+    $z = ConvertTo-SafeText 'code `v[i](0)` and then [a](b)'
+    Check 'safe: a link-shaped bit inside a backtick span is left alone, one outside is defused' ($z -match "'v\[i\]\(0\)'" -and $z -match '\(a\)\(b\)')
     $z = ConvertTo-SafeText 'a `@evil` tick'
     Check 'safe: a backtick in the text cannot close the wrapper' ($z -notmatch '(?<![`''])@evil' -or $z -match '^a ''`@evil`'' tick$')
     $z = ConvertTo-SafeText ("x" + [char]27 + "[31mred" + [char]27 + "[0m" + [char]0 + " y") -Inline

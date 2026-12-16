@@ -24,7 +24,8 @@ How it works:
   - Thinking is per job type, in data (tools\local-jobs.toml, found by -Task "local-queue:<type>"): rote types have it OFF.
     Off means "/no_think" at the top of the prompt (the Qwen3 model card's soft switch) AND chat_template_kwargs
     enable_thinking=false in the request (the card's hard switch); -NoThinkMethod soft|template picks one. -Think on|off and
-    -MaxTokens beat the file. A reply that ran into the token cap (finish_reason length) with no text left is reported
+    -MaxTokens beat the file. A job type may also set max_lines and max_line_chars: a reply over either gets the
+    first line 'over the line limit: ...' (nothing is cut, no second run). A reply that ran into the token cap (finish_reason length) with no text left is reported
     as "no answer: thinking used the cap", writes no output file, and ends the run with exit code 6 (#1957).
   - The tokens used (prompt and completion) are appended to tools\local-llm-usage.csv, for measuring.
 
@@ -229,6 +230,8 @@ try {
         }
         $text = $ans.Text
         if ($ans.Truncated) { $text = $script:CutMarker + "`n" + $text; Write-Host "local-llm: $($PromptFile[$i]): cut at the token cap, marked in the draft" }
+        $lim = Add-LineLimitMark $text $jobSet.MaxLines $jobSet.MaxLineChars   # #1957: over the job type's max_lines = marked, not cut, not re-run
+        if ($lim.Over) { $text = $lim.Text; Write-Host "local-llm: $($PromptFile[$i]): over the line limit: $($lim.Why), marked in the draft" }
         [IO.File]::WriteAllText($outPath, $text, (New-Object Text.UTF8Encoding $false))
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }

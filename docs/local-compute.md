@@ -129,8 +129,33 @@ and `-NoThinkMethod` beat the file):
 
 | Job type | Thinking | Cap | Why |
 |---|---|---|---|
-| `log-triage`, `pr-body-draft`, `release-notes` (and `digest`, `drafts`, `changelog` for direct runs) | off | 1,200-1,500 | rote: the answer is a rewrite of the input |
+| `log-triage` (and `digest`, `foxglove-digest` for direct runs) | off | 1,800 | rote; 10 lines, 160 characters each; the cap leaves room for reasoning (note below) |
+| `pr-body-draft`, `release-notes` (and `drafts`, `changelog` for direct runs) | off | 1,500-2,000 | rote: the answer is a rewrite of the input; 15 to 25 lines |
 | `test-vectors`, `docs-prescreen` | on | 6,000 | they judge (mark spec gaps, find contradictions); a thinking pass helps and the cap leaves room |
+
+**Reasoning on Qwen4 with thinking off (On-call's real runs, #1957).** `think = false` with `no_think_method = "both"`
+reduces reasoning but does not remove it: 24 to 724 reasoning tokens per job, counted inside `completion_tokens`, and one
+job hit the old 1,500 cap and was cut. Budget the cap as the answer plus a few hundred reasoning tokens, which is why
+`log-triage` and the digests are 1,800 (the answer itself is about 700 tokens at most). Rote types stay small.
+
+**Line limits.** A job type may set `max_lines` (non-empty lines) and `max_line_chars` (characters on any one line, the
+width once it wraps) in `local-jobs.toml`: 10 and 160 for `log-triage`, `digest` and `foxglove-digest`. The model
+ran far over 10 lines in real runs, so the wrapper (and the queue, for a wrapper that does not) checks after the reply.
+Over either limit the draft gets the first line `over the line limit: N lines (limit M)` and/or
+`over the line limit: W lines over K characters (longest C)` (joined with `; `). Nothing is cut and nothing is re-run (one pass);
+the queue summary lists it as `#N over the line limit: ...`. The cut marker and an earlier mark are not counted as lines.
+
+**Prompt wording** (the queue's template for every type, and the digest's prompt): `Answer in at most 10 lines, each at
+most 160 characters, one finding per line, no sub-bullets. Plain text, no preamble. Copy code, regexes and paths exactly;
+never replace [ ] with ( ). Invent nothing that is not in the input.` (the numbers come from the type's limits). For a
+review digest of a PR: `At most 10 lines, each at most 160 characters, plain text. Line 1 is the PR number, the
+verdict and the counts; then one line per must-fix; group should-fix on at most 3 lines; omit nits and "checked and fine".
+Copy code, regexes and paths exactly; never replace [ ] with ( ).` There is no `compute:local-llm` issue template in the
+repo (`.github/ISSUE_TEMPLATE` has only `feature.yml`); the wording lives here and in `New-JobPrompt`.
+
+**Brackets in untrusted text.** `ConvertTo-SafeText` no longer turns every `[ ]` into `( )` (that garbled code in digests:
+`^[a-z0-9-]{1,32}$`, `#[cfg(windows)]`). Only a markdown link or image, `[text](url)` or `[text][ref]`, outside a backtick
+span, is defused (its brackets become parentheses); `@name`, `#N` and URLs are still wrapped in backticks.
 
 How thinking is switched off (read from the Qwen3 model card and LM Studio's chat-completions page, no downloads): the
 model card documents a **soft switch** (`/no_think` in the prompt) and a **hard switch** (`enable_thinking=false` in the
