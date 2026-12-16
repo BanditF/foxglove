@@ -149,6 +149,10 @@ pub struct Offered {
     pub model: String,
     /// What the data says a switch to it takes, in seconds (the entry's `switch_s`).
     pub switch_s: Option<u64>,
+    /// The quickest measured switch (`switch_min_s`); None is not measured, never 0.
+    pub switch_min_s: Option<u64>,
+    /// The slowest measured switch (`switch_max_s`); None is not measured, never 0.
+    pub switch_max_s: Option<u64>,
 }
 
 /// What the page needs to say which roles are offered, without the route's lock (a load can
@@ -185,14 +189,16 @@ impl Roles {
                 .find_map(|m| {
                     list.keys()
                         .find(|id| glob(&m.pattern, id))
-                        .map(|id| (id.clone(), m.switch_s))
+                        .map(|id| (id.clone(), m.switch_s, m.switch_min_s, m.switch_max_s))
                 });
-            if let Some((model, switch_s)) = found {
+            if let Some((model, switch_s, switch_min_s, switch_max_s)) = found {
                 out.push(Offered {
                     id: role.id.clone(),
                     words: role.words.clone(),
                     model,
                     switch_s,
+                    switch_min_s,
+                    switch_max_s,
                 });
             }
         }
@@ -200,12 +206,42 @@ impl Roles {
     }
 }
 
-/// "Switching takes about {n} seconds": the largest `switch_s` of the offered roles, up to the
-/// next 5. None when any of them has no measured time (the app says no number it doesn't have).
-pub fn switch_seconds(offered: &[Offered]) -> Option<u64> {
-    let mut most = 0;
+/// How long a switch takes, as the page says it: the largest typical time of the offered roles,
+/// the largest quickest time, and the largest slowest time. Only numbers the data has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchTime {
+    /// The low end of "usually A-B seconds"; None when no model has one.
+    pub low_s: Option<u64>,
+    /// The typical time, up to the next 5 seconds (never 0).
+    pub typical_s: u64,
+    /// The slowest time, when any model has one (never 0).
+    pub max_s: Option<u64>,
+    /// True when every offered model has a slowest time. When only some do, the largest known
+    /// is a floor for the worst case, not a limit.
+    pub max_known_for_all: bool,
+}
+
+/// The time to say for the offered roles. None when any of them has no typical time (the app says
+/// no number it doesn't have). A missing max or min on one model leaves the others' numbers.
+pub fn switch_time(offered: &[Offered]) -> Option<SwitchTime> {
+    let mut typical = 0;
+    let (mut low, mut max): (Option<u64>, Option<u64>) = (None, None);
+    let mut all_max = true;
     for o in offered {
-        most = most.max(o.switch_s?);
+        typical = typical.max(o.switch_s?);
+        low = low.max(o.switch_min_s.filter(|n| *n > 0));
+        let m = o.switch_max_s.filter(|n| *n > 0);
+        all_max &= m.is_some();
+        max = max.max(m);
     }
-    (most > 0).then(|| most.div_ceil(5) * 5)
+    if typical == 0 {
+        return None;
+    }
+    let typical_s = typical.div_ceil(5) * 5;
+    Some(SwitchTime {
+        low_s: low.map(|n| n.div_ceil(5) * 5).filter(|n| *n < typical_s),
+        typical_s,
+        max_s: max.map(|n| n.max(typical_s)),
+        max_known_for_all: all_max,
+    })
 }

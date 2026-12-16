@@ -13,6 +13,7 @@
 //!   is the wait for the answer (a conversation and a start number) and, for the failure, words.
 //! - Nothing here touches the local route: no queue, no load, no GPU lock, no ownership record.
 
+use crate::route_local::roles::SwitchTime;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,13 +52,44 @@ pub fn role_option(words: Option<&str>, model: &str) -> String {
     }
 }
 
-/// (G2a, N3) The note: the time is the data's, left out when the app has none.
-pub fn switch_note(seconds: Option<u64>) -> String {
-    match seconds {
-        Some(n) => format!(
-            "Claude on this PC runs one of these at a time. Switching takes about {n} seconds."
-        ),
-        None => "Claude on this PC runs one of these at a time.".to_string(),
+/// (G2a, N3) The note: the time is the data's, left out when the app has none. With a slowest
+/// time known it is a range. When every model offered has one: "usually 15 to 25 seconds, up to
+/// about 2 minutes". When only some do, the largest known is no limit, so: "usually 25 to 30
+/// seconds, sometimes 2 minutes or more". Without any, the one number. A number and its unit
+/// are joined by a no-break space so a narrow page never ends a line between them.
+pub fn switch_note(time: Option<SwitchTime>) -> String {
+    const HEAD: &str = "Claude on this PC runs one of these at a time.";
+    let Some(t) = time else {
+        return HEAD.to_string();
+    };
+    let Some(max) = t.max_s.filter(|m| *m > t.typical_s) else {
+        return format!("{HEAD} Switching takes about {}\u{a0}seconds.", t.typical_s);
+    };
+    let usual = match t.low_s {
+        Some(lo) => format!("{lo} to {}\u{a0}seconds", t.typical_s),
+        None => format!("about {}\u{a0}seconds", t.typical_s),
+    };
+    if t.max_known_for_all {
+        format!(
+            "{HEAD} Switching usually takes {usual}, up to about {}.",
+            long_time(max)
+        )
+    } else {
+        format!(
+            "{HEAD} Switching usually takes {usual}, sometimes {} or more.",
+            long_time(max)
+        )
+    }
+}
+
+/// A slowest time in words: seconds (up to the next 5) under 90, else minutes (up to the next
+/// whole one). The number and unit are joined by a no-break space.
+pub fn long_time(s: u64) -> String {
+    if s < 90 {
+        format!("{}\u{a0}seconds", s.div_ceil(5) * 5)
+    } else {
+        let m = s.div_ceil(60);
+        format!("{m}\u{a0}minute{}", if m == 1 { "" } else { "s" })
     }
 }
 

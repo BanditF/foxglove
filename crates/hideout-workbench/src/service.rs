@@ -1979,7 +1979,7 @@ impl Service {
         if !on_key {
             if many {
                 let offered = self.offered();
-                let n = crate::route_local::roles::switch_seconds(&offered);
+                let n = crate::route_local::roles::switch_time(&offered);
                 kids.push(node(
                     "label",
                     keyroute::SWITCH_NOTE,
