@@ -69,6 +69,10 @@ try {
     Check 'processes: any name but foxglove or hideout-workbench is refused' ($stopRefused -eq 4)
     $view = Get-UserStoreView @{ LOCALAPPDATA = 'C:\Users\u\AppData\Local' } { param($p) $p -eq '\\localhost\C$\' }
     Check "user store: read through the admin share, so a packaged shell sees the real folder" ($view.Path -eq '\\localhost\C$\Users\u\AppData\Local\Hideout\workbench')
+    Check "user store: the handed app-data root is read too" ($view.Root -eq '\\localhost\C$\Users\u\AppData\Local\Hideout\app-data\hideout.workbench')
+    $both = Join-Path $tmp 'both'; New-Item -ItemType Directory -Force "$both\old", "$both\new\transcripts" | Out-Null
+    Set-Content "$both\new\transcripts\abc.jsonl" 'x'
+    Check "user store: a conversation in either of the two folders is known" ((Test-UserStoreHas "$both\old|$both\new" 'abc') -and -not (Test-UserStoreHas "$both\old|$both\new" 'zzz'))
     $view = Get-UserStoreView @{ LOCALAPPDATA = 'C:\Users\u\AppData\Local' } { param($p) $false }
     Check "user store: an unreachable share gives no path and says why" ($null -eq $view.Path -and $view.Note -match "can't be read")
     Check "user store: a LOCALAPPDATA that isn't a local folder gives no path" ($null -eq (Get-UserStoreView @{ LOCALAPPDATA = 'relative' }).Path)

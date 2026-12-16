@@ -27,8 +27,13 @@ fn main() {
     // exits. No window, no hub, no server; the rest of this file is the app.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("recall") {
-        let code = match store::data_dir() {
-            Some(dir) => hideout_workbench::recall::main(&args[1..], &dir),
+        // (F6 S4) The folder the running app uses: the handed root, or the hub's app-data root
+        // once the old folder was copied into it, else the old folder.
+        let code = match store::live_data_dir() {
+            Some((dir, _)) => {
+                eprintln!("{ID}: recall uses {}", dir.display());
+                hideout_workbench::recall::main(&args[1..], &dir)
+            }
             None => {
                 eprintln!("{ID}: no data folder to keep the model file in");
                 1
@@ -62,11 +67,37 @@ const fn bytes_of<const N: usize>(s: &str) -> [u8; N] {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = store::data_dir()
-        .ok_or(
-            "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and              LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
-        )?;
-    let (store, opened) = Store::open(&dir);
+    // (F6 S4) The hub's data root, when it hands one (checked by the SDK).
+    let launch = Launch::from_env();
+    let handed = launch.as_ref().and_then(|l| l.data_root.clone());
+    let (dir, source) = store::data_dir_for_env(handed.as_deref()).ok_or(
+        "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_DATA_ROOT, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
+    )?;
+    let mut root_lock = None;
+    let dir = match source {
+        store::Source::Lab => dir,
+        store::Source::OlderHub => {
+            eprintln!("{ID}: older hub: using the old data folder");
+            dir
+        }
+        store::Source::Handed => {
+            // Copies the old `<hub>\workbench` into the root once, before the store opens. The
+            // root's lock is kept up to the store's open (no other Workbench gets in between).
+            let old = store::hub_home().map(|h| h.join("workbench"));
+            let (choice, line) = hideout_workbench::migrate::choose(&dir, old.as_deref());
+            if let Some(line) = line {
+                eprintln!("{ID}: {line}");
+            }
+            match choice {
+                hideout_workbench::migrate::Choice::Open { dir, lock } => {
+                    root_lock = lock;
+                    dir
+                }
+                hideout_workbench::migrate::Choice::Refuse(why) => return Err(why.into()),
+            }
+        }
+    };
+    let (store, opened) = Store::open_holding(&dir, store::replace_file, root_lock);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {
         eprintln!("{ID}: the conversation list opened as {opened:?}");
@@ -122,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         settings: Some(dir.join(settings::FILE)),
         spec,
     };
-    let launch = Launch::from_env().ok_or(
+    let launch = launch.ok_or(
         "HIDEOUT_PIPE, HIDEOUT_TOKEN and HIDEOUT_INSTANCE are not set: the hub starts modules",
     )?;
     let (read, write) = connect_pipe(&launch.pipe)?;

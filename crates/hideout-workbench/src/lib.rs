@@ -65,6 +65,7 @@ pub mod keyroute;
 pub mod live;
 pub mod long;
 pub mod memory;
+pub mod migrate;
 pub mod page;
 pub mod pictures;
 pub mod quiet;
