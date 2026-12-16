@@ -726,6 +726,17 @@ pub mod lab;
 #[path = "driver_host.rs"]
 pub mod host;
 
+/// The launch variable that carries a module's data root (contract §7.5, v1.48).
+pub(crate) const DATA_ROOT_VAR: &str = "HIDEOUT_DATA_ROOT";
+/// Sets the data root of a child, or takes it away: never the hub's own value of the name, so a
+/// root that was not made is absent.
+fn set_data_root(cmd: &mut Command, root: Option<&Path>) {
+    match root {
+        Some(root) => cmd.env(DATA_ROOT_VAR, root),
+        None => cmd.env_remove(DATA_ROOT_VAR),
+    };
+}
+
 /// What [`Supervisor::launch`] answers when the manifest's `hub` isn't served (§7.8 needs-hub).
 const NEEDS_HUB: &str = "manifest.hub";
 /// A launch error that is the program missing: the text after it is its path.
@@ -3943,13 +3954,24 @@ impl Supervisor {
             })
             .map_err(|e| format!("job: {e}"))?,
         );
+        // The module's data root (contract §7.5, v1.48): made before the start, for the current
+        // user only, and handed in `HIDEOUT_DATA_ROOT` to a module that talks to the hub (not to
+        // the legacy stdio bridge). A root that can't be made or isn't a plain path is not
+        // handed: the module reads it as absent, as on an older hub, and starts all the same.
+        let data_root = if l.stdio {
+            None
+        } else {
+            reg.ensure_app_data_dir(id)
+                .map_err(|e| log::warn!("supervisor: {id}: no data root: {e}"))
+                .ok()
+        };
         // An AppContainer when the hub's setting asks for one (§7.7), planned from what the
         // user GRANTED: a granted `net` or `files` runs outside (its permission line said so);
         // everything else, stdio modules included (#1092), is contained; a plan that can't be
         // made or a container that can't be set up fails the launch. A module never runs
         // uncontained without a word.
         let container = if reg.hub.appcontainer() {
-            self.container_for(id, &l.dir, &l.granted, l.stdio)?
+            self.container_for(id, &l.dir, &l.granted, l.stdio, data_root.as_deref())?
         } else {
             None
         };
@@ -3981,12 +4003,15 @@ impl Supervisor {
                 token = r.issue_token(id);
                 Vec::new()
             });
-            let env = [
+            let mut env = vec![
                 ("HIDEOUT_PIPE", self.0.hub.router_pipe()),
                 ("HIDEOUT_TOKEN", token.clone()),
                 ("HIDEOUT_INSTANCE", instance.to_string()),
                 ("HIDEOUT_HUB_PID", std::process::id().to_string()),
             ];
+            if let Some(root) = &data_root {
+                env.push((DATA_ROOT_VAR, root.display().to_string()));
+            }
             let (p, _) = c
                 .spawn(&job, &exe, &run[1..], &cwd, &env, self.log_file(id))
                 .and_then(|s| s.resume())
@@ -3997,6 +4022,7 @@ impl Supervisor {
             cmd.args(&run[1..]).current_dir(&cwd).stderr(self.log(id));
             // The legacy bridge (§8.2): stdin and stdout are the router connection.
             cmd.env("HIDEOUT_INSTANCE", instance.to_string());
+            set_data_root(&mut cmd, None);
             let hub = self.0.hub.clone();
             Child::Plain(
                 job.spawn_with(cmd, |c| hub.spawn_stdio(id, c))
@@ -4015,6 +4041,7 @@ impl Supervisor {
                 .env("HIDEOUT_HUB_PID", std::process::id().to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());
+            set_data_root(&mut cmd, data_root.as_deref());
             Child::Plain(job.spawn(cmd).map_err(|e| format!("{e}"))?)
         };
         let pid = child.id();
@@ -4325,6 +4352,7 @@ impl Supervisor {
         dir: &Path,
         granted: &[String],
         stdio: bool,
+        data_root: Option<&Path>,
     ) -> Result<Option<crate::sandbox::Container>, String> {
         use crate::contain::Plan;
         let caps = match crate::contain::plan_for(granted) {
@@ -4342,6 +4370,10 @@ impl Supervisor {
                 let d = dir.join(sub);
                 std::fs::create_dir_all(&d)?;
                 c.grant(&d, true)?;
+            }
+            // The data root (v1.48) is the module's to write, like its `data\`.
+            if let Some(root) = data_root {
+                c.grant(root, true)?;
             }
             // A stdio module never opens the router pipe: it isn't let in, and the pipe keeps
             // its Medium label for it (#1092).
@@ -5705,5 +5737,45 @@ mod prepared_tests {
         assert!(map.is_empty());
         assert_eq!(next_expiry(&map), None);
         std::fs::OpenOptions::new().write(true).open(&a).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod data_root_env_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt as _;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn quiet() -> Command {
+        let mut c = Command::new("x");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+
+    fn env_of(cmd: &Command, name: &str) -> Option<Option<String>> {
+        cmd.get_envs()
+            .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    /// The plain launch path and the legacy bridge: the child carries the root when one was
+    /// made, and is told to drop the hub's own value of the name when not.
+    #[test]
+    fn a_child_gets_the_data_root_or_loses_the_hubs_value() {
+        let mut with = quiet();
+        set_data_root(&mut with, Some(Path::new(r"C:\h\app-data\a.b")));
+        assert_eq!(
+            env_of(&with, DATA_ROOT_VAR),
+            Some(Some(r"C:\h\app-data\a.b".to_string()))
+        );
+        let mut without = quiet();
+        without.env(DATA_ROOT_VAR, "stale");
+        set_data_root(&mut without, None);
+        assert_eq!(
+            env_of(&without, DATA_ROOT_VAR),
+            Some(None),
+            "removed, not set"
+        );
     }
 }

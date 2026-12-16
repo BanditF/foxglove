@@ -743,3 +743,184 @@ fn a_list_that_cant_be_trusted_says_nothing_about_an_app() {
     let mut reg = Registry::open(&home, true).unwrap();
     assert!(reg.finish_removal(ID, false).is_err());
 }
+
+/// The data root (contract v1.48): one folder per module id under `app-data`, made private, the
+/// same for every version, and named only for an id that is one plain path piece.
+#[test]
+fn the_data_root_is_per_id_private_and_refuses_ids_that_are_paths() {
+    let f = adopted("data-root");
+    let a = f.reg.ensure_app_data_dir(ID).unwrap();
+    assert_eq!(a, f.home.join("app-data").join(ID));
+    assert!(a.is_dir());
+    // No version in the name: the same folder before and after an update, and a second ask.
+    assert_eq!(f.reg.ensure_app_data_dir(ID).unwrap(), a);
+    assert_eq!(f.reg.app_data_dir(ID), Some(a.clone()));
+    // Current user only (with SYSTEM and Administrators), protected: nobody else is let in.
+    let acl = hideout_acl::dacl(&a).unwrap();
+    assert!(acl.protected, "{acl:?}");
+    for bad in ["S-1-5-32-545", "S-1-1-0", "S-1-5-11"] {
+        assert!(acl.aces.iter().all(|e| e.sid != bad), "{bad} in {acl:?}");
+    }
+    assert!(acl.aces.iter().any(|e| e.allow && !e.inherited));
+    for id in [
+        "",
+        ".",
+        "..",
+        r"..\x",
+        "a/b",
+        r"a\b",
+        r"C:\x",
+        r"a..\b",
+        "con",
+        "nul.x",
+        "a.",
+        "A",
+        "a b",
+        "a~1",
+        "x:y",
+        r"\\server\share",
+    ] {
+        assert_eq!(f.reg.app_data_dir(id), None, "{id:?}");
+        assert!(f.reg.ensure_app_data_dir(id).is_err(), "{id:?}");
+    }
+    assert_eq!(names(&f.home.join("app-data")), [ID]);
+}
+
+/// Remove keeps the data root. Deleting it is a separate step for a caller that holds the user's
+/// choice; it removes that one id's folder and never the parent or another id's.
+#[test]
+fn remove_keeps_the_data_root_and_delete_takes_only_that_ids_folder() {
+    let mut f = adopted("data-root-remove");
+    let mine = f.reg.ensure_app_data_dir(ID).unwrap();
+    std::fs::create_dir_all(mine.join("sub")).unwrap();
+    std::fs::write(mine.join("sub").join("conversations.json"), b"[]").unwrap();
+    let other = f.home.join("app-data").join("other.module");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("keep.txt"), b"x").unwrap();
+
+    // Keep: the Remove, the choice not to delete, leaves everything.
+    f.reg.remove(ID).unwrap();
+    assert!(mine.join("sub").join("conversations.json").is_file());
+    assert!(other.join("keep.txt").is_file());
+
+    // Delete: only this id's folder, and a second time it is a no-op.
+    let again = Registry::open(&f.home, true).unwrap();
+    assert!(again.remove_app_data(ID).unwrap());
+    assert!(!mine.exists());
+    assert!(f.home.join("app-data").is_dir(), "the parent stays");
+    assert!(other.join("keep.txt").is_file(), "another id's stays");
+    assert!(!again.remove_app_data(ID).unwrap());
+    // An id that is not one plain piece deletes nothing.
+    assert!(again.remove_app_data("..").is_err());
+    assert!(other.join("keep.txt").is_file());
+}
+
+/// A link where the data root should be is never followed: it is refused for a launch, and a
+/// delete only unlinks it.
+#[test]
+fn a_linked_data_root_is_refused_and_never_followed() {
+    let f = adopted("data-root-link");
+    let target = temp("data-root-link-target");
+    std::fs::write(target.join("precious.txt"), b"x").unwrap();
+    std::fs::create_dir_all(f.home.join("app-data")).unwrap();
+    let link = f.home.join("app-data").join(ID);
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+
+    assert!(f.reg.ensure_app_data_dir(ID).is_err());
+    assert!(f.reg.remove_app_data(ID).unwrap());
+    assert!(!link.exists());
+    assert!(target.join("precious.txt").is_file(), "the target stays");
+}
+
+/// A folder that was there before, with a broad ACL, is made current-user-only on the ask.
+#[test]
+fn an_existing_data_root_with_a_broad_acl_is_made_private() {
+    let f = adopted("data-root-acl");
+    let dir = f.home.join("app-data").join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&dir)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+    let before = hideout_acl::dacl(&dir).unwrap();
+    assert!(
+        before.aces.iter().any(|e| e.sid == "S-1-5-32-545"),
+        "{before:?}"
+    );
+
+    assert_eq!(f.reg.ensure_app_data_dir(ID).unwrap(), dir);
+
+    let after = hideout_acl::dacl(&dir).unwrap();
+    assert!(after.protected, "{after:?}");
+    assert!(
+        after.aces.iter().all(|e| e.sid != "S-1-5-32-545"),
+        "{after:?}"
+    );
+}
+
+/// A dangling junction is a link all the same: refused, not made into a folder.
+#[test]
+fn a_dangling_link_as_the_data_root_is_refused() {
+    let f = adopted("data-root-dangling");
+    let target = temp("data-root-dangling-target");
+    std::fs::create_dir_all(f.home.join("app-data")).unwrap();
+    let link = f.home.join("app-data").join(ID);
+    junction(&link, &target);
+    std::fs::remove_dir(&target).unwrap();
+    assert!(f.reg.ensure_app_data_dir(ID).is_err());
+    assert!(!target.exists(), "nothing was made behind the link");
+}
+
+/// `app-data` itself a junction: nothing is made through it and nothing outside is deleted.
+#[test]
+fn a_linked_app_data_folder_is_refused_and_nothing_outside_is_deleted() {
+    let f = adopted("data-root-parent-link");
+    let outside = temp("data-root-parent-outside");
+    std::fs::create_dir_all(outside.join(ID)).unwrap();
+    std::fs::write(outside.join(ID).join("precious.txt"), b"x").unwrap();
+    junction(&f.home.join("app-data"), &outside);
+
+    assert!(f.reg.ensure_app_data_dir(ID).is_err());
+    assert!(f.reg.remove_app_data(ID).is_err());
+    assert!(outside.join(ID).join("precious.txt").is_file());
+}
+
+/// A junction inside the root is unlinked on delete, not followed.
+#[test]
+fn an_inner_link_is_unlinked_not_followed() {
+    let f = adopted("data-root-inner-link");
+    let mine = f.reg.ensure_app_data_dir(ID).unwrap();
+    let outside = temp("data-root-inner-outside");
+    std::fs::write(outside.join("precious.txt"), b"x").unwrap();
+    junction(&mine.join("inner"), &outside);
+
+    assert!(f.reg.remove_app_data(ID).unwrap());
+    assert!(!mine.exists());
+    assert!(outside.join("precious.txt").is_file());
+}
+
+/// The delete is refused while the module runs.
+#[test]
+fn the_data_root_is_not_deleted_while_the_module_runs() {
+    let mut f = adopted("data-root-running");
+    allow_everything(&mut f.reg, &f.install.join("hub.exe"));
+    f.reg.set_enabled(ID, true).unwrap();
+    let mine = f.reg.ensure_app_data_dir(ID).unwrap();
+    let launch = f.reg.pre_launch(ID).unwrap();
+    f.reg.mark_running(&launch);
+    assert!(matches!(
+        f.reg.remove_app_data(ID),
+        Err(Failure::Running(_))
+    ));
+    assert!(mine.is_dir());
+}

@@ -60,11 +60,12 @@ pub(crate) const FAILED: &str = "It didn't start. Try again.";
 
 /// The values the hub hands a module it supervises (§7.5): not for a program started apart.
 #[cfg(test)]
-const HANDED: [&str; 4] = [
+const HANDED: [&str; 5] = [
     "HIDEOUT_PIPE",
     "HIDEOUT_TOKEN",
     "HIDEOUT_INSTANCE",
     "HIDEOUT_HUB_PID",
+    "HIDEOUT_DATA_ROOT",
 ];
 
 /// No variable whose name starts with this reaches a program a `[[launch]]` entry starts: not

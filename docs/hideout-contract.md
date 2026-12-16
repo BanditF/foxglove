@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.47** (v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.48** (v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,31 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.48** (`HIDEOUT_DATA_ROOT`: a data folder per module id, handed at launch), hub stays
+  **1.17**: a started module gets one more launch variable (§7.5), `HIDEOUT_DATA_ROOT`, the
+  absolute path of a folder the hub made for that module id. No new message, call, permission,
+  manifest key or error id, so an app has nothing to require and `hub = "1.17"` does not promise
+  it. What must hold:
+  - the folder is `<hub folder>\app-data\<module id>\` (§2.3), **per module id, not per
+    version**: unlike `initialize.data_dir` (the per-version `data\`), it is long-lived. An update,
+    a version folder swap and the removal of one version leave it as it is;
+  - the hub makes it before the launch when it can, with an ACL for the current user only (§2.3)
+    (an existing folder gets that ACL too), and never writes into it. A hub that can't make it, or
+    can't vouch for it (the path or the folder is a link, or not a plain local path), leaves the
+    variable out and starts the module all the same; a module that talks over the legacy stdio
+    bridge (§8.2) never gets it. Only the module writes there. The same value goes to every instance of that id, so a
+    hand-over's old and new instance share it (the module picks its one writer, for example with a
+    lock file of its own);
+  - a contained module's own container SID also gets write access to it, as for `data\` (§7.7).
+    The folder is not virtualized: the path is the real one;
+  - Remove keeps it today, as it keeps `data\`: the hub does not read `[lifecycle] data` yet. The
+    hub has `Registry::remove_app_data(id)`, which deletes that one module id's folder (never
+    `app-data\` itself or another id's), but nothing calls it; a user-facing keep or delete
+    choice is planned (#1972), and until it ships nothing deletes the folder;
+  - a `[[launch]]` program and a local service get no `HIDEOUT_` variable, this one included
+    (§4.11, §4.12);
+  - an older hub does not set it. A module MUST treat it as absent then and fall back to what it
+    did before, and MUST NOT use a value that is not an absolute local path.
 - **1.47** (`stop = "end"`: a local service the hub stops by ending the process it started), hub
   **1.17**: the `[[local_service]]` key `stop` (§4.12) may be the word `"end"` instead of a list of
   commands. For a service that has no stop command, the hub then stops it, on `local.service.stop`,
@@ -857,6 +882,10 @@ The hub MUST NOT contain:
   modules\<id>\<version>\data\
                           the module's own state, per version (each installed version gets its
                           own folder); writable; not hashed (#1760)
+  app-data\<id>\          (v1.48) the module's data root, per module id and not per version;
+                          the hub makes it for the current user only, hands it in
+                          HIDEOUT_DATA_ROOT (§7.5) and never writes in it; survives updates;
+                          Remove keeps it (a keep or delete choice is planned, #1972)
   modules\<id>\.staging\  an install or update being staged
   cache\panels\<id>\      (not yet written by the hub) last panel trees and facts (§2.4)
   catalogs\<source>\      last accepted root, catalogs and signatures, per source (§12, §13)
@@ -901,7 +930,7 @@ The hub MUST NOT contain:
   as it. What stays open is in §7.7. (#1092) A channel pipe (§8.4) has the same exception for
   one consumer only: its own container's SID, with client rights and the Low label, only when
   the consumer runs in an AppContainer.
-- A module's files outside `data\` and `settings\` are written only by `hideout-core`.
+- A module's files outside `data\`, `settings\` and (v1.48) its `app-data\<id>\` are written only by `hideout-core`.
 
 ### 2.4 Draw first (UX2)
 
@@ -1194,7 +1223,7 @@ plug-ins** (no dylibs, no scripts in the hub).
 | `permissions` | array of strings | no | What it may touch (§6). |
 | `[activation]` | table | no | When it starts (§4.6). |
 | `[limits]` | table | no | (v1.10, hub 1.2) Its Job Object caps (§7.7): `memory_mb` (integer, 16 to 1,048,576: all its processes together, in MiB) and `cpu_percent` (integer, 1 to 100: a hard cap, in percent of the whole machine). Each absent value is the hub's default. (v1.38 clarification) `memory_mb` may ask above the default, up to the hub's most (8,192 MiB). |
-| `[lifecycle]` | table | no | `data = keep | remove | ask` (default `ask`): what remove does with `data\`. |
+| `[lifecycle]` | table | no | `data = keep | remove | ask` (default `ask`): what remove does with `data\`. (Planned, #1972: the hub does not read it yet; today Remove keeps `data\` and the v1.48 `app-data\<id>\` root.) |
 | `[identity]` | table | no | Package identity (§4.8). |
 | `[[ui.panels]]`, `[[ui.windows]]` | arrays of tables | no | UI contributions (§4.7). |
 | `[[settings]]`, `[[actions]]`, `[[secrets]]` | arrays of tables | no | As plugin.toml, plus `when` (§4.7); (v1.4, hub 1.1) settings also take `kind = "file"` and `filter`. |
@@ -1541,7 +1570,7 @@ button reads "Start" and the app's name. A `label` in a manifest that says a `hu
 - What starts is not supervised: it runs outside the hub's Job Objects (or in a job that can't
   end it with the hub, the rule of §8.13), inherits no handle
   and gets no variable whose name starts with `HIDEOUT_` (so none of `HIDEOUT_PIPE`,
-  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`). The hub neither stops nor restarts it. A hub that can't start it that way refuses.
+  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE`, `HIDEOUT_HUB_PID` or (v1.48) `HIDEOUT_DATA_ROOT`). The hub neither stops nor restarts it. A hub that can't start it that way refuses.
 - The hub tells the app the outcome (§5.3). The app shows the refusal's words and finds out
   for itself whether its program is running.
 - Another press of the same entry while it is being started, or within 1 s of a start, is the
@@ -1574,7 +1603,7 @@ What holds for a hosted entry, in every build, with no environment variable chan
   that serves lab control starts none. A saved switch is only a wish: the start at hub start
   and the start after a rebuild make every one of these checks, and the file check, again.
 - It gets no variable whose name starts with `HIDEOUT_` (so none of `HIDEOUT_PIPE`,
-  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE` or `HIDEOUT_HUB_PID`), and inherits only two pipe ends: the one that carries its own output and an input with nothing
+  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE`, `HIDEOUT_HUB_PID` or (v1.48) `HIDEOUT_DATA_ROOT`), and inherits only two pipe ends: the one that carries its own output and an input with nothing
   in it. It runs without a window, in the app's own folder (the nearest folder at or above the
   program holding this app's manifest, else the program's own folder).
 - The user can stop it, which ends every process it started. Turning the app off, removing it,
@@ -2997,7 +3026,7 @@ the first failure, with its error id.
 | **disable** | Drain and stop the instance (§7.6). Its leases, holds and channels end; its panels hide. Files, data, settings, secrets and grants stay. |
 | **update** | Install the new version beside the old. If it adds permissions, wait (§6.4). Then hot swap (§7.6) at the right moment (§7.6, "when"). Record `previous`. |
 | **rollback** | Only if the previous folder exists: hot swap back to it, shallow verify first. A revoked version is refused (`trust.revoked`), and so is one the app's own source no longer lists (`trust.unknown-archive`, §12.5). The record then holds that version's signed files. |
-| **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
+| **remove** | Stop it and end its Job Object. Delete its secrets (set-aside ones too), undo its `footprint`, delete its version folders, then `data\` per `[lifecycle] data` (`ask` without a terminal is `keep`). (Planned, #1972: today the hub keeps `data\` and, v1.48, the module id's `app-data\<id>\` root; deleting the root is `Registry::remove_app_data`, which Remove does not call yet.) Remove the records. First-party modules installed by Hideout itself (not ones added from the `apps` folder next to hideout.exe, which are adopted) offer **Turn off**, not Remove (UX7). |
 
 **Secret names (#1496).** In Credential Manager a secret is `<root>/<id>/@<addition>/<name>`,
 or `<root>/<id>/<name>` for an app whose record has no `addition` (§7.3); a declared name never
@@ -3113,6 +3142,12 @@ LSP-style: capabilities and versions are exchanged once.
      least of all), a module checks that the pipe's server is that process
      (`GetNamedPipeServerProcessId`); the SDK's `connect_env` does. A launch without it (an older
      hub) skips the check.
+   - (v1.48) `HIDEOUT_DATA_ROOT`: the absolute path of the module's data root,
+     `<hub folder>\app-data\<module id>\`, per id and not per version (§2.3). The hub made it
+     before the launch, for the current user only, and never writes in it. A hub that can't make
+     it or can't vouch for it leaves the variable out, and a stdio-bridge module (§8.2) never gets
+     it. An older hub does not set it either, so a module without it uses its own earlier place. It is not `initialize.data_dir`
+     (the per-version `data\`).
 2. **Connect.** The module sends `initialize {id, version, instance, token, hub, api}`. The hub
    checks the token, the pid and the exe hash (#1155-B: the verified path and hash are kept for
    the connection, and a keyboard grant of §6.3 holds only while they match its record). The
@@ -3230,7 +3265,7 @@ Design §3.1.
     brokered). The iCUE mirror runs **outside** because its user grants `files`: it loads
     Corsair's SDK DLL from wherever the user put it, and that SDK talks to iCUE over channels
     a container blocks.
-  The container may read and run its version folder and write its `settings\` and `data\`,
+  The container may read and run its version folder and write its `settings\`, `data\` and (v1.48) its `app-data\<id>\` root,
   nothing else of the user's; stdin and stdout are NUL (a stdio module: its two pipes), stderr
   is its log; the three handles are inheritable only while it starts, with no other start of
   the supervisor meanwhile. The
