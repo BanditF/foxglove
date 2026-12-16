@@ -551,6 +551,10 @@ Stop-OpsJob -Text 'done'
     $lqOk = $true
     foreach ($p in $lqParts) { $p.WaitForExit(); Write-Host ([string]$p.OutTask.Result + [string]$p.ErrTask.Result).TrimEnd(); if ($p.ExitCode -ne 0) { $lqOk = $false } }
     Check 'local-queue tests' $lqOk
+
+    # --- the tracked ops tools (#1832): lms path as data, game-check's hideout.exe --gaming step, queue defaults under -File ---
+    $null = Invoke-Ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'test-local-tools.ps1')
+    Check 'local-tools tests' ($LASTEXITCODE -eq 0)
 }
 finally {
     Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR -ErrorAction SilentlyContinue

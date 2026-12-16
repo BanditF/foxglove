@@ -50,9 +50,9 @@ param(
     [int]$MaxJobs = 5,
     [string]$Model = 'qwen3.6-35b-a3b',
     [string]$LlmScript,                                 # default: env FOXGLOVE_LOCAL_LLM, else tools\local-llm.ps1 next to this script
-    [string]$OpsScripts = (Join-Path $PSScriptRoot '..\scripts\ops'),
+    [string]$OpsScripts,                                # default: ..\scripts\ops next to this script (computed below: $PSScriptRoot is empty in a param default under -File)
     [string]$Gh = 'gh',
-    [string]$Lms = $(if ($env:FOXGLOVE_LMS) { $env:FOXGLOVE_LMS } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' }),
+    [string]$Lms,                                       # default: env FOXGLOVE_LMS, else lm-studio.toml's lms (tools\local-common.ps1)
     [string[]]$AllowRoot = @(),                         # extra folders an input: path may point into
     [string]$GpuLock = $(if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { 'C:\AI\config\arete-gpu.lock' }),  # the Workbench's lock file (route local.toml gpu_lock)
     [string]$WorkbenchRecord,                           # default: the Workbench's <data>\local-loads.json
@@ -62,6 +62,11 @@ param(
     [string]$HideoutExe = $(if ($env:FOXGLOVE_HIDEOUT_EXE) { $env:FOXGLOVE_HIDEOUT_EXE } else { Join-Path $env:LOCALAPPDATA 'Programs\Hideout\hideout.exe' })
 )
 $ErrorActionPreference = 'Stop'
+# Defaults that need $PSScriptRoot are computed here, not in param defaults (it is empty there under `powershell -File`).
+if (-not $OpsScripts) { $OpsScripts = Join-Path $PSScriptRoot '..\scripts\ops' }
+$localCommon = Join-Path $PSScriptRoot 'local-common.ps1'
+if (Test-Path -LiteralPath $localCommon) { . $localCommon }
+if (-not $Lms) { $Lms = if (Get-Command Get-LmStudioRuntime -ErrorAction SilentlyContinue) { (Get-LmStudioRuntime).Lms } else { Join-Path $env:USERPROFILE '.lmstudio\bin\lms.exe' } }
 $script:Types = 'log-triage', 'pr-body-draft', 'release-notes', 'test-vectors', 'docs-prescreen'
 $script:Instruction = @{
     'log-triage'     = 'Summarise the failures in the log below and their most likely causes, quoting the log line that shows each. List only failures that are in the log. If there are none, say so in one line.'
