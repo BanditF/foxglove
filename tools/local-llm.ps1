@@ -87,11 +87,15 @@ function Test-Server {
     try { Invoke-RestMethod "$api/models" -TimeoutSec 3 | Out-Null; return $true } catch { return $false }
 }
 
+# Scratch for the lms calls' output: unique per run, removed in the final finally below (also when a step throws).
+$lmsOut = "$env:TEMP\local-llm-lms-$PID.out"
+$lmsErr = "$env:TEMP\local-llm-lms-$PID.err"
+
 # Native lms calls write status to stderr; under 5.1 that throws with Stop, so run them through
 # Start-Process with a hard wait. Returns the exit code, or -1 on timeout (the process is killed).
 function Invoke-Lms([string]$ArgLine, [int]$WaitSec = 60) {
     $p = Start-Process -FilePath $lms -ArgumentList $ArgLine -NoNewWindow -PassThru `
-        -RedirectStandardOutput "$env:TEMP\local-llm-lms.out" -RedirectStandardError "$env:TEMP\local-llm-lms.err"
+        -RedirectStandardOutput $lmsOut -RedirectStandardError $lmsErr
     $null = $p.Handle  # 5.1: ExitCode stays null unless the handle is read before exit
     if (-not $p.WaitForExit($WaitSec * 1000)) { try { $p.Kill() } catch {}; return -1 }
     $p.WaitForExit()
@@ -108,7 +112,7 @@ $gpuLockPath = if ($env:FOXGLOVE_GPU_LOCK) { $env:FOXGLOVE_GPU_LOCK } else { $rt
 # What the server lists as loaded (`lms ps --json`): $null = no reading, else an array of @{ Id; Key }.
 function Get-Loaded {
     if ((Invoke-Lms "ps --json" 30) -ne 0) { return $null }
-    $t = Get-Content -Raw "$env:TEMP\local-llm-lms.out" -ErrorAction SilentlyContinue
+    $t = Get-Content -Raw $lmsOut -ErrorAction SilentlyContinue
     if (-not $t -or $t.Trim() -notmatch '^\[') { return $null }
     try { $j = ConvertFrom-Json $t } catch { return $null }
     return ,@(foreach ($e in $j) { $k = [string]$e.modelKey; $i = if ($e.identifier) { [string]$e.identifier } else { $k }; if ($i) { @{ Id = $i; Key = $k } } })
@@ -178,7 +182,7 @@ try {
             $rc = Invoke-Lms "load $Model --identifier $ownId --ttl $Ttl --context-length $([Math]::Min($Context, 32768)) -y" 600
         }
         $loaded = $true   # even a timed-out load may have left ours behind: the finally unloads this identifier, and only it
-        if ($rc -ne 0) { throw "lms load $Model failed or timed out ($rc): $(Get-Content -Raw "$env:TEMP\local-llm-lms.err" -ErrorAction SilentlyContinue)" }
+        if ($rc -ne 0) { throw "lms load $Model failed or timed out ($rc): $(Get-Content -Raw $lmsErr -ErrorAction SilentlyContinue)" }
     }
 
     for ($i = 0; $i -lt $PromptFile.Count; $i++) {
@@ -227,5 +231,6 @@ finally {
         }
     }
     if ($gpuLock) { try { $gpuLock.Unlock(0, 1) } catch {}; $gpuLock.Dispose() }
+    Remove-Item -LiteralPath $lmsOut, $lmsErr -ErrorAction SilentlyContinue   # after the unload and server stop above, which write them too
 }
 if ($failed) { exit 1 }
