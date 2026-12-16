@@ -411,7 +411,7 @@ fn a_remove_refused_busy_is_said_as_busy() {
     save(&home, true);
 
     let lock = held(&home);
-    assert!(sup.remove(ID).is_err());
+    assert!(sup.remove(ID, None).is_err());
     // It was the settings file that refused, not the list of apps.
     assert!(!sup.take_list_busy(ID));
     assert_eq!(fact(&hub).as_deref(), Some("busy"));

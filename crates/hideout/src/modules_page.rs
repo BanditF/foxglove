@@ -13,6 +13,8 @@ pub const ID: &str = "hub.modules";
 pub const TITLE: &str = hideout_shell::modules_list::TITLE;
 
 #[cfg(windows)]
+use hideout_supervisor::data_choice::DataChoice;
+#[cfg(windows)]
 use hideout_supervisor::driver::{TurnAsk, TurnDone, Turned};
 
 /// Where the page reads facts from (the router's cache); `None` on a hub without a router.
@@ -112,8 +114,9 @@ pub trait Actions {
     fn restart(&self, _id: &str) {}
     /// "Remove from Hideout..." after the user's confirm: the module is stopped if it runs
     /// and the registry forgets it ([`hideout_supervisor::driver::Supervisor::remove`]).
-    /// Its own settings and files are never deleted.
-    fn remove(&self, _id: &str) -> Result<(), String> {
+    /// Its own settings and files are never deleted. `choice`: what the user picked for the data
+    /// Hideout kept for it (the app's `[lifecycle] data` policy may still keep it).
+    fn remove(&self, _id: &str, _choice: DataChoice) -> Result<(), String> {
         Err("no supervisor in this hub".into())
     }
     /// The page Update Hideout opens for `id` (#991): its catalog's release page, else the
@@ -139,11 +142,13 @@ pub trait Actions {
         false
     }
     /// "Finish removing" for an app that was removed while the rest of its Remove failed.
-    /// `adopted`: what the app was when the user confirmed the Remove.
+    /// `adopted`: what the app was when the user confirmed the Remove. `choice`: the one the
+    /// Remove went with; when its data was kept this retries only the delete.
     fn finish_removal(
         &self,
         _id: &str,
         _adopted: bool,
+        _choice: DataChoice,
     ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
         Err(hideout_shell::modules_list::RemoveFailure::Kept)
     }
@@ -207,6 +212,9 @@ fn finish_failure(
             folder: home.display().to_string(),
         },
         NotFinished::ListBusy => busy_if_gone(remove_failure_at(home, id)),
+        NotFinished::DataKept(_) => RemoveFailure::DataKept {
+            folder: home.display().to_string(),
+        },
         NotFinished::Other(_) => remove_failure_at(home, id),
     }
 }
@@ -330,8 +338,8 @@ impl Actions for hideout_supervisor::driver::Supervisor {
     fn restart(&self, id: &str) {
         hideout_supervisor::driver::Supervisor::restart(self, id)
     }
-    fn remove(&self, id: &str) -> Result<(), String> {
-        hideout_supervisor::driver::Supervisor::remove(self, id)
+    fn remove(&self, id: &str, choice: DataChoice) -> Result<(), String> {
+        hideout_supervisor::driver::Supervisor::remove(self, id, Some(choice))
     }
     fn update_hideout_url(&self, id: &str) -> Option<String> {
         Some(hideout_supervisor::driver::Supervisor::update_hideout_url(
@@ -355,6 +363,11 @@ impl Actions for hideout_supervisor::driver::Supervisor {
         }
     }
     fn remove_failure(&self, id: &str) -> hideout_shell::modules_list::RemoveFailure {
+        if hideout_supervisor::driver::Supervisor::take_data_kept(self, id) {
+            return hideout_shell::modules_list::RemoveFailure::DataKept {
+                folder: self.home().display().to_string(),
+            };
+        }
         remove_failure_at(self.home(), id)
     }
     fn added_again(&self, id: &str) -> bool {
@@ -367,11 +380,13 @@ impl Actions for hideout_supervisor::driver::Supervisor {
         &self,
         id: &str,
         adopted: bool,
+        choice: DataChoice,
     ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
-        hideout_supervisor::driver::Supervisor::finish_removal(self, id, adopted).map_err(|why| {
-            log::warn!("Modules page: {id}: its removal is not finished ({why:?})");
-            finish_failure(self.home(), id, &why)
-        })
+        hideout_supervisor::driver::Supervisor::finish_removal(self, id, adopted, Some(choice))
+            .map_err(|why| {
+                log::warn!("Modules page: {id}: its removal is not finished ({why:?})");
+                finish_failure(self.home(), id, &why)
+            })
     }
 }
 
@@ -957,7 +972,7 @@ impl ModulesPage {
             log::warn!("Modules page: Remove {id}: no supervisor in this hub");
             return;
         };
-        match a.remove(id) {
+        match a.remove(id, self.ask.confirmed_choice(id)) {
             Ok(()) => {
                 // The row stays as "Removing…" until the inventory list no longer has it (a
                 // module that runs is only stopping): the page never says it is gone first.
@@ -1024,9 +1039,9 @@ impl ModulesPage {
     fn finish_removal(&mut self, id: &str) {
         use hideout_shell::modules_list::LeftoverState;
         let waiting = self.ask.leftovers().get(id);
-        let Some(adopted) = waiting
+        let Some((adopted, choice)) = waiting
             .filter(|l| l.state != LeftoverState::Done)
-            .map(|l| l.adopted)
+            .map(|l| (l.adopted, l.choice))
         else {
             log::warn!("Modules page: Finish removing {id} without its card; ignored");
             return;
@@ -1035,7 +1050,7 @@ impl ModulesPage {
             log::warn!("Modules page: Finish removing {id}: no supervisor in this hub");
             return;
         };
-        let outcome = a.finish_removal(id, adopted);
+        let outcome = a.finish_removal(id, adopted, choice);
         let finished = outcome.is_ok();
         self.ask.finished(id, outcome);
         if finished {

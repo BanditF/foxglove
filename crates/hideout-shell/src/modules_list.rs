@@ -16,6 +16,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use hideout_panels::state_words;
+use hideout_supervisor::data_choice::DataChoice;
 use hideout_supervisor::instances::Left;
 use hideout_supervisor::words;
 use serde_json::Value;
@@ -254,6 +255,9 @@ pub enum RemoveFailure {
     /// The app's record is gone; the cleanup after it could not finish because Hideout was
     /// saving its list of apps.
     Busy { folder: String },
+    /// The app is removed, its secrets too; the data the user asked to delete could not all be
+    /// deleted and stays. Finish removing tries the delete again.
+    DataKept { folder: String },
 }
 
 /// A removed app whose cleanup is not finished: a card of its own, since its row goes.
@@ -271,6 +275,10 @@ pub struct Leftover {
     pub secrets_kept: bool,
     /// The last try could not finish because Hideout was busy.
     pub busy: bool,
+    /// Everything but deleting the app's data worked: Finish removing only retries the delete.
+    pub data_kept: bool,
+    /// What the user chose for the app's data when confirming; Finish removing carries it.
+    pub choice: DataChoice,
     pub state: LeftoverState,
 }
 
@@ -301,16 +309,35 @@ pub struct RemoveAsk {
     leftovers: Leftovers,
     /// A Turn on that did not work, by module id: the plain line for the row.
     turn_on: BTreeMap<String, String>,
+    /// What the user picked for the data of the app asked about: Keep until they pick Delete,
+    /// kept across a failed Remove's Try again (it is a retry, not a new question) and put back
+    /// to Keep by Cancel.
+    choice: DataChoice,
+    /// The choice each confirmed Remove went with, for its card.
+    confirmed_choice: BTreeMap<String, DataChoice>,
 }
 
 impl RemoveAsk {
     /// The menu item (or Try again): the confirm shows for `id` (replacing another's), and an
     /// earlier error of that row goes, as do earlier success lines.
     pub fn ask(&mut self, id: &str) {
-        self.states.remove(id);
+        // A row whose Remove failed is asked again (Try again): the pick it had stays. Any other
+        // question starts at Keep.
+        let retry = self.states.remove(id).is_some();
         self.leftovers.retain(|_, l| l.state != LeftoverState::Done);
+        self.choice = match self.confirmed_choice.get(id) {
+            Some(c) if retry => *c,
+            _ => DataChoice::Keep,
+        };
         self.asked = Some(id.into());
         self.stored = None;
+    }
+    /// The user's pick for the data of the app asked about.
+    pub fn set_choice(&mut self, choice: DataChoice) {
+        self.choice = choice;
+    }
+    pub fn choice(&self) -> DataChoice {
+        self.choice
     }
     /// The answer to "is a secret saved for `id`"; taken only while `id`'s confirm shows.
     pub fn set_stored(&mut self, id: &str, stored: Option<bool>) {
@@ -341,6 +368,13 @@ impl RemoveAsk {
                 settings_unread,
             } => self.leave_card(id, row, folder, settings_unread, false),
             RemoveFailure::Busy { folder } => self.leave_card(id, row, folder, false, true),
+            RemoveFailure::DataKept { folder } => {
+                let state = self.leave_card(id, row, folder, false, false);
+                if let Some(l) = self.leftovers.get_mut(id) {
+                    l.data_kept = true;
+                }
+                state
+            }
         };
         self.states.insert(id.into(), state);
     }
@@ -369,6 +403,8 @@ impl RemoveAsk {
                 list_unread: false,
                 secrets_kept: false,
                 busy,
+                data_kept: false,
+                choice: self.confirmed_choice.get(id).copied().unwrap_or_default(),
                 state: LeftoverState::Shown,
             },
         );
@@ -387,18 +423,27 @@ impl RemoveAsk {
             }) => {
                 l.settings_unread = settings_unread;
                 (l.list_unread, l.secrets_kept, l.busy) = (false, false, false);
+                l.data_kept = false;
                 l.state = LeftoverState::Again;
             }
             Err(RemoveFailure::ListNotRead { .. }) => {
                 (l.list_unread, l.secrets_kept, l.busy) = (true, false, false);
+                l.data_kept = false;
                 l.state = LeftoverState::Again;
             }
             Err(RemoveFailure::SecretsKept) => {
                 (l.list_unread, l.secrets_kept, l.busy) = (false, true, false);
+                l.data_kept = false;
                 l.state = LeftoverState::Again;
             }
             Err(RemoveFailure::Busy { .. }) => {
                 (l.list_unread, l.secrets_kept, l.busy) = (false, false, true);
+                l.data_kept = false;
+                l.state = LeftoverState::Again;
+            }
+            Err(RemoveFailure::DataKept { .. }) => {
+                (l.list_unread, l.secrets_kept, l.busy) = (false, false, false);
+                l.data_kept = true;
                 l.state = LeftoverState::Again;
             }
             Err(why) => self.listed_again(id, &why),
@@ -454,14 +499,25 @@ impl RemoveAsk {
     pub fn pending(&self) -> Option<&str> {
         self.asked.as_deref()
     }
+    /// Cancel: the question and the pick go (the next ask starts at Keep).
     pub fn cancel(&mut self) {
-        self.asked = None;
+        if let Some(id) = self.asked.take() {
+            self.confirmed_choice.remove(&id);
+        }
         self.stored = None;
+        self.choice = DataChoice::Keep;
+    }
+    /// The pick `id`'s confirm went with (Keep unless Delete was picked), for its Remove and its
+    /// Finish removing.
+    pub fn confirmed_choice(&self, id: &str) -> DataChoice {
+        self.confirmed_choice.get(id).copied().unwrap_or_default()
     }
     /// The confirm's Remove for `id`: `true` once, and only when that module was asked about.
     pub fn confirm(&mut self, id: &str) -> bool {
         if self.asked.as_deref() == Some(id) {
-            self.cancel();
+            self.asked = None;
+            self.stored = None;
+            self.confirmed_choice.insert(id.into(), self.choice);
             return true;
         }
         false
@@ -3691,6 +3747,8 @@ mod tests {
             list_unread: false,
             secrets_kept: false,
             busy: false,
+            data_kept: false,
+            choice: DataChoice::Keep,
             state,
         }
     }
@@ -3809,6 +3867,59 @@ mod tests {
             folder: "C:\\h".into(),
             settings_unread,
         }
+    }
+
+    /// What must hold: the data pick starts at Keep, survives a failed Remove's Try again,
+    /// goes with Cancel, and the card of a data-kept failure remembers it.
+    #[test]
+    fn the_data_pick_starts_at_keep_and_follows_the_retry_rules() {
+        let mut a = RemoveAsk::default();
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Keep);
+        a.set_choice(DataChoice::Delete);
+        a.cancel();
+        assert_eq!(a.choice(), DataChoice::Keep, "Cancel forgets it");
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Keep);
+        a.set_choice(DataChoice::Delete);
+        assert!(a.confirm("art"));
+        assert_eq!(a.confirmed_choice("art"), DataChoice::Delete);
+        a.failed("art", Some(("Art".into(), false)), RemoveFailure::Kept);
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Delete, "Try again keeps the pick");
+        a.cancel();
+        a.ask("art");
+        assert_eq!(a.choice(), DataChoice::Keep, "a new question after Cancel");
+        a.set_choice(DataChoice::Delete);
+        a.ask("other");
+        assert_eq!(a.choice(), DataChoice::Keep, "another app starts at Keep");
+    }
+
+    /// What must hold: a data-kept failure leaves a card that says only the data is left and
+    /// carries the pick; Finish removing keeps that until another reason replaces it.
+    #[test]
+    fn a_data_kept_failure_leaves_a_card_with_the_pick() {
+        let kept = || RemoveFailure::DataKept {
+            folder: "C:\\h".into(),
+        };
+        let mut a = RemoveAsk::default();
+        a.ask("art");
+        a.set_choice(DataChoice::Delete);
+        a.confirm("art");
+        a.capture("art", "Art", false);
+        a.failed("art", None, kept());
+        let l = &a.leftovers()["art"];
+        assert!((l.data_kept, l.choice) == (true, DataChoice::Delete));
+        assert!(!l.busy && !l.secrets_kept && !l.list_unread && !l.settings_unread);
+        assert_eq!(a.state("art"), Some(Removal::Removing));
+        a.finished("art", Err(kept()));
+        assert!(a.leftovers()["art"].data_kept);
+        assert_eq!(a.leftovers()["art"].state, LeftoverState::Again);
+        a.finished("art", Err(RemoveFailure::SecretsKept));
+        assert!(!a.leftovers()["art"].data_kept);
+        a.finished("art", Err(kept()));
+        a.finished("art", Ok(()));
+        assert_eq!(a.leftovers()["art"].state, LeftoverState::Done);
     }
 
     /// What must hold: a card whose last try found Hideout busy gives that reason, the same

@@ -1,5 +1,6 @@
 use super::*;
 use hideout_shell::modules_list::Installed;
+use hideout_supervisor::data_choice::DataChoice;
 use serde_json::json;
 
 #[test]
@@ -203,7 +204,7 @@ impl Actions for Log {
     fn force_update(&self, id: &str) {
         self.0.borrow_mut().push(format!("force {id}"));
     }
-    fn remove(&self, id: &str) -> Result<(), String> {
+    fn remove(&self, id: &str, _: DataChoice) -> Result<(), String> {
         self.0.borrow_mut().push(format!("remove {id}"));
         // "m.bad" is a module the supervisor can't remove.
         if id == "m.bad" {
@@ -2982,7 +2983,7 @@ impl Actions for BusyRemover {
     }
     fn check_for_updates(&self, _: &str) {}
     fn force_update(&self, _: &str) {}
-    fn remove(&self, _: &str) -> Result<(), String> {
+    fn remove(&self, _: &str, _: DataChoice) -> Result<(), String> {
         if !self.listed {
             save_list(&self.home, &[]);
         }
@@ -2999,6 +3000,7 @@ impl Actions for BusyRemover {
         &self,
         id: &str,
         _: bool,
+        _: DataChoice,
     ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
         let why = hideout_supervisor::driver::NotFinished::ListBusy;
         Err(finish_failure(&self.home, id, &why))
@@ -3091,7 +3093,7 @@ impl Actions for HalfRemover {
         self.log.borrow_mut().push(format!("ask {id}"));
         self.asked.borrow_mut().push(answer);
     }
-    fn remove(&self, id: &str) -> Result<(), String> {
+    fn remove(&self, id: &str, _: DataChoice) -> Result<(), String> {
         self.log.borrow_mut().push(format!("remove {id}"));
         save_list(&self.home, &[]);
         Err("a file is held".into())
@@ -3103,6 +3105,7 @@ impl Actions for HalfRemover {
         &self,
         id: &str,
         adopted: bool,
+        _: DataChoice,
     ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
         self.log.borrow_mut().push(format!("finish {id} {adopted}"));
         if self.held.get() {
@@ -3224,7 +3227,7 @@ impl Actions for AddedAgain {
     }
     fn check_for_updates(&self, _: &str) {}
     fn force_update(&self, _: &str) {}
-    fn remove(&self, _: &str) -> Result<(), String> {
+    fn remove(&self, _: &str, _: DataChoice) -> Result<(), String> {
         self.found.set(true);
         if self.later {
             return Ok(());
@@ -3461,7 +3464,7 @@ impl Actions for NeedsOk {
     }
     fn check_for_updates(&self, _: &str) {}
     fn force_update(&self, _: &str) {}
-    fn remove(&self, _: &str) -> Result<(), String> {
+    fn remove(&self, _: &str, _: DataChoice) -> Result<(), String> {
         Ok(())
     }
 }
@@ -3623,4 +3626,140 @@ fn a_turn_on_that_needs_the_ok_shows_what_is_saved() {
         assert!(!counted(&texts), "later: {later}: {texts:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
+}
+
+/// A supervisor that records the data choice of each Remove and Finish removing. A Remove
+/// takes the record out and fails to delete the data until `held` is cleared.
+struct DataRemover {
+    home: std::path::PathBuf,
+    held: std::cell::Cell<bool>,
+    sent: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl Actions for DataRemover {
+    fn start_normally(&self) {}
+    fn start_again(&self, _: &str) {}
+    fn start_with_defaults(&self, _: &str) {}
+    fn go_back(&self, _: &str) {}
+    fn turn_off(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn turn_on(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn check_for_updates(&self, _: &str) {}
+    fn force_update(&self, _: &str) {}
+    fn remove(&self, id: &str, choice: DataChoice) -> Result<(), String> {
+        self.sent
+            .borrow_mut()
+            .push(format!("remove {id} {choice:?}"));
+        save_list(&self.home, &[]);
+        Err("its data was kept".into())
+    }
+    fn remove_failure(&self, _: &str) -> hideout_shell::modules_list::RemoveFailure {
+        hideout_shell::modules_list::RemoveFailure::DataKept {
+            folder: self.home.display().to_string(),
+        }
+    }
+    fn finish_removal(
+        &self,
+        id: &str,
+        adopted: bool,
+        choice: DataChoice,
+    ) -> Result<(), hideout_shell::modules_list::RemoveFailure> {
+        self.sent
+            .borrow_mut()
+            .push(format!("finish {id} {adopted} {choice:?}"));
+        if self.held.get() {
+            return Err(self.remove_failure(id));
+        }
+        Ok(())
+    }
+}
+
+/// What must hold: the page sends the pick of the confirm (Keep unless Delete was picked) with
+/// the Remove; a data-kept failure leaves a card that remembers the pick, and Finish removing
+/// sends the same pick again until it works.
+#[test]
+fn the_page_carries_the_data_choice_through_remove_and_finish_removing() {
+    use hideout_shell::modules_list::{Click, LeftoverState};
+    for (pick, name) in [(DataChoice::Keep, "Keep"), (DataChoice::Delete, "Delete")] {
+        let home = empty_folder(&format!("remove-choice-{name}"));
+        save_list(&home, &["m.a"]);
+        let fake = DataRemover {
+            home: home.clone(),
+            held: std::cell::Cell::new(true),
+            sent: Default::default(),
+        };
+        let sent = fake.sent.clone();
+        let mut page = ModulesPage {
+            installed: vec![Installed {
+                adopted: false,
+                id: "m.a".into(),
+                name: "Art".into(),
+                version: "1.0.0".into(),
+                enabled: false,
+                dev: false,
+                dev_folder: None,
+            }],
+            facts: None,
+            actions: Some(Box::new(fake)),
+            safe_by_closes: false,
+            finder: None,
+            fresh: None,
+            grant: None,
+            perm: None,
+            discover: None,
+            restarts: Default::default(),
+            done: Default::default(),
+            ask: Default::default(),
+            told: Default::default(),
+            off_for_update: Default::default(),
+            focus_row: None,
+            no_card: Default::default(),
+            host: None,
+        };
+        page.on_click(Click::AskRemove("m.a".into()));
+        assert_eq!(
+            page.ask.choice(),
+            DataChoice::Keep,
+            "a new question starts at Keep"
+        );
+        page.ask.set_choice(pick);
+        page.on_click(Click::Remove("m.a".into()));
+        let leftover = &page.ask.leftovers()["m.a"];
+        assert!(leftover.data_kept);
+        assert_eq!(leftover.choice, pick);
+        page.on_click(Click::FinishRemove("m.a".into()));
+        assert_eq!(page.ask.leftovers()["m.a"].state, LeftoverState::Again);
+        assert!(page.ask.leftovers()["m.a"].data_kept);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(
+            *sent.borrow(),
+            [
+                format!("remove m.a {pick:?}"),
+                format!("finish m.a false {pick:?}")
+            ]
+        );
+    }
+}
+
+/// What must hold: a data-kept reason of a Finish removing reaches the card as such.
+#[cfg(windows)]
+#[test]
+fn a_data_kept_finish_is_told_as_data_kept() {
+    use hideout_shell::modules_list::RemoveFailure;
+    let home = empty_folder("finish-data-kept");
+    save_list(&home, &[]);
+    assert_eq!(
+        finish_failure(
+            &home,
+            "m.a",
+            &hideout_supervisor::driver::NotFinished::DataKept("a file is held".into())
+        ),
+        RemoveFailure::DataKept {
+            folder: home.display().to_string()
+        }
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

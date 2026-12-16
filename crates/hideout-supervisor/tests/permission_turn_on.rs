@@ -551,7 +551,7 @@ fn remove_ends_what_an_ended_instance_left_running() {
     }
     assert!(sup.retired_jobs() >= 1, "the helper's job was dropped");
     assert!(Process::open(pid).is_ok_and(|p| p.running()));
-    let _ = sup.remove(&id);
+    let _ = sup.remove(&id, None);
     assert!(
         ends_within(pid, 20),
         "Remove left the module's helper running"
@@ -628,7 +628,7 @@ fn a_turn_off_after_a_hub_restart_ends_what_the_app_started_before_it() {
 #[test]
 fn a_remove_after_a_hub_restart_ends_what_the_app_started_before_it() {
     let (_base, id, app, leftover, sup) = taken_back("restartremove");
-    let _ = sup.remove(&id);
+    let _ = sup.remove(&id, None);
     assert!(ends_within(app, 20), "the app runs on");
     assert!(ends_within(leftover, 20), "what it started runs on");
     no_job_is_kept(&sup);
@@ -714,7 +714,7 @@ fn a_listed_job_stays_listed_across_hub_restarts_and_is_ended_with_the_app() {
     }
     let sup = common::start(&home, hub());
     assert!(held.0[0].running(), "ended with the app still on");
-    let _ = sup.remove(&id);
+    let _ = sup.remove(&id, None);
     assert!(ends_within(pid, 20), "Remove left what was listed running");
     no_job_is_kept(&sup);
     drop(sup);
@@ -776,7 +776,7 @@ fn a_listed_job_is_found_again_after_its_first_processes_have_ended() {
         written_down(&home, newest, 20),
         "the next hub wasn't told of it"
     );
-    let _ = sup.remove(&id);
+    let _ = sup.remove(&id, None);
     assert!(
         ends_within(later, 20) && ends_within(newest, 20),
         "Remove left what was listed running"

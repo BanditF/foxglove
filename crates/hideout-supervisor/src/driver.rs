@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hideout_contract::capability::has_switch;
+use hideout_contract::module::DataPolicy;
 use hideout_registry::hub_config::HubConfig;
 use hideout_registry::inventory::Inventory;
 use hideout_registry::{Kept, NoAddition, Registry};
@@ -25,6 +26,7 @@ use hideout_router::{ModuleEntry, Out, Router};
 use serde_json::Value;
 
 use crate::contain::{Held, Open};
+use crate::data_choice::{resolve, DataChoice};
 use crate::instances::{
     self, Instances, Left, Listed, Match, Member, Record, RunMode, Seen, TakeBack,
 };
@@ -62,9 +64,17 @@ pub enum NotFinished {
     /// Not every secret saved for the app could be deleted. The rest of the cleanup was still
     /// tried.
     SecretsKept(String),
+    /// The rest of the removal is done (record, secrets) but the data the user asked to delete
+    /// was kept: a delete that failed, an app installed again or running, or a Hideout that was
+    /// restarted ([`DATA_KEPT_RESTARTED`]). The text says why. Finish removing can try again.
+    DataKept(String),
     /// Anything else: the app runs or is listed, or a file or the settings file failed.
     Other(String),
 }
+
+/// Why a Finish removing that was asked to delete the data kept it: this run of Hideout never
+/// saw the Remove, so the app's policy is not known.
+pub const DATA_KEPT_RESTARTED: &str = "Hideout was restarted, so your data was kept";
 
 /// The log's reason when the list could not be held.
 fn not_held(e: &std::io::Error) -> String {
@@ -664,7 +674,15 @@ struct Inner {
     withdrawals: Mutex<BTreeMap<String, Withdrawal>>,
     /// Modules asked to be removed (Remove from Hideout) while they run: stopped first, removed
     /// from the registry when their instance ends ([`Supervisor::remove`]).
-    removing: Mutex<BTreeMap<String, Asked>>,
+    removing: Mutex<BTreeMap<String, (Asked, DataChoice)>>,
+    /// The `[lifecycle] data` policy each app had when its last Remove was asked (`None`: not
+    /// readable, or an app whose data is never deleted here), read before its record went:
+    /// Finish removing resolves the user's answer against it. Lost at a hub restart, which
+    /// keeps the data (the safe side).
+    data_policy: Mutex<BTreeMap<String, Option<DataPolicy>>>,
+    /// Apps whose last Remove or Finish removing finished everything but deleting the data
+    /// ([`Supervisor::take_data_kept`]).
+    data_kept: Mutex<BTreeSet<String>>,
     /// Apps whose last Remove found them added again ([`Supervisor::take_added_again`]).
     added_again: Mutex<BTreeSet<String>>,
     /// Apps whose last Remove could not hold the list because it was being saved
@@ -1198,6 +1216,8 @@ impl Supervisor {
             refresh: Mutex::new(None),
             withdrawals: Mutex::new(BTreeMap::new()),
             removing: Mutex::new(BTreeMap::new()),
+            data_policy: Mutex::new(BTreeMap::new()),
+            data_kept: Mutex::new(BTreeSet::new()),
             added_again: Mutex::new(BTreeSet::new()),
             list_busy: Mutex::new(BTreeSet::new()),
             on_busy: Mutex::new(BTreeSet::new()),
@@ -2572,23 +2592,62 @@ impl Supervisor {
     /// It removes the addition listed when it was asked, and no other: an app added again under
     /// the id meanwhile stays listed with its own secrets, the answer is `Err` and
     /// [`Supervisor::take_added_again`] says so.
-    pub fn remove(&self, id: &str) -> Result<(), String> {
+    ///
+    /// `answer` is the user's pick for the app's data: `None` (no one was asked: every caller
+    /// but the Apps page) keeps it. [`resolve`] turns the app's `[lifecycle] data` policy and
+    /// the answer into Keep or Delete; Delete runs last, after the app is stopped and its
+    /// record and secrets are gone. If that delete fails the app stays removed, `Err` is
+    /// returned and [`Supervisor::take_data_kept`] says so once.
+    pub fn remove(&self, id: &str, answer: Option<DataChoice>) -> Result<(), String> {
         let asked = hideout_registry::secrets_addition(&self.0.home, id);
+        // The policy is read before the record goes: after it there is no manifest.
+        let policy = self.data_policy_of(id);
+        let choice = resolve(policy.flatten(), answer);
+        // Only an installed app's policy is written down: a second Remove of an app that is
+        // already gone (no record, no manifest) must not wipe what the first one read.
+        if let Some(policy) = policy {
+            self.0.data_policy.lock().unwrap().insert(id.into(), policy);
+        }
         self.0.added_again.lock().unwrap().remove(id);
         self.0.list_busy.lock().unwrap().remove(id);
+        self.0.data_kept.lock().unwrap().remove(id);
         if self.0.live.lock().unwrap().contains_key(id) {
-            self.0.removing.lock().unwrap().insert(id.into(), asked);
+            self.0
+                .removing
+                .lock()
+                .unwrap()
+                .insert(id.into(), (asked, choice));
             self.feed(Ev::Disable { id: id.into() });
             // It may have ended between the check and the flag.
             if !self.0.live.lock().unwrap().contains_key(id) {
                 let waiting = self.0.removing.lock().unwrap().remove(id);
-                if let Some(asked) = waiting {
-                    return self.finish_remove(id, asked);
+                if let Some((asked, choice)) = waiting {
+                    return self.finish_remove(id, asked, choice);
                 }
             }
             return Ok(());
         }
-        self.finish_remove(id, asked)
+        self.finish_remove(id, asked, choice)
+    }
+
+    /// The `[lifecycle] data` policy of `id`. `None`: the app has no record (or the registry
+    /// can't be read). `Some(None)`: installed, but no readable manifest, or an app whose data
+    /// a Remove never deletes (a lab module).
+    fn data_policy_of(&self, id: &str) -> Option<Option<DataPolicy>> {
+        let reg = Registry::open_from_env(&self.0.home).ok()?;
+        if !reg.inventory.modules.contains_key(id) {
+            return None;
+        }
+        if reg.is_lab(id) {
+            return Some(None);
+        }
+        Some(reg.manifest(id).map(|m| m.lifecycle_data))
+    }
+
+    /// Whether the last Remove or Finish removing of `id` finished except for deleting its
+    /// data, which stays. Says so once.
+    pub fn take_data_kept(&self, id: &str) -> bool {
+        self.0.data_kept.lock().unwrap().remove(id)
     }
 
     /// Whether the last Remove of `id` ended because the app was added again while it ran. Says
@@ -2638,10 +2697,10 @@ impl Supervisor {
     /// The registry's own "running" guard can't fire here (this opens a fresh registry; only the
     /// supervisor knows what runs), so the supervisor's `live` map is the guard: nothing is
     /// removed while an instance of the module is live.
-    fn finish_remove(&self, id: &str, asked: Asked) -> Result<(), String> {
+    fn finish_remove(&self, id: &str, asked: Asked, choice: DataChoice) -> Result<(), String> {
         let mut busy = false;
         let read = list_stamp(&self.0.home);
-        let done = self.remove_ended(id, asked, &mut busy);
+        let done = self.remove_ended(id, asked, choice, &mut busy);
         // A Remove that stopped the app and then failed: while the file still says on, it
         // isn't Off (#1553).
         let stopped = self.0.policy.lock().unwrap().state(id) == Some(State::Off);
@@ -2662,7 +2721,13 @@ impl Supervisor {
 
     /// `busy` is set when the registry's removal was refused because a file was being saved
     /// (#1553).
-    fn remove_ended(&self, id: &str, asked: Asked, busy: &mut bool) -> Result<(), String> {
+    fn remove_ended(
+        &self,
+        id: &str,
+        asked: Asked,
+        choice: DataChoice,
+        busy: &mut bool,
+    ) -> Result<(), String> {
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(format!("{id} is still running"));
         }
@@ -2704,6 +2769,7 @@ impl Supervisor {
                 }
                 not_held(&e)
             })?;
+        let list_gone = listed == OnList::Gone;
         match listed {
             OnList::Gone | OnList::Lab => {}
             OnList::Listed(now) => {
@@ -2729,7 +2795,48 @@ impl Supervisor {
         done?;
         self.forget(id);
         log::info!("supervisor: {id} removed from Hideout");
+        // Last: the app is stopped, its record and its secrets are gone (`OnList::Gone`: an
+        // app another record holds, or a lab module, never gets here).
+        if choice == DataChoice::Delete && list_gone {
+            self.delete_data(id)?;
+        }
+        self.0.data_policy.lock().unwrap().remove(id);
         Ok(())
+    }
+
+    /// Deletes what Hideout kept of `id`'s data ([`Registry::delete_app_data`]), under the hold
+    /// of the saved list: the delete runs only while that list still says the app is gone (an
+    /// app installed again meanwhile keeps its data) and no instance of it is live. A failure,
+    /// or a refusal, keeps the data and is remembered for [`Supervisor::take_data_kept`].
+    fn delete_data(&self, id: &str) -> Result<(), String> {
+        let home = &self.0.home;
+        // A test seam, outside the hold: what runs here may change the saved list.
+        launch_hook(&format!("deleting data {id}"));
+        let done = self
+            .with_list_held(id, |listed, _| {
+                if listed != OnList::Gone {
+                    return Err(format!("{id} was installed again, so its data was kept"));
+                }
+                if self.0.live.lock().unwrap().contains_key(id) {
+                    return Err(format!("{id} is running, so its data was kept"));
+                }
+                Registry::open_from_env(home)
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|reg| reg.delete_app_data(id).map_err(|e| e.to_string()))
+            })
+            .map_err(|e| not_held(&e))
+            .and_then(|r| r);
+        match done {
+            Ok(_) => {
+                log::info!("supervisor: {id}: its data is deleted");
+                Ok(())
+            }
+            Err(why) => {
+                log::warn!("supervisor: {id}: its data was kept ({why})");
+                self.0.data_kept.lock().unwrap().insert(id.into());
+                Err(format!("{id} was removed, but its data was kept: {why}"))
+            }
+        }
     }
 
     /// The question of every secret name saved for `id`: what removing it deletes. Run the
@@ -2742,7 +2849,19 @@ impl Supervisor {
     /// ([`Registry::finish_removal`]). Refused while an instance is live or the app is listed.
     /// `adopted`: what the app was when the user confirmed the Remove. `Ok` only when the
     /// app's saved secrets were deleted too.
-    pub fn finish_removal(&self, id: &str, adopted: bool) -> Result<(), NotFinished> {
+    ///
+    /// `answer`: the user's pick for the app's data, the one given to the Remove. It is resolved
+    /// again against the policy the Remove read ([`resolve`]). A Hideout restarted since has no
+    /// policy: it keeps the data and says so ([`NotFinished::DataKept`]). A Delete runs only
+    /// once the record and the secrets are gone (the cleanup before it is safe to repeat), and
+    /// a failure of it alone is [`NotFinished::DataKept`], so a retry only deletes.
+    pub fn finish_removal(
+        &self,
+        id: &str,
+        adopted: bool,
+        answer: Option<DataChoice>,
+    ) -> Result<(), NotFinished> {
+        self.0.data_kept.lock().unwrap().remove(id);
         if self.0.live.lock().unwrap().contains_key(id) {
             return Err(NotFinished::Other(format!("{id} is still running")));
         }
@@ -2782,6 +2901,17 @@ impl Supervisor {
         }
         secrets?;
         rest.map_err(NotFinished::Other)?;
+        let stored = self.0.data_policy.lock().unwrap().get(id).copied();
+        if answer == Some(DataChoice::Delete) && stored.is_none() {
+            // No Remove of this app was seen by this run (Hideout was restarted): the policy
+            // can't be checked, so nothing is deleted, and the user is told.
+            log::warn!("supervisor: {id}: no policy remembered; its data was kept");
+            return Err(NotFinished::DataKept(DATA_KEPT_RESTARTED.into()));
+        }
+        if resolve(stored.flatten(), answer) == DataChoice::Delete {
+            self.delete_data(id).map_err(NotFinished::DataKept)?;
+        }
+        self.0.data_policy.lock().unwrap().remove(id);
         log::info!("supervisor: {id}: its removal is finished");
         Ok(())
     }
@@ -4660,9 +4790,9 @@ fn ended(me: Weak<Inner>, id: &str, instance: u64, code: i64) {
     }
     // A Remove from Hideout asked while it ran: it has stopped, now it goes.
     let removing = sup.0.removing.lock().unwrap().remove(id);
-    if let Some(asked) = removing {
+    if let Some((asked, choice)) = removing {
         if !sup.0.live.lock().unwrap().contains_key(id) {
-            let done = sup.finish_remove(id, asked);
+            let done = sup.finish_remove(id, asked, choice);
             if let Err(e) = &done {
                 log::warn!("supervisor: {id}: not removed after it stopped: {e}");
             }
