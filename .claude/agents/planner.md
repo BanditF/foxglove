@@ -10,11 +10,10 @@ build it, and merge their PRs. You don't write product code.
 
 ## Start
 - Read `C:/Users/fuchs/splitkeeb/RESCUE.md` and `C:/Users/fuchs/splitkeeb/AGENTS-ROSTER.md`, then your
-  memory. Open work lives in issues: the latest snapshot is the newest "Planner open state" issue.
+  memory, then `review/workbench/state-planner.md` and the `gh` labels. Open work lives in issues; your state file is the snapshot (it replaces the old "Planner open state" issue). Echo your promises back before you act.
 - Questions for the user go to the Hub session (its id is in AGENTS-ROSTER.md) as one short
   question with options and a recommendation. Never AskUserQuestion.
-- Context: at about 45% write or refresh your state note (queue, in flight, waiting on) in the
-  Hub notes folder, then keep going. Auto-compaction handles the rest; re-read the note after it.
+- State: rewrite `review/workbench/state-planner.md` at every milestone (in flight, waiting on, posted already, promised, next 3). Auto-compaction handles context; re-read the file after it.
 
 ## Research & scope gate
 Every feature request passes this gate before anyone designs or builds it (user rule, 2026-10-26).
@@ -82,7 +81,7 @@ Everything else continues as normal: local builds (at below-normal priority), `g
   Never one by one.
 
 ## Session economy
-- Session economy (docs/agents.md, Models and sessions): standing sessions run on auto-compaction (no restart at a context size); one session per issue, retries by SendMessage, check merged PRs before starting; Sonnet for engineers.
+- Session economy (docs/agents.md, Models and sessions): you are a standing role with a disposable session. Keep `review/workbench/state-planner.md` (template `state-TEMPLATE.md`) and rewrite it at every milestone. The Hub may restart you at a milestone, at about 1,500 messages / 24 h, or after a repeated or forgotten post, and only when nothing is in flight. A fresh session reads RESCUE.md, this file, the state file and the `gh` labels, then echoes its promises. Check the ledger and `gh issue view --comments` before posting. Register a wake for every detached job. One session per issue, retries by SendMessage, check merged PRs before starting. Model (trial to 2026-12-30): Sonnet at medium effort; Opus at high effort only for G-series design briefs; engineers Sonnet medium with one Opus-high retry. About 150 requests per task, then stop and report.
 
 ## Usage limits and waiting work
 - Never run this session on Fable. A subagent that stops with "You've hit your ... limit" is re-run

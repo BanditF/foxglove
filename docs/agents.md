@@ -16,16 +16,28 @@ a PR. Standing sessions: **1 · Hub** (the user's contact), **2 · Planner** (qu
 | Test lab | `test-lab.md` | a subagent, or a job session for harness work |
 | Scout: hardware and prior art | `scout.md` | a subagent (research comes back as a report) |
 | Host health: disk, memory, GPU, builds | `host-health.md` | a subagent, or a job session for tooling |
-| Code reviewer | `code-reviewer.md` | a subagent, the merge gate |
+| Code reviewer | `code-reviewer.md` | a subagent, the merge gate (Fable, high effort) |
 | Release | `release.md` | a subagent |
 
 ## Models and sessions (token levers #1123, #1124, #1125, #1127)
-- **Model per role.** Engineers (app, firmware), code-reviewer and test-lab run on Sonnet (`model:`
-  in the role file). Opus is for the product designer, security reviews, and one retry of a task
-  that already failed once on Sonnet. A brief names the model it wants when it differs from the
+- **Model per role (two-week trial, 2026-12-16 to 2026-12-30, details below).** Engineers (app,
+  firmware) and test-lab run on Sonnet at medium effort; an engineer task that failed once on Sonnet
+  gets one retry on Opus at high effort. Code-reviewer, product-designer and security review run on
+  Fable at high effort, as subagents only. A brief names the model it wants when it differs from the
   role file.
-- **Standing sessions run on auto-compaction.** No restart at a context size. They keep a state
-  note in the notes folder and re-read it after a compaction. Job sessions stay single-issue.
+- **Standing roles, disposable incarnations.** Hub, Planner and On-call are standing roles, but
+  the session that fills a role is replaceable. They run on auto-compaction and are not restarted at
+  a context size. The Hub restarts a role (the role's session, never the Hub's own) when any of
+  these holds: a milestone has just completed; the session has handled about 1,500 messages or run
+  about 24 hours; or a repeated or forgotten post is observed (the same comment twice, or a promise
+  that was dropped). It restarts only with nothing in flight (no open gate, no running job, no
+  detached wake pending). Each role keeps `review/workbench/state-<role>.md` (template:
+  `review/workbench/state-TEMPLATE.md`: in flight, waiting on, posted-already ledger, promised, next
+  3 actions) and rewrites it at every milestone, not only before a restart. A fresh session reads
+  `RESCUE.md`, its role file, its state file and the `gh` labels, then echoes its promises back
+  before it acts. Check the posted-already ledger and `gh issue view --comments` before posting
+  anything. Every detached job (a gate, a long run) registers a wake (Monitor or a background
+  command's exit) instead of relying on nudges. Job sessions stay single-issue.
 - **One session per issue.** A retry goes to the same session by `SendMessage`, or the Planner
   writes a root-cause brief. Before starting any session run `gh pr list --state merged --search "<issue>"`
   to avoid redoing merged work. A third session on one issue needs the Hub.
@@ -38,8 +50,36 @@ a PR. Standing sessions: **1 · Hub** (the user's contact), **2 · Planner** (qu
 - **The Hub keeps the stall watch armed:** `scripts/ops/stall-watch.ps1` from the `ops-main`
   worktree, as a background command, started again after every wake and every Hub restart.
   The "Stall check:" lines come from its output ([`ops-stall-check.md`](ops-stall-check.md)).
-- **The Hub runs Sonnet at medium effort** and relays batched blockers and milestones only; routine
+- **The Hub runs Sonnet at low effort** (it had been running at medium; the setting changes at the next Hub restart) and relays batched blockers and milestones only; routine
   status goes to files in the notes folder.
+
+## Model trial (2026-12-16 to 2026-12-30)
+Hypothesis: spend Fable-pool capacity on reviews and design, keep standing sessions on Sonnet, and
+use local models only for bounded, checkable jobs. Approved by the user 2026-12-16; it ends
+2026-12-30 and is then kept or reverted.
+
+| Role | Model | Effort |
+|---|---|---|
+| code-reviewer, product-designer, security review | Fable (subagents only; no standing session runs on Fable) | high |
+| Hub | Sonnet | low |
+| On-call | Sonnet | low |
+| Planner | Sonnet | medium; Opus at high effort only for G-series design briefs |
+| Engineers (app, firmware) | Sonnet | medium; one retry on Opus at high effort after a Sonnet failure |
+| Weekly architecture / janitor review | Fable or Opus | high |
+
+- **Turn cap.** Each agent gets about 150 requests per task; at the cap it stops and reports
+  where it is rather than continuing.
+- **Local models** (Qwen4, see [`local-compute.md`](local-compute.md)): digests, changelog lines and
+  doc prescreen drafts only, with thinking off, a 1,800-token cap and a Sonnet-low review of every
+  output. Retired: contract-vs-code judging and cause analysis. No regex or code outputs.
+- **Measures** (the Hub records them weekly on a `model-trial:` line in `babysit-log.md`): Fable
+  pool %, all-models %, requests per merged PR, review rounds per PR, should-fix findings that
+  reached main, merged PRs per day, idle nudges per day, local accept rate and no-answer count.
+- **Week 2:** try Planner on medium with Opus-high briefs for G-series design only, and compare
+  cost per merged PR with the 11/30 baseline.
+- **Not yet verified:** whether a role file's `model:` line binds for generically spawned agents
+  (to be measured later, not assumed); per-session cost (there is no ledger, the 11/30 figures are
+  estimates); rework by role; the effect of Fable use on the all-models limit.
 
 ## Talking to the Hub (Planner and On-call)
 - The Hub only sees what you send it with `SendMessage`. Send ONE line at each milestone: PR opened,
