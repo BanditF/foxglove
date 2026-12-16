@@ -2,6 +2,9 @@
 # wrapper, a fake game-check and a fake lms.exe. No model, no LM Studio, no network, no real gh.
 # Run by test-ops.ps1 (and so by check.ps1). Exit 0 if all pass.
 #   powershell -File scripts\ops\test-local-queue.ps1
+# -Part 1|2|3 runs one third of the checks (each part builds its own stubs and scratch folder, so test-ops.ps1 can run the three at once);
+# the default 0 runs all of them, in order.
+param([ValidateRange(0, 3)][int]$Part = 0)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 . (Join-Path $here 'ops-common.ps1')   # Invoke-HiddenText / Start-Hidden: every child below runs with no console window
@@ -118,7 +121,9 @@ switch ($env:LQ_LLM) {
     function Read-Log($n) { $p = Join-Path $tmp $n; if (Test-Path $p) { @(Get-Content $p) } else { @() } }
 
     # --- pure functions ---
+    $oneJob = @((Issue 1 "type: log-triage`ninput: $myLog"))   # shared by every part
     . $queue -OpsScripts $stub
+    if ($Part -in 0, 1) {
     $s = Get-JobSpec ([pscustomobject]@{ number = 7; title = 'x'; body = "intro`r`ntype: log-triage`r`ninput: ``C:\a\b.log```r`nprompt: focus on rust"; labels = @(@{ name = 'compute:local-llm' }) })
     Check 'spec: type, input and prompt parsed' ($s.Type -eq 'log-triage' -and $s.Input -eq 'C:\a\b.log' -and $s.Prompt -eq 'focus on rust')
     Check 'skip: runnable job has no reason' (-not (Get-SkipReason $s))
@@ -132,7 +137,9 @@ switch ($env:LQ_LLM) {
     Check 'path: sibling prefix refused' (-not (Resolve-AllowedInput 'C:\rr\b.log' @('C:\r')))
     $c = Format-Comment ((1..40 | ForEach-Object { "l$_" }) -join "`n") 'm1'
     Check 'comment: marker and at most 20 lines' (@($c -split "`n").Count -eq 20 -and $c.StartsWith('Local LLM draft (needs review): m1'))
+    }
 
+    if ($Part -in 0, 1) {
     # --- queue list and skips ---
     Reset-State
     Set-Issues @(
@@ -256,7 +263,9 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'name rule: a file not named hideout.exe is never run' ($code -eq 0 -and -not (Read-Log 'hub.log').Count -and $out -match 'posted 1' -and $out -match "Couldn't check whether the app's Gaming mode")
 
+    }
 
+    if ($Part -in 0, 2) {
     # --- SD5: the queue is a guest on the shared model server ---
     Check 'static: the queue source never says unload --all' (-not ((Get-Content -Raw $queue) -match "'--all'|unload\s+--all"))
     # pure
@@ -383,7 +392,9 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'gaming on: held, no lms call, wrapper never runs' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'lms.log').Count -and -not (Read-Log 'llm.log').Count)
     Reset-State
+    }
 
+    if ($Part -in 0, 3) {
     # --- review fixes (PR 1802) ---
     # S1: a list whose entries lack the fields we read (a renamed field) is no reading: the batch holds, never "nothing loaded"
     Reset-State; Set-Issues $oneJob; Set-Up '1'
@@ -455,6 +466,7 @@ switch ($env:LQ_LLM) {
     Reset-State; $env:LQ_LLM = 'fail'
     Run-Queue
     Check 'wrapper failure: exit 1, no comment, no label' ($code -eq 1 -and $out -match 'failed 1' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+    }
 }
 finally {
     Remove-Item Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_GAME_AT, Env:LQ_LLM, Env:LQ_SERVER_UP, Env:LQ_HUB_CODE, Env:LQ_HUB_ON_AT, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_GPU_LOCK, Env:LQ_GPU_LOCK -ErrorAction SilentlyContinue
