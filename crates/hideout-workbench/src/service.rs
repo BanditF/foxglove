@@ -371,6 +371,9 @@ struct Runner {
 
 /// The Workbench app.
 pub struct Service {
+    /// (G2a) The last local role picked, read from `workbench.toml` once and kept until a save
+    /// of the settings (None: not read yet; Some(None): read, no pick).
+    saved_role: std::sync::Mutex<Option<Option<String>>>,
     /// (W3-4c) Counts the Replaces and Removes of the key; runners carry the one they began in.
     key_gen: u64,
     store: Store,
@@ -718,6 +721,7 @@ impl Service {
         let mut generate = Generate::shipped(store.dir(), store.writable());
         generate.attach(tx.clone());
         Service {
+            saved_role: std::sync::Mutex::new(None),
             key_gen: 0,
             store,
             engine,
@@ -955,7 +959,7 @@ impl Service {
     /// the data has no roles.
     fn default_role(&self) -> Option<String> {
         let w = self.warm()?;
-        let saved = keyroute::last_role(self.store.dir());
+        let saved = self.saved_role();
         let offered = w.roles().offered();
         let spec = w.roles().spec();
         if offered.is_empty() {
@@ -965,6 +969,15 @@ impl Service {
             Some(r) if offered.iter().any(|o| o.id == r) => Some(r),
             _ => offered.first().map(|o| o.id.clone()),
         }
+    }
+
+    /// (G2a) The last role picked: read from the file once, then kept until the settings are
+    /// saved (the draft pages ask on every redraw and every visibility event).
+    fn saved_role(&self) -> Option<String> {
+        let mut cache = self.saved_role.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get_or_insert_with(|| keyroute::last_role(self.store.dir()))
+            .clone()
     }
 
     /// (G2a) A draft's role as it counts now: its pick while the page still offers it.
@@ -1024,7 +1037,13 @@ impl Service {
     /// (G2a) The model name shown for a conversation of `role`: the one the last list shows for
     /// it, else the engine's.
     fn role_model_name(&self, role: &Option<String>) -> String {
-        self.offered()
+        let offered = self.offered();
+        // With fewer than two models listed the page says the engine's name (as `local_options`
+        // does), so the header never differs from the option.
+        if offered.len() < 2 {
+            return self.engine.model_name.clone();
+        }
+        offered
             .into_iter()
             .find(|o| Some(&o.id) == role.as_ref())
             .map(|o| o.model)
@@ -1633,6 +1652,8 @@ impl Service {
     fn save_setting(&mut self, edit: impl FnOnce(&mut toml::Table)) -> Result<Value, RpcError> {
         let dir = self.store.dir().to_path_buf();
         let id = self.engine.id.clone();
+        // The next read of the role pick sees the file as this save leaves it.
+        *self.saved_role.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match crate::settings::save(&dir, &id, edit) {
             Ok(saved) => {
                 if let crate::settings::Saved::SetAside(to) = saved {

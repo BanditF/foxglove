@@ -169,6 +169,9 @@ end of the load, so the queue and other jobs cannot slip in between. Whatever th
 models, and the queue never unloads either. A conversation answering on one model keeps it: a start for the
 other role then fails with a refusal and nothing is unloaded (waiting for it is a later slice). A load of the other
 model that someone else made is never unloaded; the fit check decides.
+With the quick helper shipped (G2b), a view is a swap: each page view of a conversation of the other role wakes
+that role's model, so going back and forth between a deep thinker tab and a quick helper tab swaps (about 20 to 30
+seconds each time, the lock held). That is by design, and the new conversation page says how long a switch takes.
 
 **Review step:** a Sonnet agent at low effort reads every `local-review` comment against its input
 before anything is used or posted outward; then the Planner closes the issue or relabels it

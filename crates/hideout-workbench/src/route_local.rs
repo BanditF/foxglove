@@ -1372,7 +1372,13 @@ impl LocalRoute {
             .filter(|l| l.instances.iter().any(|i| self.ours.contains(i)))
             .collect();
         for spec in candidates.iter().copied() {
-            let Some(e) = list.iter().find(|l| glob(&spec.pattern, &l.id)) else {
+            // The same model the page's choice names (`Roles::offered`): of several ids that match,
+            // the first by id, whatever order the server lists them in.
+            let Some(e) = list
+                .iter()
+                .filter(|l| glob(&spec.pattern, &l.id))
+                .min_by(|a, b| a.id.cmp(&b.id))
+            else {
                 misses.push(Miss::Missing {
                     name: spec.name.clone(),
                 });

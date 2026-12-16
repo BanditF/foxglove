@@ -680,6 +680,27 @@ pub fn choice_list_height(ui: &Ui, options: usize) -> f32 {
     options.min(CHOICE_ROWS) as f32 * row + 8.0
 }
 
+/// The chosen name a `choice` draws and the width of its box: the whole name when it is longer
+/// than [`CHOICE_CHARS`] but fits on the line (a long label such as "This PC, quick helper
+/// (model)" is not cut at a narrow window); else the name cut with an ellipsis (its full name is
+/// the tooltip), in the usual width. `room` is the line, or the cell inside a `grid`. The accessible name is the full value either way.
+fn choice_shown(ui: &Ui, current: &str, room: f32) -> (String, f32) {
+    let cut = ellipsize(current, CHOICE_CHARS);
+    if cut == current {
+        return (cut, CHOICE_WIDTH);
+    }
+    let spacing = ui.spacing();
+    let whole = text_width(ui, current.into(), egui::TextStyle::Button)
+        + spacing.icon_spacing
+        + spacing.icon_width
+        + 2.0 * spacing.button_padding.x;
+    if whole <= room {
+        (current.to_string(), whole.max(CHOICE_WIDTH))
+    } else {
+        (cut, CHOICE_WIDTH)
+    }
+}
+
 /// `text` cut to `max` characters with a trailing ellipsis; unchanged when it fits.
 pub fn ellipsize(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1121,7 +1142,11 @@ fn words_room(ui: &Ui, n: &Node, p: &Map<String, Value>, d: &Draw) -> Option<f32
         "choice" => {
             let current = s(p, "value").unwrap_or_default();
             let label = s(p, "label").unwrap_or_default();
-            choice_room(ui, label, &ellipsize(current, CHOICE_CHARS))
+            choice_room(
+                ui,
+                label,
+                &choice_shown(ui, current, d.cell.unwrap_or_else(|| ui.available_width())).0,
+            )
         }
         "section" => {
             let words = s(p, "title").or(s(p, "label")).unwrap_or_default();
@@ -1495,7 +1520,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             // (v1.45) `repick`: a pick of the option already shown is sent too.
             let repick = p.get("repick").and_then(Value::as_bool) == Some(true);
             // Capped width; a long name is cut with an ellipsis and the full name is the tooltip.
-            let shown = ellipsize(&current, CHOICE_CHARS);
+            let (shown, box_width) =
+                choice_shown(ui, &current, d.cell.unwrap_or_else(|| ui.available_width()));
             // The declared label is drawn left of the box, or above it where the two don't fit
             // beside each other, and is its accessible name with the current value:
             // "Chat profile, daily" (#1216). A box past the edge would widen the whole column.
@@ -1507,7 +1533,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     ui.label(&label);
                 }
                 let combo = egui::ComboBox::from_id_salt(d.salt(n))
-                    .width(CHOICE_WIDTH)
+                    .width(box_width)
                     .height(choice_list_height(ui, options.len()))
                     .selected_text(&shown);
                 let r = choice_box(ui, |ui, plain| {
@@ -2675,6 +2701,96 @@ mod tests {
             .iter()
             .any(|(_, n)| n.role() == egui::accesskit::Role::ComboBox
                 && n.label() == Some(want.as_str())));
+    }
+
+    /// The chosen name is drawn whole when it fits the line and cut (full name as the tooltip)
+    /// when it does not; a name of the usual length is unchanged. Window-free.
+    #[test]
+    fn a_long_choice_is_whole_where_it_fits_and_cut_where_it_does_not() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let long = "This PC, quick helper (inkling-2-mini)";
+        assert!(long.chars().count() > CHOICE_CHARS);
+        let at = |width: f32, value: &str| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            let mut got = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    got = Some(choice_shown(ui, value, ui.available_width()));
+                });
+            });
+            got.unwrap()
+        };
+        let (wide, w) = at(730.0, long);
+        assert_eq!(wide, long);
+        assert!((CHOICE_WIDTH..=730.0).contains(&w), "{w}");
+        let (narrow, w) = at(180.0, long);
+        assert_eq!(narrow, ellipsize(long, CHOICE_CHARS));
+        assert_eq!(w, CHOICE_WIDTH);
+        assert_eq!(at(730.0, "daily"), ("daily".to_string(), CHOICE_WIDTH));
+    }
+
+    /// A choice in a `grid` cell is measured against its cell (the line shared by the columns),
+    /// not what is left of the line: a name that fits a two-column cell is whole there and is
+    /// cut in a three-column cell.
+    #[test]
+    fn a_long_choice_in_a_grid_cell_is_measured_against_the_cell() {
+        let Some(fonts) = crate::render::test_fonts() else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let drawn = |columns: usize, long: &str| {
+            let choice = |id: &str| {
+                json!({"type": "choice", "id": id, "props": {
+                    "value": long, "options": [long, "x"]}})
+            };
+            let kids: Vec<Value> = (0..columns).map(|i| choice(&format!("c{i}"))).collect();
+            let tree = json!({"type": "column", "id": "root", "children": [
+                {"type": "grid", "id": "g", "props": {"columns": columns}, "children": kids}]});
+            let mut host = PanelHost::default();
+            let params: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
+                {"id": "p", "slot": "page", "title": "P", "icon": "x", "tree": tree}]}))
+            .unwrap();
+            assert!(host.register("m", "Example", None, &params).is_empty());
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts.clone());
+            let key = PanelKey::new("m", "p");
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(730.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    panel_ui(&mut host, ui, &key);
+                });
+            });
+            out.shapes
+                .iter()
+                .map(|s| format!("{:?}", s.shape))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let long = "q".repeat(36);
+        assert!(
+            drawn(2, &long).contains(&long),
+            "whole in a two-column cell"
+        );
+        let three = drawn(3, &long);
+        assert!(!three.contains(&long), "cut in a three-column cell");
+        assert!(three.contains('\u{2026}'), "with an ellipsis");
     }
 
     #[test]

@@ -1755,6 +1755,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   older ignores it and draws the line unindented. An app cannot tell that apart, so its line has to
   make sense unindented (see the 1.43 changelog entry); it MUST NOT rely on the indent to say what
   the line is about.
+- **Long `choice` values (clarification, no version change):** a value longer than 28 characters is shown whole when it fits the line (the cell, inside a `grid`), else cut with an ellipsis, with the full text as the tooltip and in the open list; the accessible name is the full value either way.
 - **`repick` (v1.45)** on `choice`: `true` or `false`, default `false`. A `choice` sends `change`
   only when the pick differs from the `value` it shows; with `repick: true` it sends `change` for
   any pick, including the option already shown. For a state where the shown `value` is a stand-in
