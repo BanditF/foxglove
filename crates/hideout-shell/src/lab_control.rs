@@ -1918,7 +1918,9 @@ mod tests {
             let target = base.join("real");
             std::fs::create_dir(&target).unwrap();
             let link = base.join("link");
+            use std::os::windows::process::CommandExt as _;
             let made = std::process::Command::new("cmd")
+                .creation_flags(0x0800_0000)
                 .args(["/C", "mklink", "/J"])
                 .arg(&link)
                 .arg(&target)
