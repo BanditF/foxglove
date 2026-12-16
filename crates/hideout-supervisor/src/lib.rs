@@ -28,6 +28,8 @@ pub mod instances;
 pub mod job_rule;
 #[cfg(windows)]
 pub mod launch_button;
+#[cfg(windows)]
+pub mod log_watch;
 pub mod pin;
 pub mod policy;
 #[cfg(windows)]
