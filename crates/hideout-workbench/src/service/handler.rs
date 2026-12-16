@@ -1,0 +1,277 @@
+//! The hub handler: what the hub asks of the Workbench (`ui.child.open`, `ui.event`, notifications and calls).
+
+use super::*;
+
+impl Handler for Service {
+    fn child_open(&mut self, open: UiChildOpen) -> Result<ChildOpened, RpcError> {
+        if open.new == Some(true) {
+            if open.panel != PANEL {
+                return Err(RpcError::new(code::INVALID_PARAMS, "no such page"));
+            }
+            // (G5a) The Generate page comes with G5b: until then New of the pictures group is a
+            // press the app can't answer, and the hub says so in its own words.
+            if open.group.as_deref() == Some(generate::GROUP) {
+                return Err(RpcError::new(code::UNSUPPORTED, "no Generate page yet"));
+            }
+            return self.new_draft(open.group.as_deref());
+        }
+        // (G5a) A job's page: its state now, its picture as it is made.
+        if let Some(id) = Generate::job_of(&open.panel, PANEL) {
+            let opened = self.generate.open(&id);
+            if opened.is_err() {
+                // A job that is no more: its tabs close.
+                self.out.push(Out::Gone(UiChildGone {
+                    panel: open.panel.clone(),
+                }));
+                self.generate_effects();
+                return Err(gone());
+            }
+            self.generate_effects();
+            return opened;
+        }
+        // (A3 S7) An earlier conversation: its frame now, its messages as they are read.
+        if let Some(id) = Self::earlier_of(&open.panel).map(str::to_string) {
+            let opened = self.earlier.open(&id);
+            self.earlier_effects();
+            return opened;
+        }
+        let Some(id) = Self::child_of(&open.panel).map(str::to_string) else {
+            return Err(gone());
+        };
+        if let Some(tree) = self.draft_page(&id) {
+            self.visible.insert(id);
+            return Ok(ChildOpened {
+                child: None,
+                title: words::NEW.into(),
+                tree,
+            });
+        }
+        let Some(entry) = self.store.get(&id).cloned() else {
+            // A draft from before a restart, or a conversation that is no more.
+            self.out.push(Out::Gone(UiChildGone {
+                panel: open.panel.clone(),
+            }));
+            return Err(gone());
+        };
+        if !self.convs.contains_key(&id) {
+            let c = self.fold(&entry).map_err(|_| refused(words::CANT_READ))?;
+            self.convs.insert(id.clone(), c);
+        }
+        self.refresh_undo(&id);
+        let tree = conversation_tree(&self.convs[&id]);
+        self.visible.insert(id.clone());
+        self.sent_at.insert(id.clone(), Instant::now());
+        self.held.remove(&id);
+        Ok(ChildOpened {
+            child: None,
+            title: Self::row_title(&entry),
+            tree,
+        })
+    }
+
+    fn ui_event(&mut self, event: UiEvent) -> Result<Value, RpcError> {
+        // (A3 S2b) The local route's Retry, on the Workbench page or a new conversation's.
+        if event.node == warm::RETRY
+            && (event.panel == PANEL || Self::child_of(&event.panel).is_some())
+        {
+            let role = self.panel_role(&event.panel);
+            if let Some(w) = self.warm() {
+                w.begin_for(role.as_deref());
+            }
+            return Ok(json!({}));
+        }
+        // (W3-4a) The key row. The event is moved in whole: a pasted key is dropped by the row and
+        // is never logged or kept here.
+        if event.panel == PANEL && event.node.starts_with(crate::key::PREFIX) {
+            let UiEvent {
+                node, kind, value, ..
+            } = event;
+            let had = self.key.has_key();
+            self.key.event(&node, &kind, value);
+            self.key_changed(had);
+            self.page_changed();
+            return Ok(json!({}));
+        }
+        // (G5a) The pictures section of the Workbench page, and a job's page.
+        if event.panel == PANEL && event.node.starts_with("wb-gen-") {
+            let answered = self.generate.event(&event.node, &event.kind, &event.value);
+            self.generate_effects();
+            return answered;
+        }
+        if let Some(id) = Generate::job_of(&event.panel, PANEL) {
+            let answered = self.generate.job_event(&id, &event.node, &event.kind);
+            self.generate_effects();
+            return answered;
+        }
+        if event.panel == PANEL {
+            return match (event.node.as_str(), event.kind.as_str()) {
+                (crate::engines::TEST, "click") => self.test(),
+                // A hub of contract 1.39 or older draws the New button plainly and sends this.
+                ("wb-new", "click") => {
+                    self.new_pressed = true;
+                    self.page_changed();
+                    Ok(json!({}))
+                }
+                (crate::sleep::CHOICE, "change") => self.sleep_changed(&event.value),
+                (n, "change") if n.starts_with(memory::CHOICE) => {
+                    self.memory_default_changed(n, &event.value)
+                }
+                (n, "change") if n.starts_with("wb-lc-") => self.long_changed(n, &event.value),
+                (n, "click") if n.starts_with("wb-kept-") => self.kept_pressed(n),
+                (n, "click") if self.earlier.try_again(n, Instant::now()) => {
+                    self.earlier_effects();
+                    Ok(json!({}))
+                }
+                _ => Err(RpcError::new(code::UNSUPPORTED, "no such control")),
+            };
+        }
+        if let Some(id) = Self::earlier_of(&event.panel).map(str::to_string) {
+            let answered = self.earlier.event(&id, &event.node, &event.kind);
+            self.earlier_effects();
+            return answered;
+        }
+        let Some(id) = Self::child_of(&event.panel).map(str::to_string) else {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        };
+        let answered = self.child_event(&id, &event);
+        // What the user just did shows at once: the patch rate holds back the engine's
+        // stream, never the answer to a press.
+        if self.held.contains_key(&id) {
+            self.send_page(&id);
+        }
+        answered
+    }
+
+    fn notification(&mut self, method: &str, params: Value) {
+        // (A3 S2b) A Workbench page in sight warms the local route; the hub's word on the
+        // server and the reservation reach the warm-up.
+        let role = self.panel_role(params["panel"].as_str().unwrap_or_default());
+        if let Some(w) = self.warm() {
+            match method {
+                "ui.visibility" => {
+                    let panel = params["panel"].as_str().unwrap_or_default();
+                    let state = params["state"].as_str().unwrap_or_default();
+                    // (W3-4b) A page of a conversation with the user's own key coming into sight
+                    // wakes nothing on this PC; one going away is let go either way.
+                    let wakes = state != "visible" || self.wakes_local(panel);
+                    if (panel == PANEL || Self::child_of(panel).is_some()) && wakes {
+                        w.visibility_for(panel, state, role.as_deref());
+                    }
+                }
+                // (SD4) The composer's text changed: a head start for the wake. Only the
+                // composer of a Workbench page; anything else is ignored. (#1946) Taking the
+                // focus is not typing: the page may focus its composer by itself when it opens,
+                // and opening a page loads no model.
+                "ui.activity" => {
+                    let panel = params["panel"].as_str().unwrap_or_default();
+                    let known = panel == PANEL
+                        || Self::child_of(panel).is_some_and(|id| {
+                            self.convs.contains_key(id) || self.drafts.contains_key(id)
+                        });
+                    let kind = params["kind"].as_str();
+                    if known
+                        && params["node"] == COMPOSER
+                        && kind == Some("typing")
+                        && self.wakes_local(panel)
+                    {
+                        w.activity_for(role.as_deref());
+                    }
+                }
+                warm::STATE => {
+                    if let Some((state, ours)) = Server::read(&params, w.service()) {
+                        Self::say_server(w, state, &params);
+                        w.on_server(state, ours);
+                    }
+                }
+                "facts.changed" if params["key"] == warm::RESERVED_FACT => {
+                    w.on_reserved(params["value"] == true);
+                }
+                _ => {}
+            }
+        }
+        // (G5a) What is in sight is sent thumbnails; a page closed lets go of its own.
+        if method == "ui.visibility" {
+            let panel = params["panel"].as_str().unwrap_or_default();
+            let state = params["state"].as_str().unwrap_or_default();
+            if panel == PANEL {
+                self.generate.set_in_sight(state);
+                self.generate_effects();
+            } else if let Some(id) = Generate::job_of(panel, PANEL) {
+                self.generate.job_visibility(&id, state);
+                self.generate_effects();
+            }
+        }
+        // (A3 S7) The Workbench page in sight: the earlier Workbench is asked for its list
+        // (at most once per earlier::ASK_EVERY). An earlier conversation's page closed: what it
+        // held goes.
+        if method == "ui.visibility" {
+            let panel = params["panel"].as_str().unwrap_or_default();
+            if panel == PANEL && params["state"] == "visible" {
+                self.earlier.ask_list(Instant::now(), false);
+                self.earlier_effects();
+            } else if params["state"] == "closed" {
+                if let Some(id) = Self::earlier_of(panel) {
+                    self.earlier.close(id);
+                }
+            }
+        }
+        // (W3-4a) Whether a key is saved: asked again when the Workbench page comes into sight and
+        // when an Allow reached the running app. Events, no timer.
+        if (method == "ui.visibility" && params["panel"] == PANEL && params["state"] == "visible")
+            || method == foxglove_plugin::hideout::MODULE_GRANTS
+        {
+            self.key.want_read();
+        }
+        // A closed page: a draft goes (it was never sent), a conversation's fold is let go
+        // unless its engine runs.
+        if method == "ui.visibility" && params["state"] == "closed" {
+            if let Some(id) = params["panel"].as_str().and_then(Self::child_of) {
+                let id = id.to_string();
+                self.visible.remove(&id);
+                self.held.remove(&id);
+                if !self.runners.contains_key(&id) && !self.room.contains(&id) {
+                    self.convs.remove(&id);
+                }
+                if self.drafts.remove(&id).is_some() {
+                    self.list();
+                }
+            }
+        }
+        if method == "facts.changed" && params["key"] == RESERVED_FACT {
+            self.set_reserved(params["value"] == true);
+        }
+        if method == "facts.changed" && params["key"] == GAMING_FACT {
+            self.set_gaming(params["value"] == true);
+        }
+    }
+
+    fn exit(&mut self) {
+        self.exit = true;
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            // (A3 S5, contract 1.38) The user confirmed a row's Delete.
+            "ui.child.action" => {
+                let a: UiChildAction = serde_json::from_value(params)
+                    .map_err(|e| RpcError::new(code::INVALID_PARAMS, e.to_string()))?;
+                // (A3 S7) An earlier conversation's is answered once the earlier Workbench has
+                // answered (`hub_line`); one reaching here can't wait for that.
+                if Self::earlier_of(&a.panel).is_some() {
+                    return Err(refused(earlier::words::DELETE_BROKEN));
+                }
+                // (G5a) A picture's or video's row.
+                if let Some(id) = Generate::job_of(&a.panel, PANEL) {
+                    let answered = self.generate.delete_row(&id);
+                    self.generate_effects();
+                    return answered;
+                }
+                self.delete(&a.panel)
+            }
+            _ => Err(RpcError::new(
+                code::METHOD_NOT_FOUND,
+                format!("no method {method}"),
+            )),
+        }
+    }
+}
