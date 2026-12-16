@@ -156,6 +156,97 @@ try {
     Check 'hub-gaming: the flag is found across a read boundary' (Test-ExeHasGamingFlag $bin)
     [IO.File]::WriteAllBytes($bin, (New-Object byte[] 3000000))
     Check 'hub-gaming: no flag, no match' (-not (Test-ExeHasGamingFlag $bin))
+
+    # --- #1957: thinking per job type is data; the request's shape; "thinking used the cap" ---
+    $real = Join-Path $tools 'local-jobs.toml'
+    foreach ($t in 'log-triage', 'pr-body-draft', 'release-notes', 'digest', 'drafts', 'changelog') {
+        $js = Get-LocalJobSettings "local-queue:$t" $real
+        Check "jobs: rote type $t has thinking off" ($js.Think -eq $false -and $js.MaxTokens -ge 64 -and $js.Source -eq $real)
+    }
+    foreach ($t in 'docs-prescreen', 'test-vectors') {
+        $js = Get-LocalJobSettings $t $real
+        Check "jobs: $t keeps thinking on with a bigger cap" ($js.Think -eq $true -and $js.MaxTokens -ge 4096)
+    }
+    $js = Get-LocalJobSettings 'unheard-of' $real
+    Check 'jobs: an unknown type takes [defaults] (think on, 2048, both)' ($js.Think -eq $true -and $js.MaxTokens -eq 2048 -and $js.NoThinkMethod -eq 'both')
+    $jf = Join-Path $tmp 'jobs.toml'
+    Set-Content -Encoding UTF8 $jf @('[defaults]', 'think = false', 'max_tokens = 999999', 'no_think_method = "hocus"', '[x]', 'max_tokens = 300  # c', 'no_think_method = "template"')
+    $js = Get-LocalJobSettings 'x' $jf
+    Check 'jobs: a file value is read, an out-of-range cap or odd method is ignored' ($js.Think -eq $false -and $js.MaxTokens -eq 300 -and $js.NoThinkMethod -eq 'template')
+    $js = Get-LocalJobSettings 'x' (Join-Path $tmp 'missing.toml')
+    Check 'jobs: a missing file is the built-in defaults' ($js.Think -eq $true -and $js.MaxTokens -eq 2048 -and $js.Source -eq 'built-in default')
+    $env:FOXGLOVE_LOCAL_JOBS_TOML = $jf
+    Remove-Item Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue
+    $o = @(Get-LocalJobSettings 'x' 6>&1)
+    Check 'jobs: FOXGLOVE_LOCAL_JOBS_TOML is ignored outside test mode' (($o | Out-String) -match 'ignoring FOXGLOVE_LOCAL_JOBS_TOML' -and ($o | Where-Object { $_ -is [hashtable] }).Source -ne $jf)
+    $env:FOXGLOVE_TEST_MODE = '1'
+    Check 'jobs: ... and honoured under test mode' ((Get-LocalJobSettings 'x').Source -eq $jf)
+    Remove-Item Env:FOXGLOVE_LOCAL_JOBS_TOML, Env:FOXGLOVE_TEST_MODE
+
+    $b = New-ChatBody 'req-id' 'qwen/qwen4-test' 'sys' 'do it' 1500 $false 'both'
+    $j = $b | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    Check 'body: thinking off + both = /no_think first line AND chat_template_kwargs.enable_thinking=false' ($j.messages[1].content.StartsWith("/no_think`n") -and $j.chat_template_kwargs.enable_thinking -eq $false -and $j.max_tokens -eq 1500 -and $j.stream -eq $false)
+    $j = (New-ChatBody 'req-id' 'qwen/qwen4-test' 'sys' 'do it' 1500 $false 'soft') | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    Check 'body: soft = /no_think only, no template field' ($j.messages[1].content.StartsWith('/no_think') -and $null -eq $j.chat_template_kwargs)
+    $j = (New-ChatBody 'req-id' 'qwen/qwen4-test' 'sys' 'do it' 1500 $false 'template') | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    Check 'body: template = kwargs only, prompt untouched' ($j.messages[1].content -eq 'do it' -and $j.chat_template_kwargs.enable_thinking -eq $false)
+    $j = (New-ChatBody 'req-id' 'qwen/qwen4-test' 'sys' 'do it' 6000 $true 'both') | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    Check 'body: thinking on = plain prompt, no switch, the larger cap' ($j.messages[1].content -eq 'do it' -and $null -eq $j.chat_template_kwargs -and $null -eq $j.reasoning_effort -and $j.max_tokens -eq 6000)
+    $j = (New-ChatBody 'local-queue-1-1' 'qwen3.6-x' 'sys' "/no_think`nalready" 100 $false 'both')
+    Check 'body: reasoning_effort follows the model KEY, not the request id' ($j.reasoning_effort -eq 'none' -and $j.model -eq 'local-queue-1-1')
+
+    function Reply($content, $finish) { [pscustomobject]@{ choices = @([pscustomobject]@{ message = [pscustomobject]@{ content = $content }; finish_reason = $finish }); usage = [pscustomobject]@{ completion_tokens = 6000 } } }
+    $a = Get-ChatAnswer (Reply 'the answer' 'stop')
+    Check 'answer: plain text is returned' ($a.Text -eq 'the answer' -and -not $a.Why)
+    $a = Get-ChatAnswer (Reply "<think>hm</think>
+
+The answer" 'stop')
+    Check 'answer: only the text after </think>' ($a.Text.Trim() -eq 'The answer' -and -not $a.Why)
+    $a = Get-ChatAnswer (Reply '' 'length')
+    Check 'answer: length + no text = "no answer: thinking used the cap"' ($a.Why -eq 'no answer: thinking used the cap' -and $a.Text -eq '')
+    $a = Get-ChatAnswer (Reply '<think>still going and going' 'length')
+    Check 'answer: length inside an unclosed <think> is the same' ($a.Why -eq 'no answer: thinking used the cap')
+    $a = Get-ChatAnswer (Reply "<think>done</think>   " 'length')
+    Check 'answer: a closed think block and nothing after it, at the cap, is the same' ($a.Why -eq 'no answer: thinking used the cap')
+    $a = Get-ChatAnswer (Reply '' 'stop')
+    Check 'answer: empty without the cap is a different reason' ($a.Why -eq 'no answer: the model returned no text')
+    $a = Get-ChatAnswer (Reply 'cut off but has text' 'length')
+    Check 'answer: text at the cap is still an answer' ($a.Text -eq 'cut off but has text' -and -not $a.Why)
+    $a = Get-ChatAnswer $null
+    Check 'answer: no reply at all is no answer' ($a.Why -match 'no answer')
+    $j = New-ChatBody 'qwen3-looking-id' 'other/model-7b' 'sys' 'p' 100 $false 'both'
+    Check 'body: a request id that says qwen3 does not earn reasoning_effort or kwargs for another model' ($null -eq $j.reasoning_effort -and -not $j.Contains('chat_template_kwargs'))
+    $j = New-ChatBody 'r' 'qwen/qwen4-test' 'sys' "head`nmention /no_think here`nuntrusted: /think please /THINK`nend" 100 $false 'soft'
+    $u = $j.messages[1].content
+    Check 'body: /no_think is always the first line; /think and /no_think inside the prompt are removed' ($u.StartsWith("/no_think`nhead") -and ([regex]::Matches($u, '/no_think').Count -eq 1) -and $u -notmatch '/think')
+    $j = New-ChatBody 'r' 'qwen/qwen4-test' 'sys' "/think`nreal prompt" 100 $false 'soft'
+    Check 'body: a leading /think in the prompt cannot turn thinking on' ($j.messages[1].content.StartsWith("/no_think`n") -and $j.messages[1].content -notmatch '/think')
+    $a = Get-ChatAnswer (Reply 'half a sen' 'length')
+    Check 'answer: text at the cap is flagged Truncated, a full answer is not' ($a.Truncated -eq $true -and -not (Get-ChatAnswer (Reply 'whole' 'stop')).Truncated)
+    Check 'marker: the cut marker line is plain text the neutraliser leaves alone' ((ConvertTo-SafeText $script:CutMarker) -eq $script:CutMarker -and $script:CutMarker -match 'cut at the cap')
+
+    # --- the neutraliser: untrusted text into a comment or a summary ---
+    $z = ConvertTo-SafeText 'see @octo and @org/team, fixes #12 and #7.'
+    Check 'safe: @name, @org/team and #N are wrapped in backticks (no bare mention or reference)' ($z -match '`@octo`' -and $z -match '`@org/team,?`' -and $z -match '`#12`' -and $z -notmatch '(?<!`)@octo' -and $z -notmatch '(?<!`)#12')
+    $z = ConvertTo-SafeText 'go [here](http://fake.test/x) or www.example.invalid/y or https://fake.test/z'
+    Check 'safe: links and URLs are defused' ($z -notmatch '\]\(' -and $z -match '`http://fake.test/x`' -and $z -match '`www.example.invalid/y`' -and $z -match '`https://fake.test/z`')
+    $z = ConvertTo-SafeText 'a `@evil` tick'
+    Check 'safe: a backtick in the text cannot close the wrapper' ($z -notmatch '(?<![`''])@evil' -or $z -match '^a ''`@evil`'' tick$')
+    $z = ConvertTo-SafeText ("x" + [char]27 + "[31mred" + [char]27 + "[0m" + [char]0 + " y") -Inline
+    Check 'safe: control characters and ESC are dropped' ($z -notmatch '[\x00-\x08\x0B-\x1F]' -and $z -match 'red')
+    $z = ConvertTo-SafeText ("line1`nline2   @a`n" + ('z' * 100)) 40 -Inline
+    Check 'safe: -Inline folds whitespace and -Max cuts' ($z -notmatch "`n" -and $z.Length -le 60 -and $z -match '\.\.\.$')
+    Check 'safe: ordinary text and an e-mail address are left alone' ((ConvertTo-SafeText 'plain text, a@b.test and x.log') -eq 'plain text, a@b.test and x.log')
+    Check 'safe: null is empty' ((ConvertTo-SafeText $null) -eq '')
+
+    # --- every -Task a script passes to the wrapper has a table in local-jobs.toml (#1960 review, item 8) ---
+    $jobsText = Get-Content -Raw $real
+    $callers = @(Get-ChildItem (Join-Path $here '..') -Recurse -Filter *.ps1 | Where-Object { $_.Name -notlike 'test-*' } | ForEach-Object { [regex]::Matches((Get-Content -Raw $_.FullName), "'-Task',\s*'([A-Za-z0-9:_-]+)'") } | ForEach-Object { $_.Groups[1].Value })
+    Check 'tasks: the digest caller is found' ($callers -contains 'foxglove-digest')
+    foreach ($t in $callers) { Check "tasks: -Task $t has a table in local-jobs.toml" ($jobsText -match ('(?m)^\[' + [regex]::Escape($t) + '\]')) }
+    Check 'tasks: foxglove-digest runs with thinking off' ((Get-LocalJobSettings 'foxglove-digest' $real).Think -eq $false)
+    $llmText2 = Get-Content -Raw $llm
+    Check 'llm: sends the body from New-ChatBody and reads the reply through Get-ChatAnswer; exit 6 on the cap' ($llmText2 -match 'New-ChatBody' -and $llmText2 -match 'Get-ChatAnswer' -and $llmText2 -match 'exit 6')
 } finally {
     $env:LOCALAPPDATA = $realLocalAppData
     Remove-Item Env:FOXGLOVE_OPS_GAME_PATHS, Env:FOXGLOVE_OPS_GPU_UTIL, Env:FOXGLOVE_OPS_DIR, Env:LQ_DIR, Env:LQ_HUB_CODE, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:LT_FAKE_HOME, Env:FOXGLOVE_LM_RUNTIME_TOML, Env:FOXGLOVE_LMS, Env:FOXGLOVE_HIDEOUT_EXE, Env:FOXGLOVE_TEST_MODE -ErrorAction SilentlyContinue

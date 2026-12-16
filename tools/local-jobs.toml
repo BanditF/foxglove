@@ -1,0 +1,59 @@
+# MIT. Per-job-type settings for tools\local-llm.ps1 (#1957). Data, not code: a job type's section says whether the
+# model may think before it answers and how many tokens it may spend in all (thinking + answer).
+# The section name is the job type of tools\local-queue.ps1 (the wrapper reads it from -Task, "local-queue:<type>"),
+# or the -Task a direct run names. A type with no section takes [defaults]. Read by tools\local-common.ps1.
+#
+#   think           true: the model reasons first (slow, and can spend the whole cap on it: nothing is left for the answer)
+#                   false: thinking is switched off in the request (see no_think_method)
+#   max_tokens      the cap for thinking + answer together (64 to 32768)
+#   no_think_method how thinking is switched off, for Qwen3-class models:
+#                     soft      "/no_think" at the top of the prompt (the Qwen3 model card's soft switch)
+#                     template  chat_template_kwargs { enable_thinking: false } in the request (the card's hard switch,
+#                               which vLLM and SGLang document; LM Studio's page does not list it)
+#                     both      both of the above (the default: Qwen4 ignored the soft switch alone, #1957)
+#
+# Rote types (a clear recipe, the answer is a rewrite of the input) have thinking OFF. The types that judge
+# (docs-prescreen finds contradictions, test-vectors marks gaps in a spec) keep it ON, with a bigger cap.
+
+[defaults]
+think = true
+max_tokens = 2048
+no_think_method = "both"
+
+[log-triage]
+think = false
+max_tokens = 1500
+
+[pr-body-draft]
+think = false
+max_tokens = 1500
+
+[release-notes]
+think = false
+max_tokens = 1200
+
+[test-vectors]
+think = true
+max_tokens = 6000
+
+[docs-prescreen]
+think = true
+max_tokens = 6000
+
+# Names a direct run of the wrapper may give with -Task (digests, drafts, changelogs are rote too).
+# The digest job (scripts/ops/foxglove-digest.ps1) runs with -Task foxglove-digest: this table must exist (a test checks it).
+[foxglove-digest]
+think = false
+max_tokens = 1500
+
+[digest]
+think = false
+max_tokens = 1500
+
+[drafts]
+think = false
+max_tokens = 1500
+
+[changelog]
+think = false
+max_tokens = 1200

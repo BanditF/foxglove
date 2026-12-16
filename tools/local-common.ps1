@@ -75,3 +75,107 @@ function Get-LmStudioRuntime([string]$TomlPath) {
     if ($envLms) { $lms = $envLms; $source = "$source + env FOXGLOVE_LMS" }
     @{ Lms = $lms; Address = $address; GpuLock = $gpuLock; Source = $source }
 }
+
+# --- per-job-type settings (#1957) -------------------------------------------------------------------------------
+# tools\local-jobs.toml is the data: [defaults] and one [<job type>] table each. Read-only.
+#   Get-LocalJobSettings <type> [-TomlPath]  -> @{ Think; MaxTokens; NoThinkMethod; Source }
+# The file is -TomlPath, else env FOXGLOVE_LOCAL_JOBS_TOML (test mode only, like the other overrides), else the one next to
+# this script. A missing or odd value falls back to the built-in: think on, 2048 tokens, method 'both'. A task name
+# "local-queue:<type>" is the type after the colon.
+function Read-LocalJobsToml([string]$Path) {
+    $tables = @{}
+    $cur = $null
+    foreach ($l in [IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8)) {
+        $t = $l.Trim()
+        if (-not $t -or $t.StartsWith('#')) { continue }
+        $h = [regex]::Match($t, '^\[\s*([A-Za-z0-9_.-]+)\s*\]\s*(?:#.*)?$')
+        if ($h.Success) { $cur = $h.Groups[1].Value; if (-not $tables.ContainsKey($cur)) { $tables[$cur] = @{} }; continue }
+        $m = [regex]::Match($t, '^([A-Za-z_]+)\s*=\s*(?:"([^"]*)"|(true|false)|(\d{1,6}))\s*(?:#.*)?$')
+        if ($m.Success -and $cur) {
+            $v = if ($m.Groups[2].Success) { $m.Groups[2].Value } elseif ($m.Groups[3].Success) { $m.Groups[3].Value -eq 'true' } else { [int]$m.Groups[4].Value }
+            $tables[$cur][$m.Groups[1].Value] = $v
+        }
+    }
+    $tables
+}
+
+function Get-LocalJobSettings([string]$Type, [string]$TomlPath) {
+    $s = @{ Think = $true; MaxTokens = 2048; NoThinkMethod = 'both'; Source = 'built-in default' }
+    if (-not $TomlPath) { $TomlPath = Get-Override 'FOXGLOVE_LOCAL_JOBS_TOML' }
+    if (-not $TomlPath -and $script:LocalCommonDir) { $TomlPath = Join-Path $script:LocalCommonDir 'local-jobs.toml' }
+    if ($Type -match '^[^:]*:(.+)$') { $Type = $Matches[1] }
+    if ($TomlPath -and (Test-Path -LiteralPath $TomlPath -PathType Leaf)) {
+        try {
+            $tables = Read-LocalJobsToml $TomlPath
+            foreach ($name in 'defaults', $Type) {
+                if (-not $name -or -not $tables.ContainsKey($name)) { continue }
+                $t = $tables[$name]
+                if ($t.ContainsKey('think') -and $t['think'] -is [bool]) { $s.Think = $t['think'] }
+                if ($t.ContainsKey('max_tokens') -and $t['max_tokens'] -is [int] -and $t['max_tokens'] -ge 64 -and $t['max_tokens'] -le 32768) { $s.MaxTokens = $t['max_tokens'] }
+                if ($t.ContainsKey('no_think_method') -and @('soft', 'template', 'both') -contains $t['no_think_method']) { $s.NoThinkMethod = $t['no_think_method'] }
+            }
+            $s.Source = $TomlPath
+        } catch { }
+    }
+    $s
+}
+
+# The chat request for one prompt. Pure. With thinking off: soft = "/no_think" first line of the prompt, template =
+# chat_template_kwargs.enable_thinking = false, both = both. Qwen3.x servers also get reasoning_effort = none (found 11/13).
+#   $ReqModel  the name the request asks the server for (an identifier such as local-queue-<pid>-<n>)
+#   $ModelKey  the model's own key (qwen/qwen4-35b-a3b): the model-specific fields are decided by this, never by the request name
+# The soft switch is only ever the FIRST line: any /think or /no_think token inside the prompt (issue text and input are
+# untrusted; Qwen3 obeys the last one) is removed first, so the prompt cannot turn thinking back on.
+function New-ChatBody([string]$ReqModel, [string]$ModelKey, [string]$System, [string]$Prompt, [int]$MaxTokens, [bool]$Think, [string]$Method = 'both') {
+    $user = $Prompt
+    $body = [ordered]@{ model = $ReqModel; messages = $null; temperature = 0.2; max_tokens = $MaxTokens; stream = $false }
+    if (-not $Think) {
+        if (@('soft', 'both') -contains $Method) {
+            $user = [regex]::Replace($user, '(?i)(?<!\S)/(?:no_)?think\b', '')
+            $user = "/no_think`n" + $user
+        }
+        # Only Qwen3-class templates know the switch (and reasoning_effort).
+        if ($ModelKey -match 'qwen3|qwen4') {
+            if (@('template', 'both') -contains $Method) { $body.chat_template_kwargs = @{ enable_thinking = $false } }
+            if ($ModelKey -match 'qwen3') { $body.reasoning_effort = 'none' }
+        }
+    }
+    $body.messages = @(@{ role = 'system'; content = $System }, @{ role = 'user'; content = $user })
+    $body
+}
+
+# The answer in a chat reply. Pure. @{ Text; Why } : Why is $null when there is text, else the plain-words reason there is
+# none. finish_reason "length" with no text left after the reasoning is "thinking used the cap" (#1957: Qwen4 spent all 6000
+# tokens thinking in about 41 s and wrote nothing); an unclosed <think> block is the same.
+function Get-ChatAnswer($Reply) {
+    $choice = $null
+    if ($Reply -and $Reply.choices) { $choice = @($Reply.choices)[0] }
+    $text = if ($choice -and $choice.message) { [string]$choice.message.content } else { '' }
+    $finish = if ($choice) { [string]$choice.finish_reason } else { '' }
+    $open = $text -match '<think>' -and $text -notmatch '</think>'
+    if ($text -match '(?s)</think>\s*(.*)$') { $text = $Matches[1] }
+    if ($open) { $text = '' }
+    if ($text.Trim()) { return @{ Text = $text; Why = $null; Truncated = ($finish -eq 'length') } }
+    if ($finish -eq 'length') { return @{ Text = ''; Why = 'no answer: thinking used the cap' } }
+    @{ Text = ''; Why = 'no answer: the model returned no text' }
+}
+
+# The first line of a draft that was cut at the token cap (the wrapper puts it at the TOP so the queue's 19-line cut keeps it).
+$script:CutMarker = '(cut at the cap: the model ran out of tokens, so this draft is incomplete)'
+
+# --- untrusted text going into a comment or a summary (#1960 review) ---------------------------------------------------
+# ConvertTo-SafeText <text> [-Max n] [-Inline]
+#   Defuses what GitHub turns into a notification, a link or a cross-reference, keeping the text readable:
+#   an @name or @org/team, a #N, and a URL (http://, https://, www.) are each wrapped in backticks (a code span never
+#   notifies, links or references); backticks inside the text become '; [ and ] become ( and ); control characters,
+#   including ESC, are dropped (a tab stays). -Inline also folds all whitespace to single spaces. -Max cuts to n
+#   characters first (and says so with ...). Nothing in the text is ever run or expanded.
+function ConvertTo-SafeText([string]$Text, [int]$Max = 0, [switch]$Inline) {
+    if ($null -eq $Text) { return '' }
+    $t = $Text
+    if ($Inline) { $t = [regex]::Replace($t, '\s+', ' ').Trim() }
+    $t = [regex]::Replace($t, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
+    if ($Max -gt 0 -and $t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...' }
+    $t = $t.Replace('`', "'").Replace('[', '(').Replace(']', ')')
+    [regex]::Replace($t, '(?i)(https?://[^\s''"<>)]+|www\.[^\s''"<>)]+|(?<!\w)@[A-Za-z0-9_][A-Za-z0-9_/.-]*|#\d+)', { param($m) '`' + $m.Value + '`' })
+}

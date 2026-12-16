@@ -69,6 +69,7 @@ switch ($env:LQ_LLM) {
     'leave-own' { Show-Loaded -OwnOnly; "FAIL one: boom" | Set-Content $OutFile[0]; exit 0 }
     'exit4' { exit 4 }
     'exit5' { exit 5 }
+    'cap' { exit 6 }
     'fail' { exit 1 }
     'game' { exit 3 }
     'game-foreign' { Show-Loaded; exit 3 }
@@ -101,6 +102,7 @@ switch ($env:LQ_LLM) {
     $gpu = Join-Path $tmp 'gpu.lock'; $env:LQ_GPU_LOCK = $gpu
     $wbRec = Join-Path $tmp 'workbench-local-loads.json'; $hubRec = Join-Path $tmp 'hub-local-services.json'
     $log = Join-Path $tmp 'logs'; New-Item -ItemType Directory $log | Out-Null
+    $sharedLogs = Join-Path $tmp 'worktrees\_logs'; New-Item -ItemType Directory -Force $sharedLogs | Out-Null   # the shared _logs: tests never read the real one
     $myLog = Join-Path $log 'gate.log'; Set-Content $myLog "test a ... ok`ntest b ... FAILED`n"
     $issuesFile = Join-Path $tmp 'issues.json'
     function Set-Issues($arr) { $arr | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $issuesFile }
@@ -112,7 +114,7 @@ switch ($env:LQ_LLM) {
     function Reset-State { Remove-Item (Join-Path $tmp '*.txt'), (Join-Path $tmp '*.log'), (Join-Path $tmp '*.cnt'), (Join-Path $tmp 'ps.json'), $wbRec, $hubRec -ErrorAction SilentlyContinue; Set-Up '0'; $script:llmScript = 'llm.ps1'; $env:LQ_GAME_AT = '0'; $env:LQ_LLM = 'ok'; $env:LQ_HUB_CODE = '0'; $env:LQ_HUB_ON_AT = '0'; $env:LQ_ALLOW_ANY_HIDEOUT_EXE = '1'; $script:hubExe = Join-Path $stub 'hideout-new.cmd' }
     function Run-Queue([string[]]$More = @()) {
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $queue, '-OpsScripts', $stub, '-Gh', (Join-Path $stub 'gh.cmd'),
-            '-LlmScript', (Join-Path $stub $script:llmScript), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log, '-HideoutExe', $script:hubExe,
+            '-LlmScript', (Join-Path $stub $script:llmScript), '-Lms', (Join-Path $stub 'lms.cmd'), '-AllowRoot', $log, '-LogsDir', $sharedLogs, '-HideoutExe', $script:hubExe,
             '-GpuLock', $gpu, '-WorkbenchRecord', $wbRec, '-HubRecord', $hubRec) + $More
         $script:out = Invoke-HiddenText $ps $a
         $script:code = $LASTEXITCODE
@@ -122,7 +124,7 @@ switch ($env:LQ_LLM) {
     function Read-Log($n) { $p = Join-Path $tmp $n; if (Test-Path $p) { @(Get-Content $p) } else { @() } }
 
     # --- pure functions ---
-    $oneJob = @((Issue 1 "type: log-triage`ninput: $myLog"))   # shared by every part
+    $oneJob = @((Issue 1 "type: log-triage`ninput: gate.log"))   # shared by every part
     . $queue -OpsScripts $stub
     if ($Part -in 0, 1) {
     $s = Get-JobSpec ([pscustomobject]@{ number = 7; title = 'x'; body = "intro`r`ntype: log-triage`r`ninput: ``C:\a\b.log```r`nprompt: focus on rust"; labels = @(@{ name = 'compute:local-llm' }) })
@@ -133,9 +135,6 @@ switch ($env:LQ_LLM) {
     Check 'skip: unknown type' ((Get-SkipReason ([pscustomobject]@{ Labels = @(); Type = 'poem'; Input = 'x' })) -match 'unknown type')
     Check 'skip: log-triage needs input' ((Get-SkipReason ([pscustomobject]@{ Labels = @(); Type = 'log-triage'; Input = $null; Prompt = 'p' })) -match 'needs input')
     Check 'skip: other types need input or prompt' ((Get-SkipReason ([pscustomobject]@{ Labels = @(); Type = 'release-notes'; Input = $null; Prompt = $null })) -match 'needs input')
-    Check 'path: inside root' ([bool](Resolve-AllowedInput 'C:\r\a\b.log' @('C:\r')))
-    Check 'path: .. escape refused' (-not (Resolve-AllowedInput 'C:\r\..\x\b.log' @('C:\r')))
-    Check 'path: sibling prefix refused' (-not (Resolve-AllowedInput 'C:\rr\b.log' @('C:\r')))
     $c = Format-Comment ((1..40 | ForEach-Object { "l$_" }) -join "`n") 'm1'
     Check 'comment: marker and at most 20 lines' (@($c -split "`n").Count -eq 20 -and $c.StartsWith('Local LLM draft (needs review): m1'))
     }
@@ -144,13 +143,13 @@ switch ($env:LQ_LLM) {
     # --- queue list and skips ---
     Reset-State
     Set-Issues @(
-        (Issue 1 "type: log-triage`ninput: $myLog"),
-        (Issue 2 "type: log-triage`ninput: $myLog" @('compute:local-llm', 'local-review')),
+        (Issue 1 "type: log-triage`ninput: gate.log"),
+        (Issue 2 "type: log-triage`ninput: gate.log" @('compute:local-llm', 'local-review')),
         (Issue 3 "type: poem`nprompt: x"),
         (Issue 4 "type: log-triage`ninput: C:\Windows\win.ini"))
     Run-Queue @('-List')
     Check 'list: exit 0, runs nothing' ($code -eq 0 -and -not (Read-Log 'llm.log').Count -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
-    Check 'list: shows run and skips' ($out -match '#1 .*would run' -and $out -match '#2 .*local-review' -and $out -match "#3 .*unknown type 'poem'" -and $out -match '#4 .*outside')
+    Check 'list: shows run and skips' ($out -match '#1 .*would run' -and $out -match '#2 .*local-review' -and $out -match "#3 .*unknown type 'poem'" -and $out -match '#4 .*refused \(absolute')
     Reset-State
     Run-Queue @('-DryRun')
     Check 'dry run: nothing runs or posts' ($code -eq 0 -and -not (Read-Log 'llm.log').Count -and -not ((Read-Log 'gh.log') -match 'comment|edit') -and $out -match 'dry run: no game')
@@ -174,23 +173,103 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'long output: cut to 20 lines' ((Read-Log 'comment-5.txt').Count -eq 20)
 
+    # --- #1958: input: resolves from the shared _logs first, then the repo; refuses absolute, .., links ---
+    $lay = Join-Path $tmp 'lay'
+    New-Item -ItemType Directory -Force (Join-Path $lay 'worktrees\_logs'), (Join-Path $lay 'worktrees\wt1\tools'), (Join-Path $lay 'main\foxglove') | Out-Null
+    Check 'logs dir: a checkout in worktrees\<name> uses worktrees\_logs' ((Get-DefaultLogsDir (Join-Path $lay 'worktrees\wt1')) -eq (Join-Path $lay 'worktrees\_logs'))
+    Check 'logs dir: the main checkout beside a worktrees folder finds it' ((Get-DefaultLogsDir (Join-Path $lay 'worktrees\x\y')) -eq (Join-Path $lay 'worktrees\_logs'))
+    $rt = @($sharedLogs, $log)   # _logs first, then another root
+    Set-Content (Join-Path $sharedLogs 'only-shared.txt') 'shared'
+    Set-Content (Join-Path $sharedLogs 'both.txt') 'from shared'; Set-Content (Join-Path $log 'both.txt') 'from repo'
+    Set-Content (Join-Path $log 'only-repo.txt') 'repo'
+    New-Item -ItemType Directory -Force (Join-Path $sharedLogs 'sub') | Out-Null; Set-Content (Join-Path $sharedLogs 'sub\deep.txt') 'deep'
+    $r = Resolve-JobInput 'only-shared.txt' $rt
+    Check 'input: found in _logs' ($r.Path -eq (Join-Path $sharedLogs 'only-shared.txt') -and -not $r.Why)
+    Check 'input: _logs wins over the repo root' ((Get-Content -Raw (Resolve-JobInput 'both.txt' $rt).Path) -match 'from shared')
+    Check 'input: falls back to the next root' ((Resolve-JobInput 'only-repo.txt' $rt).Path -eq (Join-Path $log 'only-repo.txt'))
+    Check 'input: a subfolder path and forward slashes work' ((Resolve-JobInput 'sub/deep.txt' $rt).Path -eq (Join-Path $sharedLogs 'sub\deep.txt'))
+    Check 'input: not found says so' ((Resolve-JobInput 'nope.txt' $rt).Why -match 'file not found')
+    Check 'input: .. refused' ((Resolve-JobInput '..\gate.log' $rt).Why -match 'refused .*\.\.' -and (Resolve-JobInput 'sub/../../x' $rt).Why -match 'refused')
+    Check 'input: absolute refused (drive, UNC, leading slash, drive-relative)' ((@('C:\Windows\win.ini', "$([char]92)$([char]92)fake.test\share\a.txt", '/etc/x', '\x', 'C:x') | ForEach-Object { (Resolve-JobInput $_ $rt).Why } | Where-Object { $_ -match 'refused' }).Count -eq 5)
+    Check 'input: a stream colon refused' ((Resolve-JobInput 'gate.log:stream' $rt).Why -match 'refused')
+    $outside = Join-Path $tmp 'outside'; New-Item -ItemType Directory -Force $outside | Out-Null; Set-Content (Join-Path $outside 'secret.txt') 'x'
+    New-Item -ItemType Junction -Path (Join-Path $sharedLogs 'jn') -Target $outside | Out-Null
+    Check 'input: a junction out of _logs refused' ((Resolve-JobInput 'jn\secret.txt' $rt).Why -match 'refused .*link')
+    [IO.Directory]::Delete((Join-Path $sharedLogs 'jn'))   # removes the link only, never its target
+
+    Reset-State
+    Set-Issues @((Issue 1 "type: log-triage`ninput: only-shared.txt"))
+    Push-Location $tmp   # a different cwd than the repo or _logs
+    try { Run-Queue } finally { Pop-Location }
+    Check 'queue: input from _logs is found from another cwd and posted' ($code -eq 0 -and $out -match 'posted 1, skipped 0' -and (Get-Content -Raw (Join-Path $tmp 'prompt-job-1.in.txt')) -match 'shared')
+    Reset-State
+    Set-Issues @((Issue 1 "type: log-triage`ninput: sub/../../x"), (Issue 2 "type: log-triage`ninput: C:\Windows\win.ini"), (Issue 3 "type: log-triage`ninput: nope.txt"))
+    Run-Queue
+    Check 'queue: refused and missing inputs post nothing and say why' ($code -eq 0 -and $out -match 'posted 0, skipped 3' -and $out -match '#1 skipped: input: refused' -and $out -match '#2 skipped: input: refused \(absolute' -and $out -match '#3 skipped: input: file not found' -and -not (Read-Log 'llm.log').Count)
+
+    # --- #1960 review: names Windows treats specially, dot-names, target, 8.3, trailing dot/space ---
+    Set-Content (Join-Path $sharedLogs 'plain.txt') 'p'
+    foreach ($bad in 'NUL', 'nul.txt', 'com1.log', 'CON', 'con .log', 'aux', 'LPT3.x', 'CONIN$', 'sub/PRN.txt', 'nul .', 'COM1') {
+        Check "input: device name '$bad' refused" ((Resolve-JobInput $bad $rt).Why -match 'refused')
+    }
+    foreach ($bad in 'plain.txt.', 'plain.txt ', 'sub /deep.txt', 'sub./deep.txt', '.git/config', '.env', 'sub/.claude/x.json', '.west', 'target/debug/x.log', 'Target\x.log', 'PLAIN~1.TXT', '.. /x', '..\plain.txt', '..\..\x') {
+        Check "input: '$bad' refused" ((Resolve-JobInput $bad $rt).Why -match 'refused')
+    }
+    Check 'input: a plain name that only starts like a device is allowed (console.log, nullable.txt, com10.log)' ((@('console.log', 'nullable.txt', 'com10.log') | ForEach-Object { (Resolve-JobInput $_ $rt).Why } | Where-Object { $_ -match 'refused' }).Count -eq 0)
+    Check 'input: a plain file in _logs is still found' ((Resolve-JobInput 'plain.txt' $rt).Path -eq (Join-Path $sharedLogs 'plain.txt'))
+
+    # --- #1960 review: untrusted text never reaches a summary line or a comment as live markup ---
+    Check 'type: LOG-TRIAGE is canonicalised to the allowlist spelling' ((Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = "type: LOG-Triage`ninput: a.log"; labels = @() })).Type -eq 'log-triage')
+    $sp = Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = 'type: @octo/team see [x](http://fake.test/a) fixes #12'; labels = @() })
+    $sr = Get-SkipReason $sp
+    Check 'skip: an unknown type is echoed defused (no bare @name, #N or link)' ($sr -match "^unknown type '" -and $sr -notmatch '(?<!`)@octo' -and $sr -notmatch '(?<!`)#12' -and $sr -notmatch '\]\(' -and $sr -match '`@octo/team`')
+    $sp = Get-JobSpec ([pscustomobject]@{ number = 9; title = 'x'; body = ('type: ' + ('y' * 500)); labels = @() })
+    Check 'skip: a long unknown type is cut' ((Get-SkipReason $sp).Length -lt 100)
+    Reset-State
+    Set-Issues @((Issue 21 'type: @octo/team and #99 http://fake.test/x'))
+    Run-Queue
+    Check 'queue: the summary and the comment-ready line carry no bare @name, #N or URL from the type' ($code -eq 0 -and $out -match 'skipped 1' -and $out -notmatch '(?<!`)@octo' -and $out -notmatch '(?<!`)#99' -and $out -notmatch '(?<!`)https?:' -and $out -match 'Local queue skipped #21: unknown type')
+    $c = Format-Comment "the log says @alice failed, see #5 and https://fake.test/p [t](x)`nsecond" 'm1'
+    Check 'comment: model output is defused, the header is fixed' ($c.StartsWith('Local LLM draft (needs review): m1') -and $c -match '`@alice`' -and $c -match '`#5`' -and $c -notmatch '(?<!`)@alice' -and $c -notmatch '\]\(' -and $c -match 'second')
+    $c = Format-Comment ($script:CutMarker + "`n" + ((1..40 | ForEach-Object { "l$_" }) -join "`n")) 'm1'
+    Check 'comment: the cut marker is the first body line and survives the 20-line cut' (@($c -split "`n")[1] -eq $script:CutMarker -and @($c -split "`n").Count -eq 20)
+    Reset-State
+    Set-Issues $oneJob
+    Run-Queue
+    Check 'comment: a posted draft from a run has no live mention' ($code -eq 0 -and -not ((Get-Content -Raw (Join-Path $tmp 'comment-1.txt')) -match '(?<!`)@\w'))
+
+    # --- #1959: every skipped issue is named with its reason (summary + comment-ready line) ---
+    Reset-State
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 12 "intro only, no marker"), (Issue 13 "type: poem`nprompt: x"), (Issue 14 "type: log-triage`ninput: gate.log" @('compute:local-llm', 'needs-claude')), (Issue 15 "type: release-notes"))
+    Run-Queue
+    Check 'skips: summary names each skipped issue and its reason' ($code -eq 0 -and $out -match 'skipped 4' -and $out -match '#12 skipped: no type: marker' -and $out -match "#13 skipped: unknown type 'poem'" -and $out -match '#14 skipped: labelled needs-claude' -and $out -match '#15 skipped: needs input: or prompt:')
+    Check 'skips: a comment-ready line per skipped issue' ($out -match 'Local queue skipped #12: no type: marker\.' -and $out -match 'Local queue skipped #15: ')
+    Reset-State; $env:LQ_GAME_AT = '2'   # start check = 1, before job 1 = 2: held before anything runs
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 12 "no marker here"))
+    Run-Queue
+    Check 'skips: still named when the batch is held; the unreached job is "not run", not skipped' ($code -eq 0 -and $out -match 'held: game running' -and $out -match '#12 skipped: no type: marker' -and $out -match '#1 not run: not ready' -and $out -match 'skipped 1')
+    Reset-State; $env:LQ_LLM = 'cap'
+    Set-Issues $oneJob
+    Run-Queue
+    Check '#1957: wrapper exit 6 is reported as thinking used the cap, nothing posted' ($code -eq 1 -and $out -match 'no answer: thinking used the cap' -and $out -match 'failed 1' -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
+
     # --- game gate: at the start, and between jobs ---
     Reset-State; $env:LQ_GAME_AT = '1'
-    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"))
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
     Run-Queue
     Check 'game at start: exit 0, held, no model, no gh write' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count -and -not ((Read-Log 'gh.log') -match 'comment|edit'))
     Reset-State; $env:LQ_GAME_AT = '3'   # start check = 1, before job 1 = 2, before job 2 = 3
-    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
     Run-Queue
     Check 'game between jobs: first posted, second held' ($code -eq 0 -and $out -match 'held: game running' -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1)
     Reset-State; $env:LQ_LLM = 'game'
-    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"))
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
     Run-Queue
     Check 'wrapper exit 3: held, exit 0, nothing posted' ($code -eq 0 -and $out -match 'held: game running' -and -not ((Read-Log 'gh.log') -match 'comment'))
 
 
     # --- the hub's gaming fact (slice 2b): `hideout.exe --gaming`, only from an exe that carries the word ---
-    $oneJob = @((Issue 1 "type: log-triage`ninput: $myLog"))
+    $oneJob = @((Issue 1 "type: log-triage`ninput: gate.log"))
     Reset-State; Set-Issues $oneJob
     Run-Queue
     Check 'hub off (0): runs, asked with --gaming only' ($code -eq 0 -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (@(Read-Log 'hub.log') | Where-Object { $_ -notmatch '^--gaming\s*$' }).Count -eq 0 -and (Read-Log 'hub.log').Count -ge 1)
@@ -212,7 +291,7 @@ switch ($env:LQ_LLM) {
     Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '3'; $env:LQ_GAME_AT = '1'
     Run-Queue
     Check 'both say gaming: held, reason names both' ($code -eq 0 -and $out -match 'game running' -and $out -match 'Gaming mode in the tray menu' -and -not (Read-Log 'llm.log').Count)
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
     $env:LQ_HUB_CODE = '0'; $script:hubExe = Join-Path $stub 'hideout-new.cmd'
     $env:LQ_GAME_AT = '0'
     # between jobs: the hub is asked again before each job (call count grows), so a late turn-on holds the second job.
@@ -242,12 +321,12 @@ switch ($env:LQ_LLM) {
     Reset-State; Set-Issues $oneJob; $script:hubExe = Join-Path $bad 'hideout.exe'; $env:LQ_GAME_AT = '1'
     Run-Queue
     Check 'unrunnable exe + game-check says game: still held, summary written' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count)
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
     $script:hubExe = Join-Path $bad 'hideout.exe'; $env:LQ_GAME_AT = '3'
     Run-Queue
     Check 'unrunnable exe between jobs: game-check still holds job 2, clean summary' ($code -eq 0 -and $out -match 'local-queue held: game running' -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1)
     # the hub turns on after job 1 (stub: 3rd call = before job 2)
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
     $env:LQ_HUB_ON_AT = '3'
     Run-Queue
     Check 'hub turns on after job 1: job 2 held, clean summary' ($code -eq 0 -and $out -match 'local-queue held: ' -and $out -match "Paused while you're gaming" -and $out -match 'posted 1' -and (Read-Log 'llm.log').Count -eq 1 -and (Read-Log 'comment-2.txt').Count -eq 0 -and ((Read-Log 'lms.log') -join ' ') -notmatch 'unload|server|load ')
@@ -318,7 +397,7 @@ switch ($env:LQ_LLM) {
     try { $lf.Lock(0, 1); $lf.Unlock(0, 1) } catch { $freed = $false } finally { $lf.Dispose() }
     Check 'job: the lock is released when the batch ends' $freed
     Reset-State
-    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"), (Issue 2 "type: log-triage`ninput: $myLog"))
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"), (Issue 2 "type: log-triage`ninput: gate.log"))
     Run-Queue
     $env2 = @(Read-Log 'llm-env.log')
     Check 'two jobs: each its own identifier (-1, -2), lock free between' ($env2.Count -eq 2 -and $env2[0] -match '^local-queue-\d+-1\|' -and $env2[1] -match '^local-queue-\d+-2\|')
@@ -369,12 +448,12 @@ switch ($env:LQ_LLM) {
     Check 'old wrapper + nothing loaded: runs' ($code -eq 0 -and $out -match 'posted 1')
 
     # killed at the cap with someone else's model loaded meanwhile: own identifier only, server left up
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang-foreign'; Set-Up '0'
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang-foreign'; Set-Up '0'
     Run-Queue @('-JobTimeoutSec', '4', '-BatchTimeoutSec', '100')
     $lm = (Read-Log 'lms.log') -join "`n"
     Check 'kill with a foreign model loaded: only the own identifier unloaded, no server stop, no --all' ($code -eq 1 -and $out -match 'killed at the 4 s cap' -and $lm -match 'unload local-queue-\d+-1' -and $lm -notmatch 'unload thicket-job|unload other|unload qwen|--all|server stop')
     # killed, server found down, nothing else loaded and the hub says it started the server: not stopped
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang'
     Set-Content -Encoding UTF8 $hubRec '{"boot":1,"started":[{"module":"hideout-workbench","service":"lm-studio"}]}'
     Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
     $lm = (Read-Log 'lms.log') -join "`n"
@@ -420,14 +499,14 @@ switch ($env:LQ_LLM) {
     Run-Queue
     Check 'server down (probe and tool agree): the job runs' ($code -eq 0 -and $out -match 'posted 1')
     # the server was up if the tool answered, whatever the probe said: a kill then never stops it
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'; $env:LQ_SERVER_UP = '0'; Remove-Item (Join-Path $tmp 'ps-fail.flag') -ErrorAction SilentlyContinue
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang'; $env:LQ_SERVER_UP = '0'; Remove-Item (Join-Path $tmp 'ps-fail.flag') -ErrorAction SilentlyContinue
     Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
     Check 'tool answered, probe missed: server counted up, no server stop after a kill' ($code -eq 1 -and ((Read-Log 'lms.log') -join ' ') -match 'unload local-queue-\d+-1' -and ((Read-Log 'lms.log') -join ' ') -notmatch 'server stop')
     # S4: the lock is free again after every way out
     Reset-State; Set-Issues $oneJob; Set-Up '1'; Set-Loaded @((Loaded 'hideout-workbench-4242-3'))
     Run-Queue
     Check 'lock released after a Workbench hold' ($out -match 'Workbench is using' -and (Test-LockFree))
-    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog")); $env:LQ_LLM = 'hang'
+    Reset-State; Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log")); $env:LQ_LLM = 'hang'
     Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
     Check 'lock released after a kill' ($out -match 'killed at the 3 s cap' -and (Test-LockFree))
     Reset-State; Set-Issues $oneJob; $env:LQ_LLM = 'game'
@@ -455,11 +534,11 @@ switch ($env:LQ_LLM) {
 
     # --- caps ---
     Reset-State
-    Set-Issues @(1..4 | ForEach-Object { Issue $_ "type: log-triage`ninput: $myLog" })
+    Set-Issues @(1..4 | ForEach-Object { Issue $_ "type: log-triage`ninput: gate.log" })
     Run-Queue @('-MaxJobs', '2')
     Check 'max jobs: two run' ((Read-Log 'llm.log').Count -eq 2 -and $out -match 'max jobs')
     Reset-State; $env:LQ_LLM = 'hang'
-    Set-Issues @((Issue 1 "type: log-triage`ninput: $myLog"))
+    Set-Issues @((Issue 1 "type: log-triage`ninput: gate.log"))
     Run-Queue @('-JobTimeoutSec', '3', '-BatchTimeoutSec', '100')
     $lms = (Read-Log 'lms.log') -join "`n"
     Check 'job timeout: killed, exit 1, nothing posted' ($code -eq 1 -and $out -match 'killed at the 3 s cap' -and -not ((Read-Log 'gh.log') -match 'comment'))

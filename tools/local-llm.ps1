@@ -21,6 +21,11 @@ How it works:
     (env FOXGLOVE_LMS overrides the path). -ShowConfig prints both and exits, touching nothing else (#1832).
   - When the batch is done it unloads its own load, and stops the server only if it started it, nothing at
     all is loaded and the hub's record (local-services.json) doesn't say the hub started it.
+  - Thinking is per job type, in data (tools\local-jobs.toml, found by -Task "local-queue:<type>"): rote types have it OFF.
+    Off means "/no_think" at the top of the prompt (the Qwen3 model card's soft switch) AND chat_template_kwargs
+    enable_thinking=false in the request (the card's hard switch); -NoThinkMethod soft|template picks one. -Think on|off and
+    -MaxTokens beat the file. A reply that ran into the token cap (finish_reason length) with no text left is reported
+    as "no answer: thinking used the cap", writes no output file, and ends the run with exit code 6 (#1957).
   - The tokens used (prompt and completion) are appended to tools\local-llm-usage.csv, for measuring.
 
 Rules (agent-rules-0.3.md): rote text only. Every output is a draft that a Claude agent checks
@@ -33,7 +38,9 @@ param(
     [string]$Fallback = "qwen/qwen3.8-27b",  # used when the default fails to load
     [string]$System = "You are a careful technical writer. Be concise and factual. Do not invent details that are not in the input.",
     [int]$TimeoutSec = 300,
-    [int]$MaxTokens = 2048,
+    [int]$MaxTokens = 2048,         # thinking + answer; the job type's value in tools\local-jobs.toml unless given here
+    [ValidateSet('default', 'on', 'off')][string]$Think = 'default',   # default: the job type's `think` in tools\local-jobs.toml (by -Task)
+    [ValidateSet('', 'soft', 'template', 'both')][string]$NoThinkMethod = '',   # how thinking is switched off; default: the file's
     [int]$Context = 262144,                   # qwen4: 28.1 GB VRAM, ~160 tok/s (2026-12-07); fallback loads at 32768
     [string]$Task = "unspecified",
     [int]$Ttl = 600,                # idle seconds before LM Studio unloads the model itself
@@ -49,6 +56,11 @@ $rt = Get-LmStudioRuntime
 $lms = $rt.Lms
 $api = "$($rt.Address)/v1"
 $usage = Join-Path $PSScriptRoot "local-llm-usage.csv"
+# #1957: thinking and the token cap per job type (data), unless a switch says otherwise.
+$jobSet = Get-LocalJobSettings $Task
+$useThink = switch ($Think) { 'on' { $true } 'off' { $false } default { [bool]$jobSet.Think } }
+$useMethod = if ($NoThinkMethod) { $NoThinkMethod } else { $jobSet.NoThinkMethod }
+$useMax = if ($PSBoundParameters.ContainsKey('MaxTokens')) { $MaxTokens } else { $jobSet.MaxTokens }
 if ($ShowConfig) { Write-Host "lms=$lms"; Write-Host "api=$api"; Write-Host "gpu_lock=$($rt.GpuLock)"; Write-Host "source=$($rt.Source)"; exit 0 }
 
 if (-not $PromptFile -or -not $OutFile) { throw "PromptFile and OutFile are required" }
@@ -149,6 +161,7 @@ if ([int]::TryParse([string]$env:FOXGLOVE_GPU_LOCK_HELD, [ref]$queuePid) -and $q
 $startedServer = $false
 $loaded = $false
 $failed = $false
+$capped = $false   # a reply that spent the whole cap thinking
 $useId = $null   # someone else's load of the model: used as it is, never unloaded
 try {
     if (-not (Test-Server)) {
@@ -187,18 +200,9 @@ try {
 
     for ($i = 0; $i -lt $PromptFile.Count; $i++) {
         $prompt = [IO.File]::ReadAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PromptFile[$i]), [Text.Encoding]::UTF8)  # a plain string; Get-Content adds properties ConvertTo-Json serialises
-        # Qwen3: skip the long thinking pass for rote work.
-        if ($Model -match 'qwen3|qwen4' -and $prompt -notmatch '/no_think') { $prompt = "/no_think`n" + $prompt }
-        $body = @{
-            model       = $reqModel
-            messages    = @(@{ role = "system"; content = $System }, @{ role = "user"; content = $prompt })
-            temperature = 0.2
-            max_tokens  = $MaxTokens
-            stream      = $false
-        }
-        # Qwen3.6 otherwise spends the whole token budget on reasoning and returns empty content (found 11/13).
-        if ($Model -match 'qwen3') { $body.reasoning_effort = 'none' }
-        $body = $body | ConvertTo-Json -Depth 5
+        # $reqModel is the name asked of the server (an identifier); the model-specific fields follow the model key $Model.
+        $body = New-ChatBody $reqModel $Model $System $prompt $useMax $useThink $useMethod
+        $body = $body | ConvertTo-Json -Depth 6
         $t0 = Get-Date
         try {
             $r = Invoke-RestMethod "$api/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" `
@@ -208,15 +212,25 @@ try {
             $failed = $true
             continue
         }
-        $text = $r.choices[0].message.content
-        # Qwen3 thinking output: keep only the answer after any </think>.
-        if ($text -match '(?s)</think>\s*(.*)$') { $text = $Matches[1] }
+        $ans = Get-ChatAnswer $r
         $outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile[$i])
+        if ($ans.Why) {
+            # No text: say why, write nothing (an empty draft must never look like an answer), keep the token row.
+            Remove-Item -LiteralPath $outPath -ErrorAction SilentlyContinue
+            $secs = [int]((Get-Date) - $t0).TotalSeconds
+            if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }
+            "{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format s), $Task, $Model, $r.usage.prompt_tokens, $r.usage.completion_tokens, $secs, $PromptFile[$i] | Out-File -Append -Encoding utf8 $usage
+            Write-Host "local-llm: $($PromptFile[$i]): $($ans.Why) ($($r.usage.completion_tokens) tokens of $useMax, think=$useThink, $secs s)"
+            if ($ans.Why -match 'thinking used the cap') { $capped = $true } else { $failed = $true }
+            continue
+        }
+        $text = $ans.Text
+        if ($ans.Truncated) { $text = $script:CutMarker + "`n" + $text; Write-Host "local-llm: $($PromptFile[$i]): cut at the token cap, marked in the draft" }
         [IO.File]::WriteAllText($outPath, $text, (New-Object Text.UTF8Encoding $false))
         $secs = [int]((Get-Date) - $t0).TotalSeconds
         if (-not (Test-Path $usage)) { "when,task,model,prompt_tokens,completion_tokens,seconds,prompt_file" | Out-File -Encoding utf8 $usage }
         "{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format s), $Task, $Model, $r.usage.prompt_tokens, $r.usage.completion_tokens, $secs, $PromptFile[$i] | Out-File -Append -Encoding utf8 $usage
-        Write-Host "local-llm: $($OutFile[$i]) ($($r.usage.completion_tokens) tokens, $secs s)"
+        Write-Host "local-llm: $($OutFile[$i]) ($($r.usage.completion_tokens) tokens of $useMax, think=$useThink, $secs s)"
     }
 }
 finally {
@@ -234,3 +248,4 @@ finally {
     Remove-Item -LiteralPath $lmsOut, $lmsErr -ErrorAction SilentlyContinue   # after the unload and server stop above, which write them too
 }
 if ($failed) { exit 1 }
+if ($capped) { exit 6 }   # #1957: thinking used the whole cap, no answer text
