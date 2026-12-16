@@ -330,6 +330,17 @@ fn names(f: &std::fs::File) -> Option<u32> {
     (ok != 0).then_some(info.nNumberOfLinks)
 }
 
+/// The path Windows opened (`at`) against the long-name form of the path asked for (`long`; the
+/// path itself when the expansion failed, which keeps the strict check): the same file, and the
+/// shape again on the long names, so an alias `X~1.PNG` can't stand for `x.txt` or `x.pngz`.
+#[cfg(any(windows, test))]
+fn confirm(at: &Path, long: &Path, shape: Shape) -> Result<(), Refused> {
+    if key(at) != key(long) {
+        return Err(Refused::Outside);
+    }
+    shaped_as(long, shape)
+}
+
 /// Opens `path` without following a link at it, after the checks above, in `shape`.
 #[cfg(windows)]
 fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
@@ -375,12 +386,7 @@ fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
     // 8.3 short names (`PROGRA~1`, which a long folder name or a user name with a space gets,
     // and which Windows gives a program started from a path over 260 characters) are the same
     // names as the long ones, not a link: read them as the long names Windows reports.
-    let long = long_names(path);
-    if key(&at) != key(&long) {
-        return Err(Refused::Outside);
-    }
-    // The shape again on the long names: an alias `X~1.PNG` can stand for `x.pngz`.
-    shaped_as(&long, shape)?;
+    confirm(&at, &long_names(path), shape)?;
     Ok(f)
 }
 
@@ -750,6 +756,29 @@ mod tests {
             eprintln!("SKIPPED: this volume makes no 8.3 names, so none were tested");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shape is read again on the expanded long name (window-free: the names are given).
+    #[test]
+    fn the_extension_is_checked_again_on_the_long_name() {
+        let up = format!(r"C:\d\uploads\{CONV}");
+        let short = PathBuf::from(format!(r"{up}\0123456789ABCD~1.PNG"));
+        let png = PathBuf::from(format!(r"{up}\0123456789abcdef.png"));
+        let txt = PathBuf::from(format!(r"{up}\0123456789abcdef.txt"));
+        let conv = Shape::Conversation(CONV);
+        assert_eq!(confirm(&png, &png, conv), Ok(()));
+        assert_eq!(confirm(&txt, &txt, conv), Err(Refused::Outside));
+        // The in-folder check too.
+        let shape = Shape::In {
+            root: Path::new(r"C:\out"),
+            exts: &["png"],
+        };
+        let ok = Path::new(r"C:\out\picture one.png");
+        let no = Path::new(r"C:\out\picture one.txt");
+        assert_eq!(confirm(ok, ok, shape), Ok(()));
+        assert_eq!(confirm(no, no, shape), Err(Refused::Outside));
+        // The expansion failed (the long form is the path as asked): the strict old check.
+        assert_eq!(confirm(&png, &short, conv), Err(Refused::Outside));
     }
 
     #[cfg(windows)]
