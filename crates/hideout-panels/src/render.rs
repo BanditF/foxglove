@@ -633,6 +633,66 @@ pub fn field_box(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> egui::Response) -> eg
     .inner
 }
 
+/// The most text an assistive tool may set into one field in a single `SetValue`, in UTF-8
+/// bytes (#1755). Typed text has no cap of its own, but a `submit` has to fit one frame, so a
+/// quarter of `MAX_FRAME_BYTES` is the most taken; a longer value is refused whole (the field
+/// keeps what it had), not cut.
+pub const MAX_SET_VALUE_BYTES: usize = hideout_contract::panel::MAX_FRAME_BYTES / 4;
+
+/// Accessibility `SetValue` for a text field (#1755): UI Automation's `ValuePattern.SetValue`,
+/// which voice input and other assistive tools use, arrives as an AccessKit action that egui's
+/// `TextEdit` ignores. This makes the field offer the action and takes a request the way typed
+/// text is taken: the field's own string is replaced and the caret goes to its end, so the draft,
+/// what the draft enables (Send) and egui's undo history (fed from the text each frame) follow as
+/// they do for keystrokes. Call it right after the `TextEdit` is added, with its response id and
+/// before anything reads `text`. A value over [`MAX_SET_VALUE_BYTES`] is refused. A one-line
+/// field takes line breaks as spaces. Gives whether `text` was set.
+pub(crate) fn accept_set_value(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    multiline: bool,
+) -> bool {
+    ctx.accesskit_node_builder(id, |a| a.add_action(egui::accesskit::Action::SetValue));
+    let mut value = None;
+    ctx.input_mut(|i| {
+        i.consume_accesskit_action_requests(id, |r| {
+            if r.action == egui::accesskit::Action::SetValue {
+                if let Some(egui::accesskit::ActionData::Value(v)) = &r.data {
+                    value = Some(v.to_string());
+                }
+                true
+            } else {
+                false
+            }
+        });
+    });
+    let Some(mut value) = value else {
+        return false;
+    };
+    if value.len() > MAX_SET_VALUE_BYTES {
+        log::warn!(
+            "a text field was set {} bytes through accessibility; refused (over {})",
+            value.len(),
+            MAX_SET_VALUE_BYTES
+        );
+        return false;
+    }
+    if !multiline {
+        value = value.replace(['\r', '\n'], " ");
+    }
+    *text = value;
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+    }
+    ctx.request_repaint();
+    true
+}
+
 /// Gives the rows drawn next in `ui` (a list, a row of tabs, a switch) the plain 1 px look of
 /// [`list_widgets`], so a selected or hovered row is not framed like a button (1799).
 pub fn plain_rows(ui: &mut Ui) {
@@ -2105,6 +2165,9 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
             (r, save)
         })
         .inner;
+    // Accessibility SetValue (#1755), as for a plain field; the Save button was drawn from the
+    // text before it, so it lights a frame later.
+    accept_set_value(ui.ctx(), r.id, &mut text, false);
     // egui's undo history would hold copies of the text: a secret field has none.
     if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
         state.clear_undoer();
@@ -2146,6 +2209,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         .text
         .entry(n.id.clone())
         .or_insert_with(|| s(p, "value").unwrap_or_default().to_string());
+    let set = std::cell::Cell::new(false);
     let field = |ui: &mut Ui, text: &mut String, width: f32| {
         let mut edit = if multiline {
             egui::TextEdit::multiline(text)
@@ -2156,6 +2220,10 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
             edit = edit.hint_text(h);
         }
         let r = field_box(ui, |ui| ui.add(edit.id_salt(salt).desired_width(width)));
+        // Accessibility SetValue (#1755): taken here so the button below sees the new text.
+        if accept_set_value(ui.ctx(), r.id, text, multiline) {
+            set.set(true);
+        }
         match named {
             Some(name) => r.labelled_by(name),
             None => r,
@@ -2208,7 +2276,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         if r.gained_focus() {
             d.activity.push((n.id.clone(), ActivityKind::Focus));
         }
-        if r.changed() {
+        if r.changed() || set.get() {
             d.activity.push((n.id.clone(), ActivityKind::Typing));
         }
     }

@@ -271,7 +271,9 @@ fn setting_row(
                 ui.data_mut(|d| d.remove::<String>(id));
                 return (path != shown).then_some(Value::String(path));
             }
-            if r.changed() {
+            // Accessibility SetValue (#1755): kept as typed text is, sent on leaving the field.
+            let set = crate::render::accept_set_value(ui.ctx(), r.id, &mut text, false);
+            if r.changed() || set {
                 ui.data_mut(|d| d.insert_temp(id, text.clone()));
             }
             if text != shown {
@@ -378,6 +380,8 @@ fn secret_row(
             (r, save, cancel)
         })
         .inner;
+    // Accessibility SetValue (#1755), as for a plain field.
+    let set = crate::render::accept_set_value(ui.ctx(), r.id, &mut text, false);
     let used_before = host.secret_used_before(module, name);
     let said: Vec<&str> = [
         used_before.then_some(SECRET_USED_BEFORE),
@@ -402,7 +406,7 @@ fn secret_row(
         });
         return None;
     }
-    if r.changed() {
+    if r.changed() || set {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
     }
     if !text.is_empty() {
