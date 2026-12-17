@@ -383,14 +383,13 @@ pub fn check_grantable(cap: &Capability, holder: Holder) -> Result<(), Error> {
     if *cap == Capability::Kept(Permission::WallpaperControl) && holder == Holder::Mcp {
         return never("never over MCP");
     }
-    // The names of the games that run are for Hideout's own apps (#2022).
+    // The names of the games that run are never a program outside Hideout's to read (#2022),
+    // as the app facts are not (S1). An app asks for it as for any status and the user's Allow
+    // decides.
     if matches!(cap, Capability::Kept(Permission::FactsRead(pat)) if crate::permission::first_party_fact(pat))
-        && !matches!(
-            holder,
-            Holder::FirstParty | Holder::ModulesModule | Holder::HideoutCli
-        )
+        && matches!(holder, Holder::OutsideTool | Holder::Mcp)
     {
-        return never("only Hideout's own apps see which games are running");
+        return never("a program outside Hideout never sees which games are running");
     }
     if cap.is_key_level() {
         match holder {

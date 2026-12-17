@@ -5327,16 +5327,9 @@ impl Router {
         if app_fact_pattern(name) && matches!(who, Some(Who::Tool { .. })) {
             return true;
         }
-        // The names of the running games (#2022): Hideout's own apps only, whatever
-        // was allowed. A module the hub does not know is not first-party.
-        first_party_fact(name)
-            && match who {
-                Some(Who::Module { id, .. }) => !self.modules.get(id).is_some_and(|m| {
-                    matches!(m.holder, Holder::FirstParty | Holder::ModulesModule)
-                }),
-                Some(Who::Tool { .. }) => true,
-                _ => false,
-            }
+        // The names of the running games (#2022): never a program outside Hideout's. An app
+        // (a module) asks for it and the user's Allow decides.
+        first_party_fact(name) && matches!(who, Some(Who::Tool { .. }))
     }
 
     #[allow(clippy::too_many_arguments)]

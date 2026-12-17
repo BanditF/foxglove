@@ -43,14 +43,13 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
-- **1.50, clarification** (#2022, the games a PC runs are Hideout's own apps' to read), hub-side
-  only: `facts.read:hub.gaming.games` is never-class for a program outside Hideout, and not
-  granted to a module that isn't first-party (the `hideout` CLI, `hideout.modules` and a module of
-  the family hideout, foxglove, vulpes or digitalis); a read of it by anyone else, `facts.get`,
-  `facts.list`, `facts.subscribe` or a change sent, is refused or leaves it out, also under a wide
-  grant such as `hub.*` or `*`. The refusal says "Only Hideout's own apps can, so there is nothing
-  to allow." The consent line stays "see which games are running" (§6.4). `hub.gaming` stays free
-  and `hub.gaming.why` is only a token, no name. No new message, field, manifest key or version.
+- **1.50, clarification** (#2022, the games a PC runs are not a program outside Hideout's to
+  read), hub-side only: `facts.read:hub.gaming.games` is never-class for a program outside Hideout
+  and for an MCP client, as the app facts (`apps.*`) are: it is not asked, not granted, a kept Allow
+  of it is dropped, and a read of it by such a program is refused or left out, also under a wide
+  grant such as `hub.*` or `*`. An app (a module) asks for it like any status: its review shows
+  "see which games are running" and the user's Allow decides. `hub.gaming` stays free and
+  `hub.gaming.why` is only a token, no name. No new message, field, manifest key or version.
 - **1.50** (#1987, gaming v2, hub part), hub stays **1.17**: an additive fact, one more reason, one
   more exit code; no new message, call, manifest key, error id or permission word, so an app has
   nothing to require, and an app that doesn't know them reads the same `hub.gaming` as before (§8.8,
@@ -4371,11 +4370,10 @@ you're gaming").
 [name, ...], "set_aside": [name, ...]}`, always published on a hub that has it. The names are the last
 folder of the `games.toml` line each game matched, at most 30 characters. `running` lists the games
 that hold, `set_aside` the games the user set aside that still run, never the same game in both. It is
-not in the free set (§6.4) and (#2022) only Hideout's own apps read it: an app of the first-party
-families asks `facts.read:hub.gaming.games` (its consent line, "see which games are running", is
-shown in its review). A program outside Hideout and a module that isn't first-party are never
-granted it; a read is refused with "Only Hideout's own apps can, so there is nothing to allow." and
-a wide read (`hub.*`, `*`) leaves it out. A hub without a value is older than 1.50. `check` is `checking` until the app watch's first scan, `unavailable` once the watch
+not in the free set (§6.4): an app asks `facts.read:hub.gaming.games` and the user's Allow decides
+(its consent line is "see which games are running"). A program outside Hideout and an MCP client
+are never granted it (#2022); a read is refused ("Only an app you allowed in Hideout can") and a
+wide read (`hub.*`, `*`) leaves it out. A hub without a value is older than 1.50. `check` is `checking` until the app watch's first scan, `unavailable` once the watch
 ended (or could not start), `ok` otherwise. A game is set aside by **I'm not gaming** until its own
 process exits (§7.4); the set-aside list is in memory only and never beats the user's toggle.
 

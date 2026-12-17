@@ -82,18 +82,6 @@ impl Router {
         use hideout_contract::permission::Permission;
         let name = match self.conns.get(&conn).map(|c| &c.who) {
             Some(Who::Tool { name, .. }) => name,
-            Some(who @ Who::Module { .. })
-                if read && hideout_contract::permission::first_party_fact(pattern) =>
-            {
-                let caller = self.shown_name(who);
-                let does = hideout_contract::permission::fact_words(true, pattern);
-                return denied(
-                    id,
-                    Some(&format!(
-                        "{caller} can't {does}. Only Hideout's own apps can, so there is nothing to allow."
-                    )),
-                );
-            }
             Some(who @ Who::Module { .. }) if !read => {
                 let caller = self.shown_name(who);
                 let does = hideout_contract::permission::fact_words(false, pattern);
@@ -121,14 +109,6 @@ impl Router {
         } else {
             hideout_contract::permission::fact_words(read, pattern)
         };
-        if read && hideout_contract::permission::first_party_fact(pattern) {
-            return denied(
-                id,
-                Some(&format!(
-                    "Hideout never lets a program outside Hideout {does}. Only Hideout's own apps can, so there is nothing to allow."
-                )),
-            );
-        }
         if let Some(who) = set_by {
             return denied(
                 id,
