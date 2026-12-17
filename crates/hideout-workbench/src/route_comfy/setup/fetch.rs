@@ -30,9 +30,33 @@ pub enum Fetched {
     Unusable,
 }
 
-/// Gets one pinned file.
+/// Gets one pinned file, or the several files of one model behind one card.
 pub trait Fetch {
     fn fetch(&mut self, req: &Request, to: &Destination, key: &str) -> Fetched;
+
+    /// The files of one model, under one card and one yes (G4f part 2, plan M1): `title` is the
+    /// card's title (the model's), `on_file(n, of, id)` is told when file `n` of the `of` still to
+    /// come begins. The paths are in the order of `reqs`; the first file that did not end in its
+    /// file is the answer instead. The default asks for each file through [`Fetch::fetch`] (a fake
+    /// that has no card), keyed by its own id.
+    fn fetch_many(
+        &mut self,
+        _title: &str,
+        reqs: &[Request],
+        to: &Destination,
+        _key: &str,
+        on_file: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<PathBuf>, Fetched> {
+        let mut out = Vec::new();
+        for (i, r) in reqs.iter().enumerate() {
+            on_file(i + 1, reqs.len(), &r.id);
+            match self.fetch(r, to, &r.id) {
+                Fetched::Here(p) => out.push(p),
+                why => return Err(why),
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// What the user pressed. The real one is the page's controls; tests press by id.
@@ -60,6 +84,43 @@ const MAX_PRESSES: usize = 64;
 
 impl Fetch for CardFetch<'_> {
     fn fetch(&mut self, req: &Request, to: &Destination, key: &str) -> Fetched {
+        match self.drive(
+            &req.title,
+            std::slice::from_ref(req),
+            to,
+            key,
+            &mut |_, _, _| {},
+        ) {
+            Ok(mut paths) => paths.pop().map_or(Fetched::Unusable, Fetched::Here),
+            Err(why) => why,
+        }
+    }
+
+    fn fetch_many(
+        &mut self,
+        title: &str,
+        reqs: &[Request],
+        to: &Destination,
+        key: &str,
+        on_file: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<PathBuf>, Fetched> {
+        self.drive(title, reqs, to, key, on_file)
+    }
+}
+
+impl CardFetch<'_> {
+    /// One card for `reqs`; the user's yes (one press) covers every file the card still has to get.
+    fn drive(
+        &mut self,
+        title: &str,
+        reqs: &[Request],
+        to: &Destination,
+        key: &str,
+        on_file: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<PathBuf>, Fetched> {
+        let Some(first) = reqs.first() else {
+            return Ok(Vec::new());
+        };
         let dl = Downloader {
             net: self.net,
             disk: self.disk,
@@ -68,50 +129,68 @@ impl Fetch for CardFetch<'_> {
             now_ms: self.now_ms,
             limits: self.limits,
         };
-        let held = dl.held(req);
-        let on_pc = dl.on_pc(req);
-        let have = match held {
-            crate::download::core::Held::Partial(n) => n,
-            _ => 0,
+        let items: Vec<Item> = reqs
+            .iter()
+            .map(|req| {
+                let have = match dl.held(req) {
+                    crate::download::core::Held::Partial(n) => n,
+                    _ => 0,
+                };
+                Item {
+                    req: req.clone(),
+                    on_pc: dl.on_pc(req),
+                    have,
+                }
+            })
+            .collect();
+        let Ok(mut card) = Card::new(key, title, items, dl.free(first), to) else {
+            return Err(Fetched::Unusable);
         };
-        let item = Item {
-            req: req.clone(),
-            on_pc,
-            have,
-        };
-        let Ok(mut card) = Card::new(key, &req.title, vec![item], dl.free(req), to) else {
-            return Fetched::Unusable;
-        };
-        let Ok(path) = to.file_for(req) else {
-            return Fetched::Unusable;
-        };
+        let mut paths = Vec::new();
+        for req in reqs {
+            match to.file_for(req) {
+                Ok(p) => paths.push(p),
+                Err(_) => return Err(Fetched::Unusable),
+            }
+        }
+        let mut told: Option<(usize, usize)> = None;
         for _ in 0..MAX_PRESSES {
             match card.state() {
-                State::Done | State::Already => return Fetched::Here(path),
-                State::Cancelled => return Fetched::Declined,
+                State::Done | State::Already => return Ok(paths),
+                State::Cancelled => return Err(Fetched::Declined),
                 State::Paused {
                     why: Why::Gaming, ..
-                } => return Fetched::Stopped(Why::Gaming),
+                } => return Err(Fetched::Stopped(Why::Gaming)),
                 _ => {}
             }
             let Some(id) = self.press.press(&card) else {
-                return Self::resting(&card);
+                return Err(Self::resting(&card));
             };
             match card.on_control(&id, (self.now_ms)()) {
                 Action::Nothing => {}
                 Action::Start(start) => {
                     let press = &mut *self.press;
+                    let mut tell = |c: &Card| {
+                        if let Some((n, of, id)) = c.position() {
+                            if told != Some((n, of)) {
+                                told = Some((n, of));
+                                on_file(n, of, &id);
+                            }
+                        }
+                    };
+                    tell(&card);
                     card::run(&mut card, &dl, start, self.control, &mut |c| {
+                        tell(c);
                         press.redraw(c)
                     });
                 }
                 Action::Stop(why) => self.control.stop(why),
                 Action::Discard(reqs) => reqs.iter().for_each(|r| dl.discard(r)),
-                Action::Recheck => card.recheck(dl.free(req)),
-                Action::Dismiss => return Fetched::Declined,
+                Action::Recheck => card.recheck(dl.free(first)),
+                Action::Dismiss => return Err(Fetched::Declined),
             }
         }
-        Self::resting(&card)
+        Err(Self::resting(&card))
     }
 }
 

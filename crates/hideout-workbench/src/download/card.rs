@@ -148,6 +148,8 @@ pub struct Card {
     free: Option<u64>,
     drive: String,
     folder: String,
+    /// Where each item goes, as shown (the same order as `items`).
+    folders: Vec<String>,
     state: State,
     yes_at: Option<u64>,
     mismatches: Vec<(String, u32)>,
@@ -179,6 +181,13 @@ impl Card {
             i.req.validate()?;
         }
         let folder = dest.dir_for(&items[0].req)?;
+        let mut folders = Vec::new();
+        for i in &items {
+            folders.push(crate::service::shown(
+                &dest.dir_for(&i.req)?.display().to_string(),
+                200,
+            ));
+        }
         let pending: Vec<usize> = (0..items.len()).filter(|&i| !items[i].on_pc).collect();
         let mut c = Card {
             key: key.to_string(),
@@ -190,6 +199,7 @@ impl Card {
             free,
             drive: dest.drive().unwrap_or_else(|| "this drive".into()),
             folder: crate::service::shown(&folder.display().to_string(), 200),
+            folders,
             state: State::Asking,
             yes_at: None,
             mismatches: Vec::new(),
@@ -204,6 +214,17 @@ impl Card {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The file now (or next) in turn: its place among the files still to get (1-based), how many
+    /// there are, and its request id. `None` once every file is done.
+    pub fn position(&self) -> Option<(usize, usize, String)> {
+        let &i = self.pending.get(self.cursor)?;
+        Some((
+            self.cursor + 1,
+            self.pending.len(),
+            self.items[i].req.id.clone(),
+        ))
     }
 
     pub fn key(&self) -> &str {
@@ -659,8 +680,18 @@ impl Card {
                 words::size(it.req.bytes),
                 "",
             ));
+            // Files of one card that go to different folders each say where.
+            if self.mixed() {
+                kids.push(toned(
+                    self.id(&format!("to-{n}")),
+                    words::saved_to(&self.folders[n]),
+                    "",
+                ));
+            }
         }
-        kids.push(toned(self.id("to"), words::saved_to(&self.folder), ""));
+        if !self.mixed() {
+            kids.push(toned(self.id("to"), words::saved_to(&self.folder), ""));
+        }
         // "After" only when every size is known, the free space is known and it all fits.
         let after = match (self.total(), self.free) {
             (Some(t), Some(f)) => f.checked_sub(t.saturating_sub(self.have_total())),
@@ -683,6 +714,12 @@ impl Card {
             }
         }
         kids.push(toned(self.id("note"), words::NOTE, "off"));
+    }
+
+    /// The files still to get go to more than one folder.
+    fn mixed(&self) -> bool {
+        let mut seen = self.pending.iter().map(|&i| &self.folders[i]);
+        seen.next().is_some_and(|first| seen.any(|f| f != first))
     }
 
     fn fail_words(&self, f: &Fail) -> String {

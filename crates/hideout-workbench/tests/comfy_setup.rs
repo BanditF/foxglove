@@ -41,7 +41,7 @@ use hideout_workbench::route_comfy::setup::root::{
 use hideout_workbench::route_comfy::setup::unpack::{self, Entry};
 use hideout_workbench::route_comfy::setup::uv::{self, Call, Ran, RunError, Runner};
 use hideout_workbench::route_comfy::setup::{
-    plan, Asked, Event, Failure, Setup, State as SetupState, Step, What, WHEELS_YES_ID,
+    plan, Asked, Event, Failure, Program, Setup, State as SetupState, Step, What, WHEELS_YES_ID,
 };
 use hideout_workbench::route_comfy::{LOCK_TXT, PIN_TOML};
 use sha2::{Digest, Sha256};
@@ -1035,6 +1035,8 @@ struct Presser {
     decline: bool,
     presses: usize,
     seen: Vec<String>,
+    /// The keys of the cards whose Download was pressed.
+    downloaded: Vec<String>,
 }
 
 impl Press for Presser {
@@ -1045,7 +1047,10 @@ impl Press for Presser {
             return None;
         }
         match card.state() {
-            State::Asking => Some(card.control_id(Button::Download)),
+            State::Asking => {
+                self.downloaded.push(card.key().to_string());
+                Some(card.control_id(Button::Download))
+            }
             State::Paused { .. } => Some(card.control_id(Button::CarryOn)),
             _ => None,
         }
@@ -1083,6 +1088,8 @@ struct World {
     chain: FakeChain,
     registry: FakeRegistry,
     gaming: AtomicBool,
+    /// The keys of the cards whose Download was pressed, over every run.
+    pressed: Mutex<Vec<String>>,
     /// Gaming turns on after this many reads (None: never by count).
     gaming_after: Mutex<Option<usize>>,
     reads: AtomicUsize,
@@ -1227,6 +1234,7 @@ impl World {
                 user: Mutex::new(Some(py.join("python.exe").display().to_string())),
             },
             gaming: AtomicBool::new(false),
+            pressed: Mutex::new(Vec::new()),
             gaming_after: Mutex::new(None),
             reads: AtomicUsize::new(0),
             decline: AtomicBool::new(false),
@@ -1262,6 +1270,7 @@ impl World {
             decline: self.decline.load(Ordering::SeqCst),
             presses: 0,
             seen: Vec::new(),
+            downloaded: Vec::new(),
         };
         let log = |_: &str| {};
         let now = || 1_800_000_000_000u64;
@@ -1321,6 +1330,7 @@ evil==9.9.9 --hash=sha256:00
         };
         let mut events = Vec::new();
         let r = setup.run(asked, &mut |e| events.push(e));
+        self.pressed.lock().unwrap().extend(press.downloaded);
         (r, events)
     }
 
@@ -1469,6 +1479,14 @@ fn the_models_come_after_the_maker_through_the_core_in_the_pins_order() {
         of: 2,
         id: "model-b".into()
     }));
+    // One card and one yes for the model, not one for each of its files (M1).
+    assert_eq!(
+        w.pressed.lock().unwrap().as_slice(),
+        [
+            "comfyui-archive".to_string(),
+            format!("model-{}", w.pin.video_models[0].id)
+        ]
+    );
     // Never a partial file left under its name, and the downloads folder holds no model.
     assert!(!models
         .join("diffusion_models")
@@ -1688,11 +1706,17 @@ fn the_online_step_needs_its_own_yes() {
         wheels: Some(yes),
     });
     assert!(r.is_ok(), "{r:?}");
-    // An app with no record is not adopted: the archive (and nothing else) is fetched again.
+    // An app with no record is not adopted and is unpacked again, but the archive the first run
+    // kept is already on this PC: nothing is fetched, and its card is never asked twice (M2).
     assert_eq!(
         w.net_calls().len(),
-        before + 1,
-        "only the archive is fetched again"
+        before,
+        "the archive is not fetched again"
+    );
+    assert_eq!(
+        w.pressed.lock().unwrap().as_slice(),
+        ["comfyui-archive"],
+        "the archive's yes is given once through the whole setup"
     );
     assert_eq!(steps_run(&events)[0], Step::Root);
     let calls = w.uv_calls();
@@ -1776,13 +1800,18 @@ fn a_half_finished_run_carries_on_and_an_installed_copy_is_only_checked() {
     assert!(w.app().join("main.py").is_file());
     w.uv_script().venv_fails = false;
     let net = w.net_calls().len();
-    // An app folder with no record is not adopted (nothing proves it): it is fetched and unpacked again.
+    // An app folder with no record is not adopted (nothing proves it): it is unpacked again from
+    // the archive the first run kept, which is not fetched or asked for again (M2).
     let (r, _events) = w.run(Asked::default());
     assert!(r.is_ok(), "{r:?}");
-    assert!(
-        w.net_calls().len() > net,
-        "an app nothing proves is fetched again, not adopted"
-    );
+    assert_eq!(w.net_calls().len(), net, "the kept archive is used");
+    assert_eq!(w.pressed.lock().unwrap().len(), 1);
+    let zip = w
+        .data
+        .join("downloads")
+        .join("comfyui")
+        .join(&w.pin.archive_file);
+    assert!(!zip.exists(), "the archive goes once the record is written");
     // Installed: only the check, no uv, no network.
     let (uv_before, net_before) = (w.uv_calls().len(), w.net_calls().len());
     let (r, events) = w.run(Asked::default());
@@ -1924,6 +1953,7 @@ fn the_lock_handed_in_must_be_the_pins() {
         decline: false,
         presses: 0,
         seen: vec![],
+        downloaded: vec![],
     };
     let log = |_: &str| {};
     let now = || 0u64;
@@ -2120,7 +2150,7 @@ fn an_interpreter_another_account_can_write_is_refused_before_uv_makes_anything(
     w.chain.1.lock().unwrap().push("python312".into());
     let (r, _) = w.run(Asked::default());
     assert!(
-        matches!(&r, Err(Failure::Folder(Refusal::Tool(v))) if v[0].contains("lets BUILTIN")),
+        matches!(&r, Err(Failure::Program { which: Program::Python, why: Refusal::Tool(v) }) if v[0].contains("lets BUILTIN")),
         "{r:?}"
     );
     assert!(
@@ -2132,7 +2162,7 @@ fn an_interpreter_another_account_can_write_is_refused_before_uv_makes_anything(
     // Nothing but the version was ever asked of uv: it never ran a Python it had not been told to.
     assert_eq!(w.uv_calls(), vec![vec!["--version".to_string()]]);
     // The words for the user say what to do.
-    let Err(Failure::Folder(f)) = r else {
+    let Err(Failure::Program { why: f, .. }) = r else {
         unreachable!()
     };
     assert!(f.next_step().contains("Set up") && f.next_step().is_ascii());
@@ -2143,7 +2173,16 @@ fn uv_itself_another_account_can_write_is_refused_before_it_runs() {
     let w = World::new("uv_writable");
     w.chain.1.lock().unwrap().push("uv.exe".into());
     let (r, _) = w.run(Asked::default());
-    assert!(matches!(r, Err(Failure::Folder(Refusal::Tool(_)))), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(Failure::Program {
+                which: Program::Uv,
+                why: Refusal::Tool(_)
+            })
+        ),
+        "{r:?}"
+    );
     assert!(w.uv_calls().is_empty(), "uv never ran");
 }
 
@@ -2393,7 +2432,13 @@ fn the_whole_interpreter_folder_is_judged_not_only_python_exe() {
     *w.chain.3.lock().unwrap() = Some(vec![stdlib]);
     let (r, _) = w.run(Asked::default());
     assert!(
-        matches!(&r, Err(Failure::Folder(Refusal::Inside(_)))),
+        matches!(
+            &r,
+            Err(Failure::Program {
+                which: Program::Python,
+                why: Refusal::Inside(_)
+            })
+        ),
         "{r:?}"
     );
     assert_eq!(w.uv_calls(), vec![vec!["--version".to_string()]]);
@@ -2405,7 +2450,13 @@ fn uv_and_python_are_judged_again_before_each_start() {
     w.uv_turns_bad.store(true, Ordering::SeqCst);
     let (r, _) = w.run(Asked::default());
     assert!(
-        matches!(&r, Err(Failure::Folder(Refusal::Tool(_)))),
+        matches!(
+            &r,
+            Err(Failure::Program {
+                why: Refusal::Tool(_),
+                ..
+            })
+        ),
         "{r:?}"
     );
     assert!(
@@ -2429,7 +2480,10 @@ fn an_environment_whose_home_is_not_the_judged_interpreter_is_not_recorded() {
     std::fs::write(other.join("python312.dll"), b"another library").unwrap();
     *w.registry.user.lock().unwrap() = Some(other.join("python.exe").display().to_string());
     let (r, _) = w.run(Asked::default());
-    assert!(matches!(&r, Err(Failure::Odd(_))), "{r:?}");
+    assert!(
+        matches!(&r, Err(Failure::Odd(_) | Failure::Unfinished(_))),
+        "{r:?}"
+    );
     assert!(!w.pin.dir().join("install.json").exists());
 }
 

@@ -99,6 +99,13 @@ impl Handler for Service {
             self.generate_effects();
             return answered;
         }
+        // (G4f) The Engines block for the picture and video maker, and its parts question.
+        if event.panel == PANEL
+            && (event.node.starts_with(crate::maker::BLOCK)
+                || event.node.starts_with(crate::maker::PARTS))
+        {
+            return self.maker_event(&event.node, &event.kind);
+        }
         // (G5c) The Models section of the Workbench page.
         if event.panel == PANEL && event.node.starts_with(crate::library::PREFIX) {
             return self.library_event(&event.node, &event.kind);
@@ -199,6 +206,12 @@ impl Handler for Service {
             let panel = params["panel"].as_str().unwrap_or_default();
             let state = params["state"].as_str().unwrap_or_default();
             if panel == PANEL {
+                // (G4f) This PC is read once, the first time the page is in sight.
+                self.maker
+                    .set_pick(crate::library::read_pick(self.store.dir()));
+                if self.maker.set_in_sight(state) {
+                    self.page_changed();
+                }
                 self.generate.set_in_sight(state);
                 self.generate_effects();
                 // (G5c) The disk is read again each time the page comes into sight.

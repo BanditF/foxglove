@@ -1,0 +1,1161 @@
+//! The Engines block "Pictures and videos on this PC" (G4d part 2, G4f part 2; plan
+//! `review\workbench\ux-plan-engines-pictures.md`): a third row of the Engines section, with every
+//! state of the picture and video maker (the plan's E1 to E18), the setup's progress lines, the
+//! three approvals, and every failure line with its next step.
+//!
+//! What must hold:
+//! - **Driven by events.** The pre-check ([`probe`]) runs off the page's thread when the page first
+//!   comes into sight and on a press of Check or Check again; its answer comes back as one input
+//!   ([`Made`]). Progress comes from the install's events, never a timer. Nothing is polled.
+//! - **Fail closed.** Before the pre-check answers the block says "Checking\u{2026}"; a reading that
+//!   can't be made is a refusal; nothing says "Ready" unless the install check passed in this run
+//!   and the version can make a picture ([`Ready`]); an unknown size reads "not known".
+//! - **The Engines row pattern.** One value (the state, live), the state's line, an optional note,
+//!   the step's meter and words while setting up, at most one card or question, the buttons, Which
+//!   folders, and the answer to the last press. Every line that names a next step has that button
+//!   drawn in the same state.
+//! - **Nothing is downloaded or run here.** Set up, Carry on and Get are drawn only where a run
+//!   can be started ([`Maker::can_run`]); the page-side press that starts one is the next part.
+//! - Panel nodes are the contract's existing ones: `value`, `label`, `meter`, `row`, `button`,
+//!   `section`, `column`.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
+use serde_json::{json, Value};
+
+use crate::gaming::Cause;
+use crate::generate::files::Outcome;
+use crate::page::{node, toned, with_children};
+use crate::route_comfy::install::Verdict;
+use crate::route_comfy::pin::Pin;
+use crate::route_comfy::setup::{Done, Event, Failure, Step, WheelsAsk};
+use probe::{Disked, Found, ModelNote, Seams};
+use words::{Cant, Cx, Folder, Land, Landing};
+
+pub mod probe;
+pub mod words;
+
+/// The block's ids.
+pub const BLOCK: &str = "wb-engine-gen";
+pub const STATE: &str = "wb-engine-gen-state";
+pub const LINE: &str = "wb-engine-gen-line";
+pub const NOTE: &str = "wb-engine-gen-note";
+pub const METER: &str = "wb-engine-gen-meter";
+pub const STEP: &str = "wb-engine-gen-step";
+pub const BUTTONS: &str = "wb-engine-gen-buttons";
+pub const FOLDERS: &str = "wb-engine-gen-folders";
+pub const SAID: &str = "wb-engine-gen-said";
+pub const SETUP: &str = "wb-engine-gen-setup";
+pub const CARRY: &str = "wb-engine-gen-carry";
+pub const CHECK: &str = "wb-engine-gen-check";
+pub const RECHECK: &str = "wb-engine-gen-recheck";
+pub const SHOW: &str = "wb-engine-gen-show";
+pub const GET: &str = "wb-engine-gen-get";
+pub const MODELS: &str = "wb-engine-gen-models";
+/// The online parts question and its two controls.
+pub const PARTS: &str = "wb-setup-wheels";
+pub const PARTS_NO: &str = "wb-setup-wheels-no";
+
+/// What this version can do about making: the event stream is the websocket adapter, the kinds
+/// are the pinned node classes. Until both are there no job can run, so the block never says
+/// Ready (plan fact 3, E17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ready {
+    pub stream: bool,
+    pub kinds: bool,
+}
+
+impl Ready {
+    /// This build: no websocket client, and the pinned list of node classes as shipped.
+    pub fn shipped() -> Ready {
+        use crate::route_comfy::socket::{Connector, NoSocket};
+        Ready {
+            stream: NoSocket.available(),
+            kinds: !crate::route_comfy::job::classes(crate::route_comfy::NODES_TXT).is_empty(),
+        }
+    }
+
+    /// A build that can make pictures (tests and renders).
+    pub fn all() -> Ready {
+        Ready {
+            stream: true,
+            kinds: true,
+        }
+    }
+
+    pub fn ok(&self) -> bool {
+        self.stream && self.kinds
+    }
+}
+
+/// What a setting-up run shows besides its step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    None,
+    /// A download card ([`crate::download::Card::tree`]); `waits` when it needs the user's press.
+    Card {
+        tree: Value,
+        waits: bool,
+    },
+    /// The online parts question.
+    Parts {
+        parts: usize,
+        hosts: Vec<String>,
+        free: Option<u64>,
+        drive: String,
+    },
+}
+
+impl Ask {
+    /// A card as the block draws it.
+    pub fn card(card: &crate::download::Card) -> Ask {
+        use crate::download::card::State;
+        let waits = matches!(
+            card.state(),
+            State::Asking | State::NoRoom { .. } | State::Failed(_)
+        ) || matches!(
+            card.state(),
+            State::Paused {
+                why: crate::download::Why::User,
+                ..
+            }
+        );
+        Ask::Card {
+            tree: card.tree(),
+            waits,
+        }
+    }
+
+    /// The question for the online parts.
+    pub fn parts(ask: &WheelsAsk, free: Option<u64>, drive: &str) -> Ask {
+        Ask::Parts {
+            parts: ask.parts,
+            hosts: ask.hosts.clone(),
+            free,
+            drive: drive.to_string(),
+        }
+    }
+}
+
+/// A setting-up run, as the block shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    /// The step now: `(n, of, step)`.
+    pub step: Option<(usize, usize, Step)>,
+    /// The online parts were said yes to (the step's words say it may take a while).
+    pub online: bool,
+    /// A model file's turn: the model's title, the file's number and how many.
+    pub model: Option<(String, usize, usize)>,
+    pub ask: Ask,
+    /// Paused for Gaming mode, with the words' cause.
+    pub paused: Option<Cause>,
+}
+
+impl Setting {
+    /// A run that has just begun.
+    pub fn new() -> Setting {
+        Setting {
+            step: None,
+            online: false,
+            model: None,
+            ask: Ask::None,
+            paused: None,
+        }
+    }
+
+    /// The install said something.
+    pub fn on_event(&mut self, ev: &Event, model_title: &str) {
+        match ev {
+            Event::Step { n, of, step } => {
+                self.step = Some((*n, *of, *step));
+                self.model = None;
+                self.ask = Ask::None;
+                self.paused = None;
+            }
+            Event::Skipped(_) => {}
+            Event::Model { n, of, .. } => {
+                self.model = Some((model_title.to_string(), *n, *of));
+                self.ask = Ask::None;
+            }
+        }
+    }
+}
+
+impl Default for Setting {
+    fn default() -> Setting {
+        Setting::new()
+    }
+}
+
+/// The engine's state, in the plan's words (E1 to E18).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    /// E1. `line` replaces the default line (a failed run's words); `model`: what Set up asks for next.
+    NotSet {
+        free: Option<u64>,
+        model: Option<ModelNote>,
+        line: Option<String>,
+    },
+    /// E2.
+    Cant { why: Cant, folders: Vec<Folder> },
+    /// E3.
+    Checking,
+    /// E4.
+    NotChecked,
+    /// E5 and E6: set up and checked, asleep. `model`: the video model, when none is all here.
+    Asleep { model: Option<ModelNote> },
+    /// E6 after Set up without the model (P3's line).
+    Declined { model: ModelNote, line: String },
+    /// E7.
+    Waking,
+    /// E8 (`video`).
+    Making { video: bool },
+    /// E9.
+    Awake,
+    /// E13.
+    Repair { line: String },
+    /// E14.
+    NotFinished { line: Option<String>, show: bool },
+    /// E15.
+    Setting(Setting),
+    /// E16.
+    CantStart(crate::route_comfy::gen::GenFailure),
+    /// E17.
+    NotReadyVersion,
+    /// E18.
+    NotKnown,
+}
+
+/// What the page knows beside the block's own state.
+#[derive(Debug, Clone, Default)]
+pub struct Around {
+    /// Gaming mode (`hub.gaming`) holds; the cause is for the setup's own words.
+    pub gaming: bool,
+    pub cause: Cause,
+    /// The graphics card is set aside for a game.
+    pub reserved: bool,
+    /// A job is still being finished while Gaming mode holds: `Some(video)`.
+    pub finishing: Option<bool>,
+    /// The Models section is on this page (Go to Models has somewhere to go).
+    pub models: bool,
+}
+
+/// An answer to a press, in the last button's label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub label: String,
+    pub text: String,
+    pub tone: &'static str,
+}
+
+/// Everything the tree is built from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct View {
+    pub phase: Phase,
+    pub cx: Cx,
+    /// A run can be started from here (Set up, Carry on, Get are drawn).
+    pub runs: bool,
+    /// `generator_idle_s`.
+    pub idle_s: u64,
+    pub said: Option<Said>,
+    /// Show folder is drawn with this state.
+    pub show_folder: bool,
+    /// A job is still being finished while Gaming mode holds: `Some(video)`.
+    pub finishing: Option<bool>,
+    /// Which folders is drawn open (the renders of long paths).
+    pub folders_open: bool,
+}
+
+impl View {
+    /// `phase` with the usual rest: a run can start, the pin's idle time, no answer.
+    pub fn of(phase: Phase, cx: Cx) -> View {
+        let show_folder = matches!(phase, Phase::Repair { .. })
+            || matches!(&phase, Phase::Cant { why, .. } if why.shows_folder());
+        View {
+            phase,
+            cx,
+            runs: true,
+            idle_s: 60,
+            said: None,
+            show_folder,
+            finishing: None,
+            folders_open: false,
+        }
+    }
+}
+
+/// What a press comes to; the service acts on it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Not the block's, or nothing to do.
+    None,
+    /// The page shows something that is no more: draw it again.
+    Stale,
+}
+
+/// What the off-thread work answers (one input each).
+#[derive(Debug)]
+pub enum Made {
+    /// The pre-check or Check ended: what was found, and the install check's verdict when the copy
+    /// was recorded and the press was a check.
+    Probed {
+        found: Box<Found>,
+        verdict: Option<Verdict>,
+        press: Option<&'static str>,
+    },
+    /// Show folder ended.
+    Shown(Outcome),
+}
+
+/// The block's own state, on a PC.
+struct Live {
+    pin: Pin,
+    seams: Seams,
+    data: PathBuf,
+    ready: Ready,
+    runs: bool,
+    probe: ProbeState,
+    found: Option<Found>,
+    /// The install check passed in this run.
+    checked: bool,
+    /// The last failed run's landing.
+    landing: Option<Landing>,
+    setting: Option<Setting>,
+    said: Option<Said>,
+    start: Option<crate::route_comfy::gen::GenFailure>,
+    showing: usize,
+    tx: Option<Sender<crate::live::Input>>,
+    pick: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeState {
+    Unread,
+    Running,
+    Done,
+}
+
+/// The block.
+pub struct Maker {
+    live: Option<Live>,
+    /// A view that is always drawn (tests and renders).
+    fixed: Option<View>,
+    idle_s: u64,
+}
+
+impl Maker {
+    /// Draws nothing.
+    pub fn none() -> Maker {
+        Maker {
+            live: None,
+            fixed: None,
+            idle_s: 60,
+        }
+    }
+
+    /// The shipped pin on this PC. Nothing is read until the page is in sight.
+    pub fn shipped(data: PathBuf) -> Maker {
+        match Pin::shipped() {
+            Ok(pin) => Maker::new(pin, Seams::real(), data, Ready::shipped()),
+            Err(_) => Maker::none(),
+        }
+    }
+
+    pub fn new(pin: Pin, seams: Seams, data: PathBuf, ready: Ready) -> Maker {
+        let idle_s = pin.generator_idle_s;
+        Maker {
+            live: Some(Live {
+                pin,
+                seams,
+                data,
+                ready,
+                runs: false,
+                probe: ProbeState::Unread,
+                found: None,
+                checked: false,
+                landing: None,
+                setting: None,
+                said: None,
+                start: None,
+                showing: 0,
+                tx: None,
+                pick: None,
+            }),
+            fixed: None,
+            idle_s,
+        }
+    }
+
+    /// A block that always draws `view` (the tests' and renders' way in; nothing is read).
+    pub fn fixed(view: View) -> Maker {
+        Maker {
+            live: None,
+            idle_s: view.idle_s,
+            fixed: Some(view),
+        }
+    }
+
+    pub fn attach(&mut self, tx: Sender<crate::live::Input>) {
+        if let Some(l) = &mut self.live {
+            l.tx = Some(tx);
+        }
+    }
+
+    /// Whether a run can be started from here (Set up, Carry on and Get are drawn).
+    pub fn can_run(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.runs)
+    }
+
+    /// A build that can start a run (the next part's wiring says so).
+    pub fn with_runs(mut self, runs: bool) -> Maker {
+        if let Some(l) = &mut self.live {
+            l.runs = runs;
+        }
+        self
+    }
+
+    /// The stored video model's id (`[generate] video_model`), read by the service.
+    pub fn set_pick(&mut self, pick: Option<String>) {
+        if let Some(l) = &mut self.live {
+            l.pick = pick;
+        }
+    }
+
+    /// Whether this maker draws anything.
+    pub fn shown(&self) -> bool {
+        self.live.is_some() || self.fixed.is_some()
+    }
+
+    /// Whether Show folder is still being answered (tests wait for none).
+    pub fn pending(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|l| l.showing > 0 || l.probe == ProbeState::Running)
+    }
+
+    /// The page came into sight. The first time, this PC is read (off the page's thread).
+    /// Returns whether the page must be drawn again.
+    pub fn set_in_sight(&mut self, state: &str) -> bool {
+        if state != "visible" {
+            return false;
+        }
+        match &self.live {
+            Some(l) if l.probe == ProbeState::Unread => {
+                self.spawn_probe(None);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn spawn_probe(&mut self, press: Option<&'static str>) {
+        let Some(l) = &mut self.live else { return };
+        l.probe = ProbeState::Running;
+        let (pin, seams, data, pick, tx) = (
+            l.pin.clone(),
+            l.seams.clone(),
+            l.data.clone(),
+            l.pick.clone(),
+            l.tx.clone(),
+        );
+        let work = move || {
+            let found = probe::probe(&pin, &seams, &data, pick.as_deref());
+            // The copy's own files are read only where a press asked for the check.
+            let verdict =
+                (press.is_some() && found.cant.is_none() && found.disk == Disked::Recorded)
+                    .then(|| crate::route_comfy::install::check(&*seams.fs, &pin, false));
+            if let Some(tx) = tx {
+                let _ = tx.send(crate::live::Input::Maker(Made::Probed {
+                    found: Box::new(found),
+                    verdict,
+                    press,
+                }));
+            }
+        };
+        if !crate::live::background("workbench-maker-probe", work) {
+            // The reading couldn't start: not known, never "ready".
+            l.probe = ProbeState::Done;
+            l.found = None;
+        }
+    }
+
+    /// A press on the block's own controls.
+    pub fn press(&mut self, node: &str, kind: &str) -> Press {
+        if kind != "click" {
+            return Press::None;
+        }
+        let Some(l) = &self.live else {
+            return Press::None;
+        };
+        match node {
+            CHECK | RECHECK => {
+                if l.probe == ProbeState::Running {
+                    return Press::None;
+                }
+                let label = if node == CHECK {
+                    words::CHECK
+                } else {
+                    words::CHECK_AGAIN
+                };
+                if let Some(l) = &mut self.live {
+                    l.said = None;
+                    l.start = None;
+                    l.landing = None;
+                }
+                self.spawn_probe(Some(label));
+                Press::None
+            }
+            SHOW => {
+                if let Some(l) = &mut self.live {
+                    l.said = None;
+                }
+                self.spawn_show();
+                Press::None
+            }
+            n if n.starts_with(BLOCK) => Press::Stale,
+            _ => Press::None,
+        }
+    }
+
+    fn spawn_show(&mut self) {
+        let Some(l) = &mut self.live else { return };
+        let (root, dir, opener, tx) = (
+            l.pin.root.clone(),
+            l.pin.dir(),
+            l.seams.opener.clone(),
+            l.tx.clone(),
+        );
+        let work = move || {
+            let outcome = if crate::pictures::check_folder(&root, false).is_err() {
+                Outcome::Refused
+            } else {
+                let r = if std::fs::symlink_metadata(&dir)
+                    .is_ok_and(|m| m.is_dir() && !crate::download::disk::is_reparse(&m))
+                {
+                    opener.show_file(&dir)
+                } else {
+                    opener.open_folder(&root)
+                };
+                match r {
+                    Ok(()) => Outcome::Opened,
+                    Err(e) => {
+                        log::warn!("workbench: couldn't open the maker's folder: {e}");
+                        Outcome::Failed
+                    }
+                }
+            };
+            if let Some(tx) = tx {
+                let _ = tx.send(crate::live::Input::Maker(Made::Shown(outcome)));
+            }
+        };
+        l.showing += 1;
+        if !crate::live::background("workbench-maker-show", work) {
+            l.showing -= 1;
+            self.shown_done(Outcome::Failed);
+        }
+    }
+
+    fn shown_done(&mut self, outcome: Outcome) -> bool {
+        let Some(l) = &mut self.live else {
+            return false;
+        };
+        l.showing = l.showing.saturating_sub(1);
+        if outcome == Outcome::Opened {
+            return l.said.take().is_some();
+        }
+        let path = crate::generate::files::shown_path(&l.pin.root);
+        l.said = Some(Said {
+            label: words::SHOW_FOLDER.into(),
+            text: words::no_explorer(&path),
+            tone: "attention",
+        });
+        true
+    }
+
+    /// An off-thread answer arrived. Returns whether the page changed.
+    pub fn made(&mut self, made: Made) -> bool {
+        match made {
+            Made::Shown(o) => self.shown_done(o),
+            Made::Probed {
+                found,
+                verdict,
+                press,
+            } => {
+                let Some(l) = &mut self.live else {
+                    return false;
+                };
+                l.probe = ProbeState::Done;
+                l.checked = false;
+                let found = *found;
+                // A press of Check on a copy that matches is said; a changed copy is the state.
+                let mut said = None;
+                let mut found = found;
+                match verdict {
+                    Some(Verdict::Ok) => {
+                        l.checked = true;
+                        said = press.map(|label| Said {
+                            label: label.into(),
+                            text: words::CHECKED.into(),
+                            tone: "ok",
+                        });
+                    }
+                    Some(Verdict::NeedsRepair { .. }) => found.disk = Disked::Changed,
+                    Some(Verdict::NotInstalled) => found.disk = Disked::Nothing,
+                    None => {}
+                }
+                if said.is_none() && found.cant.is_some() {
+                    said = press.map(|label| Said {
+                        label: label.into(),
+                        text: words::STILL_CANT.into(),
+                        tone: "attention",
+                    });
+                }
+                l.found = Some(found);
+                l.said = said;
+                true
+            }
+        }
+    }
+
+    /// A run ended in failure: where it leaves the block and what it says.
+    pub fn failed(&mut self, f: &Failure) {
+        let Some(l) = &mut self.live else { return };
+        let cx = l
+            .found
+            .as_ref()
+            .map_or_else(|| probe::context(&l.pin, None), |f| f.cx.clone());
+        let top = match (&l.found, f) {
+            (
+                Some(Found {
+                    cant: Some((_, lines)),
+                    ..
+                }),
+                _,
+            ) => lines.first().map(|x| x.path.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let landing = words::landing(f, &cx, &top);
+        l.setting = None;
+        if let Some(said) = &landing.said {
+            l.said = Some(Said {
+                label: words::SET_UP.into(),
+                text: said.clone(),
+                tone: "attention",
+            });
+        }
+        l.landing = Some(landing);
+    }
+
+    /// The run ended in success.
+    pub fn done(&mut self, d: &Done) {
+        let Some(l) = &mut self.live else { return };
+        l.setting = None;
+        l.landing = None;
+        l.checked = true;
+        // What was set up is on the disk now: the block says so without another reading.
+        if let Some(f) = &mut l.found {
+            f.disk = Disked::Recorded;
+            f.cant = None;
+        }
+        let model = l.found.as_ref().and_then(|f| f.model.clone());
+        let text = match (&model, d.models.is_empty()) {
+            (Some(m), false) => words::set_up_done_with(&m.title),
+            _ => words::SET_UP_DONE.to_string(),
+        };
+        l.said = Some(Said {
+            label: words::SET_UP.into(),
+            text,
+            tone: "ok",
+        });
+    }
+
+    /// The engine could not start: shown until a Check or a good start.
+    pub fn cant_start(&mut self, f: Option<crate::route_comfy::gen::GenFailure>) {
+        if let Some(l) = &mut self.live {
+            l.start = f;
+        }
+    }
+
+    /// The state as the page draws it.
+    pub fn phase(&self) -> Option<(Phase, Cx, bool)> {
+        if let Some(v) = &self.fixed {
+            return Some((v.phase.clone(), v.cx.clone(), v.show_folder));
+        }
+        let l = self.live.as_ref()?;
+        let cx = l
+            .found
+            .as_ref()
+            .map_or_else(|| probe::context(&l.pin, None), |f| f.cx.clone());
+        if let Some(s) = &l.setting {
+            return Some((Phase::Setting(s.clone()), cx, false));
+        }
+        if let Some(land) = &l.landing {
+            if let Some(mut p) = phase_of_landing(land, l) {
+                // Asleep (and its model's answer) says Ready only where a picture can be made.
+                if matches!(p, Phase::Declined { .. }) && !l.ready.ok() {
+                    p = Phase::NotReadyVersion;
+                }
+                let show = land.show_folder;
+                return Some((p, cx, show));
+            }
+        }
+        let phase = match (&l.found, l.probe) {
+            (None, ProbeState::Done) => Phase::NotKnown,
+            (None, _) => Phase::Checking,
+            (Some(f), _) => {
+                if l.probe == ProbeState::Running {
+                    // A check that is running is said first, whatever was found before.
+                    Phase::Checking
+                } else if let Some((why, folders)) = &f.cant {
+                    Phase::Cant {
+                        why: why.clone(),
+                        folders: folders.clone(),
+                    }
+                } else {
+                    match f.disk {
+                        Disked::Nothing => Phase::NotSet {
+                            free: f.free,
+                            model: f.model.clone().filter(|m| !m.all_here()),
+                            line: None,
+                        },
+                        Disked::Unfinished => Phase::NotFinished {
+                            line: None,
+                            show: false,
+                        },
+                        Disked::Changed => Phase::Repair {
+                            line: words::needs_repair(&cx.folder),
+                        },
+                        Disked::Recorded if !l.checked => Phase::NotChecked,
+                        Disked::Recorded if !l.ready.ok() => Phase::NotReadyVersion,
+                        Disked::Recorded => {
+                            if let Some(g) = &l.start {
+                                Phase::CantStart(g.clone())
+                            } else {
+                                Phase::Asleep {
+                                    model: f.model.clone().filter(|m| !m.all_here()),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let show = matches!(phase, Phase::Repair { .. })
+            || matches!(&phase, Phase::Cant { why, .. } if why.shows_folder());
+        Some((phase, cx, show))
+    }
+
+    /// The block's nodes (the last children of the Engines section); none where it isn't drawn.
+    pub fn rows(&self, around: &Around) -> Option<Value> {
+        let (phase, cx, show) = self.phase()?;
+        let (runs, said) = match (&self.fixed, &self.live) {
+            (Some(v), _) => (v.runs, v.said.clone()),
+            (_, Some(l)) => (l.runs, l.said.clone()),
+            _ => return None,
+        };
+        let view = View {
+            phase,
+            cx,
+            runs,
+            idle_s: self.idle_s,
+            said,
+            show_folder: show,
+            finishing: self.fixed.as_ref().and_then(|v| v.finishing),
+            folders_open: self.fixed.as_ref().is_some_and(|v| v.folders_open),
+        };
+        Some(tree(&view, around))
+    }
+}
+
+fn phase_of_landing(land: &Landing, l: &Live) -> Option<Phase> {
+    let cx_model = l.found.as_ref().and_then(|f| f.model.clone());
+    Some(match &land.land {
+        Land::NotSet => Phase::NotSet {
+            free: l.found.as_ref().and_then(|f| f.free),
+            model: cx_model.filter(|m| !m.all_here()),
+            line: land.line.clone(),
+        },
+        Land::Cant(c) => Phase::Cant {
+            why: c.clone(),
+            folders: l
+                .found
+                .as_ref()
+                .and_then(|f| f.cant.as_ref())
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+        },
+        Land::Repair => Phase::Repair {
+            line: land.line.clone().unwrap_or_default(),
+        },
+        Land::NotFinished => Phase::NotFinished {
+            line: land.line.clone(),
+            show: land.show_folder,
+        },
+        Land::Paused(c) => Phase::Setting(Setting {
+            paused: Some(c.clone()),
+            ..Setting::new()
+        }),
+        Land::ModelDeclined => Phase::Declined {
+            model: cx_model?,
+            line: land.line.clone().unwrap_or_default(),
+        },
+        Land::Card | Land::Question => return None,
+    })
+}
+
+// ---- the tree ----
+
+fn button(id: &str, label: &str, focus: bool) -> Value {
+    let mut props = json!({"label": label});
+    if focus {
+        props["focus_after"] = json!(STATE);
+    }
+    node("button", id, props)
+}
+
+/// The block's tree for `view`, with what the page knows around it.
+pub fn tree(view: &View, around: &Around) -> Value {
+    let cx = &view.cx;
+    let mut kids: Vec<Value> = Vec::new();
+    let mut buttons: Vec<Value> = Vec::new();
+    let mut folders: Option<(&Cant, &[Folder])> = None;
+    let mut ask: Option<Value> = None;
+    let (value, tone_, line, note): (String, &str, Option<(String, &str)>, Option<String>);
+    let mut step: Option<(Value, String)> = None;
+    let phase = &view.phase;
+    // Gaming mode and the reservation speak only over a maker that is set up and checked: a
+    // state that isn't ready never reads Paused or "Ready after the game." instead of its own.
+    let held = !matches!(
+        phase,
+        Phase::Asleep { .. }
+            | Phase::Declined { .. }
+            | Phase::Waking
+            | Phase::Making { .. }
+            | Phase::Awake
+    );
+    if around.gaming && !held {
+        // The section's own gaming line says why and what to do; the block adds only a job's.
+        value = crate::engines::PAUSED.to_string();
+        tone_ = "attention";
+        line = view
+            .finishing
+            .or(around.finishing)
+            .map(|v| (words::finishing(v), "off"));
+        note = None;
+    } else if around.reserved && !held {
+        value = "Ready after the game.".to_string();
+        tone_ = "attention";
+        line = Some((words::RESERVED.to_string(), "attention"));
+        note = None;
+    } else {
+        match phase {
+            Phase::NotSet {
+                free,
+                model,
+                line: own,
+            } => {
+                value = words::NOT_SET_UP.into();
+                tone_ = "off";
+                // A failed run's own line names Set up, so where Set up isn't drawn it isn't said.
+                let own = own.as_ref().filter(|_| view.runs);
+                let mut text = own.cloned().unwrap_or_else(|| words::not_set_up(&cx.drive));
+                if own.is_none() && !view.runs {
+                    text.push(' ');
+                    text.push_str(NO_RUN);
+                }
+                line = Some((text, if own.is_some() { "attention" } else { "" }));
+                // The model's step is said only where setting up can run.
+                note = Some(words::not_set_up_note(
+                    *free,
+                    &cx.drive,
+                    model
+                        .as_ref()
+                        .filter(|_| view.runs)
+                        .map(|m| (m.title.as_str(), m.to_get)),
+                ));
+                if view.runs {
+                    buttons.push(button(SETUP, words::SET_UP, true));
+                }
+            }
+            Phase::Cant { why, folders: f } => {
+                value = words::CANT_HERE.into();
+                tone_ = "attention";
+                let top = f.first().map(|x| x.path.as_str()).unwrap_or(&cx.root);
+                line = Some((why.line(cx, top), "attention"));
+                note = None;
+                buttons.push(button(RECHECK, words::CHECK_AGAIN, true));
+                if why.shows_folder() {
+                    buttons.push(button(SHOW, words::SHOW_FOLDER, false));
+                }
+                if why.lists_folders() && !f.is_empty() {
+                    folders = Some((why, f));
+                }
+            }
+            Phase::Checking => {
+                value = words::CHECKING.into();
+                tone_ = "active";
+                line = None;
+                note = None;
+            }
+            Phase::NotChecked => {
+                value = words::NOT_CHECKED.into();
+                tone_ = "off";
+                line = None;
+                note = None;
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+            Phase::Asleep { model } => {
+                value = crate::engines::READY_ASLEEP.into();
+                tone_ = "ok";
+                match model {
+                    None => {
+                        line = Some((words::asleep(view.idle_s), "off"));
+                        buttons.push(button(CHECK, words::CHECK, true));
+                    }
+                    Some(m) => {
+                        if view.runs {
+                            line = Some((words::no_video_model(&m.title), "attention"));
+                            buttons.push(button(GET, &words::get(&m.title), true));
+                        } else {
+                            line = Some((words::no_video_model_yet(), "attention"));
+                        }
+                        if around.models {
+                            buttons.push(models_button());
+                        }
+                        buttons.push(button(CHECK, words::CHECK, true));
+                    }
+                }
+                note = None;
+            }
+            Phase::Declined { model, line: l } => {
+                value = crate::engines::READY_ASLEEP.into();
+                tone_ = "ok";
+                line = Some((
+                    if view.runs {
+                        l.clone()
+                    } else {
+                        words::no_video_model_yet()
+                    },
+                    "attention",
+                ));
+                note = None;
+                if view.runs {
+                    buttons.push(button(GET, &words::get(&model.title), true));
+                }
+                if around.models {
+                    buttons.push(models_button());
+                }
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+            Phase::Waking => {
+                value = crate::engines::READY_WAKING.into();
+                tone_ = "active";
+                line = None;
+                note = None;
+            }
+            Phase::Making { video } => {
+                value = if *video {
+                    words::MAKING_VIDEO
+                } else {
+                    words::MAKING_PICTURE
+                }
+                .into();
+                tone_ = "active";
+                line = None;
+                note = None;
+            }
+            Phase::Awake => {
+                value = crate::engines::READY_AWAKE.into();
+                tone_ = "ok";
+                line = Some((words::awake(view.idle_s), "off"));
+                note = None;
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+            Phase::Repair { line: l } => {
+                value = words::NEEDS_REPAIR.into();
+                tone_ = "attention";
+                line = Some((l.clone(), "attention"));
+                note = None;
+                buttons.push(button(SHOW, words::SHOW_FOLDER, false));
+                buttons.push(button(RECHECK, words::CHECK_AGAIN, true));
+            }
+            Phase::NotFinished { line: l, show } => {
+                value = words::NOT_FINISHED.into();
+                tone_ = "attention";
+                let text = match l.as_ref().filter(|_| view.runs) {
+                    Some(t) => t.clone(),
+                    None if view.runs => words::NOT_FINISHED_LINE.to_string(),
+                    None => format!("{} {NO_RUN}", words::STOPPED_EARLY),
+                };
+                line = Some((text, "attention"));
+                note = None;
+                if *show {
+                    buttons.push(button(SHOW, words::SHOW_FOLDER, false));
+                }
+                if view.runs {
+                    buttons.push(button(CARRY, words::CARRY_ON, true));
+                } else {
+                    buttons.push(button(RECHECK, words::CHECK_AGAIN, true));
+                }
+            }
+            Phase::Setting(s) => {
+                let (v, t) = match (&s.paused, &s.ask) {
+                    (Some(_), _) => (crate::engines::PAUSED, "attention"),
+                    (None, Ask::Parts { .. }) => (words::NEEDS_YES, "attention"),
+                    (None, Ask::Card { waits: true, .. }) => (words::NEEDS_YES, "attention"),
+                    _ => (words::SETTING_UP, "active"),
+                };
+                value = v.into();
+                tone_ = t;
+                // One gaming line: a card paused for the game says it itself.
+                let card_says = matches!(&s.ask, Ask::Card { .. }) && s.paused.is_some();
+                line = match (&s.paused, card_says) {
+                    (Some(c), false) => Some((c.setup(), "attention")),
+                    _ => None,
+                };
+                note = None;
+                if let Some((n, of, st)) = s.step {
+                    step = Some((
+                        node(
+                            "meter",
+                            METER,
+                            json!({"label": words::meter(n, of), "value": n, "max": of}),
+                        ),
+                        match &s.model {
+                            Some((m, i, total)) => words::getting(m, *i, *total),
+                            None => words::step(st, s.online).to_string(),
+                        },
+                    ));
+                } else if let Some((m, i, total)) = &s.model {
+                    step = Some((Value::Null, words::getting(m, *i, *total)));
+                }
+                match &s.ask {
+                    Ask::None => {}
+                    Ask::Card { tree, .. } => ask = Some(tree.clone()),
+                    Ask::Parts {
+                        parts,
+                        hosts,
+                        free,
+                        drive,
+                    } => ask = Some(parts_question(*parts, hosts, *free, drive)),
+                }
+            }
+            Phase::CantStart(g) => {
+                value = words::CANT_START.into();
+                tone_ = "attention";
+                line = words::cant_start(g, words::Form::Engines).map(|t| (t, "attention"));
+                note = None;
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+            Phase::NotReadyVersion => {
+                value = words::NOT_READY_VERSION.into();
+                tone_ = "attention";
+                line = Some((words::NOT_READY_LINE.to_string(), "attention"));
+                note = None;
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+            Phase::NotKnown => {
+                value = words::NOT_KNOWN.into();
+                tone_ = "off";
+                line = None;
+                note = None;
+                buttons.push(button(CHECK, words::CHECK, true));
+            }
+        }
+    }
+    kids.push(node(
+        "value",
+        STATE,
+        json!({"label": words::LABEL, "value": value, "tone": tone_, "live": true}),
+    ));
+    if let Some((text, t)) = line {
+        kids.push(if t.is_empty() {
+            node("label", LINE, json!({"text": text}))
+        } else {
+            toned(LINE, text, t)
+        });
+    }
+    if let Some(n) = note {
+        kids.push(toned(NOTE, n, "off"));
+    }
+    if let Some((meter, words)) = step {
+        if !meter.is_null() {
+            kids.push(meter);
+        }
+        kids.push(toned(STEP, words, "off"));
+    }
+    // A card or the question is drawn alone: the block's own buttons wait until it is gone.
+    if let Some(a) = ask {
+        kids.push(a);
+    } else if !buttons.is_empty() {
+        kids.push(with_children(node("row", BUTTONS, json!({})), buttons));
+    }
+    if let Some((_, list)) = folders {
+        let mut rows: Vec<Value> = list
+            .iter()
+            .take(words::MAX_FOLDERS)
+            .enumerate()
+            .map(|(i, f)| toned(format!("{FOLDERS}-{i}"), f.words(), "off"))
+            .collect();
+        if list.len() > words::MAX_FOLDERS {
+            rows.push(toned(
+                format!("{FOLDERS}-more"),
+                words::and_more(list.len() - words::MAX_FOLDERS),
+                "off",
+            ));
+        }
+        kids.push(with_children(
+            node(
+                "section",
+                FOLDERS,
+                json!({"title": words::WHICH_FOLDERS, "open": view.folders_open}),
+            ),
+            rows,
+        ));
+    }
+    if let Some(s) = &view.said {
+        kids.push(node(
+            "value",
+            SAID,
+            json!({"label": s.label, "value": s.text, "tone": s.tone, "live": true}),
+        ));
+    }
+    with_children(node("column", BLOCK, json!({})), kids)
+}
+
+fn models_button() -> Value {
+    node(
+        "button",
+        MODELS,
+        json!({"label": words::GO_TO_MODELS, "opens": "page#wb-models"}),
+    )
+}
+
+/// Said where a run can't be started yet (this build), in place of a line that names Set up.
+pub const NO_RUN: &str =
+    "This version of Hideout can't set it up yet. Update Hideout when a newer version is out.";
+
+/// The question for the online parts.
+fn parts_question(parts: usize, hosts: &[String], free: Option<u64>, drive: &str) -> Value {
+    let kids = vec![
+        crate::page::heading(format!("{PARTS}-title"), 3, words::PARTS_TITLE),
+        toned(format!("{PARTS}-why"), words::PARTS_WHY, ""),
+        toned(format!("{PARTS}-from"), words::parts_from(hosts), ""),
+        toned(format!("{PARTS}-size"), words::PARTS_SIZE, ""),
+        toned(format!("{PARTS}-free"), words::parts_free(free, drive), ""),
+        toned(format!("{PARTS}-check"), words::parts_check(parts), "off"),
+        with_children(
+            node("row", format!("{PARTS}-buttons"), json!({})),
+            vec![
+                button(
+                    crate::route_comfy::setup::WHEELS_YES_ID,
+                    words::DOWNLOAD,
+                    false,
+                ),
+                button(PARTS_NO, words::NOT_NOW, false),
+            ],
+        ),
+    ];
+    with_children(node("column", PARTS, json!({})), kids)
+}

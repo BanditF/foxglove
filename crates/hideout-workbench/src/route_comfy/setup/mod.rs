@@ -213,6 +213,13 @@ pub struct Done {
     pub models: Vec<(String, PathBuf)>,
 }
 
+/// A program the install runs and judges first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    Uv,
+    Python,
+}
+
 /// Which download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
@@ -227,12 +234,18 @@ pub enum Failure {
     Gaming(Cause),
     /// The install folder is not acceptable.
     Folder(root::Refusal),
+    /// A program this install would run (or the folder it is in) is refused: which one, and why.
+    /// The words need to say which program to fix, so it is not a [`Failure::Folder`].
+    Program { which: Program, why: root::Refusal },
     /// A pinned value is not one this install may use.
     Pin(&'static str),
     /// Another version is here, or the record is damaged.
     NeedsRepair(String),
     /// A folder is there that this install won't touch or replace.
     Odd(&'static str),
+    /// The run stopped short of the end for a reason that carrying on may mend (the record can't
+    /// be written; the new environment names no interpreter). The reason is for the log.
+    Unfinished(&'static str),
     /// Not enough room (bytes needed, bytes free).
     NoRoom { need: u64, free: u64 },
     /// A download did not end in the file.
@@ -271,8 +284,12 @@ impl From<files::Odd> for Failure {
                 Failure::Odd("a folder this install needs to make is already there")
             }
             files::Odd::Disk(k) => Failure::Disk(k),
-            files::Odd::Record => Failure::Odd("the record of what was installed can't be written"),
-            files::Odd::NoInterpreter => Failure::Odd("the environment names no interpreter"),
+            files::Odd::Record => {
+                Failure::Unfinished("the record of what was installed can't be written")
+            }
+            files::Odd::NoInterpreter => {
+                Failure::Unfinished("the environment names no interpreter")
+            }
         }
     }
 }
@@ -356,8 +373,9 @@ impl Setup<'_> {
     }
 
     /// A program this install runs, judged as the folder is: the file and every folder above it.
-    fn judge_program(&self, p: &Path) -> Result<(), Failure> {
-        root::judge_tool(self.chain.facts(p).as_deref()).map_err(Failure::Folder)
+    fn judge_program(&self, which: Program, p: &Path) -> Result<(), Failure> {
+        root::judge_tool(self.chain.facts(p).as_deref())
+            .map_err(|why| Failure::Program { which, why })
     }
 
     fn cache_dir(&self) -> PathBuf {
@@ -459,7 +477,9 @@ impl Setup<'_> {
                     .version
                     .map_or_else(|| "unknown".to_string(), |(a, b, c)| format!("{a}.{b}.{c}"));
                 files::write_record(self.pin, &v, &(self.now)(), env.found.as_deref())
-                    .map_err(Failure::from)
+                    .map_err(Failure::from)?;
+                self.drop_archive();
+                Ok(())
             }
             Step::Check => match install::check(self.fs, self.pin, false) {
                 Verdict::Ok => Ok(()),
@@ -474,20 +494,7 @@ impl Setup<'_> {
     // ---- the archive ----
 
     fn archive_request(&self) -> Request {
-        let p = self.pin;
-        Request {
-            id: "comfyui-archive".into(),
-            title: "the picture and video maker".into(),
-            repo: archive_repo(&p.archive).unwrap_or_else(|| "unknown/unknown".into()),
-            revision: p.commit.clone(),
-            file: p.archive_file.clone(),
-            folder: "comfyui".into(),
-            url: p.archive.clone(),
-            hosts: p.archive_hosts.clone(),
-            bytes: (p.archive_bytes > 0).then_some(p.archive_bytes),
-            sha256: p.archive_sha256.clone(),
-            licence: format!("{}: open source.", p.licence),
-        }
+        archive_request(self.pin)
     }
 
     fn archive(&mut self, env: &mut EnvState) -> Result<(), Failure> {
@@ -583,14 +590,20 @@ impl Setup<'_> {
             return Err(Failure::Odd("an earlier swap did not finish"));
         }
         files::move_new(&dir.join("app.new"), &self.app())?;
-        // The downloaded archive is done with.
+        // The downloaded archive is kept until the record is written (plan M2): a run that stops
+        // at the online parts starts again from the root, and finds the archive already on this PC
+        // instead of asking for it a second time.
+        Ok(())
+    }
+
+    /// The downloaded archive is done with (the record is written).
+    fn drop_archive(&self) {
         if let Ok(to) = Destination::under(self.data_dir) {
             let req = self.archive_request();
             if let Ok(p) = to.file_for(&req) {
                 let _ = fs::remove_file(p);
             }
         }
-        Ok(())
     }
 
     // ---- the environment ----
@@ -602,7 +615,7 @@ impl Setup<'_> {
         let is_file =
             |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !is_reparse(&m));
         let found = uv::find(self.env, &is_file).ok_or(Failure::NoUv)?;
-        self.judge_program(&found)?;
+        self.judge_program(Program::Uv, &found)?;
         env.uv = Some(found.clone());
         Ok(found)
     }
@@ -610,11 +623,11 @@ impl Setup<'_> {
     fn call(&self, env: &mut EnvState, step: Step, args: Vec<String>) -> Result<uv::Ran, Failure> {
         let exe = self.find_uv(env)?;
         // Judged again before every start, so the guarantee is local to the start itself.
-        self.judge_program(&exe)?;
+        self.judge_program(Program::Uv, &exe)?;
         if let Some(py) = env.found.clone() {
-            self.judge_program(&py)?;
+            self.judge_program(Program::Python, &py)?;
             if let Some(dll) = self.dll_of(&py) {
-                self.judge_program(&dll)?;
+                self.judge_program(Program::Python, &dll)?;
             }
         }
         let call = Call {
@@ -677,11 +690,14 @@ impl Setup<'_> {
     /// An interpreter: the file, its library, and everything in its folder (the standard library
     /// loads at every start), judged like the install folder is.
     fn judge_interpreter(&self, py: &Path) -> Result<(), Failure> {
-        self.judge_program(py)?;
+        self.judge_program(Program::Python, py)?;
         let dll = self.dll_of(py).ok_or(Failure::NoPython)?;
-        self.judge_program(&dll)?;
+        self.judge_program(Program::Python, &dll)?;
         let dir = py.parent().ok_or(Failure::NoPython)?;
-        root::judge_inside(self.chain.subtree(dir).as_deref()).map_err(Failure::Folder)
+        root::judge_inside(self.chain.subtree(dir).as_deref()).map_err(|why| Failure::Program {
+            which: Program::Python,
+            why,
+        })
     }
 
     fn venv(&mut self, env: &mut EnvState) -> Result<(), Failure> {
@@ -763,13 +779,14 @@ impl Setup<'_> {
         ids: &[String],
         emit: &mut dyn FnMut(Event),
     ) -> Result<Vec<(String, PathBuf)>, Failure> {
+        let pin = self.pin;
         let mut wanted: Vec<&Download> = Vec::new();
         for id in ids {
-            if !self.pin.downloads.iter().any(|d| &d.id == id) {
+            if !pin.downloads.iter().any(|d| &d.id == id) {
                 return Err(Failure::Pin("a model file is not one the pin lists"));
             }
         }
-        for d in &self.pin.downloads {
+        for d in &pin.downloads {
             if ids.contains(&d.id) {
                 if d.gated {
                     return Err(Failure::Pin("a model file wants a sign-in"));
@@ -782,28 +799,96 @@ impl Setup<'_> {
         }
         let to = Destination::at(self.roots.models())
             .map_err(|_| Failure::Pin("the model folder is not a plain folder"))?;
-        let of = wanted.len();
-        let mut out = Vec::new();
-        for (i, d) in wanted.into_iter().enumerate() {
+        let mut out: Vec<(String, PathBuf)> = Vec::new();
+        for (key, title, files) in model_groups(pin, &wanted) {
             self.refuse_if_gaming()?;
-            emit(Event::Model {
-                n: i + 1,
-                of,
-                id: d.id.clone(),
-            });
-            (self.log)(&format!("setup: model {}", d.id));
-            let req = Request::from_pin(self.pin, d);
-            match self.fetch.fetch(&req, &to, &d.id) {
-                Fetched::Here(p) => out.push((d.id.clone(), p)),
-                why => {
+            for d in &files {
+                (self.log)(&format!("setup: model {}", d.id));
+            }
+            let reqs: Vec<Request> = files
+                .iter()
+                .map(|d| Request::from_pin(self.pin, d))
+                .collect();
+            // One card and one yes for the files of a model (plan M1).
+            let mut on_file = |n: usize, of: usize, id: &str| {
+                emit(Event::Model {
+                    n,
+                    of,
+                    id: id.to_string(),
+                });
+            };
+            match self
+                .fetch
+                .fetch_many(&title, &reqs, &to, &key, &mut on_file)
+            {
+                Ok(paths) => {
+                    for (d, p) in files.iter().zip(paths) {
+                        out.push((d.id.clone(), p));
+                    }
+                }
+                Err(why) => {
                     return Err(Failure::Fetch {
-                        what: What::Model(d.id.clone()),
+                        what: What::Model(files.first().map_or_else(String::new, |d| d.id.clone())),
                         why,
                     })
                 }
             }
         }
+        // The pin's order, whatever the order of the groups.
+        out.sort_by_key(|(id, _)| {
+            self.pin
+                .downloads
+                .iter()
+                .position(|d| &d.id == id)
+                .unwrap_or(usize::MAX)
+        });
         Ok(out)
+    }
+}
+
+/// The files asked for, grouped by the video model that lists them (the model's title is the
+/// card's, its id the card's key); a file no model lists is a group of its own.
+fn model_groups<'p>(
+    pin: &'p Pin,
+    wanted: &[&'p Download],
+) -> Vec<(String, String, Vec<&'p Download>)> {
+    let mut left: Vec<&Download> = wanted.to_vec();
+    let mut groups = Vec::new();
+    let mut models: Vec<_> = pin.video_models.iter().collect();
+    models.sort_by_key(|m| m.rank);
+    for m in models {
+        let mine: Vec<&Download> = left
+            .iter()
+            .copied()
+            .filter(|d| m.files.contains(&d.id))
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        left.retain(|d| !mine.iter().any(|x| x.id == d.id));
+        groups.push((format!("model-{}", m.id), m.title.clone(), mine));
+    }
+    for d in left {
+        groups.push((d.id.clone(), d.title.clone(), vec![d]));
+    }
+    groups
+}
+
+/// The archive's request: the pin's own address, size and SHA-256 (the card and the pre-check
+/// both read where its partial file would be from it).
+pub fn archive_request(p: &Pin) -> Request {
+    Request {
+        id: "comfyui-archive".into(),
+        title: "the picture and video maker".into(),
+        repo: archive_repo(&p.archive).unwrap_or_else(|| "unknown/unknown".into()),
+        revision: p.commit.clone(),
+        file: p.archive_file.clone(),
+        folder: "comfyui".into(),
+        url: p.archive.clone(),
+        hosts: p.archive_hosts.clone(),
+        bytes: (p.archive_bytes > 0).then_some(p.archive_bytes),
+        sha256: p.archive_sha256.clone(),
+        licence: format!("{}: open source.", p.licence),
     }
 }
 
@@ -818,7 +903,7 @@ struct EnvState {
 }
 
 /// `(3, 12)` from a pinned Python request such as `3.12` or `3.12.4` (digits only, else `(0, 0)`).
-fn found_py_major_minor(req: &str) -> (u64, u64) {
+pub fn found_py_major_minor(req: &str) -> (u64, u64) {
     let mut it = req.split('.').map(|x| x.parse::<u64>().ok());
     match (it.next().flatten(), it.next().flatten()) {
         (Some(a), Some(b)) => (a, b),

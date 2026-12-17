@@ -181,7 +181,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let (read, write) = connect_pipe(&launch.pipe)?;
     let app = Service::live(store, Engine::claude_local(&model), &launch.instance, setup)
-        .with_folder_note(folder_note);
+        .with_folder_note(folder_note)
+        // (G4f) The Engines block for the picture and video maker: this PC is read when the page
+        // is first in sight, never before, and nothing is downloaded or started by it.
+        .with_maker(hideout_workbench::maker::Maker::shipped(dir.clone()));
     // (A3 S2b) The warm-up's news wakes the app's one loop through its channel.
     let tx = app.sender();
     let wake = Arc::new(move || {

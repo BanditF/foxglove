@@ -70,6 +70,7 @@ pub mod keyroute;
 pub mod library;
 pub mod live;
 pub mod long;
+pub mod maker;
 pub mod memory;
 pub mod migrate;
 pub mod page;

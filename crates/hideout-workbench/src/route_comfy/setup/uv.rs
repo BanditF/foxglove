@@ -149,6 +149,14 @@ pub fn at_least(found: (u64, u64, u64), min: &str) -> bool {
 /// The interpreter `uv python find` printed: its first line, which must be an absolute path to a
 /// `python.exe` that is a plain file (no `..`, no control character, not a link).
 pub fn python_path(out: &str) -> Option<PathBuf> {
+    python_path_with(out, &|p| {
+        std::fs::symlink_metadata(p)
+            .is_ok_and(|m| m.is_file() && !crate::download::disk::is_reparse(&m))
+    })
+}
+
+/// [`python_path`] with the "is a plain file" look given (the read-only pre-check's fakes).
+pub fn python_path_with(out: &str, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let line = out.lines().next()?.trim();
     if line.is_empty() || line.chars().any(char::is_control) || line.contains("..") {
         return None;
@@ -162,8 +170,7 @@ pub fn python_path(out: &str) -> Option<PathBuf> {
     if !name_ok || !abs {
         return None;
     }
-    let m = std::fs::symlink_metadata(&p).ok()?;
-    (m.is_file() && !crate::download::disk::is_reparse(&m)).then_some(p)
+    is_file(&p).then_some(p)
 }
 
 /// Where uv is: `<profile>\.local\bin\uv.exe`, else `uv.exe` in a folder of `PATH` (the script's

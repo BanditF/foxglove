@@ -109,6 +109,8 @@ pub enum Input {
     Generate(crate::generate::Made),
     /// (G5c) A Show files press on a model in the Models section ended.
     Library(crate::library::Made),
+    /// (G4f) The pictures and videos block's reading or Show folder ended.
+    Maker(crate::maker::Made),
     /// (W3-3) A swap of the model's load asks the app to close the idle engines of every
     /// conversation but `except`'s, and waits for the answer (one event, with a limit).
     CloseIdle { except: String, ack: Sender<()> },

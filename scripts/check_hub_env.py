@@ -57,6 +57,9 @@ OPEN = {
         'a test probe writing the names of its own variables to the file it was told; acts on none',
     ('crates/hideout-acp/src/env.rs', 'from_process'):
         "copies only the fixed WINDOWS_VARS list into an ACP engine's block; reads no switch",
+    ('crates/hideout-workbench/src/maker/probe.rs', 'real'):
+        "the pre-check's seam: uv::find asks it for Windows' own folders and PATH to look for the "
+        'program; it reads no HIDEOUT_ switch',
     ('crates/hideout-workbench/src/store.rs', 'data_dir'):
         "the Workbench app's own store folder: FOXGLOVE_CONFIG_DIR (the lab's and tests' isolated "
         "folder), else hub_home's folder; it moves where its own files go, grants nothing",

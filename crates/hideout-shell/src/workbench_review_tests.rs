@@ -493,6 +493,8 @@ mod live;
 mod local;
 #[path = "workbench_long_tests.rs"]
 mod long;
+#[path = "workbench_maker_tests.rs"]
+mod maker;
 #[path = "workbench_memory_tests.rs"]
 mod memory;
 #[path = "workbench_models_tests.rs"]
