@@ -84,8 +84,8 @@ use local models only for bounded, checkable jobs. Approved by the user 2026-12-
 ## Talking to the Hub (Planner and On-call)
 - The Hub only sees what you send it with `SendMessage`. Send ONE line at each milestone: PR opened,
   merged, blocked, design note or report ready. No one-word interim replies.
-- Never end a turn while your own PR is in the gate or CI: wait on its result (events, bounded),
-  merge if green, then continue with the next queue item in the same turn. End a turn only when the
+- Never end a turn while your own PR is in the gate: wait on its result (events, bounded),
+  merge if the local gate is green, then continue with the next queue item in the same turn. End a turn only when the
   queue is empty, you are blocked, or weekly usage hits 99% (the only usage stop).
 
 ## Reaching the user
@@ -115,6 +115,15 @@ The Planner (or the Hub) starts one session per issue with a brief like:
 > You are the **firmware-engineer** for BanditF/foxglove. Read `.claude/agents/firmware-engineer.md`
 > and your memory `~/.claude/agent-memory/firmware-engineer/MEMORY.md` first. Task: #NNN ...
 > Done = a PR that passes `scripts/check.ps1`, reported "ready to merge" to the Planner.
+
+**The merge gate is local (12/16).** A PR merges when `scripts\check.ps1` is green on its own head,
+rebased on current `main` (the Planner's `scripts/merge-pr.sh` runs it; the On-call and every other
+role only report "ready to merge"). GitHub's cloud checks (`pr-checks`, the firmware and simulator
+builds) are **advisory**: a cloud-only failure never blocks a merge, for example a Docker Hub
+`429 Too Many Requests` on the firmware image pull (#2001). Look at them with `gh pr checks <n>`;
+the gate prints `pr-checks-advisory: N cloud check(s) failing` for them. `main` has no branch
+protection or ruleset that requires them. A local firmware build for firmware-touching PRs is
+tracked in #2009.
 
 Each job makes its own worktree in `C:\Users\fuchs\splitkeeb\worktrees\<name>`:
 `git -C C:/Users/fuchs/splitkeeb/foxglove worktree add -b <branch> ../worktrees/<name> origin/main`.
