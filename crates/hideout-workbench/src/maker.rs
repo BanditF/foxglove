@@ -58,12 +58,14 @@ pub const PARTS: &str = "wb-setup-wheels";
 pub const PARTS_NO: &str = "wb-setup-wheels-no";
 
 /// What this version can do about making: the event stream is the websocket adapter, the kinds
-/// are the pinned node classes. Until both are there no job can run, so the block never says
-/// Ready (plan fact 3, E17).
+/// are the pinned node classes, the templates are the shipped template data (G5b PR 3). Until all
+/// three are there no job can run, so the block never says Ready (plan fact 3, E17) and the
+/// Generate page says V3 and has no field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ready {
     pub stream: bool,
     pub kinds: bool,
+    pub templates: bool,
 }
 
 impl Ready {
@@ -73,6 +75,7 @@ impl Ready {
         Ready {
             stream: NoSocket.available(),
             kinds: !crate::route_comfy::job::classes(crate::route_comfy::NODES_TXT).is_empty(),
+            templates: crate::route_comfy::TEMPLATES_SHIPPED,
         }
     }
 
@@ -81,11 +84,12 @@ impl Ready {
         Ready {
             stream: true,
             kinds: true,
+            templates: true,
         }
     }
 
     pub fn ok(&self) -> bool {
-        self.stream && self.kinds
+        self.stream && self.kinds && self.templates
     }
 }
 

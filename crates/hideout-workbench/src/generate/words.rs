@@ -8,6 +8,8 @@
 //! the ellipsis (U+2026) are written as escapes, so no editor can change them.
 
 use crate::page::duration_words;
+use crate::route_comfy::gen::GenFailure;
+use crate::route_comfy::job::JobFailure;
 
 /// A title in curly quotes: `\u{201c}title\u{201d}`.
 fn quoted(title: &str) -> String {
@@ -220,6 +222,37 @@ pub enum Cause {
     NotSetUp,
     /// The age check.
     Age,
+    // ---- G5b: what a job can fail with (ux-plan-engines-pictures 3.2, ux-plan-g5b 3.2) ----
+    /// S1: the hub wants the user's OK to start the maker.
+    NotAllowed,
+    /// S2: another program answers where the maker starts.
+    PortTaken,
+    /// S3: the maker didn't start.
+    StartFailed,
+    /// S4: this version can't start the maker.
+    HubRefused,
+    /// Another AI job still uses the graphics card.
+    GpuBusy,
+    /// S5: the settings of this kind can't be used.
+    Template { video: bool },
+    /// S6: this build has no event stream.
+    NoStream,
+    /// A file of the model is missing: the model's title and the file's name.
+    ModelFile { model: String, file: String },
+    /// S84: the model's files are gone and another model is all here.
+    ModelGoneOther { model: String, other: String },
+    /// S84b: the model isn't in this version of the app.
+    ModelUnlisted { model: String },
+    /// S7: it ran past the time limit (seconds).
+    TooLong { limit_s: u64 },
+    /// S8: stopped from outside Hideout.
+    Interrupted,
+    /// S9: its file couldn't be taken in.
+    RefusedOutput,
+    /// S10: anything else.
+    Other,
+    /// V11: Hideout closed while it waited.
+    ClosedWaiting,
 }
 
 impl Cause {
@@ -248,10 +281,72 @@ impl Cause {
             }
             Cause::ModelGone { model } => format!("{model} isn't on this PC any more. Get it under Models on the Workbench page, then press Retry."),
             Cause::NotSetUp => NOT_SET_UP.into(),
-            Cause::Age => "This can't be made: the description reads as sexual content with someone under 18. Change the description, then press Make it.".into(),
+            Cause::Age => AGE.into(),
+            Cause::NotAllowed => cant(GenFailure::NotAllowed),
+            Cause::PortTaken => cant(GenFailure::PortTaken),
+            Cause::StartFailed => cant(GenFailure::StartFailed),
+            Cause::HubRefused => cant(GenFailure::HubRefused { code: 0 }),
+            Cause::GpuBusy => "Another AI task is still using the GPU. Press Retry in a minute.".into(),
+            Cause::Template { video } => {
+                crate::maker::words::job_failure(&JobFailure::Template(""), *video, 0)
+            }
+            Cause::NoStream => {
+                crate::maker::words::job_failure(&JobFailure::Failed("no event stream"), false, 0)
+            }
+            Cause::ModelFile { model, file } => format!("{model} needs {file}, which isn't on this PC. Get it under Models on the Workbench page, then press Retry."),
+            Cause::ModelGoneOther { model, other } => format!("{model} isn't on this PC any more. Open Change it and make another and pick {other} under Video model, then press Make it. Or get {model} under Models on the Workbench page, then press Retry."),
+            Cause::ModelUnlisted { model } => format!("{model} isn't in this version of the app. Open Change it and make another and pick another video model, then press Make it."),
+            Cause::TooLong { limit_s } => {
+                crate::maker::words::job_failure(&JobFailure::TooLong, true, *limit_s)
+            }
+            Cause::Interrupted => "Making it was stopped from outside Hideout. Nothing was saved. Press Retry.".into(),
+            Cause::RefusedOutput => "It was made, but its file couldn't be taken in safely, so it was removed. Press Retry.".into(),
+            Cause::Other => "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick Draft or a shorter length under Change it and make another.".into(),
+            Cause::ClosedWaiting => CLOSED_WAITING.into(),
         }
     }
+
+    /// The failure of a job the client reported, as the page keeps it. `video`: the kind;
+    /// `limit_s`: `job_max_s`. A start that is the page's own business (gaming, the card set
+    /// aside, our own line) is not a failure and gives None.
+    pub fn of_job(f: &JobFailure, video: bool, limit_s: u64) -> Option<Cause> {
+        Some(match f {
+            JobFailure::Start(g) => match g {
+                GenFailure::NotAllowed => Cause::NotAllowed,
+                GenFailure::PortTaken => Cause::PortTaken,
+                GenFailure::StartFailed | GenFailure::Unreadable => Cause::StartFailed,
+                GenFailure::HubRefused { .. } => Cause::HubRefused,
+                GenFailure::GpuBusy => Cause::GpuBusy,
+                GenFailure::Room { need_mib, free_mib } => Cause::NoRoom {
+                    model: if video { "the video" } else { "the picture" }.into(),
+                    need_mib: *need_mib,
+                    free_mib: *free_mib,
+                },
+                GenFailure::Quitting => Cause::Closed,
+                GenFailure::Gaming | GenFailure::Reserved | GenFailure::Busy => return None,
+            },
+            JobFailure::Template(_) => Cause::Template { video },
+            JobFailure::Model { model, file } => Cause::ModelFile {
+                model: model.clone(),
+                file: file.clone(),
+            },
+            JobFailure::Crashed => Cause::Crashed,
+            JobFailure::Oom => Cause::Memory { faster: false },
+            JobFailure::TooLong => Cause::TooLong { limit_s },
+            JobFailure::Failed("no event stream") => Cause::NoStream,
+            JobFailure::Failed("the job was interrupted") => Cause::Interrupted,
+            JobFailure::Failed("an output was refused") => Cause::RefusedOutput,
+            JobFailure::Failed(_) => Cause::Other,
+        })
+    }
 }
+
+fn cant(f: GenFailure) -> String {
+    crate::maker::words::cant_start(&f, crate::maker::words::Form::Job).unwrap_or_default()
+}
+
+/// The age check's refusal (decision 12).
+pub const AGE: &str = "This can't be made: the description reads as sexual content with someone under 18. Change the description, then press Make it.";
 
 /// S43: a finished job whose file isn't there. `folder` None: a surface that shows no path.
 pub fn file_missing(folder: Option<&str>) -> String {
@@ -271,4 +366,258 @@ pub fn made_with(model: &str, seed: u64, made: &str) -> String {
 /// "File: {path}"
 pub fn file_line(path: &str) -> String {
     format!("File: {path}")
+}
+
+// ====================================================================================
+// G5b: the Generate page, the line and a job's live words (plan
+// `review\workbench\ux-plan-g5b-generate.md` section 4 and `g5-ux-plan.md` section 8).
+// ====================================================================================
+
+/// Words the user never reads in a sentence of ours (plan section 0). A title or a line that has
+/// one is refused by the tests, and an option title that has one is refused by the data reader.
+pub const BANNED: [&str; 27] = [
+    "module",
+    "plugin",
+    "hash",
+    "grant",
+    "provider",
+    "runner",
+    "vendor",
+    "token",
+    "sdk",
+    "acp",
+    "hub",
+    "vram",
+    "runtime",
+    "comfyui",
+    "workflow",
+    "template",
+    "node",
+    "queue",
+    "job",
+    "prompt",
+    "seed",
+    "lora",
+    "checkpoint",
+    "thicket",
+    "session",
+    "studio",
+    "lms",
+];
+
+/// Whether `text` says one of the [`BANNED`] words (whole words, any case), or "LM Studio".
+pub fn has_banned_word(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| BANNED.contains(&w))
+        || lower.contains("lm studio")
+}
+
+// ---- the page (S20 to S33, V1 to V9) ----
+pub const GENERATE_H: &str = NEW;
+/// S20.
+pub const LOCAL: &str = "Made on this PC from your description. Nothing is sent anywhere.";
+/// V6.
+pub const VIDEO_ONLY: &str = "This version of Hideout makes videos only.";
+pub const VIDEO_MODEL: &str = "Video model";
+pub const SHAPE: &str = "Shape";
+pub const LENGTH: &str = "Length";
+pub const QUALITY: &str = "Quality";
+pub const STYLE: &str = "Style";
+pub const NO_STYLE: &str = "No style";
+pub const TIME: &str = "Time";
+pub const HINT: &str = "Describe the picture or video";
+pub const MAKE_IT: &str = "Make it";
+pub const GO_TO_MODELS: &str = "Go to Models";
+pub const GO_TO_ENGINES: &str = "Go to Engines";
+pub const RETRY: &str = "Retry";
+
+/// V1.
+pub const V1: &str = "Making pictures and videos can't be set up on this PC yet. Engines on the Workbench page says why and what to do.";
+/// V2.
+pub const V2: &str = "The picture and video maker on this PC needs repair, so nothing can be made yet. Engines on the Workbench page says how.";
+/// V3.
+pub const V3: &str = "This version of Hideout can't make pictures or videos yet, so nothing can be made here. Update Hideout when a newer version is out.";
+/// V4.
+pub const V4: &str = "Making pictures and videos is being set up. Engines on the Workbench page shows how far it has got.";
+/// V5b.
+pub const V5B: &str = "This version of Hideout has no video model, so nothing can be made here. Update Hideout when a newer version is out.";
+/// S33.
+pub const S33: &str = "This kind of picture or video can't be made: its settings are damaged. Reinstall Hideout to repair them.";
+/// V7.
+pub const V7: &str = "Write a description first, then press Make it.";
+/// S28.
+pub const S28: &str = "Too long: keep it under 2,000 characters.";
+/// S29.
+pub const S29: &str = "Gaming mode is on. What you make waits until Gaming mode is off.";
+/// S30 (the page) and S30b (a waiting job).
+pub const S30: &str = "The graphics card is set aside for a game. What you make waits until you press Release GPU reservation in the tray menu.";
+pub const S30B: &str = "The graphics card is set aside for a game. It starts when you press Release GPU reservation in the tray menu.";
+/// V10, V11, V12.
+pub const STOPPING: &str = "Stopping\u{2026}";
+pub const CLOSED_WAITING: &str =
+    "Hideout closed before this one started, so it wasn't made. Press Make it again.";
+pub const V12: &str = "Gaming mode came on while this was being made. It isn't cut off; the picture and video maker stops when it's done.";
+
+/// S31: none of the model's files are here.
+pub fn s31(model: &str) -> String {
+    format!("{model} isn't on this PC. Get it under Models on the Workbench page, then come back.")
+}
+
+/// S77: some of its files are here.
+pub fn s77(model: &str, missing: usize, of: usize) -> String {
+    format!("{model} is missing {missing} of its {of} files. Get them under Models on the Workbench page, then come back.")
+}
+
+/// S76: another model is all here.
+pub fn s76(model: &str, other: &str) -> String {
+    format!("{model} isn't all on this PC. Pick {other} under Video model, which is. Or get {model} under Models on the Workbench page.")
+}
+
+/// V5 (with the title saved beside the pick) and S78 (without one).
+pub fn v5(saved: Option<&str>, other: &str) -> String {
+    match saved {
+        Some(s) => format!("{s}, the video model you picked, isn't in this version of the app, so {other} is used. Pick another under Video model if you like."),
+        None => format!("The video model you picked isn't in this version of the app, so {other} is used. Pick another under Video model if you like."),
+    }
+}
+
+/// V8: a submit that found the model's files gone.
+pub fn v8(model: &str) -> String {
+    format!(
+        "{model} isn't all on this PC now, so nothing was started. The line above says what to do."
+    )
+}
+
+/// V9: Retry or Make it again found the model's files still gone.
+pub fn v9(model: &str) -> String {
+    format!("Nothing was started: {model} still isn't all on this PC.")
+}
+
+/// V9b: Retry or Make it again found the model no longer in this version of the app.
+pub fn v9b(model: &str) -> String {
+    format!("Nothing was started: {model} isn't in this version of the app. Open Change it and make another and pick another video model.")
+}
+
+/// Too many new pictures or videos are open.
+pub const TOO_MANY: &str =
+    "Too many new pictures or videos are open. Close one, then press New again.";
+/// The line couldn't be saved, so nothing was started.
+pub const SAVE_FAILED: &str = "Nothing was started: the list couldn't be saved. Check that the drive has space, then press Make it.";
+
+/// S75: a Video model option.
+pub fn model_option(title: &str, sound: bool, all_here: bool) -> String {
+    format!(
+        "{title} \u{b7} {}{}",
+        if sound { "with sound" } else { "no sound" },
+        if all_here {
+            ""
+        } else {
+            " \u{b7} not on this PC"
+        }
+    )
+}
+
+/// `s` seconds as the Time line and the buttons say them: under 90 s to 10 s ("40 seconds"), from
+/// 90 s to the minute ("2 minutes"), from an hour "1 hour 10 minutes".
+pub fn rounded(s: u64) -> String {
+    if s < 90 {
+        let ten = ((s + 5) / 10 * 10).max(10);
+        return duration_words(ten);
+    }
+    if s < 3600 {
+        return duration_words((s + 30) / 60 * 60);
+    }
+    let minutes = (s + 30) / 60;
+    let (h, m) = (minutes / 60, minutes % 60);
+    let hours = if h == 1 {
+        "1 hour".to_string()
+    } else {
+        format!("{h} hours")
+    };
+    if m == 0 {
+        hours
+    } else {
+        format!("{hours} {}", duration_words(m * 60))
+    }
+}
+
+/// S26.
+pub fn time_line(estimate: Option<u64>, can_pick_faster: bool) -> String {
+    match estimate {
+        None => "Not known yet. The first one is timed.".into(),
+        Some(s) if s > super::draft::SHOW_PROGRESS_S && can_pick_faster => format!(
+            "About {}. When you press Make it, you can pick a faster version.",
+            rounded(s)
+        ),
+        Some(s) => format!("About {}.", rounded(s)),
+    }
+}
+
+/// S37: the time card.
+pub fn card(d: u64, faster: Option<(&str, Option<u64>)>) -> String {
+    match faster {
+        Some((words, Some(d2))) => format!(
+            "This takes about {}. A faster version, {words}, takes about {}.",
+            rounded(d),
+            rounded(d2)
+        ),
+        Some((words, None)) => format!(
+            "This takes about {}. A faster version, {words}, is available. How long it takes isn't known yet.",
+            rounded(d)
+        ),
+        None => format!("This takes about {}.", rounded(d)),
+    }
+}
+
+// ---- a job's own page (S34 to S40) ----
+pub const MAKE_IT_AGAIN: &str = "Make it again";
+pub const MAKE_ANOTHER: &str = "Make another like this";
+pub const MAKE_FASTER: &str = "Make the faster one";
+pub const CHANGE_IT: &str = "Change it";
+pub const CHANGE_SECTION: &str = "Change it and make another";
+pub const STOP: &str = "Stop";
+pub const CANCEL: &str = "Cancel";
+pub const MAKE_NEXT: &str = "Make it next";
+pub const GO_CARD: &str = "Time";
+pub const STARTED_ANOTHER: &str =
+    "Started another one. It's at the top of Pictures and videos in the list.";
+pub const GETTING_READY: &str = "Getting ready\u{2026}";
+pub const MAKING_IT: &str = "Making it\u{2026}";
+pub const LONGER: &str = "Taking longer than usual.";
+pub const STUCK: &str =
+    "Stopped. It didn't stop when asked, so the picture and video maker was closed. Nothing was saved.";
+
+/// "Make another like this (about {d})", or without the time when it isn't known.
+pub fn make_another(estimate: Option<u64>) -> String {
+    match estimate {
+        Some(s) => format!("{MAKE_ANOTHER} (about {})", rounded(s)),
+        None => MAKE_ANOTHER.into(),
+    }
+}
+
+/// "Waiting: {n} ahead of it." and "Next in line."
+pub fn ahead(n: usize) -> String {
+    if n == 0 {
+        "Next in line.".into()
+    } else {
+        format!("Waiting: {n} ahead of it.")
+    }
+}
+
+pub fn finishing(video: bool) -> String {
+    format!(
+        "Finishing the {}\u{2026}",
+        if video { "video" } else { "picture" }
+    )
+}
+
+/// The meter's label.
+pub fn step_of(k: u64, n: u64) -> String {
+    format!("Step {k} of {n}")
+}
+
+pub fn left(s: u64) -> String {
+    format!("About {} left.", rounded(s))
 }

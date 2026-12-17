@@ -265,6 +265,42 @@ impl Library {
         }
     }
 
+    /// The disk is read again now (a submit or a retry looks at the files as they are).
+    pub fn refresh(&mut self) {
+        if self.pin.is_some() {
+            *self.snap.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.read());
+        }
+    }
+
+    /// The video models in rank order as the Generate page sees them: how many files each has,
+    /// how many are on this PC (as the last read left it) and the names of those that are not.
+    /// The option data is the page's own.
+    pub fn views(&self) -> Vec<crate::generate::draft::ModelView> {
+        let Some(pin) = &self.pin else {
+            return Vec::new();
+        };
+        let snap = self.snapshot();
+        Library::ordered(pin)
+            .into_iter()
+            .map(|m| {
+                let files = m.download_files(pin);
+                let here: Vec<bool> = files.iter().map(|d| Library::here(&snap, d)).collect();
+                crate::generate::draft::ModelView {
+                    entry: m.clone(),
+                    files: files.len(),
+                    here: here.iter().filter(|h| **h).count(),
+                    missing: files
+                        .iter()
+                        .zip(&here)
+                        .filter(|(_, h)| !**h)
+                        .map(|(d, _)| d.file.clone())
+                        .collect(),
+                    options: None,
+                }
+            })
+            .collect()
+    }
+
     fn snapshot(&self) -> Snapshot {
         let mut guard = self.snap.lock().unwrap_or_else(|e| e.into_inner());
         guard.get_or_insert_with(|| self.read()).clone()
@@ -563,8 +599,9 @@ fn plain_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Writes the pick into the settings table (only its own key).
-pub fn edit(id: &str, table: &mut toml::Table) {
+/// Writes the pick into the settings table (its own key, and the title beside it so that a model
+/// the app no longer lists can still be named).
+pub fn edit(id: &str, title: Option<&str>, table: &mut toml::Table) {
     let entry = table
         .entry(TABLE)
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
@@ -573,5 +610,16 @@ pub fn edit(id: &str, table: &mut toml::Table) {
     }
     if let Some(t) = entry.as_table_mut() {
         t.insert(KEY.into(), toml::Value::String(id.to_string()));
+        match title {
+            Some(w) => {
+                t.insert(
+                    "video_model_title".into(),
+                    toml::Value::String(w.to_string()),
+                );
+            }
+            None => {
+                t.remove("video_model_title");
+            }
+        }
     }
 }

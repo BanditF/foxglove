@@ -21,6 +21,7 @@
 pub mod gen;
 pub mod install;
 pub mod job;
+pub mod options;
 pub mod outputs;
 pub mod pin;
 pub mod setup;
@@ -34,3 +35,8 @@ pub const PIN_TOML: &str = include_str!("../runtimes/comfyui.toml");
 pub const LOCK_TXT: &str = include_str!("../runtimes/comfyui-lock.txt");
 /// The built-in node classes of the pinned version (empty until On-call records them).
 pub const NODES_TXT: &str = include_str!("../runtimes/comfyui-nodes.txt");
+
+/// Whether this build ships template data (the graphs, slots and option lists of
+/// `templates\<id>\`). PR 3 of G5b ships them and turns this on; until then no job can be made
+/// here and the Generate page says so ([`crate::maker::Ready`]).
+pub const TEMPLATES_SHIPPED: bool = false;

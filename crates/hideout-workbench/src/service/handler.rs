@@ -8,15 +8,19 @@ impl Handler for Service {
             if open.panel != PANEL {
                 return Err(RpcError::new(code::INVALID_PARAMS, "no such page"));
             }
-            // (G5a) The Generate page comes with G5b: until then New of the pictures group is a
-            // press the app can't answer, and the hub says so in its own words.
+            // (G5b) New of the pictures group is the Generate page: a draft whose id is the id of
+            // the job it becomes.
             if open.group.as_deref() == Some(generate::GROUP) {
-                return Err(RpcError::new(code::UNSUPPORTED, "no Generate page yet"));
+                self.sync_generate(true);
+                let opened = self.generate.new_draft();
+                self.generate_effects();
+                return opened;
             }
             return self.new_draft(open.group.as_deref());
         }
         // (G5a) A job's page: its state now, its picture as it is made.
         if let Some(id) = Generate::job_of(&open.panel, PANEL) {
+            self.sync_generate(false);
             let opened = self.generate.open(&id);
             if opened.is_err() {
                 // A job that is no more: its tabs close.
@@ -111,7 +115,21 @@ impl Handler for Service {
             return self.library_event(&event.node, &event.kind);
         }
         if let Some(id) = Generate::job_of(&event.panel, PANEL) {
-            let answered = self.generate.job_event(&id, &event.node, &event.kind);
+            // The files of the models are looked at again when something is about to be started.
+            let again = event.kind == "submit"
+                || [
+                    generate::page::JOB_RETRY,
+                    generate::page::JOB_AGAIN,
+                    generate::page::JOB_ANOTHER,
+                    generate::page::JOB_FASTER,
+                    generate::page::JOB_GO_YES,
+                    generate::page::JOB_GO_FASTER,
+                ]
+                .contains(&event.node.as_str());
+            self.sync_generate(again);
+            let answered = self
+                .generate
+                .job_event(&id, &event.node, &event.kind, &event.value);
             self.generate_effects();
             return answered;
         }

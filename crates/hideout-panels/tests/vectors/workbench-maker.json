@@ -8220,6 +8220,51 @@
         },
         {
           "type": "column",
+          "id": "wb-gen",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-gen-title",
+              "props": {
+                "text": "## Pictures and videos"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-gen-lead",
+              "props": {
+                "text": "Make pictures and videos on this PC from a description. Nothing leaves this PC."
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-gen-new-row",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-gen-new",
+                  "props": {
+                    "label": "New picture or video",
+                    "new": true,
+                    "group": "gen"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-gen-folder",
+                  "props": {
+                    "label": "Open folder",
+                    "focus_after": "wb-gen-said"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
           "id": "wb-engines",
           "props": {},
           "children": [
@@ -8448,6 +8493,51 @@
                 "label": "New conversation",
                 "new": true
               }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-gen",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-gen-title",
+              "props": {
+                "text": "## Pictures and videos"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-gen-lead",
+              "props": {
+                "text": "Make pictures and videos on this PC from a description. Nothing leaves this PC."
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-gen-new-row",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-gen-new",
+                  "props": {
+                    "label": "New picture or video",
+                    "new": true,
+                    "group": "gen"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-gen-folder",
+                  "props": {
+                    "label": "Open folder",
+                    "focus_after": "wb-gen-said"
+                  }
+                }
+              ]
             }
           ]
         },
@@ -8689,6 +8779,51 @@
                 "label": "New conversation",
                 "new": true
               }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-gen",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-gen-title",
+              "props": {
+                "text": "## Pictures and videos"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-gen-lead",
+              "props": {
+                "text": "Make pictures and videos on this PC from a description. Nothing leaves this PC."
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-gen-new-row",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-gen-new",
+                  "props": {
+                    "label": "New picture or video",
+                    "new": true,
+                    "group": "gen"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-gen-folder",
+                  "props": {
+                    "label": "Open folder",
+                    "focus_after": "wb-gen-said"
+                  }
+                }
+              ]
             }
           ]
         },
@@ -10970,6 +11105,51 @@
                 "label": "New conversation",
                 "new": true
               }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-gen",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-gen-title",
+              "props": {
+                "text": "## Pictures and videos"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-gen-lead",
+              "props": {
+                "text": "Make pictures and videos on this PC from a description. Nothing leaves this PC."
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-gen-new-row",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-gen-new",
+                  "props": {
+                    "label": "New picture or video",
+                    "new": true,
+                    "group": "gen"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "wb-gen-folder",
+                  "props": {
+                    "label": "Open folder",
+                    "focus_after": "wb-gen-said"
+                  }
+                }
+              ]
             }
           ]
         },
