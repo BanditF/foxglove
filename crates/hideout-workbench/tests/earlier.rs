@@ -531,10 +531,11 @@ fn an_earlier_conversation_opens_read_only_with_its_pictures() {
         find(frame, "wb-state").unwrap()["props"]["value"],
         ew::READING
     );
-    assert_eq!(
-        find(frame, "wb-from").unwrap()["props"]["text"],
-        ew::FROM_PICK
-    );
+    // D: may be missing, empty or not a fixed drive here: either way no button, and a line.
+    let said = find(frame, "wb-from").unwrap()["props"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(said == ew::FROM_PICK || said == ew::FROM_GONE, "{said}");
     assert_eq!(
         find(frame, "wb-folder").unwrap()["props"]["value"],
         "D:\\notes\\garden plan"
@@ -637,10 +638,10 @@ fn an_earlier_conversation_opens_read_only_with_its_pictures() {
     assert_eq!(*shown.lock().unwrap(), [w.images.join("notes.png")]);
     // The folder isn't on this PC: no button, and the line says how to go on.
     assert!(find(&tree, "wb-new").is_none() && find(&tree, "wb-new-hint").is_none());
-    assert_eq!(
-        find(&tree, "wb-from").unwrap()["props"]["text"],
-        ew::FROM_PICK
-    );
+    let said = find(&tree, "wb-from").unwrap()["props"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(said == ew::FROM_PICK || said == ew::FROM_GONE, "{said}");
     assert_eq!(
         ew::FROM_PICK,
         "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
@@ -993,7 +994,10 @@ fn garden_entry(folder: &str) -> Entry {
 
 /// A real folder under the world's scratch root, for an earlier conversation to be in.
 fn real_folder(w: &World, name: &str) -> String {
-    let dir = w.root.join(name);
+    let mut dir = w.root.clone();
+    for part in name.split('/') {
+        dir.push(part);
+    }
     std::fs::create_dir_all(&dir).unwrap();
     let text = dir.display().to_string();
     assert!(
@@ -1127,8 +1131,9 @@ fn a_folder_that_is_gone_or_missing_says_so_and_has_no_button() {
     assert!(find(&tree, "wb-new").is_none());
     assert_eq!(
         find(&tree, "wb-from").unwrap()["props"]["text"],
-        ew::FROM_PICK
+        ew::FROM_GONE
     );
+    assert!(!ew::FROM_GONE.contains("folder below"), "no such control");
     hub.send(&mut a, press(34, &panel(GARDEN), "wb-new"));
     let out = settle(&mut a, &mut hub, &mut t);
     assert_eq!(error_reason(&out, 34), words::GONE_HERE);
@@ -1245,8 +1250,81 @@ fn the_press_opens_a_draft_in_that_folder_and_leaves_the_usual_folder_alone() {
     hub.send(&mut a, press(51, &panel(GARDEN), "wb-new"));
     let out = settle(&mut a, &mut hub, &mut t);
     assert_eq!(error_reason(&out, 51), words::GONE_HERE);
+    // The page is drawn again: no button, and no promise of "the same folder".
+    let redrawn = last_tree(&out, &panel(GARDEN));
+    assert!(find(&redrawn, "wb-new").is_none());
+    assert_eq!(
+        find(&redrawn, "wb-from").unwrap()["props"]["text"],
+        ew::FROM_GONE
+    );
     assert!(of(&out, "ui.children").is_empty(), "the list is as it was");
     assert!(reply(&out, 51).unwrap()["result"].is_null());
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// What really happens (documented, not a promise to change it): a draft made here is a draft
+/// like any other. Until it is sent it leaves the usual folder alone; the first Send makes its
+/// folder the one the next plain New starts in, as for every conversation.
+#[test]
+fn after_the_first_send_the_next_plain_new_starts_in_that_folder_like_for_any_draft() {
+    let w = world("send");
+    let folder = real_folder(&w, "garden plan");
+    let usual = real_folder(&w, "usual");
+    let (mut a, store) = app("send");
+    let mut hub = Hub::new();
+    let mut t = Thicket::new(&w);
+    t.garden_in(&folder);
+    a.ask_earlier();
+    settle(&mut a, &mut hub, &mut t);
+    open_garden(&mut a, &mut hub, &mut t, 70);
+    hub.send(
+        &mut a,
+        call(71, "ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    let first = reply(&out, 71).unwrap()["result"]["child"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    hub.send(
+        &mut a,
+        call(
+            72,
+            "ui.event",
+            json!({"panel": format!("{PANEL}.{first}"), "node": "wb-pick", "kind": "picked",
+                   "value": usual}),
+        ),
+    );
+    settle(&mut a, &mut hub, &mut t);
+    hub.send(&mut a, press(73, &panel(GARDEN), "wb-new"));
+    let out = settle(&mut a, &mut hub, &mut t);
+    let here = reply(&out, 73).unwrap()["result"]["child"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let next = |hub: &mut Hub, a: &mut Service, t: &mut Thicket, n: u64| {
+        hub.send(
+            a,
+            call(n, "ui.child.open", json!({"panel": PANEL, "new": true})),
+        );
+        let out = settle(a, hub, t);
+        find(&reply(&out, n).unwrap()["result"]["tree"], "wb-folder").unwrap()["props"]["value"]
+            .clone()
+    };
+    assert_eq!(next(&mut hub, &mut a, &mut t, 74), usual.as_str(), "before");
+    hub.send(
+        &mut a,
+        call(
+            75,
+            "ui.event",
+            json!({"panel": format!("{PANEL}.{here}"), "node": "wb-composer", "kind": "submit",
+                   "value": "Hello"}),
+        ),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    assert_eq!(reply(&out, 75).unwrap()["result"], json!({}));
+    assert_eq!(next(&mut hub, &mut a, &mut t, 76), folder.as_str(), "after");
     let _ = std::fs::remove_dir_all(&store);
     let _ = std::fs::remove_dir_all(&w.root);
 }
@@ -1355,6 +1433,8 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
     let mut a = Service::new(st, Engine::claude_local(MODEL), "i1");
     let mut hub = Hub::new();
     let mut t = Thicket::new(&w);
+    // A folder that is not there, under the scratch root: the same on every machine.
+    t.garden_in(&w.root.join("garden plan gone").display().to_string());
     a.ask_earlier();
     let asking = hub.out(&mut a);
     lists.insert("list_earlier_asking".into(), last_list(&asking));
@@ -1510,9 +1590,15 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
     let gone = reply(&out, 17).unwrap()["error"]["data"].clone();
     assert_eq!(gone["reason"], words::GONE_HERE);
     refusals.insert("new_here_gone".into(), gone);
-    // The same page now: the folder is gone, so no button and the way on.
+    // The page, drawn again by the app after that refusal: no button, the way on.
+    pages.insert(
+        "earlier_after_gone".into(),
+        json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
+               "tree": last_tree(&out, &panel(GARDEN))}),
+    );
+    // A folder in the form of a network share: shown, never used.
     let mut again = Thicket::new(&w);
-    again.garden_in(&folder);
+    again.garden_in(r"\\server\share\garden plan");
     a.ask_earlier();
     hub.send(
         &mut a,
@@ -1526,6 +1612,29 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
     let out = settle(&mut a, &mut hub, &mut again);
     pages.insert(
         "earlier_from_pick".into(),
+        json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
+               "tree": last_tree(&out, &panel(GARDEN))}),
+    );
+    // A long folder path that is usable: it wraps, and the folder's own name stays readable.
+    let long = real_folder(
+        &w,
+        "Client work 2026/split keyboard firmware/north wing rework with the new battery board/final candidate for the winter release",
+    );
+    let mut longer = Thicket::new(&w);
+    longer.garden_in(&long);
+    a.ask_earlier();
+    hub.send(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+               "params": {"panel": panel(GARDEN), "state": "closed"}}),
+    );
+    hub.send(
+        &mut a,
+        call(20, "ui.child.open", json!({"panel": panel(GARDEN)})),
+    );
+    let out = settle(&mut a, &mut hub, &mut longer);
+    pages.insert(
+        "earlier_long_folder".into(),
         json!({"child": earlier::child_id(GARDEN), "title": "Sort the seed list by sowing month",
                "tree": last_tree(&out, &panel(GARDEN))}),
     );

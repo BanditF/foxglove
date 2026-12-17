@@ -15,7 +15,7 @@
 
 use super::*;
 use eframe::egui::accesskit::{Action as Ak, ActionRequest, NodeId, Role};
-use hideout_contract::messages::{ChildFrom, UiAssetPut};
+use hideout_contract::messages::{ChildFrom, UiAssetPut, UiChildSet};
 use hideout_panels::ChildCall;
 
 /// The app's id: its own ribbon row.
@@ -212,6 +212,8 @@ fn the_earlier_pages_are_taken_with_their_pictures() {
         "earlier_new_here",
         "earlier_from_pick",
         "earlier_from_none",
+        "earlier_after_gone",
+        "earlier_long_folder",
     ] {
         let mut b = shown(&format!("page-{name}"), "page_before", "list_earlier", TALL);
         open(&mut b, name);
@@ -248,12 +250,27 @@ fn pressed_here(
             _ => None,
         })
         .expect("the press asks the app for a new page");
+    let refused = answer.is_err();
     b.router.push(Inbound::ChildOpened {
         module: APP.into(),
         seq: call.seq,
         result: answer,
     });
     b.frames();
+    if refused {
+        // The app draws the page again, as it does after a folder that is gone: the way on,
+        // no button.
+        let page = b.v["pages"]["earlier_after_gone"].clone();
+        b.router.push(Inbound::ChildSet {
+            module: APP.into(),
+            set: UiChildSet {
+                panel: format!("{PAGE}.{}", words(&page, "child")),
+                title: Some(words(&page, "title").to_string()),
+                tree: page["tree"].clone(),
+            },
+        });
+        b.frames();
+    }
     (b, call)
 }
 
@@ -284,7 +301,13 @@ fn the_page_button_says_where_it_was_pressed_and_a_refusal_shows_on_the_page() {
     );
     // The app's words show on the page the button is on, with nothing opened.
     assert!(b.says(&reason), "{reason:?} not in {:?}", b.said());
-    assert!(b.says("New conversation here"), "{:?}", b.said());
+    // And the page itself no longer promises "the same folder" with a button that can't work.
+    let again = b.v["pages"]["earlier_after_gone"]["tree"]["children"][0]["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(b.says(&again), "{again:?} not in {:?}", b.said());
+    assert!(!b.says("This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."));
 }
 
 #[test]
@@ -382,7 +405,12 @@ fn renders_new_conversation_here_for_review() {
     };
     let mut scenes: Vec<(String, Bench)> = Vec::new();
     for (tag, size) in [("wide", REVIEW), ("narrow", NARROW)] {
-        for name in ["earlier_new_here", "earlier_from_pick", "earlier_from_none"] {
+        for name in [
+            "earlier_new_here",
+            "earlier_from_pick",
+            "earlier_from_none",
+            "earlier_long_folder",
+        ] {
             let mut b = shown(
                 &format!("png-1774-{name}-{tag}"),
                 "page_before",

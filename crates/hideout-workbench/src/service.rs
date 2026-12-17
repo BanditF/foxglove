@@ -2263,7 +2263,12 @@ impl Service {
         match earlier::here_folder(path) {
             earlier::Here::Usable(folder) => Ok(self.make_draft(Some(folder))),
             earlier::Here::NotAPath => Err(refused(words::PICK_HERE)),
-            earlier::Here::Gone => Err(refused(words::GONE_HERE)),
+            earlier::Here::Gone => {
+                // The page says so too: it no longer offers a button that can't work.
+                self.earlier.redraw(from);
+                self.earlier_effects();
+                Err(refused(words::GONE_HERE))
+            }
             earlier::Here::CantOpen => Err(refused(words::CANT_OPEN_HERE)),
         }
     }

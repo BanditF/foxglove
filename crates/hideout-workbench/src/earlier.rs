@@ -106,6 +106,11 @@ pub mod words {
     pub const FROM_PICK: &str = "This conversation is from Thicket and can only be read here. \
         To go on, press New conversation at the top of the list, then use Choose folder… \
         to pick the folder below.";
+    /// The folder is shown but isn't there now (or can't be opened): the way on says so, and
+    /// that Choose folder picks another.
+    pub const FROM_GONE: &str = "This conversation is from Thicket and can only be read here. \
+        Its folder is gone or can't be opened. To go on, press New conversation at the top \
+        of the list, then use Choose folder… to pick another.";
     /// Thicket recorded no folder, so there is no "same folder" to go on in.
     pub const FROM_NONE: &str = "This conversation is from Thicket and can only be read here. \
         To go on, press New conversation at the top of the list.";
@@ -481,9 +486,11 @@ struct Page {
     /// A plain press of the page's New button reached the app: the line says where the
     /// working one is.
     hint: bool,
-    /// The folder could be used as drawn last (a usable path that is a folder now): the page
+    /// (when drawn last) The folder could be used as drawn last (a usable path that is a folder now): the page
     /// has the New conversation here button. The press checks again.
     usable: bool,
+    /// The folder is a plain path but not there now, or the disk won't open it.
+    gone: bool,
 }
 
 /// What [`here_folder`] found for the folder of an earlier conversation.
@@ -519,7 +526,7 @@ fn device_name(name: &str) -> bool {
     let mut it = stem.chars();
     let head: String = it.by_ref().take(3).collect();
     matches!(head.as_str(), "COM" | "LPT")
-        && matches!(it.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+        && matches!(it.next(), Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
         && it.next().is_none()
 }
 
@@ -563,19 +570,38 @@ fn plain_path(path: &str) -> bool {
 
 /// Whether the folder `path` can start a conversation, as it is now: the shape first (text
 /// only, so a hostile folder can't make the app reach a network share or a device), then one
-/// `metadata` call. A junction or link to a folder is followed, the same as for a folder
-/// picked with Choose folder.
+/// `metadata` call, and only on a fixed drive of this PC (a question to Windows about the drive,
+/// no network traffic: a dead mapped drive can't hold the app up; such a folder is picked with
+/// Choose folder). A junction or link to a folder is followed, the same as for a folder picked
+/// with Choose folder.
 pub fn here_folder(path: &str) -> Here {
-    here_with(path, |p| std::fs::metadata(p).map(|m| m.is_dir()))
+    here_core(path, crate::pictures::fixed_drive, |p| {
+        std::fs::metadata(p).map(|m| m.is_dir())
+    })
 }
 
-/// [`here_folder`] with the disk call given, so a test can see that it is not made.
+/// [`here_folder`] on a fixed drive, with the disk call given.
+#[cfg(test)]
 pub(crate) fn here_with(path: &str, is_dir: impl FnOnce(&Path) -> std::io::Result<bool>) -> Here {
+    here_core(path, |_| true, is_dir)
+}
+
+/// [`here_folder`] with the drive question and the disk call given, so a test can see that they
+/// are not made for a shape that fails, nor the disk for a drive that isn't fixed.
+pub(crate) fn here_core(
+    path: &str,
+    fixed: impl FnOnce(&Path) -> bool,
+    is_dir: impl FnOnce(&Path) -> std::io::Result<bool>,
+) -> Here {
     if !plain_path(path) {
         return Here::NotAPath;
     }
+    if !fixed(Path::new(path)) {
+        return Here::NotAPath;
+    }
     match is_dir(Path::new(path)) {
-        Ok(true) => Here::Usable(path.to_string()),
+        // Windows takes `/` for `\`: one way of writing it, so one group in the list.
+        Ok(true) => Here::Usable(path.replace('/', "\\")),
         Ok(false) => Here::Gone,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Here::Gone,
         Err(_) => Here::CantOpen,
@@ -950,9 +976,10 @@ impl Earlier {
             note: None,
             hint: false,
             usable: false,
+            gone: false,
         };
         let mut page = page;
-        page.usable = is_usable(page.path.as_deref());
+        (page.usable, page.gone) = here_state(page.path.as_deref());
         self.asks.push(Ask::Read {
             id: id.into(),
             from: 0,
@@ -973,6 +1000,11 @@ impl Earlier {
         self.jobs.retain(|j| j.page != id);
     }
 
+    /// The page `id` is drawn again, now (after a press found its folder gone).
+    pub fn redraw(&mut self, id: &str) {
+        self.set(id);
+    }
+
     /// Whether `id`'s page is open.
     pub fn is_open(&self, id: &str) -> bool {
         self.pages.contains_key(id)
@@ -981,7 +1013,7 @@ impl Earlier {
     fn set(&mut self, id: &str) {
         // Looked at again at every redraw (an event), never on a timer.
         if let Some(p) = self.pages.get_mut(id) {
-            p.usable = is_usable(p.path.as_deref());
+            (p.usable, p.gone) = here_state(p.path.as_deref());
         }
         if let Some(p) = self.pages.get(id) {
             self.effects.push(Effect::Set {
@@ -1684,9 +1716,14 @@ fn message_nodes(m: &Message, states: &[PicState]) -> Vec<Value> {
     out
 }
 
-/// Whether the New conversation here button is drawn for a page with this folder.
-fn is_usable(path: Option<&str>) -> bool {
-    path.is_some_and(|f| matches!(here_folder(f), Here::Usable(_)))
+/// What the page draws for this folder: whether the New conversation here button is drawn, and
+/// whether the folder is a plain path that isn't there (or can't be opened) now.
+fn here_state(path: Option<&str>) -> (bool, bool) {
+    match path.map(here_folder) {
+        Some(Here::Usable(_)) => (true, false),
+        Some(Here::Gone | Here::CantOpen) => (false, true),
+        _ => (false, false),
+    }
 }
 
 /// The page's lines above the messages.
@@ -1695,6 +1732,8 @@ fn head(p: &Page) -> Vec<Value> {
     // Otherwise there is no button (never a disabled one) and the line gives the way on.
     let from = if p.usable {
         words::FROM
+    } else if p.gone {
+        words::FROM_GONE
     } else if p.folder.is_some() {
         words::FROM_PICK
     } else {
@@ -1905,6 +1944,8 @@ mod tests {
             r"C:\a\con",
             r"C:\a\nul.txt",
             r"C:\a\CON .txt",
+            r"C:\a\COM0",
+            r"C:\a\lpt0.txt",
             r"C:\a\nul  .tar.gz",
             r"C:\a\Aux.tar.gz",
             r"C:\a\COM1",
@@ -1957,9 +1998,29 @@ mod tests {
                 asked += 1;
                 Ok(true)
             });
-            assert_eq!(ok, Here::Usable(p.to_string()), "{p:?}");
+            // One way of writing it: `/` becomes `\`.
+            assert_eq!(ok, Here::Usable(p.replace('/', "\\")), "{p:?}");
             assert_eq!(asked, 1, "{p:?}: one disk call");
         }
+        // A drive that isn't a fixed one (a network, removable or optical drive, as Windows
+        // answers) is not a plain folder here, and the disk is not asked.
+        for p in [r"Z:\share\proj", r"A:\", r"E:\a\b"] {
+            let r = here_core(
+                p,
+                |_| false,
+                |_| panic!("the disk was asked on a drive that isn't fixed"),
+            );
+            assert_eq!(r, Here::NotAPath, "{p:?}");
+        }
+        // The question to Windows is asked after the shape, never for a shape that fails.
+        assert_eq!(
+            here_core(
+                r"\\server\share",
+                |_| panic!("asked about a network path"),
+                no_disk
+            ),
+            Here::NotAPath
+        );
         let p = r"C:\Users\x\proj";
         let kind = |k: std::io::ErrorKind| here_with(p, |_| Err(k.into()));
         assert_eq!(

@@ -230,7 +230,7 @@ fn bad(meta: &std::fs::Metadata) -> bool {
 /// Whether the drive of `path` (a plain path, `X:\…`) is a fixed drive of this PC: not a
 /// network, removable, optical or RAM drive. Asked of the drive's root only.
 #[cfg(windows)]
-fn fixed_drive(path: &Path) -> bool {
+pub(crate) fn fixed_drive(path: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_FIXED: u32 = 3;
     let Some(Component::Prefix(p)) = path.components().next() else {
@@ -248,7 +248,7 @@ fn fixed_drive(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn fixed_drive(_: &Path) -> bool {
+pub(crate) fn fixed_drive(_: &Path) -> bool {
     true
 }
 
