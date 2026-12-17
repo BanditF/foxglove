@@ -163,6 +163,8 @@ struct FakeHub {
     limits: Mutex<Vec<Duration>>,
     /// Runs inside a start call, as an event arriving while the start is out.
     on_start: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Runs inside a stop call.
+    on_stop: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 impl FakeHub {
@@ -192,6 +194,11 @@ impl Hub for FakeHub {
         self.log.lock().unwrap().push(method.to_string());
         if method == START {
             if let Some(f) = self.on_start.lock().unwrap().as_mut() {
+                f();
+            }
+        }
+        if method == STOP {
+            if let Some(f) = self.on_stop.lock().unwrap().as_mut() {
                 f();
             }
         }
@@ -453,7 +460,7 @@ fn the_idle_stop_is_one_deadline_armed_at_the_end_and_disarmed_by_the_next_job()
     assert!(!r.gen.on_deadline());
     // The end arms it again from then; at the deadline the hub is asked once.
     r.gen.end_job();
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     r.time.pass(60);
     assert!(r.gen.on_deadline());
     assert!(!r.gen.ours());
@@ -463,21 +470,34 @@ fn the_idle_stop_is_one_deadline_armed_at_the_end_and_disarmed_by_the_next_job()
 }
 
 #[test]
-fn a_start_that_failed_may_still_have_started_it_so_it_is_recorded_and_idles_out() {
+fn a_start_the_hub_says_failed_is_never_recorded_as_ours() {
     let r = rig();
-    up(&r);
-    r.gen.end_job();
-    // The hub's answer for a second job says failed: the service may be up all the same.
     r.hub.start(Ok(answer("failed", false)));
     assert_eq!(
         r.gen.begin_job(Need::default()),
         Err(GenFailure::StartFailed)
     );
-    assert!(r.gen.ours());
-    r.hub.stop(Ok(answer("stopped", false)));
-    r.time.pass(120);
-    assert!(r.gen.on_deadline());
+    assert!(!r.gen.ours(), "the hub took its record line away");
+    assert_eq!(r.gen.deadline(), None);
+    assert_eq!(r.gen.on_quit(), Quit::Nothing);
+    assert_eq!(
+        r.hub.calls(),
+        [START],
+        "no stop is asked for what is not ours"
+    );
+    // The same after a service that was ours, then a failed start.
+    let r = rig();
+    up(&r);
+    r.gen.end_job();
+    r.hub.start(Ok(answer("failed", false)));
+    assert_eq!(
+        r.gen.begin_job(Need::default()),
+        Err(GenFailure::StartFailed)
+    );
     assert!(!r.gen.ours());
+    r.time.pass(120);
+    assert!(!r.gen.on_deadline());
+    assert_eq!(r.hub.calls(), [START, START]);
 }
 
 #[test]
@@ -515,7 +535,7 @@ fn gaming_turning_on_stops_an_idle_service_of_ours_at_once() {
     up(&r);
     r.gen.end_job();
     assert!(r.gen.deadline().is_some());
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     r.gen.on_gaming(true);
     assert!(!r.gen.ours());
     assert_eq!(r.gen.deadline(), None);
@@ -532,7 +552,7 @@ fn gaming_during_a_job_cuts_nothing_and_the_end_stops_it_before_the_card_goes_ba
     r.gen.on_gaming(true);
     assert!(r.gen.running(), "the job is not cut");
     assert_eq!(r.hub.calls(), [START]);
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     r.gen.end_job();
     assert_eq!(
         r.hub.calls(),
@@ -580,7 +600,7 @@ fn a_game_that_begins_during_the_start_stops_the_service_and_refuses_the_job() {
     // The event arrives while the hub's start is out: it must not wait for the start.
     *r.hub.on_start.lock().unwrap() = Some(Box::new(move || g.on_gaming(true)));
     r.hub.start(Ok(answer("running", true)));
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     assert_eq!(r.gen.begin_job(Need::default()), Err(GenFailure::Gaming));
     assert_eq!(r.hub.calls(), [START, STOP]);
     assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
@@ -597,7 +617,7 @@ fn a_game_the_gate_sees_after_the_start_is_refused_the_same_way() {
         let r = rig();
         r.gate.rechecks.lock().unwrap().push_back(admit);
         r.hub.start(Ok(answer("running", true)));
-        r.hub.stop(Ok(answer("stopped", false)));
+        r.hub.stop(Ok(answer("stopped", true)));
         assert_eq!(r.gen.begin_job(Need::default()), Err(failure));
         assert_eq!(r.hub.calls(), [START, STOP]);
         assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
@@ -615,7 +635,7 @@ fn a_quit_during_the_start_does_not_wait_and_stops_it_when_it_settles() {
         *s2.lock().unwrap() = Some(g.on_quit());
     }));
     r.hub.start(Ok(answer("running", true)));
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     assert_eq!(r.gen.begin_job(Need::default()), Err(GenFailure::Quitting));
     assert_eq!(*seen.lock().unwrap(), Some(Quit::JobRunning));
     assert_eq!(r.hub.calls(), [START, STOP]);
@@ -642,21 +662,103 @@ fn gaming_and_quit_events_never_wait_on_a_start_that_is_out() {
 }
 
 #[test]
-fn a_start_that_failed_or_never_settled_is_recorded_so_a_quit_stops_it() {
-    for settle in [Some(answer("failed", false)), None] {
+fn a_start_that_never_settled_is_recorded_so_a_quit_stops_it() {
+    let r = rig();
+    r.hub.start(Ok(answer("starting", false)));
+    r.hub.settle(None);
+    assert_eq!(
+        r.gen.begin_job(Need::default()),
+        Err(GenFailure::StartFailed)
+    );
+    assert!(r.gen.ours(), "never left running unrecorded");
+    r.hub.stop(Ok(answer("stopped", true)));
+    assert_eq!(r.gen.on_quit(), Quit::Stopped);
+    assert_eq!(r.hub.calls().last().map(String::as_str), Some(STOP));
+    assert!(!r.gen.ours());
+}
+
+/// What the hub really answers a stop it refuses: not its record, or not running, with `ours: false`.
+fn refusals() -> Vec<Value> {
+    vec![
+        json!({"service": SERVICE, "state": "running", "ours": false,
+               "reason": "Hideout didn't start it, so it was left as it is"}),
+        json!({"service": SERVICE, "state": "running", "ours": false,
+               "reason": "another program answers there now, so it was left as it is"}),
+        json!({"service": SERVICE, "state": "stopped", "ours": false, "reason": "it isn't running"}),
+    ]
+}
+
+#[test]
+fn a_stop_the_hub_refuses_with_ours_false_clears_the_flag_and_is_not_reported_as_stopped() {
+    for refusal in refusals() {
+        // A start that never settled is soft-ours; the hub's refusal ends that for good.
         let r = rig();
         r.hub.start(Ok(answer("starting", false)));
-        r.hub.settle(settle);
-        assert_eq!(
-            r.gen.begin_job(Need::default()),
-            Err(GenFailure::StartFailed)
-        );
-        assert!(r.gen.ours(), "never left running unrecorded");
-        r.hub.stop(Ok(answer("stopped", false)));
-        assert_eq!(r.gen.on_quit(), Quit::Stopped);
-        assert_eq!(r.hub.calls().last().map(String::as_str), Some(STOP));
+        r.hub.settle(None);
+        let _ = r.gen.begin_job(Need::default());
+        assert!(r.gen.ours());
+        r.hub.stop(Ok(refusal.clone()));
+        assert_eq!(r.gen.on_quit(), Quit::Nothing, "nothing stopped: {refusal}");
         assert!(!r.gen.ours());
+        // Nothing sends it again: not a second quit, not gaming.
+        assert_eq!(r.gen.on_quit(), Quit::Nothing);
+        r.gen.on_gaming(true);
+        assert_eq!(r.hub.calls(), [START, "settle", STOP]);
     }
+}
+
+#[test]
+fn a_stop_that_leaves_it_answering_with_ours_true_stays_ours() {
+    let r = rig();
+    up(&r);
+    r.gen.end_job();
+    r.hub.stop(Ok(
+        json!({"service": SERVICE, "state": "starting", "ours": true,
+        "reason": "it is still starting, so it was left running"}),
+    ));
+    r.time.pass(60);
+    assert!(r.gen.on_deadline());
+    assert!(r.gen.ours());
+}
+
+#[test]
+fn no_job_begins_while_a_stop_is_out_and_none_stops_under_a_job() {
+    // Order 1: a job is asked while the idle stop is out: Busy, and nothing is started.
+    let r = rig();
+    up(&r);
+    r.gen.end_job();
+    r.time.pass(60);
+    let g = r.gen.clone();
+    let seen = Arc::new(Mutex::new(None));
+    let s2 = seen.clone();
+    *r.hub.on_stop.lock().unwrap() = Some(Box::new(move || {
+        *s2.lock().unwrap() = Some(g.begin_job(Need::default()));
+    }));
+    r.hub.stop(Ok(answer("stopped", true)));
+    assert!(r.gen.on_deadline());
+    assert_eq!(*seen.lock().unwrap(), Some(Err(GenFailure::Busy)));
+    assert_eq!(
+        r.hub.calls(),
+        [START, STOP],
+        "no start went out under the stop"
+    );
+    // Once it is answered a job begins as usual.
+    r.hub.start(Ok(answer("running", true)));
+    r.gen.begin_job(Need::default()).unwrap();
+    // Order 2: the stop is asked while a start is out: it waits for the start (a quit is
+    // deferred, the deadline does not fire), so nothing ends a job that is being admitted.
+    let r = rig();
+    let g = r.gen.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    *r.hub.on_start.lock().unwrap() = Some(Box::new(move || {
+        s2.lock().unwrap().push(g.on_deadline());
+        s2.lock().unwrap().push(g.on_quit() == Quit::Stopped);
+    }));
+    r.hub.start(Ok(answer("running", true)));
+    r.hub.stop(Ok(answer("stopped", true)));
+    r.gen.begin_job(Need::default()).unwrap_err();
+    assert_eq!(*seen.lock().unwrap(), [false, false]);
 }
 
 // ---- quit ----
@@ -673,7 +775,7 @@ fn a_quit_stops_an_idle_service_of_ours_and_says_when_a_job_runs() {
         "a job is the job client's to interrupt first"
     );
     r.gen.end_job();
-    r.hub.stop(Ok(answer("stopped", false)));
+    r.hub.stop(Ok(answer("stopped", true)));
     assert_eq!(r.gen.on_quit(), Quit::Stopped);
     assert_eq!(r.gen.deadline(), None);
     assert_eq!(r.hub.calls(), [START, STOP]);
@@ -899,7 +1001,7 @@ fn gen_with_the_stand_in_gate_holds_the_card_across_the_job() {
     // Gaming through the hub's fact: the machine's flag is the gate's, the app sets both.
     card.gaming.store(true, Ordering::SeqCst);
     gen.on_gaming(true);
-    hub.stop(Ok(answer("stopped", false)));
+    hub.stop(Ok(answer("stopped", true)));
     gen.end_job();
     assert_eq!(card.live.load(Ordering::SeqCst), 0);
     assert_eq!(gen.begin_job(Need::default()), Err(GenFailure::Gaming));

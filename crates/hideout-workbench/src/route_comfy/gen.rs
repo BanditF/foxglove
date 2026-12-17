@@ -7,8 +7,10 @@
 //!
 //! What must hold:
 //! - **Ours.** The hub's answer `running, ours: false` means another program answers on the port:
-//!   nothing is used and nothing is stopped ([`GenFailure::PortTaken`]). Only a service the hub
-//!   said it started (`ours`) is ever asked to stop, and the hub refuses the rest as a second guard.
+//!   nothing is used and nothing is stopped ([`GenFailure::PortTaken`]). Only a service the hub said it
+//!   started is asked to stop, or one whose start did not settle or could not be read (the hub may
+//!   have finished it as ours): that soft flag is never set for a start the hub said failed, and a
+//!   stop the hub answers with `ours: false` clears it for good. The hub refuses the rest as a second guard.
 //! - **Gaming and the card, at three points** (plan 4.2): before the start, under the card's lock
 //!   (a second read), and at a job's end. `hub.gaming` true is the only gaming hold; the keyboard's
 //!   game layer is not one. While it holds, nothing starts. A running job is never cut: at its end
@@ -209,6 +211,8 @@ struct Inner {
     starting: bool,
     /// Hideout quit while a start was out.
     quitting: bool,
+    /// A stop is out (idle, gaming or quit): no job begins until it is answered.
+    stopping: bool,
     /// The `hub.gaming` fact as last told (no fact is false).
     gaming: bool,
     /// When the idle stop is due; None when disarmed.
@@ -244,6 +248,7 @@ impl Gen {
                 running: false,
                 starting: false,
                 quitting: false,
+                stopping: false,
                 gaming: false,
                 deadline: None,
             }),
@@ -302,7 +307,7 @@ impl Gen {
     pub fn begin_job(&self, need: Need) -> Result<(), GenFailure> {
         {
             let mut g = self.inner();
-            if g.running || g.starting {
+            if g.running || g.starting || g.stopping {
                 return Err(GenFailure::Busy);
             }
             if g.gaming {
@@ -354,15 +359,22 @@ impl Gen {
             }
             Err(e) => {
                 self.gate.done();
-                // Nothing runs and nothing holds the card: a service that may be ours still
-                // idles out, and a quit stops it.
-                if g.ours && !g.quitting {
+                // Nothing runs and nothing holds the card: a service that may be ours stops at
+                // once at a quit or in Gaming mode, else it idles out.
+                let quitting = std::mem::take(&mut g.quitting);
+                let why = if quitting {
+                    Some("quit")
+                } else if g.gaming && g.ours {
+                    Some("gaming")
+                } else {
+                    None
+                };
+                if why.is_none() && g.ours {
                     g.deadline = Some((self.clock)() + self.idle);
                 }
-                let quitting = std::mem::take(&mut g.quitting);
                 drop(g);
-                if quitting {
-                    self.stop_now("quit");
+                if let Some(why) = why {
+                    self.stop_now(why);
                 }
                 Err(e)
             }
@@ -396,9 +408,9 @@ impl Gen {
     }
 
     /// The hub's start, until it settles. Sets `ours` for a start that worked, and also for one
-    /// that failed, did not settle or could not be read: the hub may have started it anyway (a
-    /// start that outlives `start_s`), and a recorded service is stopped at a quit. The hub
-    /// refuses a stop of what it did not start.
+    /// that did not settle or could not be read: the hub may have finished it as ours (a start
+    /// that outlives `start_s`), and a recorded service is stopped at a quit. Never for one the
+    /// hub said failed: it took its record line away. The hub refuses a stop of what it did not start.
     fn start(&self) -> Result<(), GenFailure> {
         self.say("start asked");
         let answer = match self.hub.call(START, SERVICE) {
@@ -436,8 +448,9 @@ impl Gen {
                 Err(GenFailure::Unreadable)
             }
             Some((Server::Failed, _)) => {
+                // The hub took its record line away: nothing of ours runs.
                 self.say("start ended failed");
-                self.inner().ours = true;
+                self.inner().ours = false;
                 Err(GenFailure::StartFailed)
             }
             Some((state, _)) => {
@@ -513,7 +526,7 @@ impl Gen {
                 _ => return false,
             }
         }
-        self.stop_now("idle")
+        self.stop_now("idle") != Stop::NotAsked
     }
 
     /// Hideout quit: an idle service of ours is stopped at once. With a job running or a start
@@ -527,7 +540,7 @@ impl Gen {
             }
             g.deadline = None;
         }
-        if self.stop_now("quit") {
+        if self.stop_now("quit") == Stop::Ended {
             Quit::Stopped
         } else {
             Quit::Nothing
@@ -535,42 +548,61 @@ impl Gen {
     }
 
     /// Asks the hub to stop the service, only when it is ours, with no lock held while the hub
-    /// answers. True when the call went out. A stop that did not end it leaves it ours.
-    fn stop_now(&self, why: &str) -> bool {
+    /// answers and `stopping` set meanwhile, so no job begins in between. A stop the hub answers
+    /// with `ours: false` clears the flag for good (the hub did not start it, or it is not
+    /// running); one that left it answering, or could not be read, leaves it ours.
+    fn stop_now(&self, why: &str) -> Stop {
         {
             let mut g = self.inner();
             if !g.ours {
-                return false;
+                return Stop::NotAsked;
             }
             g.ours = false;
+            g.stopping = true;
         }
         self.say(&format!("stop asked: {why}"));
-        let gone = match self.hub.call(STOP, SERVICE) {
+        let (ours, outcome) = match self.hub.call(STOP, SERVICE) {
             Ok(v) => match Server::read(&v, SERVICE) {
-                Some((Server::Stopped | Server::Failed, _)) => {
+                Some((Server::Stopped | Server::Failed, true)) => {
                     self.say("stopped");
-                    true
+                    (false, Stop::Ended)
                 }
-                Some((state, _)) => {
+                Some((state, false)) => {
+                    // The hub's refusal: not its record, or not running. Authoritative.
+                    self.say(&format!("stop left as it is: {state:?}").to_lowercase());
+                    (false, Stop::Left)
+                }
+                Some((state, true)) => {
                     // Still answering: it stays ours and is stopped at the next end or quit.
                     self.say(&format!("stop answered {state:?}").to_lowercase());
-                    false
+                    (true, Stop::Left)
                 }
                 None => {
                     self.say("stop answer not understood");
-                    false
+                    (true, Stop::Left)
                 }
             },
             Err(e) => {
                 let _ = self.refused(&e, STOP);
-                false
+                (true, Stop::Left)
             }
         };
-        if !gone {
-            self.inner().ours = true;
-        }
-        true
+        let mut g = self.inner();
+        g.ours = ours;
+        g.stopping = false;
+        outcome
     }
+}
+
+/// What a stop did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Nothing of ours: the hub was not asked.
+    NotAsked,
+    /// The hub is stopping it.
+    Ended,
+    /// The hub was asked and left it as it was.
+    Left,
 }
 
 /// The hub's start answer in the contract's shape, for tests and docs.

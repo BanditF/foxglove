@@ -356,11 +356,47 @@ exit 1
 
     # ---- 8b. the folder lock: a system security change, print only under test ----
     $r = Invoke-Script @('-Plan')
-    Check 'the plan puts the folder lock first, as a system security change that needs the typed yes' ($r.Code -eq 0 -and $r.Out -match 'Q-D0' -and $r.Out -match 'SYSTEM SECURITY CHANGE' -and $r.Out -match 'typed yes' -and $r.Out -match 'Authenticated Users' -and $r.Out -match '-Yes lock -Apply')
+    Check 'the plan puts the folder lock first, as a system security change that needs the typed yes' ($r.Code -eq 0 -and $r.Out -match 'Q-D0' -and $r.Out -match 'SYSTEM SECURITY CHANGE' -and $r.Out -match 'typed yes' -and $r.Out -match 'Authenticated Users' -and $r.Out -match 'REFUSES, changing nothing' -and $r.Out -match '-Yes lock -Apply')
     $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-lock')
-    Check 'the lock under test prints what it would change and changes nothing' ($r.Code -eq 0 -and $r.Out -match 'lock: this will turn off inheritance' -and $r.Out -match 'Full control to only' -and $r.Out -match 'print only' -and $r.Out -notmatch 'lock: done')
+    Check 'the lock under test prints what it would change and changes nothing' ($r.Code -eq 0 -and $r.Out -match 'lock: this will first check every folder from the drive root down' -and $r.Out -match 'turn off inheritance' -and $r.Out -match 'Full control to only' -and $r.Out -match 'print only' -and $r.Out -notmatch 'lock: done')
+    # the whole path: fake chains (FOXGLOVE_TEST_CHAIN, test mode only), print-only, no access list is read or changed
+    function New-Chain([string]$name, $parts) {
+        $f = Join-Path $tmp $name
+        [IO.File]::WriteAllText($f, (ConvertTo-Json -InputObject @($parts) -Depth 5), $utf8)
+        $f
+    }
+    function New-Part([string]$path, [bool]$reparse = $false, [bool]$ownerOk = $true, $others = @()) {
+        @{ Path = $path; Exists = $true; Reparse = $reparse; Owner = $(if ($ownerOk) { 'FURY\fuchs' } else { 'FURY\sandbox' }); OwnerTrusted = $ownerOk; Others = @($others) }
+    }
+    $modifyMask = 1245631   # Modify: includes Delete (65536)
+    $readMask = 1179817     # Read and execute
+    $sandbox = @{ Name = 'FURY\CodexSandboxUsers'; Mask = $modifyMask }
+    $reader = @{ Name = 'BUILTIN\Users'; Mask = $readMask }
+    $good = @((New-Part 'C:\'), (New-Part 'C:\Users'), (New-Part 'C:\Users\u\ai-runtimes' $false $true @($reader)), (New-Part 'C:\Users\u\ai-runtimes\comfyui'))
+    $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-good.json' $good
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-good')
+    Check 'a chain nobody else can delete through: the plan says the whole path is safe and stays print-only' ($r.Code -eq 0 -and $r.Out -match 'whole path is safe' -and $r.Out -match 'print only' -and $r.Out -notmatch 'lock: done')
+    $deletable = @((New-Part 'C:\'), (New-Part 'C:\AI' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes\hideout' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
+    $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-deletable.json' $deletable
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-del')
+    Check 'an ancestor another account can delete or rename is refused (exit 2) before anything changes, naming each folder and where to move the root' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI lets FURY\\CodexSandboxUsers delete, rename or re-permission it' -and $r.Out -match 'C:\\AI\\runtimes\\hideout lets' -and $r.Out -match 'above' -and $r.Out -match 'ai-runtimes\\comfyui' -and $r.Out -notmatch 'lock: done' -and $r.Out -notmatch 'whole path is safe')
+    $junction = @((New-Part 'C:\'), (New-Part 'C:\AI' $true), (New-Part 'C:\AI\runtimes'), (New-Part 'C:\AI\runtimes\hideout'), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
+    $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-junction.json' $junction
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-junction')
+    Check 'a junction or link anywhere on the path is refused (exit 2)' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI is a junction or link' -and $r.Out -match 'ai-runtimes\\comfyui' -and $r.Out -notmatch 'whole path is safe')
+    $foreign = @((New-Part 'C:\'), (New-Part 'C:\AI'), (New-Part 'C:\AI\runtimes' $false $false), (New-Part 'C:\AI\runtimes\hideout'), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
+    $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-foreign.json' $foreign
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-foreign')
+    Check 'a folder owned by another account is refused (exit 2)' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI\\runtimes is owned by FURY\\sandbox' -and $r.Out -notmatch 'whole path is safe')
+    $leafLink = @((New-Part 'C:\'), (New-Part 'C:\Users\u\ai-runtimes'), (New-Part 'C:\Users\u\ai-runtimes\comfyui' $true))
+    $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-leaf-link.json' $leafLink
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-leaf')
+    Check 'the install root itself being a link is refused (exit 2)' ($r.Code -eq 2 -and $r.Out -match 'comfyui is a junction or link')
+    Remove-Item Env:FOXGLOVE_TEST_CHAIN -ErrorAction SilentlyContinue
+    $r = Invoke-Script @('-Yes', 'archive', '-Apply', '-ArchiveFile', $zip) $pin (Join-Path $tmp 'root-chain-archive')
+    Check 'the chain file is read only under test mode, and an install in test mode is not blocked by the lock' ($r.Code -ne 2 -or $r.Out -notmatch 'junction|owned by')
     $lockText = [IO.File]::ReadAllText($script)
-    Check 'script: no icacls call, and Set-Acl appears once, after the test-mode return in Lock-Root' ($lockText -notmatch '(?i)icacls' -and ([regex]::Matches($lockText, 'Set-Acl')).Count -eq 1 -and $lockText.IndexOf('print only: no access list') -lt $lockText.IndexOf('Set-Acl'))
+    Check 'script: no icacls call, and Set-Acl appears once, after the test-mode return in Lock-Root' ($lockText -notmatch '(?i)icacls' -and ([regex]::Matches($lockText, 'Set-Acl')).Count -eq 1 -and $lockText -notmatch 'SetAccessControl|icacls' -and $lockText.IndexOf('print only: no access list') -lt $lockText.IndexOf('Set-Acl'))
     Check 'script: the archive and environment steps refuse until the root is locked' (([regex]::Matches($lockText, 'Assert-RootLocked')).Count -ge 3)
 
     # ---- 9. held while a game runs ----

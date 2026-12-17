@@ -36,7 +36,10 @@
 #   starts the programs inside the install root, so before the archive or the environment step the root's access list must allow
 #   only the current user, SYSTEM and Administrators (inheritance off). It changes the access list of ONLY the install root, prints
 #   exactly what it changes first, and runs only with -Yes lock -Apply. On-call runs it only with Brandon's typed yes. The archive
-#   and environment steps refuse until the root is locked. In test mode it prints what it would change and calls nothing.
+#   and environment steps refuse until the root is locked. It checks EVERY folder from the drive root down first and refuses (changing
+#   nothing, printing the folder to move the install root to) when one is a junction or link, is owned by another account, or can be
+#   deleted, renamed or re-permissioned by another account: a locked folder can be renamed away through an ancestor. It edits no
+#   ancestor's access list. In test mode it prints what it would change and calls nothing.
 # Exit: 0 done or dry run, 2 refused (pin, host, path, version), 3 held (game), 4 checksum mismatch, 5 a step failed.
 [CmdletBinding()]
 param(
@@ -283,7 +286,7 @@ function Get-Free([string]$Path) {
 $SidSystem = 'S-1-5-18'; $SidAdmins = 'S-1-5-32-544'
 function Get-LockPlanText {
     $me = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { 'the current user' }
-    "turn off inheritance on $root (and everything inside it), remove every other account's access to it (today that includes Authenticated Users and the Codex sandbox account), and give Full control to only: $me, SYSTEM and Administrators. Nothing else on this PC changes"
+    "turn off inheritance on $root, remove every other account's access to it and to what inherits from it (today that includes Authenticated Users and the Codex sandbox account), and give Full control to only: $me, SYSTEM and Administrators. It changes no other folder's access list"
 }
 function Test-RootLocked([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
@@ -297,14 +300,84 @@ function Test-RootLocked([string]$Path) {
     }
     $true
 }
+# The whole path matters: Windows renames a folder with Delete on it (or DeleteChild on its parent), whatever the ACLs inside say,
+# so another account that can delete C:\AI, C:\AI\runtimes or C:\AI\runtimes\hideout can move the locked folder away and plant its
+# own python.exe at the pinned path. So every component from the drive root down is read, and the lock is applied ONLY when none
+# is a junction or link, none is owned by another account, and no folder above the root lets another account delete, rename or
+# re-permission it. Otherwise it refuses and prints where the install root must move to. It never edits an ancestor's access list.
+$HazardMask = 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x10000000   # Delete, DeleteChild, ChangePermissions, TakeOwnership, GenericAll
+function Get-TrustedSids { @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, $SidSystem, $SidAdmins, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') }
+function Get-ChainPaths([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $parts = @($full.Split('\'))
+    $acc = $parts[0] + '\'
+    $out = @($acc)
+    for ($i = 1; $i -lt $parts.Count; $i++) { $acc = Join-Path $acc $parts[$i]; $out += $acc }
+    $out
+}
+function Get-ChainFacts([string]$Path) {
+    # One fact per component, drive root first, the root last: Path, Exists, Reparse, Owner, OwnerTrusted, Others (accounts that are not
+    # trusted and the rights they hold ON this folder: Name, Mask). Test mode reads a fake chain from FOXGLOVE_TEST_CHAIN (a JSON file) or none.
+    if (Test-NetworkTestMode) {
+        if ([string]::IsNullOrEmpty($env:FOXGLOVE_TEST_CHAIN)) { return $null }
+        return @(Get-Content -Raw -LiteralPath $env:FOXGLOVE_TEST_CHAIN -Encoding UTF8 | ConvertFrom-Json)
+    }
+    $trusted = Get-TrustedSids
+    $facts = @()
+    foreach ($c in (Get-ChainPaths $Path)) {
+        if (-not (Test-Path -LiteralPath $c)) { $facts += [pscustomobject]@{ Path = $c; Exists = $false; Reparse = $false; Owner = ''; OwnerTrusted = $true; Others = @() }; continue }
+        $item = Get-Item -LiteralPath $c -Force
+        $acl = Get-Acl -LiteralPath $c
+        $ownerSid = try { $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { '' }
+        $others = @()
+        foreach ($r in $acl.Access) {
+            if ($r.AccessControlType -ne 'Allow') { continue }
+            if (([int]$r.PropagationFlags -band 2) -ne 0) { continue }   # InheritOnly: not on this folder
+            $sid = try { $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $r.IdentityReference.Value }
+            if ($sid -in $trusted) { continue }
+            $others += [pscustomobject]@{ Name = [string]$r.IdentityReference.Value; Mask = [int]$r.FileSystemRights }
+        }
+        $facts += [pscustomobject]@{ Path = $c; Exists = $true; Reparse = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint); Owner = $acl.Owner; OwnerTrusted = ($ownerSid -in $trusted); Others = $others }
+    }
+    $facts
+}
+function Get-ChainProblems($Facts) {
+    # pure: Hard = a junction or link, or a foreign owner (refuse, never fixable here); Above = a folder above the root another account can delete or re-permission
+    $hard = @(); $above = @()
+    $n = @($Facts).Count
+    for ($i = 0; $i -lt $n; $i++) {
+        $f = @($Facts)[$i]
+        if (-not $f.Exists) { continue }
+        if ($f.Reparse) { $hard += "$($f.Path) is a junction or link" }
+        if (-not $f.OwnerTrusted) { $hard += "$($f.Path) is owned by $($f.Owner), not by this user, SYSTEM or Administrators" }
+        if ($i -lt $n - 1) {
+            foreach ($o in @($f.Others)) { if (([int]$o.Mask -band $HazardMask) -ne 0) { $above += "$($f.Path) lets $($o.Name) delete, rename or re-permission it" } }
+        }
+    }
+    [pscustomobject]@{ Hard = $hard; Above = $above }
+}
+function Get-MoveText {
+    $to = Join-Path $env:USERPROFILE 'ai-runtimes\comfyui'
+    "the install root must move under a path only this user, SYSTEM and Administrators can change. Use $to (inside the user's own profile folder, not under AppData). That changes the pin's root and this script's allowed root, in a separate change; nothing was changed here. Or have an administrator remove Delete and permission rights for the accounts named above on exactly those folders, then run this again"
+}
+function Assert-ChainSafe($Facts) {
+    $prob = Get-ChainProblems $Facts
+    foreach ($x in @($prob.Hard) + @($prob.Above)) { Write-Log "lock: $x" }
+    if (@($prob.Hard).Count -gt 0) { Refuse ("a folder on the way to $root is a junction, a link or owned by another account, so it can't be made safe by this script. Next step: " + (Get-MoveText)) }
+    if (@($prob.Above).Count -gt 0) { Refuse ("another account can delete or rename a folder above $root, so locking only $root would not keep a planted program out. Next step: " + (Get-MoveText)) }
+}
 function Assert-RootLocked {
     if (Test-NetworkTestMode) { return }   # tests use scratch folders and never touch an access list
+    Assert-ChainSafe (Get-ChainFacts $root)
     if (-not (Test-RootLocked $root)) { Refuse "the install folder $root can be written by other accounts. Next step: Brandon's typed yes to Q-D0, then run -Yes lock -Apply; nothing was changed" }
 }
 function Lock-Root {
-    Write-Log ("lock: this will " + (Get-LockPlanText))
-    if (Test-NetworkTestMode) { Write-Log 'lock: test mode, print only: no access list was read or changed'; return }
+    Write-Log ("lock: this will first check every folder from the drive root down to $root, and then " + (Get-LockPlanText))
+    $facts = Get-ChainFacts $root
+    if ($null -ne $facts) { Assert-ChainSafe $facts }   # refuses (exit 2) before anything is changed
+    if (Test-NetworkTestMode) { Write-Log $(if ($null -ne $facts) { 'lock: the whole path is safe; test mode, print only: no access list was changed' } else { 'lock: test mode, print only: no access list was read or changed' }); return }
     New-Item -ItemType Directory -Force $root | Out-Null
+    Assert-ChainSafe (Get-ChainFacts $root)   # again with the root there: it must not be a link or foreign-owned
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)   # no inheritance, no copy of the inherited entries
     $flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
@@ -321,7 +394,7 @@ function Lock-Root {
 # ---- the questions put to the user, through the Hub (one yes each) ----
 function Get-Questions {
     $q = @()
-    $q += @{ Id = 'Q-D0'; Yes = 'lock'; Text = "SYSTEM SECURITY CHANGE, needs Brandon's typed yes: may On-call lock the picture and video maker's folder? Other accounts on this PC can write under C:\AI today, and Hideout will start programs from this folder, so the folder's access list must be closed first. Applying it will $(Get-LockPlanText)." }
+    $q += @{ Id = 'Q-D0'; Yes = 'lock'; Text = "SYSTEM SECURITY CHANGE, needs Brandon's typed yes: may On-call lock the picture and video maker's folder? Other accounts on this PC can write under C:\AI today, and Hideout will start programs from this folder, so its access list must be closed first. Before changing anything it checks every folder from the drive root down, and it REFUSES, changing nothing, if one is a junction or link, is owned by another account, or can be deleted, renamed or re-permissioned by another account (today C:\AI, C:\AI\runtimes and C:\AI\runtimes\hideout can), and then prints the folder to move the install to. Only when the whole path is safe will it $(Get-LockPlanText)." }
     $archiveSize = if ($p.archive_bytes -gt 0) { Format-Size $p.archive_bytes } else { 'not known before it starts (GitHub does not say; an archive like this is tens of MB)' }
     $q += @{ Id = 'Q-D1'; Yes = 'archive'; Text = "May On-call download the picture and video maker, ComfyUI version $($p.version) plus 29 later changes (commit $($p.commit.Substring(0, 7)), the exact copy Thicket already runs on this PC)? File: $($p.archive_file), from github.com (it may be passed on to codeload.github.com). Size: $archiveSize. It's checked against the fingerprint Thicket recorded in October before anything is unpacked, and goes to $dl, then $dir. Set up, it takes about 4.3 GB." }
     $n = 3   # Q-D1 is the archive, Q-D2 the wheels: the model files are Q-D3, Q-D4, ... in the pin's order
