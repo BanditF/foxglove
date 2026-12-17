@@ -316,8 +316,10 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
         kids.push(node(
             "image",
             format!("{id}-img"),
+            // (contract 1.49) `opens` takes a click or Enter on the picture to the job's page, as
+            // its list row does. A hub without it opens the picture larger, as before.
             json!({"hash": t.hash, "aspect": aspect(t.width, t.height), "width": TILE_WIDTH,
-                   "label": title_of(surface, v.jobs, job)}),
+                   "label": title_of(surface, v.jobs, job), "opens": format!("child:{}", job.id)}),
         ));
     }
     kids.push(toned(format!("{id}-cap"), caption(job), "off"));

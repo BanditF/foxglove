@@ -855,6 +855,39 @@ fn tiles(page: &Value) -> Vec<String> {
         .collect()
 }
 
+/// (contract 1.49) Each tile's picture opens its own job's page, as the list row with the same
+/// title does: `opens` is `child:<job id>`, of a job the list holds, in a tree the hub accepts.
+#[test]
+fn every_tile_picture_opens_its_own_job_page() {
+    let mut r = rig("tile-opens", Some(Setup::Installed), gallery(5));
+    let out = r.visible();
+    let page = r.page();
+    check_tree("tile-opens", &page);
+    let list = of(&out, "ui.children").last().unwrap()["params"].clone();
+    let rows: Vec<String> = list["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["rows"].as_array().unwrap().iter())
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect();
+    let shown = tiles(&page);
+    assert_eq!(shown.len(), 5);
+    for tile in shown {
+        let img = find(&page, &format!("{tile}-img")).expect("a thumbnail");
+        let job = tile.strip_prefix("wb-gen-t-").unwrap();
+        assert_eq!(img["props"]["opens"], format!("child:{job}"), "{tile}");
+        assert!(rows.iter().any(|r| r == job), "{job} is a row of the list");
+        // The name and the words stay what they were: the title, and a caption under it.
+        assert!(img["props"]["label"]
+            .as_str()
+            .is_some_and(|l| !l.is_empty()));
+        assert!(find(&page, &format!("{tile}-cap")).is_some());
+    }
+    // A tile with no thumbnail is its caption alone, and has no picture to open from.
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
 #[test]
 fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
     let mut r = rig("g30", Some(Setup::Installed), gallery(30));

@@ -360,6 +360,34 @@ impl PanelHost {
         true
     }
 
+    /// The user clicked, or pressed Enter on, a picture with `opens: "child:<child>"` (v1.49) on
+    /// the page `from` of an app. The child is looked up only in the list that same app sent
+    /// for the page's parent (the page itself, when it is not a child page), never in another
+    /// app's. Returns the list's own panel and the row's title, to open as the row does; with no
+    /// such row, nothing opens, and the page says so and what to do.
+    pub fn tile_child(&mut self, from: &PanelKey, child: &str) -> Option<(PanelKey, String)> {
+        let parent = children::split(&from.panel)
+            .map(|(parent, _)| parent)
+            .unwrap_or(&from.panel);
+        let entry = PanelKey::new(&from.module, parent);
+        let title = children::id_ok(child)
+            .then(|| {
+                self.row_title(&PanelKey::new(
+                    &from.module,
+                    children::panel_id(&entry.panel, child),
+                ))
+            })
+            .flatten();
+        if title.is_none() {
+            let name = self.module_name(&from.module);
+            self.child_notice(
+                from,
+                format!("{name} no longer lists that page. Open it from the list instead."),
+            );
+        }
+        title.map(|t| (entry, t))
+    }
+
     /// Why `module` can't be asked for a new page now, and what to do about it. The words of
     /// the notice a New leaves, and of a greyed New button; none when it can be asked.
     pub fn new_refusal(&self, module: &str) -> Option<String> {

@@ -331,8 +331,15 @@ fn fit(rect: Rect, size: Vec2, pixel: bool) -> Rect {
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
 /// An `image` node with an asset: the box at the node's `aspect` and `width` (or the asset's),
-/// fitted to the available width.
-pub(crate) fn image(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &Assets) {
+/// fitted to the available width. `opens` (v1.49, a well-formed `child:<id>`): a click or Enter
+/// opens a page instead of the larger view, and the result is whether the user did that.
+pub(crate) fn image(
+    ui: &mut Ui,
+    n: &Node,
+    p: &Map<String, Value>,
+    assets: &Assets,
+    opens: bool,
+) -> bool {
     let look = Look::of(p);
     let hash = p.get("hash").and_then(Value::as_str).unwrap_or("");
     let pic = picture(ui.ctx(), assets, hash, look.pixel);
@@ -348,7 +355,7 @@ pub(crate) fn image(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &Asse
     let tallest = MAX_INLINE_HEIGHT.min(ui.ctx().content_rect().height() * 0.6);
     let w = w.min(tallest * aspect).max(1.0);
     let id = ui.id().with(("hideout.image", &n.id));
-    one(ui, id, Vec2::new(w, w / aspect), &pic, &look);
+    one(ui, id, Vec2::new(w, w / aspect), &pic, &look, opens)
 }
 
 /// A `gallery`: its assets as thumbnails in a wrapped row.
@@ -365,14 +372,21 @@ pub(crate) fn gallery(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &As
         for (i, h) in hashes.iter().enumerate() {
             let pic = picture(ui.ctx(), assets, h, look.pixel);
             let side = THUMB.min(ui.available_width().max(1.0));
-            one(ui, id.with(i), Vec2::splat(side), &pic, &look.nth(i, count));
+            one(
+                ui,
+                id.with(i),
+                Vec2::splat(side),
+                &pic,
+                &look.nth(i, count),
+                false,
+            );
         }
     });
 }
 
 /// One picture's box: painted, named, focusable once it can be opened or says why it can't, and
 /// its enlarged view.
-fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look) {
+fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look, opens: bool) -> bool {
     let (_, rect) = ui.allocate_space(size);
     let ready = matches!(pic, Picture::Ready(..));
     let sense = match pic {
@@ -401,14 +415,15 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look) {
     if let (true, Some(words)) = (short, pic.words()) {
         resp = resp.on_hover_text(words);
     }
-    if resp.clicked() {
+    let pressed = resp.clicked();
+    if pressed && !opens {
         ctx.data_mut(|d| d.insert_temp(Id::new(ENLARGED), (id, true)));
     }
     let Some((open, fresh)) = ctx.data(|d| d.get_temp::<(Id, bool)>(Id::new(ENLARGED))) else {
-        return;
+        return pressed && opens;
     };
     if open != id {
-        return;
+        return pressed && opens;
     }
     let close = match pic {
         Picture::Ready(tex, natural) => enlarged(&ctx, tex, *natural, look, fresh),
@@ -425,6 +440,7 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look) {
     if close {
         ctx.request_repaint();
     }
+    pressed && opens
 }
 
 /// The box's look: the picture fitted inside, "…" while it comes, or the plain words. True
