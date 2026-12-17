@@ -9,6 +9,7 @@
 # head detached in C:\Users\fuchs\splitkeeb\worktrees\<worktree>, merge <base> in, run
 # scripts/check.ps1 (which takes its own build slot), push the merge to the PR branch,
 # `gh pr merge --squash` (one squash commit per PR), then run clean-worktrees.ps1 -Apply.
+# The local check.ps1 is the only merge gate here; GitHub cloud checks are advisory and are not waited for.
 #
 # Rules: one job per worktree at a time; fox-mm for main and fox-rm for release/0.1, each
 # with its own CARGO_TARGET_DIR; merge only PRs their author marked "ready to merge".
