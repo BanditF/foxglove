@@ -2424,10 +2424,26 @@ impl Hub {
     /// `action.invoke`.
     fn go(&mut self, ctx: &egui::Context, go: Vec<hideout_panels::Go>) {
         for g in go {
-            if let hideout_panels::Go::Open { module, target } = g {
-                if let Some(id) = self.opens_tab(ctx, &module, &target) {
-                    self.open(id);
+            match g {
+                hideout_panels::Go::Open { module, target } => {
+                    if let Some(id) = self.opens_tab(ctx, &module, &target) {
+                        self.open(id);
+                    }
                 }
+                // (v1.49) A picture with `opens: "child:<id>"`: the page of that row of the
+                // app's own list, as the row itself opens it.
+                hideout_panels::Go::Child {
+                    module,
+                    panel,
+                    child,
+                } => {
+                    let from = PanelKey::new(&module, panel);
+                    if let Some((entry, title)) = self.panels.tile_child(&from, &child) {
+                        self.open_row(&entry, &child, &title);
+                    }
+                }
+                // `action` and `launch` were queued by the panel's own draw.
+                hideout_panels::Go::Action { .. } | hideout_panels::Go::Launch { .. } => {}
             }
         }
     }

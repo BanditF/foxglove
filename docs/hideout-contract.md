@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.48** (v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.49** (v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,15 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.49** (#1879, contract item C-4: a tile opens its page), hub stays **1.17**: the `image` prop
+  `opens` (§5.2), `child:<id>`. Hub-only: no new message, permission, manifest key or error id.
+  A hub that has it opens the child page `<id>` of the app's own list when the user clicks the
+  picture or presses Enter or Space on it; a hub that lacks it ignores the prop (the hub already
+  ignores a prop it does not know on a node, §5.2) and draws the picture as always, which opens
+  larger over the page. So no app needs a newer hub for it, and `hub = "1.17"` does not promise it
+  (a 1.17 hub from before 1.49 lacks it). The rule for an app: the page has to work with a tile
+  that only enlarges, as the list row with the same title still opens the page, and the picture's
+  `label` says what it is either way.
 - **1.48, clarification** (#1994, Part of #1987), hub-side only, no wire, manifest, permission,
   error id or version change: `hub.gaming` means "compute is held" and the keyboard's game layer
   (`keyboard.game_mode`) no longer turns it on, because the layer is no evidence that the GPU or CPU
@@ -1815,6 +1824,29 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   in Hideout's log); a node of another type ignores it. A hub of contract 1.44 or older ignores it, so there a pick of the shown option still
   sends nothing. An app cannot tell that apart, so it MUST NOT rely on `repick` as the only way out
   of a state (see the 1.45 changelog entry).
+- **`opens` (v1.49)** on `image`: `child:<id>`, the child page (§5.10) of the app's own list that a
+  click on the picture, or Enter or Space on it when it has the keyboard focus, opens as a tab,
+  as the list row with that id does: the same page, the row's title, and an app asked
+  (`ui.child.open`) the same way. `<id>` is a row id: `a-z`, `0-9` and `-`, 1 to 64, as every child
+  id. It names a page of the app that drew the picture and no other: the hub looks `<id>` up only
+  in the list that app sent for this page (for a picture on a child page, for that page's parent),
+  never in another app's, and a path, a URL, a panel id or any other form is not an id. If the list has no such row
+  nothing opens and the page shows a line: "<App name> is still sending its list. Try again in a moment." when the
+  app has not sent the list yet, and "<App name> no longer lists that page. Open it from the list instead." when it has and the row is
+  gone. The line goes when a later tile or row opens, and when a list arrives that makes it untrue
+  (any list for "still sending", one with the row for "no longer lists"). An app sets `opens` only for a row it
+  sent: a list holds at most 500 rows (§5.10), so a tile for a job past them carries no `opens` and keeps its picture's larger view.
+  Only on a `page` panel and only with a `hash`; the picture is drawn, named, focused and ordered as before: the
+  accessible name is the `label` (or "Picture"), so a screen reader hears the same words
+  and the click does what the row with the same title does. With a valid `opens` the picture
+  is clickable and focusable in every state it can be in (coming, shown, or failed, whose words stay its name), and
+  does not open larger. **What must hold:** `opens` on an `image` is a string `child:<id>` of the shape above,
+  on a `page` panel and not on a streamed image, else `ui.prop` whose text names the fix
+  ("opens on an image is child:<id>, with an id of 1 to 64 of a-z, 0-9 and -; write it that way or
+  leave opens out"); a `ui.patch` that sets it is checked the same, as the whole tree is; a node of another type ignores
+  it (a `button`'s `opens` is its own). A hub of contract 1.48 or older ignores it, so there the
+  picture opens larger; an app cannot tell that apart (see the 1.49 changelog entry). It grants nothing: it opens a page the user could
+  open from the list.
 - **`opens` (v1.4)** on `button`: the hub navigates without a round trip to the module.
   `"page"` opens the module's first `page` panel (as a tab, §5.9), `"page#<node id>"` opens it
   scrolled to that node (a `section` is expanded, and (v1.32) the `tabs` and sections that hold
@@ -4950,7 +4982,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows; v1.34: a `diff` with too many lines or too much text) |
-| `ui.prop` | (v1.46) an `activity` that isn't a boolean, or `true` on a `secret` field; (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.46) an `activity` that isn't a boolean, or `true` on a `secret` field; (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.49) an `opens` on an `image` that isn't `child:<id>`, is off a `page` panel or is on a streamed image; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |

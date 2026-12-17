@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.48",
+  "contract": "1.49",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -5912,6 +5912,130 @@
       "result": "valid",
       "note": "(v1.33) ui.child.set and ui.patch on an open child page.",
       "final": {}
+    },
+    "panels/valid/image-opens-child.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.49) an image on a page panel opens the app's own child page `child:<id>`."
+    },
+    "panels/valid/image-opens-ignored-on-label.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "valid",
+      "note": "(v1.49) opens on a node that is not an image or a button is ignored."
+    },
+    "panels/invalid/image-opens-bare-id.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-path.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-url.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-other-app.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-panel-form.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-empty-id.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-upper.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-too-long.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-number.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-null.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-in-tile.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
+    },
+    "panels/invalid/image-opens-stream.json": {
+      "spec": [
+        "5.2",
+        "15"
+      ],
+      "result": "invalid",
+      "id": "ui.prop",
+      "note": "(v1.49) opens on an image is child:<id>, an id of 1 to 64 of a-z, 0-9 and -, on a page panel, not on a stream"
     }
   }
 }

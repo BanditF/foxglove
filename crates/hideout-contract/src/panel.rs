@@ -366,6 +366,42 @@ fn check_activity(node: &Node) -> Result<(), String> {
     }
 }
 
+/// What an image's `opens` starts with (§5.2, v1.49): the child page of its own app.
+pub const CHILD_OPENS: &str = "child:";
+
+/// The child id in an image's `opens` value `child:<id>` (v1.49): `a-z`, `0-9` and `-`, 1 to 64,
+/// the same ids as a list row's. `None` for anything else: a path, a URL, another form.
+pub fn child_opens(value: &str) -> Option<&str> {
+    value
+        .strip_prefix(CHILD_OPENS)
+        .filter(|id| crate::children::id_ok(id))
+}
+
+/// Checks the v1.49 `opens` prop of an `image` (§5.2): `child:<id>` on a `page` panel, on an
+/// image with a `hash` (not a stream). Another node type ignores it (a button's `opens` is its own).
+fn check_image_opens(slot: Slot, node: &Node) -> Result<(), String> {
+    if node.kind != "image" {
+        return Ok(());
+    }
+    let Some(v) = node.props.get("opens") else {
+        return Ok(());
+    };
+    if v.as_str().and_then(child_opens).is_none() {
+        return Err(concat!(
+            "opens on an image is child:<id>, with an id of 1 to 64 of a-z, 0-9 and -; ",
+            "write it that way or leave opens out"
+        )
+        .into());
+    }
+    if slot != Slot::Page {
+        return Err("opens on an image is for a page panel; leave opens out here".into());
+    }
+    if node.stream_name().is_some() {
+        return Err("opens is for a still picture, not a stream; leave opens out".into());
+    }
+    Ok(())
+}
+
 /// Checks the v1.31 `secret` prop of a `text_input` (§5.2): it is a boolean, and a field with
 /// `secret: true` has no `value` and is not `multiline`.
 fn check_secret_props(node: &Node) -> Result<(), String> {
@@ -614,6 +650,7 @@ fn check_props(
         .and_then(|()| check_marks(node))
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_indent(node))
+        .and_then(|()| check_image_opens(slot, node))
         .and_then(|()| check_repick(node))
         .and_then(|()| check_activity(node))
         .and_then(|()| check_secret_props(node))

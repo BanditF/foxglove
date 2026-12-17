@@ -69,6 +69,13 @@ pub enum Go {
         panel: String,
         node: String,
     },
+    /// `opens` on an `image` (v1.49), `child:<id>`: the user's own click or Enter on the picture
+    /// of the page `panel`. The hub finds the row `child` in the list of `module` only.
+    Child {
+        module: String,
+        panel: String,
+        child: String,
+    },
 }
 
 impl DrawReport {
@@ -448,7 +455,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
                 panel,
                 node,
             } => host.launch_pressed(module, launch, panel, node),
-            Go::Open { .. } => {}
+            Go::Open { .. } | Go::Child { .. } => {}
         }
     }
     report.go = go;
@@ -1717,7 +1724,23 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             if n.stream_name().is_some() {
                 stream_view::image(ui, n, &p, &mut d.stream());
             } else if n.kind == "image" {
-                asset_view::image(ui, n, &p, d.assets);
+                // (v1.49) Only on a page, and only a well-formed `child:<id>`: the picture then
+                // opens that page and not its larger view. Drawn, named and focused as before.
+                let child = d
+                    .page
+                    .then(|| s(&p, "opens"))
+                    .flatten()
+                    .and_then(hideout_contract::panel::child_opens)
+                    .map(String::from);
+                if asset_view::image(ui, n, &p, d.assets, child.is_some()) {
+                    if let Some(child) = child {
+                        d.go.push(Go::Child {
+                            module: d.key.module.clone(),
+                            panel: d.key.panel.clone(),
+                            child,
+                        });
+                    }
+                }
             } else {
                 asset_view::gallery(ui, n, &p, d.assets);
             }

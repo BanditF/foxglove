@@ -1277,3 +1277,70 @@ fn deleting_a_groups_only_row_keeps_the_focus_in_the_list() {
     assert_eq!(w.focused().as_deref(), Some("+ New conversation"));
     let _ = std::fs::remove_dir_all(&w.dir);
 }
+
+/// A page `chat` with one picture tile that opens the row `child` (contract 1.49).
+fn page_with_tile(child: &str) -> Vec<Inbound> {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let hash = "a".repeat(64);
+    let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+        {"id": "chat", "slot": "page", "title": ENTRY, "icon": "x",
+         "tree": {"type": "column", "id": "root", "children": [
+            {"type": "image", "id": "pic", "props": {
+                "hash": hash, "aspect": 1.0, "width": 160, "label": "A sunset",
+                "opens": format!("child:{child}")}}]}}]}))
+    .unwrap();
+    vec![
+        Inbound::AssetPut {
+            call: 3,
+            module: M.into(),
+            asset: serde_json::from_value(json!({"hash": hash, "mime": "image/png", "data": PNG}))
+                .unwrap(),
+        },
+        Inbound::Register {
+            call: 2,
+            module: M.into(),
+            name: "Art".into(),
+            declared: None,
+            actions: None,
+            params,
+        },
+    ]
+}
+
+#[test]
+fn a_tile_with_opens_opens_its_own_apps_row_page_and_a_missing_row_opens_no_tab() {
+    let mut w = Win::listed("tile-opens");
+    for p in page_with_tile("c2") {
+        w.router.push(p);
+    }
+    w.frames(vec![]);
+    w.hub.open(TabId::panel(M, "chat"));
+    w.frames(vec![]);
+    let tabs = w.hub.tabs.tabs().len();
+    // The click is the tile's, by its name; the page is asked of the tile's own app.
+    w.press(Role::Image, "A sunset");
+    assert_eq!(w.active(), child("c2"));
+    let call = w.calls().pop().expect("the page is asked for");
+    assert_eq!(
+        (call.module.as_str(), call.params.panel.as_str()),
+        (M, "chat.c2")
+    );
+    w.answer(call.seq, None, "Tax notes");
+    assert!(w.said("Tax notes page."));
+
+    // A row that is not in the list opens no tab, asks nothing, and the page says so.
+    let mut w = Win::listed("tile-missing");
+    for p in page_with_tile("c9") {
+        w.router.push(p);
+    }
+    w.frames(vec![]);
+    w.hub.open(TabId::panel(M, "chat"));
+    w.frames(vec![]);
+    let tabs_before = w.hub.tabs.tabs().len();
+    w.press(Role::Image, "A sunset");
+    assert_eq!(w.hub.tabs.tabs().len(), tabs_before, "{tabs}");
+    assert!(w.calls().is_empty());
+    assert!(w.said("Art no longer lists that page. Open it from the list instead."));
+    assert_eq!(w.active(), TabId::panel(M, "chat"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}

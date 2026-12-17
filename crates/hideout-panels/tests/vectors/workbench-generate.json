@@ -617,7 +617,8 @@
                             "hash": "16463de551f449c06f11db19ba767eb98cb1f67e54c88fec19aed9b87007d36b",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "A kite over the dunes"
+                            "label": "A kite over the dunes",
+                            "opens": "child:g-0000000000000008"
                           }
                         },
                         {
@@ -642,7 +643,8 @@
                             "hash": "b12a762e411d1ad86a3cc4438e71ee8a2e09d74b7383cb8b0dbc877b8c3ec85a",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Teacups on a shelf"
+                            "label": "Teacups on a shelf",
+                            "opens": "child:g-0000000000000007"
                           }
                         },
                         {
@@ -689,7 +691,8 @@
                             "hash": "78a7b658724dd2ca782c28e8f1f7589f69dd161e88d5e3a64161d6430f356709",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Harbour at night"
+                            "label": "Harbour at night",
+                            "opens": "child:g-0000000000000005"
                           }
                         },
                         {
@@ -714,7 +717,8 @@
                             "hash": "f034a1cdfadc1bdd536715764bb5efe6f75a1240882fc697dd96db9f588b9bfe",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Fox in snow"
+                            "label": "Fox in snow",
+                            "opens": "child:g-0000000000000004"
                           }
                         },
                         {
@@ -739,7 +743,8 @@
                             "hash": "5d94e61a7a374c2951ab311d55f4a30620de6e71c60b4920c8a9de2b93e43866",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "A tall lighthouse"
+                            "label": "A tall lighthouse",
+                            "opens": "child:g-0000000000000003"
                           }
                         },
                         {
@@ -771,7 +776,8 @@
                             "hash": "41c591914f3ea851502d192278a996745960de9b8a70431b1f134101d745cd6e",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Mountains in morning light"
+                            "label": "Mountains in morning light",
+                            "opens": "child:g-0000000000000002"
                           }
                         },
                         {
@@ -796,7 +802,8 @@
                             "hash": "f65bcb7446d2dce6228e6648ec5ba63ccdca6834a556affcc07ce45f10ab0155",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "A red fox at dawn"
+                            "label": "A red fox at dawn",
+                            "opens": "child:g-0000000000000001"
                           }
                         },
                         {
@@ -1113,7 +1120,8 @@
                             "hash": "16463de551f449c06f11db19ba767eb98cb1f67e54c88fec19aed9b87007d36b",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "A kite over the dunes"
+                            "label": "A kite over the dunes",
+                            "opens": "child:g-0000000000000008"
                           }
                         },
                         {
@@ -1153,7 +1161,8 @@
                             "hash": "f034a1cdfadc1bdd536715764bb5efe6f75a1240882fc697dd96db9f588b9bfe",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Fox in snow"
+                            "label": "Fox in snow",
+                            "opens": "child:g-0000000000000004"
                           }
                         },
                         {
@@ -1470,7 +1479,8 @@
                             "hash": "bb9dcce79c8a1d500d291844147283c307de782d58cd748da57d5541a20b16d2",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 30"
+                            "label": "Picture number 30",
+                            "opens": "child:g-000000000000001e"
                           }
                         },
                         {
@@ -1495,7 +1505,8 @@
                             "hash": "a9ac6193cff3c1e3048d4d1648651713de6e2124ca8e68b4d3ccde810b58fecd",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 29"
+                            "label": "Picture number 29",
+                            "opens": "child:g-000000000000001d"
                           }
                         },
                         {
@@ -1520,7 +1531,8 @@
                             "hash": "557899b8a27502f238c4b04e302f600c994e44d4825b0d18f71a86b1f9eb51ed",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 28"
+                            "label": "Picture number 28",
+                            "opens": "child:g-000000000000001c"
                           }
                         },
                         {
@@ -1552,7 +1564,8 @@
                             "hash": "0f96bd25ff8fdb8145a74c21b43e9c694456ad4bb4dc044a8db0bd3b0460e142",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 27"
+                            "label": "Picture number 27",
+                            "opens": "child:g-000000000000001b"
                           }
                         },
                         {
@@ -1577,7 +1590,8 @@
                             "hash": "8ab5a8827aecee2080608a5706f3f68426fc50272c6dde88c9058074680bd96d",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 26"
+                            "label": "Picture number 26",
+                            "opens": "child:g-000000000000001a"
                           }
                         },
                         {
@@ -1602,7 +1616,8 @@
                             "hash": "7427d388875d680fd97455fe3ddefa8fd5cefc2e42d13a823c54fd1faf75d6fa",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 25"
+                            "label": "Picture number 25",
+                            "opens": "child:g-0000000000000019"
                           }
                         },
                         {
@@ -1634,7 +1649,8 @@
                             "hash": "e7fcaea2bfe987d8c66c7edf626f48701448318056408b4bd04da7e1fcfa1016",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 24"
+                            "label": "Picture number 24",
+                            "opens": "child:g-0000000000000018"
                           }
                         },
                         {
@@ -1659,7 +1675,8 @@
                             "hash": "9fc094a086fa3dfd051ed6901a65a468db3cbfc0a340b2d6f3a1e666a1a8b082",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 23"
+                            "label": "Picture number 23",
+                            "opens": "child:g-0000000000000017"
                           }
                         },
                         {
@@ -1684,7 +1701,8 @@
                             "hash": "9daeb621e57238ba0a0abbad24f06a525b52e64f5e41614cc9b50e7ddd84d769",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 22"
+                            "label": "Picture number 22",
+                            "opens": "child:g-0000000000000016"
                           }
                         },
                         {
@@ -1716,7 +1734,8 @@
                             "hash": "7825221da13e93a5ec97f4f6c39e33296f8c36b524f85ac40fb78bd0ab582374",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 21"
+                            "label": "Picture number 21",
+                            "opens": "child:g-0000000000000015"
                           }
                         },
                         {
@@ -1741,7 +1760,8 @@
                             "hash": "41485d09c70b534dcdc80928523184be86accace6c0b4b809e8c83384845a05b",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 20"
+                            "label": "Picture number 20",
+                            "opens": "child:g-0000000000000014"
                           }
                         },
                         {
@@ -1766,7 +1786,8 @@
                             "hash": "d3ec005077e303efdfbc746177cb653a8b92cfa8e88e2e6adcbf4c31eef4916d",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 19"
+                            "label": "Picture number 19",
+                            "opens": "child:g-0000000000000013"
                           }
                         },
                         {
@@ -1798,7 +1819,8 @@
                             "hash": "81afc1314e0b381770d5a23c72e79f771e761038bf25c3c43d1f71f9b5171c8c",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 18"
+                            "label": "Picture number 18",
+                            "opens": "child:g-0000000000000012"
                           }
                         },
                         {
@@ -1823,7 +1845,8 @@
                             "hash": "4fbd3b985b3be498ee675338ef6cd33d58bad0fd48c2751924337f16e5eeda0f",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 17"
+                            "label": "Picture number 17",
+                            "opens": "child:g-0000000000000011"
                           }
                         },
                         {
@@ -1848,7 +1871,8 @@
                             "hash": "12727fc39074e646dea973ba2ea263b2395341f287a00a118ba28c2f2eb192ae",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 16"
+                            "label": "Picture number 16",
+                            "opens": "child:g-0000000000000010"
                           }
                         },
                         {
@@ -1880,7 +1904,8 @@
                             "hash": "18c4d3a8e6c23940e2231bb7062c4d74d8d052cd224c55fa1deab2bd1ff77838",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 15"
+                            "label": "Picture number 15",
+                            "opens": "child:g-000000000000000f"
                           }
                         },
                         {
@@ -1905,7 +1930,8 @@
                             "hash": "78ff91d9b9f3a5ccd565a4dbee42ba95ee15b6709dc879bb0aa991539d856319",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 14"
+                            "label": "Picture number 14",
+                            "opens": "child:g-000000000000000e"
                           }
                         },
                         {
@@ -1930,7 +1956,8 @@
                             "hash": "bcb7e8424ff8f967e432bf27b89507f445d38034b0a1a200e2f11abad61a647c",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 13"
+                            "label": "Picture number 13",
+                            "opens": "child:g-000000000000000d"
                           }
                         },
                         {
@@ -1962,7 +1989,8 @@
                             "hash": "177b06c5834c78fb1f60e70c034b521af6952f5277402a6793f86c6272be9002",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 12"
+                            "label": "Picture number 12",
+                            "opens": "child:g-000000000000000c"
                           }
                         },
                         {
@@ -1987,7 +2015,8 @@
                             "hash": "6e1a9c9473ad41f25bba16e9a2f4373acc70eff4878b5c436985cb5d0bedc58f",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 11"
+                            "label": "Picture number 11",
+                            "opens": "child:g-000000000000000b"
                           }
                         },
                         {
@@ -2012,7 +2041,8 @@
                             "hash": "705ece278d76e400672f2b6a41cacd4e013822dd841aa9532e4bfdf937e9f057",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 10"
+                            "label": "Picture number 10",
+                            "opens": "child:g-000000000000000a"
                           }
                         },
                         {
@@ -2044,7 +2074,8 @@
                             "hash": "bc21e62e55e5f075ce4ab69694705af8ae370c17c81d9eb1f4e300fb48d80c45",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "Picture number 9"
+                            "label": "Picture number 9",
+                            "opens": "child:g-0000000000000009"
                           }
                         },
                         {
@@ -2069,7 +2100,8 @@
                             "hash": "fdfa52af351afca92ab05bd7326d3810a0550145a5ad14fb7f1fd9db910fd569",
                             "aspect": 0.5625,
                             "width": 160,
-                            "label": "Picture number 8"
+                            "label": "Picture number 8",
+                            "opens": "child:g-0000000000000008"
                           }
                         },
                         {
@@ -2094,7 +2126,8 @@
                             "hash": "c3724bbaba99e5a80348c751e350d5782c4afb6b98e46549ea83561e46bd0d94",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Picture number 7"
+                            "label": "Picture number 7",
+                            "opens": "child:g-0000000000000007"
                           }
                         },
                         {
@@ -2707,7 +2740,8 @@
                             "hash": "41c591914f3ea851502d192278a996745960de9b8a70431b1f134101d745cd6e",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Fox in snow"
+                            "label": "Fox in snow",
+                            "opens": "child:g-0000000000000002"
                           }
                         },
                         {
@@ -2732,7 +2766,8 @@
                             "hash": "f65bcb7446d2dce6228e6648ec5ba63ccdca6834a556affcc07ce45f10ab0155",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "A red fox at dawn"
+                            "label": "A red fox at dawn",
+                            "opens": "child:g-0000000000000001"
                           }
                         },
                         {
@@ -3027,7 +3062,8 @@
                             "hash": "a0f423b163b018c783fdcf990ae6bc2349f8babd9915031474e333f2455dd026",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "A red fox at dawn"
+                            "label": "A red fox at dawn",
+                            "opens": "child:g-0000000000000002"
                           }
                         },
                         {
@@ -3374,7 +3410,8 @@
                             "hash": "41c591914f3ea851502d192278a996745960de9b8a70431b1f134101d745cd6e",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "Fox in snow"
+                            "label": "Fox in snow",
+                            "opens": "child:g-0000000000000002"
                           }
                         },
                         {
@@ -3406,7 +3443,8 @@
                             "hash": "6fa13f0977cbb30c54c8df90adccd072381a07220af662814f33753a70d82fac",
                             "aspect": 1.7778,
                             "width": 160,
-                            "label": "A red fox at dawn"
+                            "label": "A red fox at dawn",
+                            "opens": "child:g-0000000000000001"
                           }
                         },
                         {
@@ -3701,7 +3739,8 @@
                             "hash": "f65bcb7446d2dce6228e6648ec5ba63ccdca6834a556affcc07ce45f10ab0155",
                             "aspect": 1.0,
                             "width": 160,
-                            "label": "A red fox at dawn"
+                            "label": "A red fox at dawn",
+                            "opens": "child:g-0000000000000001"
                           }
                         },
                         {

@@ -127,6 +127,16 @@ pub enum ChildTab {
     Gone(PanelKey),
 }
 
+/// A line a tile's press left on its page (v1.49).
+#[derive(Debug)]
+struct TileSaid {
+    page: PanelKey,
+    child: String,
+    words: String,
+    /// The list had not arrived: any list makes the line untrue.
+    no_list: bool,
+}
+
 /// The host's record of lists, calls in flight and closed pages.
 #[derive(Debug, Default)]
 pub(super) struct Children {
@@ -145,6 +155,10 @@ pub(super) struct Children {
     tabs: Vec<ChildTab>,
     /// Pages a `new` button's refusal was left on (v1.40): its words go when a New goes out.
     refused: Vec<PanelKey>,
+    /// Lines a tile's press left on a page (v1.49): the page, the child asked for, the words and
+    /// whether the list had not arrived. They go when a tile or row opens, and when a list
+    /// arrives that makes them untrue.
+    tile_said: Vec<TileSaid>,
     /// Page panels whose list arrived since the window last looked (v1.38): a restored tab of a
     /// child the list no longer has is dropped.
     listed: Vec<PanelKey>,
@@ -284,6 +298,7 @@ impl PanelHost {
         match children::accept(list) {
             Ok(list) => {
                 self.children.lists.insert(key.clone(), list);
+                self.untell_tiles(&key);
                 self.title_from_rows(&key);
                 if !self.children.listed.contains(&key) {
                     self.children.listed.push(key);
@@ -337,6 +352,8 @@ impl PanelHost {
             return false;
         };
         let used = self.children.tick();
+        // A row opening makes an earlier tile's line untrue.
+        self.untell_module(&key.module, |_| true);
         if let Some(i) = self.index(key) {
             let Some(c) = self.panels[i].child.as_mut() else {
                 return false;
@@ -358,6 +375,97 @@ impl PanelHost {
         let i = self.add_child(key, parent, title, used);
         self.ask_child(i);
         true
+    }
+
+    /// The user clicked, or pressed Enter on, a picture with `opens: "child:<child>"` (v1.49) on
+    /// the page `from` of an app. The child is looked up only in the list that same app sent
+    /// for the page's parent (the page itself, when it is not a child page), never in another
+    /// app's. Returns the list's own panel and the row's title, to open as the row does; with no
+    /// such row, nothing opens, and the page says so and what to do.
+    pub fn tile_child(&mut self, from: &PanelKey, child: &str) -> Option<(PanelKey, String)> {
+        let parent = children::split(&from.panel)
+            .map(|(parent, _)| parent)
+            .unwrap_or(&from.panel);
+        let entry = PanelKey::new(&from.module, parent);
+        let listed = self.children.lists.contains_key(&entry);
+        let title = children::id_ok(child)
+            .then(|| {
+                self.row_title(&PanelKey::new(
+                    &from.module,
+                    children::panel_id(&entry.panel, child),
+                ))
+            })
+            .flatten();
+        let name = self.module_name(&from.module);
+        match title {
+            Some(title) => {
+                // A line an earlier tile left is not true any more.
+                self.untell_module(&from.module, |_| true);
+                Some((entry, title))
+            }
+            None => {
+                let (words, no_list) = if listed {
+                    (
+                        format!("{name} no longer lists that page. Open it from the list instead."),
+                        false,
+                    )
+                } else {
+                    (
+                        format!("{name} is still sending its list. Try again in a moment."),
+                        true,
+                    )
+                };
+                self.child_notice(from, words.clone());
+                self.children.tile_said.retain(|t| &t.page != from);
+                self.children.tile_said.push(TileSaid {
+                    page: from.clone(),
+                    child: child.to_string(),
+                    words,
+                    no_list,
+                });
+                None
+            }
+        }
+    }
+
+    /// Takes away the tile lines of `module` that `gone` says are untrue, when still showing.
+    fn untell_module(&mut self, module: &str, gone: impl Fn(&TileSaid) -> bool) {
+        let said = std::mem::take(&mut self.children.tile_said);
+        for t in said {
+            if t.page.module == module && gone(&t) {
+                if let Some(i) = self.index(&t.page) {
+                    if self.panels[i].notice.as_deref() == Some(t.words.as_str()) {
+                        self.panels[i].notice = None;
+                    }
+                }
+            } else {
+                self.children.tile_said.push(t);
+            }
+        }
+    }
+
+    /// A list for `entry` arrived: a "still sending" line goes, and so does a "no longer lists"
+    /// line for a row it now holds.
+    fn untell_tiles(&mut self, entry: &PanelKey) {
+        let rows: Vec<String> = self
+            .children
+            .lists
+            .get(entry)
+            .map(|l| {
+                l.groups
+                    .iter()
+                    .flat_map(|g| &g.rows)
+                    .map(|r| r.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let parent = entry.panel.clone();
+        self.untell_module(&entry.module, |t| {
+            let of = children::split(&t.page.panel)
+                .map(|(p, _)| p)
+                .unwrap_or(&t.page.panel);
+            of == parent && (t.no_list || rows.contains(&t.child))
+        });
     }
 
     /// Why `module` can't be asked for a new page now, and what to do about it. The words of

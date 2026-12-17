@@ -313,12 +313,15 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
     // A tile with no thumbnail (a video with no poster, a file that can't be shown, one not made
     // yet) is its caption, never an empty box.
     if let Some(t) = (v.thumb)(job) {
-        kids.push(node(
-            "image",
-            format!("{id}-img"),
-            json!({"hash": t.hash, "aspect": aspect(t.width, t.height), "width": TILE_WIDTH,
-                   "label": title_of(surface, v.jobs, job)}),
-        ));
+        let mut props = json!({"hash": t.hash, "aspect": aspect(t.width, t.height),
+                               "width": TILE_WIDTH, "label": title_of(surface, v.jobs, job)});
+        // (contract 1.49) `opens` takes a click or Enter on the picture to the job's page, as
+        // its list row does. Only for a job the list holds (its newest [`ROWS`]): a tile past
+        // them keeps opening its picture larger, since the hub has no row to open.
+        if v.jobs.iter().take(ROWS).any(|j| j.id == job.id) {
+            props["opens"] = json!(format!("child:{}", job.id));
+        }
+        kids.push(node("image", format!("{id}-img"), props));
     }
     kids.push(toned(format!("{id}-cap"), caption(job), "off"));
     with_children(node("column", id, json!({})), kids)
