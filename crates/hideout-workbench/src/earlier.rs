@@ -491,7 +491,8 @@ struct Page {
 pub enum Here {
     /// A folder that exists, written the way it will be used.
     Usable(String),
-    /// Not a plain folder on a drive of this PC; the disk was not asked.
+    /// Not a plain folder path on a drive letter (a network, device or odd form); the disk was
+    /// not asked.
     NotAPath,
     /// Not there (or not a folder) now.
     Gone,
@@ -505,7 +506,13 @@ const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 /// Whether `name` (one path component) is a device name: `CON`, `nul.txt`, `COM1`, `LPT9`,
 /// `COM\u{b9}`, in any case.
 fn device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().to_uppercase();
+    // Windows drops spaces before the dot too: `CON .txt` is the device.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_uppercase();
     if DEVICES.contains(&stem.as_str()) {
         return true;
     }
@@ -1897,6 +1904,8 @@ mod tests {
             r"C:\a\CON",
             r"C:\a\con",
             r"C:\a\nul.txt",
+            r"C:\a\CON .txt",
+            r"C:\a\nul  .tar.gz",
             r"C:\a\Aux.tar.gz",
             r"C:\a\COM1",
             r"C:\a\lpt9.txt",
