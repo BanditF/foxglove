@@ -81,7 +81,7 @@ impl Request {
         if !id_ok {
             return Err(Invalid("id"));
         }
-        if !plain_name(&self.file, FILE_MAX) {
+        if !file_name_ok(&self.file, FILE_MAX) {
             return Err(Invalid("file name"));
         }
         if !folder_ok(&self.folder) {
@@ -113,6 +113,38 @@ impl Request {
         Ok(())
     }
 
+    /// A digest of everything the user said yes to: id, checksum, address, host list, folder,
+    /// file name, size and revision, each length-prefixed. An approval is bound to it, so a
+    /// request edited after the press (another host, another folder, another name) is not covered.
+    pub fn consent_key(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        let mut put = |s: &str| {
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        };
+        put("hideout-download-consent-1");
+        for f in [
+            &self.id,
+            &self.sha256,
+            &self.url,
+            &self.folder,
+            &self.file,
+            &self.revision,
+            &self.repo,
+        ] {
+            put(f);
+        }
+        let mut hosts = self.hosts.clone();
+        hosts.sort();
+        put(&hosts.len().to_string());
+        for x in &hosts {
+            put(x);
+        }
+        put(&self.bytes.map_or("unknown".into(), |b| b.to_string()));
+        h.finalize().into()
+    }
+
     /// The host the file is asked from first.
     pub fn host(&self) -> String {
         https_host(&self.url).unwrap_or_default()
@@ -129,13 +161,33 @@ fn hex_ok(v: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A file or folder name: letters, digits and `._-`, no leading dot, never made only of dots.
+/// A file or folder name: letters, digits and `._-`, no leading dot, never made only of dots, no
+/// trailing dot, and not one of Windows' device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to
+/// `COM9`, `LPT1` to `LPT9`), with or without an extension, in any case.
 pub fn plain_name(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         && !s.starts_with('.')
+        && !s.ends_with('.')
         && !s.contains("..")
+        && !reserved(s)
+}
+
+/// Whether the part of `s` before its first dot is a Windows device name.
+pub fn reserved(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            stem.strip_prefix(p)
+                .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+        })
+}
+
+/// A file name: a plain name that can never be another request's partial file or sidecar.
+pub fn file_name_ok(s: &str, max: usize) -> bool {
+    let l = s.to_ascii_lowercase();
+    plain_name(s, max) && !l.ends_with(".part") && !l.ends_with(".part.json")
 }
 
 fn folder_ok(s: &str) -> bool {
@@ -148,10 +200,13 @@ fn plain_repo(s: &str) -> bool {
     parts.len() == 2 && parts.iter().all(|p| plain_name(p, 96))
 }
 
-/// `*.name` (one or more labels under it) or a plain name; lowercase, labels of `[a-z0-9-]`.
+/// `*.name` (one or more labels under it, and `name` itself at least two labels) or a plain
+/// name; lowercase, labels of `[a-z0-9-]`. Never an address: the last label is not all digits.
 pub fn host_pattern_ok(p: &str) -> bool {
-    let name = p.strip_prefix("*.").unwrap_or(p);
-    host_name_ok(name)
+    match p.strip_prefix("*.") {
+        Some(rest) => rest.split('.').count() >= 2 && host_name_ok(rest),
+        None => host_name_ok(p),
+    }
 }
 
 fn host_name_ok(h: &str) -> bool {
@@ -163,21 +218,54 @@ fn host_name_ok(h: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
                 && !l.starts_with('-')
                 && !l.ends_with('-')
+                // No punycode: a host is named in plain ASCII.
+                && !l.starts_with("xn--")
         })
+        // An address (1.2.3.4, 0x7f.1, 2130706433) is not a name.
+        && !h
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The host of an `https` address: no user, no port but 443, no odd bytes. `None` for anything
-/// else (so `http`, a bare path, `user@host` and `host:8080` are all refused).
-pub fn https_host(url: &str) -> Option<String> {
+/// The one parser of an `https` address, used by the allow-list and by the network code alike:
+/// its host and the path with query that is asked for. `None` for anything odd: no `https`, a
+/// fragment, a backslash, a space or control character, `%` or userinfo in the host, any port
+/// but 443, an IP address, an IDN or punycode name. The host ends at the first `/` or `?`
+/// (`https://a.example?@b.example/` is host `a.example`, path `/?@b.example/`).
+pub fn https_parts(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("https://")?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if url
+        .chars()
+        .any(|c| c.is_control() || c == ' ' || c == '\\' || c == '#')
+        || !url.is_ascii()
+    {
+        return None;
+    }
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = &rest[..end];
     let host = authority.strip_suffix(":443").unwrap_or(authority);
-    if host.contains(['@', ':', '\\', '%']) || url.chars().any(|c| c.is_control() || c == ' ') {
+    if host.contains(['@', ':', '%', '[', ']']) {
         return None;
     }
     let host = host.to_ascii_lowercase();
-    host_name_ok(&host).then_some(host)
+    if !host_name_ok(&host) {
+        return None;
+    }
+    let tail = &rest[end..];
+    let path = if tail.is_empty() {
+        "/".to_string()
+    } else if tail.starts_with('?') {
+        format!("/{tail}")
+    } else {
+        tail.to_string()
+    };
+    Some((host, path))
+}
+
+/// The host of an `https` address ([`https_parts`]).
+pub fn https_host(url: &str) -> Option<String> {
+    https_parts(url).map(|p| p.0)
 }
 
 /// Whether `host` is one of `patterns`.
@@ -231,7 +319,7 @@ impl Destination {
     }
 
     fn name<'a>(&self, r: &'a Request) -> Result<&'a str, Invalid> {
-        if plain_name(&r.file, FILE_MAX) {
+        if file_name_ok(&r.file, FILE_MAX) {
             Ok(&r.file)
         } else {
             Err(Invalid("file name"))
@@ -240,7 +328,7 @@ impl Destination {
 
     /// The final file.
     pub fn file_for(&self, r: &Request) -> Result<PathBuf, Invalid> {
-        if !plain_name(&r.file, FILE_MAX) {
+        if !file_name_ok(&r.file, FILE_MAX) {
             return Err(Invalid("file name"));
         }
         Ok(self.dir_for(r)?.join(&r.file))

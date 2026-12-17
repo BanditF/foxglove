@@ -31,11 +31,11 @@ pub fn from(host: &str) -> String {
     format!("From: {host}")
 }
 
-/// "Size: {size}", or "Size: not known until it starts".
+/// "Size: {size}", or "Size: not known".
 pub fn size(bytes: Option<u64>) -> String {
     match bytes {
         Some(b) => format!("Size: {}", bytes_words(b, true)),
-        None => "Size: not known until it starts".to_string(),
+        None => "Size: not known".to_string(),
     }
 }
 
@@ -57,8 +57,15 @@ pub fn free(free_now: Option<u64>, after: Option<u64>, drive: &str) -> String {
 }
 
 pub const NOTE: &str = "It's checked against the version we tested before it's used. You can pause it and carry on later.";
-/// Under Pause and Cancel while something is downloaded.
-pub const CANCEL_NOTE: &str = "Cancel deletes what has been downloaded so far.";
+/// Under Pause and Cancel while something is downloaded: what Cancel deletes. With several files
+/// the ones already finished are kept.
+pub fn cancel_note(several: bool) -> &'static str {
+    if several {
+        "Cancel deletes the file being downloaded now. Files already finished are kept."
+    } else {
+        "Cancel deletes what has been downloaded so far."
+    }
+}
 
 /// "{file} \u{b7} already on this PC": a file that needs no yes.
 pub fn have_file(file: &str) -> String {
@@ -104,13 +111,16 @@ pub fn paused(done: u64, total: Option<u64>) -> String {
 pub const GAMING: &str = "Paused while you're gaming. It carries on when you stop.";
 
 pub fn restarted(host: &str) -> String {
-    format!("{host} has a different copy now, so the download started again from the beginning.")
+    format!("{host} couldn't carry on from where it stopped, so the download started again from the beginning.")
 }
 
 // ---- refusals: each says what to do next ----
-pub fn no_space(title: &str, need: u64, free: u64, drive: &str) -> String {
+/// Too little room before the first byte (`rest`: for the files still to come on a card whose
+/// first ones are finished). The need is the size plus room to spare.
+pub fn no_space(title: &str, need: u64, free: u64, drive: &str, rest: bool) -> String {
+    let what = if rest { "the rest of " } else { "" };
     format!(
-        "There isn't room for {title}: it needs {} and {drive} has {} free. Free up {} on {drive}, then press Check again.",
+        "There isn't enough room for {what}{title}: it needs {} free (its size plus room to spare) and {drive} has {} free. Free up {} on {drive}, then press Check again.",
         bytes_words(need, true),
         bytes_words(free, false),
         bytes_words(need.saturating_sub(free), true)
@@ -124,9 +134,7 @@ pub fn disk_full(drive: &str) -> String {
 
 pub const MISMATCH: &str = "The downloaded file isn't the version we tested, so it was deleted. Nothing was used. Press Download again to try once more.";
 
-pub fn mismatch_again(host: &str) -> String {
-    format!("It came back different again, so {host} has changed this file. Leave it for now; nothing on this PC was changed. Press Close.")
-}
+pub const MISMATCH_AGAIN: &str = "It came back different again, so it can't be used right now. Nothing on this PC was changed. Press Close and leave it for now.";
 
 pub fn offline(host: &str) -> String {
     format!("The download stopped: {host} can't be reached. What's downloaded is kept. Press Carry on when you're online.")
@@ -140,13 +148,32 @@ pub fn gone(host: &str) -> String {
     format!("{host} doesn't have this file any more. Nothing was downloaded. Press Close and leave it for now.")
 }
 
-pub fn unexpected_host(host: &str) -> String {
-    let who = if host.is_empty() {
+/// A redirect off the list: `from` sent it to `to` (empty when there is no usable address); `many`:
+/// it kept sending the download on.
+pub fn unexpected_host(from: &str, to: &str, many: bool) -> String {
+    let who = if from.is_empty() {
         "The file's host"
     } else {
-        host
+        from
     };
-    format!("{who} sent the download somewhere unexpected, so it was stopped. Nothing was kept. Press Close, and try again later.")
+    let what = if many {
+        format!("{who} kept sending the download elsewhere")
+    } else if to.is_empty() {
+        format!("{who} sent the download somewhere unexpected")
+    } else {
+        format!("{who} tried to send the download to {to}")
+    };
+    format!("{what}, so it was stopped. Nothing was kept. Press Close, and try again later.")
+}
+
+/// An answer that was not the file: a server error, a certificate or protocol failure, a short body.
+pub fn bad_answer(host: &str) -> String {
+    format!("The download stopped: {host} didn't send the file properly. What's downloaded is kept. Press Carry on to try again.")
+}
+
+/// Another download of this file is in progress.
+pub fn busy(title: &str) -> String {
+    format!("{title} is already being downloaded. Wait for that to finish, then open this again.")
 }
 
 /// A different file with this name is already in the folder.
@@ -158,7 +185,13 @@ pub const DISK_ERROR: &str = "The download stopped: the disk wouldn't take it. W
 
 pub const UNUSABLE: &str = "This download can't start: its folder inside the app's own folder can't be used. Nothing was downloaded. Press Close.";
 
-pub const CANCELLED: &str = "Cancelled. What was downloaded is deleted.";
+pub fn cancelled(several: bool) -> String {
+    if several {
+        "Cancelled. The unfinished file is deleted.".to_string()
+    } else {
+        "Cancelled. What was downloaded is deleted.".to_string()
+    }
+}
 
 /// A size in words: GB with one decimal from one GB up, else whole MB, else whole KB; the
 /// way Task Manager counts (1024). `up` rounds a need up, and a free amount is rounded down,

@@ -2,23 +2,32 @@
 //! request's data, after the user's yes.
 //!
 //! What must hold:
-//! - **No yes, no byte.** [`Downloader::run`] needs an [`Approval`], which only the card's own
-//!   button press makes ([`super::card::Card::press`]) and which covers one request's `id` and
-//!   checksum. Anything else is [`Outcome::NoApproval`] before the network is touched.
-//! - **Partial files are named so a restart resumes** (`<file>.part` and `<file>.part.json`),
-//!   but are never trusted: the sidecar must be this request's (id, address, revision, checksum,
-//!   size), and the whole partial file is read through the checksum again before the stream
-//!   goes on. A partial file with no sidecar, or another's, is deleted, not used.
+//! - **No yes, no byte.** [`Downloader::run`] takes an [`Approval`] by value, which only the card's
+//!   own control press makes ([`super::card::Card::on_control`]). It is bound to a digest of the
+//!   whole request ([`Request::consent_key`]: id, checksum, address, hosts, folder, name, size),
+//!   so an edited request is [`Outcome::NoApproval`] before the network is touched, and one yes
+//!   starts one run.
+//! - **The bytes checked are the bytes moved.** The partial file is opened once per run with no
+//!   write or delete sharing (a second run of the same request is [`Outcome::Busy`]), a link or a
+//!   file with another hard link is refused, the part already there is read through the checksum
+//!   from that same handle, the new bytes are appended through it, and the finished file is moved
+//!   to its name through it, never over an existing file.
+//! - **Partial files are named so a restart resumes** (`<file>.part` and `<file>.part.json`), but
+//!   are never trusted: the sidecar must be this request's, else the partial file is emptied.
 //! - **Checked before the final name.** Only a file that matches the pinned checksum (and the
-//!   pinned size, when there is one) is moved to its name; a different one is deleted and
-//!   nothing is kept. A different file already at that name is never replaced.
+//!   pinned size, when there is one) is moved to its name; a different one is deleted. A
+//!   different file already at that name is never replaced.
+//! - **Bounded.** A size nobody pinned is capped ([`Limits::max_unknown`]), the server's own stated
+//!   length is the expected total, and every [`Limits::free_every`] bytes the free space is read:
+//!   below [`margin`]`(0)` it stops and keeps what it has.
 //! - **Redirects** are followed by hand, at most [`MAX_REDIRECTS`], each to an `https` address
-//!   on the request's hosts. An address with a signed query is never logged or stored.
+//!   on the request's hosts (one parser, [`super::request::https_parts`], for the list and the
+//!   network). An address with a signed query is never logged or stored.
 //! - **Events, not polling.** The loop reacts to data arriving. A stop (Pause, Cancel, gaming)
 //!   is read between pieces; a stalled read ends by the transport's own timeout.
 //! - **Nothing outside the app's own downloads folder** is read, written or deleted.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -26,9 +35,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::disk::{is_reparse, Disk};
+use super::disk::{is_busy, is_reparse, Disk, Part};
 use super::net::{parse_content_range, Ask, Head, NetError, Transport};
-use super::request::{host_allowed, https_host, Destination, Request, MAX_REDIRECTS};
+use super::request::{host_allowed, https_host, https_parts, Destination, Request, MAX_REDIRECTS};
 use crate::route_comfy::install::hex;
 
 /// The size of one piece read from the network.
@@ -37,27 +46,51 @@ pub const PIECE: usize = 64 * 1024;
 pub const SIDECAR_VERSION: u32 = 1;
 /// The most bytes read from a sidecar or the record file.
 pub const MAX_JSON: u64 = 1 << 20;
+/// The most a download of no pinned size may be.
+pub const MAX_UNKNOWN: u64 = 64 << 30;
+/// Bytes between two reads of the free space.
+pub const FREE_EVERY: u64 = 256 << 20;
 
-/// The user's yes for one request: its `id` and checksum. Made only by the card.
+/// The sizes a run keeps to. Tests use small ones.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_unknown: u64,
+    pub free_every: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_unknown: MAX_UNKNOWN,
+            free_every: FREE_EVERY,
+        }
+    }
+}
+
+/// The user's yes for one request, bound to a digest of all of it. Made only by the card, used
+/// once.
+///
+/// ```compile_fail
+/// // Nothing outside this crate can make a yes.
+/// let _ = hideout_workbench::download::Approval::given;
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct Approval {
-    id: String,
-    sha256: String,
+    key: [u8; 32],
     at_ms: u64,
 }
 
 impl Approval {
     pub(crate) fn given(r: &Request, at_ms: u64) -> Approval {
         Approval {
-            id: r.id.clone(),
-            sha256: r.sha256.clone(),
+            key: r.consent_key(),
             at_ms,
         }
     }
 
-    /// Whether this yes is for exactly this file: its `id` and its checksum.
+    /// Whether this yes is for exactly this request, every field of it.
     pub fn covers(&self, r: &Request) -> bool {
-        self.id == r.id && self.sha256 == r.sha256
+        self.key == r.consent_key()
     }
 }
 
@@ -91,6 +124,11 @@ impl Control {
         self.0.fetch_max(v, Ordering::SeqCst);
     }
 
+    /// Forgets an earlier stop (a new run starts with none).
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+
     fn asked(&self) -> Option<Why> {
         match self.0.load(Ordering::SeqCst) {
             1 => Some(Why::User),
@@ -106,9 +144,9 @@ impl Control {
 pub enum Event {
     /// The first byte of this run is being asked for; `have` are already on the disk.
     Started { have: u64 },
-    /// More arrived.
+    /// More arrived. `total` is the pinned size, or else the length the server stated.
     Progress { done: u64, total: Option<u64> },
-    /// The host has a different copy now: started again from the beginning.
+    /// It couldn't carry on from where it stopped: started again from the beginning.
     Restarted,
     /// Everything arrived; the checksum is being read.
     Checking,
@@ -125,23 +163,35 @@ pub enum Outcome {
     Paused { why: Why, done: u64 },
     /// Stopped by Cancel; the partial file and its sidecar are deleted.
     Cancelled,
-    /// No yes for this file: nothing was requested.
+    /// No yes for this request: nothing was requested.
     NoApproval,
     /// The file is not the tested one; it was deleted and nothing was used.
     Mismatch { want: String, got: String },
-    /// The host can't be reached or stopped answering; the partial file is kept.
+    /// The host can't be reached, or stopped answering; the partial file is kept.
     Offline { done: u64 },
+    /// An answer that is not a file (a server error, an odd status, a certificate or protocol
+    /// failure, a body that ended early); the partial file is kept.
+    BadAnswer { done: u64 },
     /// 401 or 403: the file wants a signed-in account.
     SignIn,
     /// 404 or 410.
     Gone,
-    /// A redirect left the allowed hosts, or an address was not `https`; nothing is kept.
-    Host { host: String },
-    /// Not enough room (asked before the first byte, or the disk filled); the partial file is kept.
+    /// A redirect left the allowed hosts, or was not `https`, or there were too many; nothing is
+    /// kept. `to` is empty when there is no usable address.
+    Host {
+        from: String,
+        to: String,
+        many: bool,
+    },
+    /// Before the first byte: less room than the file needs (with room to spare).
+    NoRoom { need: u64, free: u64 },
+    /// The disk filled, or fell below the floor, while writing; the partial file is kept.
     NoSpace { done: u64 },
     /// A different file is already at the name; it was left alone.
     Exists,
-    /// The disk refused a write for another reason; the partial file is kept.
+    /// Another run holds this file's partial file.
+    Busy,
+    /// The disk refused something else; the partial file is kept.
     DiskError { done: u64 },
     /// The request or the folder is not one the downloader may use; nothing was done.
     Unusable,
@@ -194,6 +244,7 @@ pub struct Downloader<'a> {
     /// One diagnostic line (no URL, no query, no header).
     pub log: &'a dyn Fn(&str),
     pub now_ms: &'a dyn Fn() -> u64,
+    pub limits: Limits,
 }
 
 enum Step {
@@ -202,18 +253,29 @@ enum Step {
 }
 
 impl Downloader<'_> {
-    /// Runs one download to its end or its stop. See the module's rules.
+    /// Runs one download to its end or its stop. See the module's rules. The yes is used up.
     pub fn run(
         &self,
         req: &Request,
-        approval: &Approval,
+        approval: Approval,
         control: &Control,
         emit: &mut dyn FnMut(Event),
     ) -> Outcome {
-        // The yes, bound to this file, before anything else is looked at.
+        // The yes, bound to all of this request, before anything else is looked at.
         if !approval.covers(req) {
             return Outcome::NoApproval;
         }
+        self.go(req, approval.at_ms, control, emit, 0)
+    }
+
+    fn go(
+        &self,
+        req: &Request,
+        at_ms: u64,
+        control: &Control,
+        emit: &mut dyn FnMut(Event),
+        depth: u8,
+    ) -> Outcome {
         let Ok(paths) = self.paths(req) else {
             return Outcome::Unusable;
         };
@@ -224,62 +286,86 @@ impl Downloader<'_> {
             Final::Right => return Outcome::AlreadyThere,
             Final::Different => return Outcome::Exists,
             Final::Absent => {}
-            Final::Unreadable => return Outcome::Unusable,
+            Final::Unreadable => return Outcome::DiskError { done: 0 },
         }
+        if let Some(why) = control.asked() {
+            return self.stopped(why, 0, &paths);
+        }
+        // The one open of the partial file in this run.
+        let mut part = match self.disk.open_part(&paths.part) {
+            Ok(p) => p,
+            Err(e) if is_busy(&e) => return Outcome::Busy,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Outcome::Unusable,
+            Err(_) => return Outcome::DiskError { done: 0 },
+        };
+        // Leaves with the file closed, and an empty partial file and its sidecar removed.
+        macro_rules! out {
+            ($o:expr) => {{
+                drop(part);
+                self.tidy(&paths);
+                return $o;
+            }};
+        }
+        let Ok(len) = part.size() else {
+            out!(Outcome::DiskError { done: 0 });
+        };
+        let mut restarted = false;
         // What of an earlier run may be used: only what this request's own sidecar vouches for.
         let (mut have, mut etag, mut last_modified) = match self.read_sidecar(req, &paths) {
-            Some((side, len)) => (len, side.etag, side.last_modified),
-            None => {
-                self.drop_partial(&paths);
+            Some(side) if len > 0 && req.bytes.is_none_or(|b| len <= b) => {
+                (len, side.etag, side.last_modified)
+            }
+            _ => {
+                if len > 0 && part.set_len(0).is_err() {
+                    out!(Outcome::DiskError { done: 0 });
+                }
+                let _ = std::fs::remove_file(&paths.sidecar);
                 (0, None, None)
             }
         };
         if let Some(why) = control.asked() {
+            drop(part);
             return self.stopped(why, have, &paths);
         }
         // Room, asked once before the first byte, when both the size and the free space are known.
         if let (Some(need), Some(free)) = (need(req.bytes, have), self.disk.free(&paths.dir)) {
             if free < need {
-                return Outcome::NoSpace { done: have };
+                out!(Outcome::NoRoom { need, free });
             }
         }
         let mut sha = Sha256::new();
-        if have > 0 {
-            match hash_into(&mut sha, &paths.part, have) {
-                Ok(()) => {}
-                Err(_) => {
-                    // Not readable as long as the sidecar says: not ours to trust.
-                    self.drop_partial(&paths);
-                    have = 0;
-                    sha = Sha256::new();
-                    etag = None;
-                    last_modified = None;
-                }
+        if have > 0 && hash_into(&mut sha, part.as_mut(), have).is_err() {
+            // Not readable as long as the sidecar says: not ours to trust.
+            if part.set_len(0).is_err() {
+                out!(Outcome::DiskError { done: 0 });
             }
+            have = 0;
+            sha = Sha256::new();
+            etag = None;
+            last_modified = None;
+            restarted = true;
         }
-        let side = Sidecar {
-            version: SIDECAR_VERSION,
-            id: req.id.clone(),
-            url: req.url.clone(),
-            revision: req.revision.clone(),
-            sha256: req.sha256.clone(),
-            bytes: req.bytes,
-            etag: etag.clone(),
-            last_modified: last_modified.clone(),
-            approved_at: approval.at_ms,
-        };
         // The range only goes with a validator, so a changed file can't be spliced on.
         let validator = etag.clone().or(last_modified.clone());
         if have > 0 && validator.is_none() {
-            self.drop_partial(&paths);
+            if part.set_len(0).is_err() {
+                out!(Outcome::DiskError { done: 0 });
+            }
             have = 0;
             sha = Sha256::new();
+            restarted = true;
+        }
+        if part.seek(SeekFrom::Start(have)).is_err() {
+            out!(Outcome::DiskError { done: have });
         }
         let ask = Ask {
             range_from: (have > 0).then_some(have),
             if_range: if have > 0 { validator } else { None },
         };
         emit(Event::Started { have });
+        if restarted {
+            emit(Event::Restarted);
+        }
         (self.log)(&format!(
             "workbench: download {} started at {have} bytes ({})",
             req.id,
@@ -288,15 +374,16 @@ impl Downloader<'_> {
         let (head, body) = match self.open(req, &ask) {
             Step::Go(h, b) => (h, b),
             Step::End(o) => {
+                drop(part);
                 if matches!(o, Outcome::Host { .. }) {
                     self.drop_partial(&paths);
                 }
+                self.tidy(&paths);
                 return o;
             }
         };
         // The answer's own words decide where the bytes go.
-        let mut restarted = false;
-        let mut tail = None;
+        let mut complete = false;
         match head.status {
             206 if have > 0 => {
                 let ok = head
@@ -307,10 +394,12 @@ impl Downloader<'_> {
                         from == Some(have) && (req.bytes.is_none() || total == req.bytes)
                     });
                 if !ok {
+                    drop(part);
                     return self.mismatch(req, &paths, "range");
                 }
                 if let (Some(total), Some(cl)) = (req.bytes, head.content_length) {
                     if have + cl != total {
+                        drop(part);
                         return self.mismatch(req, &paths, "length");
                     }
                 }
@@ -318,12 +407,16 @@ impl Downloader<'_> {
             200 => {
                 if have > 0 {
                     // Ranges ignored or the file changed: from the beginning, said once.
-                    restarted = true;
+                    if part.set_len(0).is_err() {
+                        out!(Outcome::DiskError { done: 0 });
+                    }
                     have = 0;
                     sha = Sha256::new();
+                    emit(Event::Restarted);
                 }
                 if let (Some(total), Some(cl)) = (req.bytes, head.content_length) {
                     if cl != total {
+                        drop(part);
                         return self.mismatch(req, &paths, "length");
                     }
                 }
@@ -335,48 +428,69 @@ impl Downloader<'_> {
                     .as_deref()
                     .and_then(parse_content_range)
                     .and_then(|(_, t)| t);
-                let complete = have > 0 && (total == Some(have) || req.bytes == Some(have));
-                if !complete {
-                    if have == 0 {
-                        return self.refused(416, req, &paths, have);
-                    }
+                if have > 0 && (total == Some(have) || req.bytes == Some(have)) {
+                    complete = true;
+                } else if have > 0 && depth == 0 {
                     // A partial file the server won't continue: from the beginning, said once.
-                    // The yes still holds: it is the same file, and the partial one is ours.
+                    // The yes still holds: it is the same request, and the partial file is ours.
+                    drop(part);
                     self.drop_partial(&paths);
                     emit(Event::Restarted);
-                    return self.run(req, approval, control, emit);
+                    return self.go(req, at_ms, control, emit, depth + 1);
+                } else {
+                    drop(part);
+                    return self.refused(416, req, &paths, have);
                 }
-                tail = Some(());
             }
-            s => return self.refused(s, req, &paths, have),
+            s => {
+                drop(part);
+                return self.refused(s, req, &paths, have);
+            }
         }
-        if restarted {
-            emit(Event::Restarted);
+        // The size the run keeps to: the pinned one, else what the server states, under a cap.
+        let stated = match head.status {
+            200 => head.content_length,
+            206 => head.content_length.map(|c| have + c),
+            _ => None,
+        };
+        let expected = req.bytes.or(stated);
+        let cap = req.bytes.unwrap_or(self.limits.max_unknown);
+        if expected.is_some_and(|e| e > cap) {
+            drop(part);
+            return self.mismatch(req, &paths, "too long");
         }
         // From here the sidecar names this transfer's validator (new if the file started over).
-        let side = if head.status == 200 {
-            Sidecar {
-                etag: head.etag.clone(),
-                last_modified: head.last_modified.clone(),
-                ..side
-            }
-        } else {
-            side
+        let side = Sidecar {
+            version: SIDECAR_VERSION,
+            id: req.id.clone(),
+            url: req.url.clone(),
+            revision: req.revision.clone(),
+            sha256: req.sha256.clone(),
+            bytes: req.bytes,
+            etag: if head.status == 200 {
+                head.etag.clone()
+            } else {
+                etag
+            },
+            last_modified: if head.status == 200 {
+                head.last_modified.clone()
+            } else {
+                last_modified
+            },
+            approved_at: at_ms,
         };
         if self.write_sidecar(&paths.sidecar, &side).is_err() {
-            return Outcome::DiskError { done: have };
+            out!(Outcome::DiskError { done: have });
         }
         let mut done = have;
-        if tail.is_none() {
-            let mut out = match self.disk.open_part(&paths.part, have > 0) {
-                Ok(o) => o,
-                Err(_) => return Outcome::Unusable,
-            };
+        if !complete {
             let mut body = body;
             let mut buf = vec![0u8; PIECE];
+            let mut since_free = 0u64;
             loop {
                 if let Some(why) = control.asked() {
-                    let _ = out.finish();
+                    let _ = part.finish();
+                    drop(part);
                     return self.stopped(why, done, &paths);
                 }
                 let n = match body.read(&mut buf) {
@@ -384,64 +498,76 @@ impl Downloader<'_> {
                     Ok(n) => n,
                     Err(_) => {
                         // A stall or a dropped connection: what arrived is kept.
-                        let _ = out.finish();
+                        let _ = part.finish();
                         (self.log)(&format!("workbench: download {} stopped (network)", req.id));
-                        return Outcome::Offline { done };
+                        out!(Outcome::Offline { done });
                     }
                 };
-                if let Some(total) = req.bytes {
-                    if done + n as u64 > total {
-                        drop(out);
-                        return self.mismatch(req, &paths, "too long");
-                    }
+                let after = done + n as u64;
+                if after > cap || expected.is_some_and(|e| after > e) {
+                    drop(part);
+                    return self.mismatch(req, &paths, "too long");
                 }
-                if let Err(e) = out.write_all(&buf[..n]) {
-                    let _ = out.finish();
-                    return if is_full(&e) {
+                if let Err(e) = part.write_all(&buf[..n]) {
+                    let _ = part.finish();
+                    out!(if is_full(&e) {
                         Outcome::NoSpace { done }
                     } else {
                         Outcome::DiskError { done }
-                    };
+                    });
                 }
                 sha.update(&buf[..n]);
-                done += n as u64;
+                done = after;
+                since_free += n as u64;
                 emit(Event::Progress {
                     done,
-                    total: req.bytes,
+                    total: expected,
                 });
-            }
-            if out.finish().is_err() {
-                return Outcome::DiskError { done };
-            }
-            drop(out);
-            if let Some(total) = req.bytes {
-                if done < total {
-                    // The body ended early: kept, to carry on.
-                    (self.log)(&format!("workbench: download {} stopped (short)", req.id));
-                    return Outcome::Offline { done };
+                if since_free >= self.limits.free_every {
+                    since_free = 0;
+                    if self.disk.free(&paths.dir).is_some_and(|f| f < margin(0)) {
+                        let _ = part.finish();
+                        (self.log)(&format!(
+                            "workbench: download {} stopped (low space)",
+                            req.id
+                        ));
+                        out!(Outcome::NoSpace { done });
+                    }
                 }
+            }
+            if part.finish().is_err() {
+                out!(Outcome::DiskError { done });
+            }
+            if expected.is_some_and(|e| done < e) {
+                // The body ended early: kept, to carry on.
+                (self.log)(&format!("workbench: download {} stopped (short)", req.id));
+                out!(Outcome::BadAnswer { done });
             }
         }
         emit(Event::Checking);
         let got = hex(&sha.finalize());
         if got != req.sha256 {
+            drop(part);
             return self.mismatch_with(req, &paths, &got);
         }
-        // Never over a different file; the same file is already fine.
+        // Never over a different file; the same file is already fine. A verified partial file is
+        // kept when the name is not free, so the next press only moves it.
         match self.final_state(req, &paths.file) {
             Final::Absent => {}
             Final::Right => {
+                drop(part);
                 self.drop_partial(&paths);
                 return Outcome::AlreadyThere;
             }
-            Final::Different | Final::Unreadable => {
-                self.drop_partial(&paths);
-                return Outcome::Exists;
-            }
+            Final::Different => out!(Outcome::Exists),
+            Final::Unreadable => out!(Outcome::DiskError { done }),
         }
-        if hideout_acl::replace_file(&paths.part, &paths.file).is_err() {
-            return Outcome::DiskError { done };
+        match part.rename_no_replace(&paths.file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => out!(Outcome::Exists),
+            Err(_) => out!(Outcome::DiskError { done }),
         }
+        drop(part);
         let _ = std::fs::remove_file(&paths.sidecar);
         self.record(req, &paths.file, done);
         (self.log)(&format!("workbench: download {} finished, checked", req.id));
@@ -459,8 +585,12 @@ impl Downloader<'_> {
                 return Held::Final;
             }
         }
+        let len = std::fs::symlink_metadata(&paths.part)
+            .ok()
+            .filter(|m| m.is_file() && !is_reparse(m))
+            .map_or(0, |m| m.len());
         match self.read_sidecar(req, &paths) {
-            Some((_, len)) if len > 0 => Held::Partial(len),
+            Some(_) if len > 0 && req.bytes.is_none_or(|b| len <= b) => Held::Partial(len),
             _ => Held::Nothing,
         }
     }
@@ -496,7 +626,8 @@ impl Downloader<'_> {
         })
     }
 
-    /// Makes the folders under the downloads folder, each a plain folder (no link between).
+    /// Makes the folders under the downloads folder, each a plain folder (no link between). The
+    /// downloads folder itself is made private to the user (the repo's own ACL helper).
     fn prepare(&self, dir: &Path) -> io::Result<()> {
         let root = self.dest.root();
         let parent = root.parent().ok_or_else(|| io::Error::other("no parent"))?;
@@ -508,6 +639,9 @@ impl Downloader<'_> {
         let rel = dir
             .strip_prefix(root)
             .map_err(|_| io::Error::other("outside"))?;
+        if std::fs::symlink_metadata(root).is_err() {
+            hideout_acl::create_private_dir_all(root)?;
+        }
         let mut p = root.to_path_buf();
         let mut steps = vec![p.clone()];
         for part in rel.components() {
@@ -538,20 +672,17 @@ impl Downloader<'_> {
             return Final::Different;
         }
         let mut sha = Sha256::new();
-        match hash_into(&mut sha, file, m.len()) {
+        let hashed =
+            std::fs::File::open(file).and_then(|mut f| hash_reader(&mut sha, &mut f, m.len()));
+        match hashed {
             Ok(()) if hex(&sha.finalize()) == req.sha256 => Final::Right,
             Ok(()) => Final::Different,
             Err(_) => Final::Unreadable,
         }
     }
 
-    /// The sidecar of `req` and the partial file's length, when the sidecar is this request's
-    /// and the partial file is a plain file of a believable size.
-    fn read_sidecar(&self, req: &Request, paths: &Paths) -> Option<(Sidecar, u64)> {
-        let pm = std::fs::symlink_metadata(&paths.part).ok()?;
-        if !pm.is_file() || is_reparse(&pm) {
-            return None;
-        }
+    /// The sidecar of `req`, when it is this request's (every field).
+    fn read_sidecar(&self, req: &Request, paths: &Paths) -> Option<Sidecar> {
         let sm = std::fs::symlink_metadata(&paths.sidecar).ok()?;
         if !sm.is_file() || is_reparse(&sm) || sm.len() > MAX_JSON {
             return None;
@@ -564,8 +695,7 @@ impl Downloader<'_> {
             && side.revision == req.revision
             && side.sha256 == req.sha256
             && side.bytes == req.bytes;
-        let believable = req.bytes.is_none_or(|b| pm.len() <= b);
-        (ours && believable).then_some((side, pm.len()))
+        ours.then_some(side)
     }
 
     fn write_sidecar(&self, path: &Path, side: &Sidecar) -> io::Result<()> {
@@ -583,6 +713,13 @@ impl Downloader<'_> {
         }
     }
 
+    /// An empty partial file holds nothing to carry on from: it and its sidecar go.
+    fn tidy(&self, paths: &Paths) {
+        if std::fs::symlink_metadata(&paths.part).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            self.drop_partial(paths);
+        }
+    }
+
     fn stopped(&self, why: Why, done: u64, paths: &Paths) -> Outcome {
         match why {
             Why::Cancel => {
@@ -590,6 +727,7 @@ impl Downloader<'_> {
                 Outcome::Cancelled
             }
             _ => {
+                self.tidy(paths);
                 (self.log)("workbench: download paused");
                 Outcome::Paused { why, done }
             }
@@ -612,7 +750,10 @@ impl Downloader<'_> {
                 self.drop_partial(paths);
                 Outcome::Gone
             }
-            _ => Outcome::Offline { done: have },
+            _ => {
+                self.tidy(paths);
+                Outcome::BadAnswer { done: have }
+            }
         }
     }
 
@@ -639,61 +780,110 @@ impl Downloader<'_> {
     /// Asks the network, following redirects by hand, each to an allowed host over `https`.
     fn open(&self, req: &Request, ask: &Ask) -> Step {
         let mut url = req.url.clone();
+        let mut from = req.host();
         for _ in 0..=MAX_REDIRECTS {
             let Some(host) = https_host(&url).filter(|h| host_allowed(h, &req.hosts)) else {
-                let host = https_host(&url).unwrap_or_default();
+                // `url` came from a Location: name where it was going, when that is a name.
+                let to = https_host(&url).unwrap_or_default();
                 (self.log)(&format!(
-                    "workbench: download {} refused a redirect to {host}",
+                    "workbench: download {} refused a redirect from {from}",
                     req.id
                 ));
-                return Step::End(Outcome::Host { host });
+                return Step::End(Outcome::Host {
+                    from,
+                    to,
+                    many: false,
+                });
             };
             let (head, body) = match self.net.open(&url, ask) {
                 Ok(x) => x,
-                Err(NetError::Unreachable) => {
+                Err(e) => {
                     (self.log)(&format!(
                         "workbench: download {} unreachable ({host})",
                         req.id
                     ));
-                    return Step::End(Outcome::Offline {
-                        done: ask.range_from.unwrap_or(0),
+                    let done = ask.range_from.unwrap_or(0);
+                    return Step::End(match e {
+                        NetError::Unreachable => Outcome::Offline { done },
+                        NetError::Failed => Outcome::BadAnswer { done },
                     });
                 }
             };
             if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
                 let Some(loc) = head.location.as_deref() else {
-                    return Step::End(Outcome::Host { host });
+                    return Step::End(Outcome::Host {
+                        from: host,
+                        to: String::new(),
+                        many: false,
+                    });
                 };
                 url = if loc.starts_with('/') && !loc.starts_with("//") {
-                    format!("https://{host}{loc}")
+                    // The same host: the checked one, and the path as sent.
+                    match https_parts(&format!("https://{host}{loc}")) {
+                        Some(_) => format!("https://{host}{loc}"),
+                        None => String::new(),
+                    }
                 } else {
                     loc.to_string()
                 };
+                from = host;
                 continue;
             }
             return Step::Go(head, body);
         }
-        Step::End(Outcome::Host { host: req.host() })
+        Step::End(Outcome::Host {
+            from,
+            to: String::new(),
+            many: true,
+        })
     }
 
     /// Adds the finished file to the record file (Thicket's `sources.Record` fields, plus
     /// `source` and `at`), written whole and atomically. A record that can't be written never
-    /// undoes a finished download.
+    /// undoes a finished download. A record file that is too big or not a list is moved aside
+    /// under a name of its own, never overwritten.
     fn record(&self, req: &Request, file: &Path, bytes: u64) {
         let path = self.dest.records();
-        let mut list: Vec<Value> = match std::fs::read(&path) {
-            Ok(b) if (b.len() as u64) <= MAX_JSON => {
-                match serde_json::from_slice::<Value>(&b) {
-                    Ok(Value::Array(a)) => a,
+        let now = (self.now_ms)();
+        let mut list: Vec<Value> = Vec::new();
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && !is_reparse(&m) => {
+                let read = (m.len() <= MAX_JSON)
+                    .then(|| std::fs::read(&path).ok())
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                match read {
+                    Some(Value::Array(a)) => list = a,
                     _ => {
-                        // Not a list we wrote: kept aside, never overwritten silently.
-                        let _ = std::fs::write(path.with_extension("bad.json"), &b);
-                        Vec::new()
+                        // A name that is not taken: an earlier bad file is never overwritten.
+                        let aside = (0..100)
+                            .map(|n| {
+                                let name = if n == 0 {
+                                    format!("records.bad-{now}.json")
+                                } else {
+                                    format!("records.bad-{now}-{n}.json")
+                                };
+                                path.with_file_name(name)
+                            })
+                            .find(|p| std::fs::symlink_metadata(p).is_err());
+                        let Some(aside) = aside else {
+                            (self.log)("workbench: download records left alone (unreadable)");
+                            return;
+                        };
+                        if std::fs::rename(&path, &aside).is_err() {
+                            (self.log)("workbench: download records left alone (unreadable)");
+                            return;
+                        }
+                        (self.log)("workbench: download records moved aside (unreadable)");
                     }
                 }
             }
-            _ => Vec::new(),
-        };
+            Ok(_) => {
+                (self.log)("workbench: download records left alone (not a file)");
+                return;
+            }
+            Err(_) => {}
+        }
         list.retain(|r| {
             !(r["repo"] == req.repo.as_str()
                 && r["revision"] == req.revision.as_str()
@@ -707,7 +897,7 @@ impl Downloader<'_> {
             "sha256": req.sha256,
             "destination": file.display().to_string(),
             "source": "workbench",
-            "at": utc_text((self.now_ms)()),
+            "at": utc_text(now),
         }));
         let mut out = Vec::new();
         let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
@@ -738,9 +928,16 @@ pub fn is_full(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(112 | 28))
 }
 
-/// Reads `len` bytes of `path` through `sha` (a partial file's already-written part).
-fn hash_into(sha: &mut Sha256, path: &Path, len: u64) -> io::Result<()> {
-    let mut f = std::fs::File::open(path)?.take(len);
+/// Reads `len` bytes from the start of the open partial file through `sha`, and leaves it at
+/// `len`: the very handle the new bytes are appended through.
+fn hash_into(sha: &mut Sha256, part: &mut dyn Part, len: u64) -> io::Result<()> {
+    part.seek(SeekFrom::Start(0))?;
+    hash_reader(sha, part, len)
+}
+
+/// Reads exactly `len` bytes of `r` through `sha`.
+fn hash_reader(sha: &mut Sha256, r: &mut dyn Read, len: u64) -> io::Result<()> {
+    let mut f = r.take(len);
     let mut buf = vec![0u8; PIECE];
     let mut seen = 0u64;
     loop {

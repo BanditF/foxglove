@@ -4,6 +4,7 @@
 //! The real one ([`super::winhttp`]) talks through Windows' own HTTP stack (system TLS, the
 //! user's proxy settings); tests use a scripted one and no test reaches a network.
 
+use std::fmt;
 use std::io::Read;
 
 /// What a request is, apart from the address.
@@ -16,7 +17,7 @@ pub struct Ask {
 }
 
 /// The first part of an answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Head {
     pub status: u16,
     /// `Content-Length` of this answer's body.
@@ -25,15 +26,31 @@ pub struct Head {
     pub content_range: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
-    /// `Location`, for a redirect.
+    /// `Location`, for a redirect. It can be a signed address: never printed whole.
     pub location: Option<String>,
+}
+
+impl fmt::Debug for Head {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = self
+            .location
+            .as_deref()
+            .map(|l| super::request::https_host(l).unwrap_or_default());
+        f.debug_struct("Head")
+            .field("status", &self.status)
+            .field("content_length", &self.content_length)
+            .field("location_host", &host)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a request failed before any body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetError {
-    /// No connection, a refused or reset one, a timeout or a bad certificate.
+    /// No connection: the name didn't resolve, the connection was refused or reset, or it timed out.
     Unreachable,
+    /// Anything else: a certificate or protocol failure, an answer that could not be read.
+    Failed,
 }
 
 /// The network.

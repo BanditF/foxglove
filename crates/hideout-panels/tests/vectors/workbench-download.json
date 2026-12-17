@@ -124,7 +124,7 @@
           "type": "label",
           "id": "wb-dl-minimax-size-0",
           "props": {
-            "text": "Size: not known until it starts",
+            "text": "Size: not known",
             "tone": ""
           }
         },
@@ -349,7 +349,7 @@
           "id": "wb-dl-minimax-status",
           "props": {
             "label": "MiniMax H3 video model",
-            "value": "There isn't room for MiniMax H3 video model: it needs 26.6 GB and C: has 20 GB free. Free up 6.6 GB on C:, then press Check again.",
+            "value": "There isn't enough room for MiniMax H3 video model: it needs 26.6 GB free (its size plus room to spare) and C: has 20 GB free. Free up 6.6 GB on C:, then press Check again.",
             "tone": "attention",
             "live": true
           }
@@ -756,7 +756,7 @@
           "type": "label",
           "id": "wb-dl-minimax-restarted",
           "props": {
-            "text": "files.example has a different copy now, so the download started again from the beginning.",
+            "text": "files.example couldn't carry on from where it stopped, so the download started again from the beginning.",
             "tone": "attention"
           }
         },
@@ -812,7 +812,7 @@
           "type": "label",
           "id": "wb-dl-minimax-restarted",
           "props": {
-            "text": "files.example has a different copy now, so the download started again from the beginning.",
+            "text": "files.example couldn't carry on from where it stopped, so the download started again from the beginning.",
             "tone": "attention"
           }
         }
@@ -1128,7 +1128,7 @@
           "id": "wb-dl-minimax-status",
           "props": {
             "label": "MiniMax H3 video model",
-            "value": "evil.example sent the download somewhere unexpected, so it was stopped. Nothing was kept. Press Close, and try again later.",
+            "value": "files.example tried to send the download to evil.example, so it was stopped. Nothing was kept. Press Close, and try again later.",
             "tone": "attention",
             "live": true
           }
@@ -1262,7 +1262,7 @@
           "id": "wb-dl-minimax-status",
           "props": {
             "label": "MiniMax H3 video model",
-            "value": "It came back different again, so files.example has changed this file. Leave it for now; nothing on this PC was changed. Press Close.",
+            "value": "It came back different again, so it can't be used right now. Nothing on this PC was changed. Press Close and leave it for now.",
             "tone": "attention",
             "live": true
           }

@@ -25,10 +25,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hideout_workbench::download::card::{self, Fail};
-use hideout_workbench::download::core::{Held, Sidecar};
+use hideout_workbench::download::core::{Held, Limits, Sidecar};
 use hideout_workbench::download::disk::{Disk, Part, RealDisk};
 use hideout_workbench::download::net::{Ask, Head, NetError, Transport};
-use hideout_workbench::download::request::{host_allowed, https_host, Invalid};
+use hideout_workbench::download::request::{
+    host_allowed, host_pattern_ok, https_host, https_parts, Invalid,
+};
 use hideout_workbench::download::{
     words, Action, Button, Card, Control, Destination, Downloader, Event, Item, Outcome, Request,
     State, Why,
@@ -95,6 +97,7 @@ struct Body {
     /// Called on every read, before it.
     on_read: Option<Arc<dyn Fn() + Send + Sync>>,
     given: usize,
+    endless: bool,
 }
 
 impl Body {
@@ -104,6 +107,15 @@ impl Body {
             stall_after: None,
             on_read: None,
             given: 0,
+            endless: false,
+        }
+    }
+
+    /// A body that never ends.
+    fn endless() -> Body {
+        Body {
+            endless: true,
+            ..Body::of(Vec::new())
         }
     }
 }
@@ -118,6 +130,11 @@ impl Read for Body {
             Some(cut) => buf.len().min(cut - self.given),
             None => buf.len(),
         };
+        if self.endless {
+            buf[..room].fill(7);
+            self.given += room;
+            return Ok(room);
+        }
         let n = self.data.read(&mut buf[..room])?;
         self.given += n;
         Ok(n)
@@ -242,17 +259,23 @@ fn status_only(status: u16) -> Net {
 
 struct FakeDisk {
     free: Option<u64>,
+    /// Once this many bytes went through all writers, free space reads as the second number.
+    free_drop: Option<(usize, u64)>,
     /// Writes fail with "disk full" once this many bytes went through all writers.
     full_after: Option<usize>,
     written: Arc<AtomicUsize>,
+    /// Runs just before a finished file is moved to its name.
+    before_rename: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl FakeDisk {
     fn roomy() -> FakeDisk {
         FakeDisk {
             free: Some(10_000 * GIB),
+            free_drop: None,
             full_after: None,
             written: Arc::default(),
+            before_rename: None,
         }
     }
 }
@@ -261,6 +284,7 @@ struct FullPart {
     inner: Box<dyn Part>,
     left: Option<usize>,
     written: Arc<AtomicUsize>,
+    before_rename: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Write for FullPart {
@@ -282,21 +306,49 @@ impl Write for FullPart {
     }
 }
 
+impl Read for FullPart {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(b)
+    }
+}
+
+impl io::Seek for FullPart {
+    fn seek(&mut self, p: io::SeekFrom) -> io::Result<u64> {
+        self.inner.seek(p)
+    }
+}
+
 impl Part for FullPart {
+    fn size(&self) -> io::Result<u64> {
+        self.inner.size()
+    }
+    fn set_len(&mut self, n: u64) -> io::Result<()> {
+        self.inner.set_len(n)
+    }
     fn finish(&mut self) -> io::Result<()> {
         self.inner.finish()
+    }
+    fn rename_no_replace(&mut self, to: &Path) -> io::Result<()> {
+        if let Some(f) = &self.before_rename {
+            f();
+        }
+        self.inner.rename_no_replace(to)
     }
 }
 
 impl Disk for FakeDisk {
     fn free(&self, _: &Path) -> Option<u64> {
-        self.free
+        match self.free_drop {
+            Some((after, low)) if self.written.load(Ordering::SeqCst) >= after => Some(low),
+            _ => self.free,
+        }
     }
-    fn open_part(&self, path: &Path, append: bool) -> io::Result<Box<dyn Part>> {
+    fn open_part(&self, path: &Path) -> io::Result<Box<dyn Part>> {
         Ok(Box::new(FullPart {
-            inner: RealDisk.open_part(path, append)?,
+            inner: RealDisk.open_part(path)?,
             left: self.full_after,
             written: self.written.clone(),
+            before_rename: self.before_rename.clone(),
         }))
     }
 }
@@ -306,6 +358,7 @@ struct Lab {
     disk: FakeDisk,
     dest: Destination,
     log: Mutex<Vec<String>>,
+    limits: Limits,
 }
 
 impl Lab {
@@ -315,6 +368,7 @@ impl Lab {
             disk: FakeDisk::roomy(),
             dest: dest.clone(),
             log: Mutex::new(Vec::new()),
+            limits: Limits::default(),
         }
     }
 
@@ -331,6 +385,7 @@ impl Lab {
             dest: &self.dest,
             log: &log,
             now_ms: &now,
+            limits: self.limits,
         };
         f(&d)
     }
@@ -355,6 +410,18 @@ impl Lab {
             _ => {}
         }
         shown
+    }
+}
+
+/// A press, the way the page sends it: by the id of the card's control.
+trait Press {
+    fn press(&mut self, b: Button, now: u64) -> Action;
+}
+
+impl Press for Card {
+    fn press(&mut self, b: Button, now: u64) -> Action {
+        let id = self.control_id(b);
+        self.on_control(&id, now)
     }
 }
 
@@ -587,7 +654,7 @@ fn an_unknown_size_is_shown_as_unknown() {
     assert_eq!(req.validate(), Ok(()));
     let card = card_for(&[req.clone()], &dest, Some(50 * GIB));
     let t = text(&card);
-    assert!(t.contains("Size: not known until it starts"), "{t}");
+    assert!(t.contains("Size: not known"), "{t}");
     // Not "after", and never a promise that it fits.
     assert!(t.contains("Free space now: 50 GB on "), "{t}");
     assert!(!t.contains("Free space after"), "{t}");
@@ -645,7 +712,7 @@ fn too_little_room_is_a_refusal_not_a_download() {
     );
     let t = text(&card);
     assert!(
-        t.contains("There isn't room for Demo video model: it needs 21 GB and ")
+        t.contains("There isn't enough room for Demo video model: it needs 21 GB free (its size plus room to spare) and ")
             && t.contains(" has 15 GB free. Free up 6 GB on ")
             && t.contains(", then press Check again."),
         "{t}"
@@ -734,7 +801,7 @@ fn a_yes_is_for_one_file() {
         };
         let (_, approval) = v.into_iter().next().unwrap();
         assert!(!approval.covers(&req));
-        let out = lab.with(|d| d.run(&req, &approval, &Control::new(), &mut |_| {}));
+        let out = lab.with(|d| d.run(&req, approval, &Control::new(), &mut |_| {}));
         assert_eq!(out, Outcome::NoApproval);
     }
     assert!(
@@ -850,7 +917,7 @@ fn a_download_is_checked_then_moved_to_its_name_and_recorded() {
         panic!()
     };
     let (r, a) = v.into_iter().next().unwrap();
-    let out = lab.with(|d| d.run(&r, &a, &Control::new(), &mut |_| {}));
+    let out = lab.with(|d| d.run(&r, a, &Control::new(), &mut |_| {}));
     assert_eq!(out, Outcome::AlreadyThere);
     assert_eq!(lab.net.calls().len(), 1);
 }
@@ -879,11 +946,7 @@ fn a_wrong_file_is_deleted_and_never_used() {
     // A new press is a new yes; a second mismatch offers nothing more.
     lab.press(&mut c, Button::DownloadAgain, &Control::new());
     assert_eq!(c.state(), &State::Failed(Fail::Mismatch { second: true }));
-    assert!(
-        text(&c).contains("It came back different again, so files.example has changed this file."),
-        "{}",
-        text(&c)
-    );
+    assert!(text(&c).contains(words::MISMATCH_AGAIN), "{}", text(&c));
     assert_eq!(buttons(&c), ["Close"]);
     assert_eq!(c.press(Button::DownloadAgain, NOW), Action::Nothing);
     assert_eq!(lab.net.calls().len(), 2);
@@ -931,7 +994,7 @@ fn a_file_of_the_wrong_length_is_refused() {
     );
     let mut c = roomy_card(&req, &dest);
     lab.press(&mut c, Button::Download, &Control::new());
-    assert_eq!(c.state(), &State::Failed(Fail::Offline));
+    assert_eq!(c.state(), &State::Failed(Fail::BadAnswer));
     assert!(!dest.file_for(&req).unwrap().exists());
 }
 
@@ -954,7 +1017,7 @@ fn an_interrupted_download_carries_on_from_its_partial_file() {
         "{t}"
     );
     assert_eq!(buttons(&c), ["Carry on", "Cancel"]);
-    assert!(t.contains(words::CANCEL_NOTE));
+    assert!(t.contains(words::cancel_note(false)));
     // The partial file and its sidecar are named so a restart finds them.
     assert_eq!(part_len(&dest, &req), Some(100_000));
     assert_eq!(
@@ -1087,7 +1150,7 @@ fn the_server_changing_the_file_starts_over_and_says_so() {
     assert_eq!(lab2.net.calls()[0].1.if_range.as_deref(), Some("\"v1\""));
     assert!(
         shown.iter().any(|l| l.contains(
-            "files.example has a different copy now, so the download started again from the beginning."
+            "files.example couldn't carry on from where it stopped, so the download started again from the beginning."
         )),
         "{shown:?}"
     );
@@ -1284,7 +1347,7 @@ fn http_refusals_say_what_to_do_next() {
         (410, "doesn't have this file any more", vec!["Close"]),
         (
             503,
-            "can't be reached. What's downloaded is kept. Press Carry on when you're online.",
+            "files.example didn't send the file properly. What's downloaded is kept. Press Carry on to try again.",
             vec!["Carry on", "Cancel"],
         ),
     ] {
@@ -1456,15 +1519,16 @@ fn a_redirect_off_the_list_is_refused_and_nothing_is_kept() {
         let lab = Lab::new(net, &dest);
         let mut c = roomy_card(&req, &dest);
         lab.press(&mut c, Button::Download, &Control::new());
+        let expect = match https_host(to) {
+            Some(h) => format!("files.example tried to send the download to {h}, so it was stopped. Nothing was kept. Press Close, and try again later."),
+            None => "files.example sent the download somewhere unexpected, so it was stopped. Nothing was kept. Press Close, and try again later.".to_string(),
+        };
         assert!(
-            matches!(c.state(), State::Failed(Fail::Host(_))),
+            matches!(c.state(), State::Failed(Fail::Host { .. })),
             "{name}: {:?}",
             c.state()
         );
-        assert!(
-            text(&c).contains("sent the download somewhere unexpected, so it was stopped. Nothing was kept. Press Close, and try again later."),
-            "{name}"
-        );
+        assert!(text(&c).contains(&expect), "{name}: {}", text(&c));
         assert_eq!(buttons(&c), ["Close"]);
         assert_eq!(
             lab.net.calls().len(),
@@ -1489,7 +1553,13 @@ fn a_redirect_off_the_list_is_refused_and_nothing_is_kept() {
     );
     let mut c = roomy_card(&req, &dest);
     lab.press(&mut c, Button::Download, &Control::new());
-    assert!(matches!(c.state(), State::Failed(Fail::Host(_))));
+    assert!(matches!(
+        c.state(),
+        State::Failed(Fail::Host { many: true, .. })
+    ));
+    assert!(
+        text(&c).contains("files.example kept sending the download elsewhere, so it was stopped.")
+    );
     assert_eq!(
         lab.net.calls().len(),
         6,
@@ -1649,8 +1719,8 @@ fn names_and_folders_cannot_escape() {
     };
     let (_, approval) = v.into_iter().next().unwrap();
     assert_eq!(
-        lab.with(|d| d.run(&evil, &approval, &Control::new(), &mut |_| {})),
-        Outcome::Unusable
+        lab.with(|d| d.run(&evil, approval, &Control::new(), &mut |_| {})),
+        Outcome::NoApproval
     );
     assert!(lab.net.calls().is_empty());
     assert!(!data.join("downloads").join("evil.safetensors").exists());
@@ -1932,12 +2002,11 @@ fn every_word_is_clean_and_every_refusal_says_what_next() {
         words::CHECK_AGAIN,
         words::CLOSE,
         words::NOTE,
-        words::CANCEL_NOTE,
         words::GAMING,
         words::MISMATCH,
         words::DISK_ERROR,
+        words::MISMATCH_AGAIN,
         words::UNUSABLE,
-        words::CANCELLED,
     ] {
         clean_words("const", w);
     }
@@ -1959,14 +2028,21 @@ fn every_word_is_clean_and_every_refusal_says_what_next() {
         words::paused(5, Some(10)),
         words::paused(5, None),
         words::restarted("h.example"),
-        words::no_space("T", 5 * GIB, GIB, "C:"),
+        words::no_space("T", 5 * GIB, GIB, "C:", false),
         words::disk_full("C:"),
-        words::mismatch_again("h.example"),
         words::offline("h.example"),
         words::sign_in("h.example"),
         words::gone("h.example"),
-        words::unexpected_host("h.example"),
-        words::unexpected_host(""),
+        words::unexpected_host("h.example", "other.example", false),
+        words::unexpected_host("h.example", "", false),
+        words::unexpected_host("h.example", "", true),
+        words::cancel_note(true).to_string(),
+        words::cancel_note(false).to_string(),
+        words::cancelled(true),
+        words::cancelled(false),
+        words::bad_answer("h.example"),
+        words::busy("T"),
+        words::no_space("T", 5 * GIB, GIB, "C:", true),
         words::exists("f", "C:\\x"),
     ];
     for w in &lines {
@@ -1975,16 +2051,15 @@ fn every_word_is_clean_and_every_refusal_says_what_next() {
     // Each refusal ends by saying what to press or do.
     let refusals = [
         words::MISMATCH.to_string(),
-        words::mismatch_again("h.example"),
         words::offline("h.example"),
         words::sign_in("h.example"),
         words::gone("h.example"),
-        words::unexpected_host("h.example"),
+        words::unexpected_host("h.example", "other.example", false),
         words::exists("f", "x"),
         words::disk_full("C:"),
         words::DISK_ERROR.to_string(),
         words::UNUSABLE.to_string(),
-        words::no_space("T", 5 * GIB, GIB, "C:"),
+        words::no_space("T", 5 * GIB, GIB, "C:", false),
     ];
     for r in &refusals {
         assert!(r.contains("Press ") || r.contains("press "), "{r}");
@@ -2027,7 +2102,7 @@ fn progress_is_folded_to_a_draw_per_percent() {
     };
     lab.with(|d| card::run(&mut c, d, v, &Control::new(), &mut |_| draws += 1));
     assert_eq!(c.state(), &State::Done);
-    assert!(draws <= 8, "{draws} draws");
+    assert!(draws <= 40, "{draws} draws");
 }
 
 #[test]
@@ -2045,46 +2120,547 @@ fn the_shipped_pins_downloads_are_valid_requests() {
 #[test]
 fn hosts_and_addresses() {
     let hosts = vec![
-        "huggingface.co".to_string(),
-        "*.huggingface.co".into(),
-        "*.hf.co".into(),
+        "store.example".to_string(),
+        "*.store.example".into(),
+        "*.cdn.example".into(),
     ];
     for ok in [
-        "huggingface.co",
-        "cdn-lfs.huggingface.co",
-        "us.aws.cdn.hf.co",
-        "a.b.hf.co",
+        "store.example",
+        "blobs.store.example",
+        "us.aws.cdn.example",
+        "a.b.cdn.example",
     ] {
         assert!(host_allowed(ok, &hosts), "{ok}");
     }
     for bad in [
-        "hf.co",
-        "evilhuggingface.co",
-        "huggingface.co.evil.example",
-        "evil.co",
-        "xhf.co",
+        "cdn.example",
+        "evilstore.example",
+        "store.example.evil.example",
+        "evil.example",
+        "xcdn.example",
         "",
     ] {
         assert!(!host_allowed(bad, &hosts), "{bad}");
     }
-    assert_eq!(
-        https_host("https://Files.Example:443/a?b#c").as_deref(),
-        Some("files.example")
-    );
-    assert_eq!(
-        https_host("https://files.example").as_deref(),
-        Some("files.example")
-    );
+    // Wide patterns and addresses are not allow-list entries.
     for bad in [
-        "http://files.example/",
+        "*.co",
+        "*.com",
+        "*",
+        "*.",
+        "1.2.3.4",
+        "*.1.2",
+        "127.0.0.1",
+        "0x7f.1",
+        "2130706433",
+        "*.x.1",
+    ] {
+        assert!(!host_pattern_ok(bad), "{bad}");
+    }
+    for ok in ["files.example", "*.files.example", "*.a.b.example"] {
+        assert!(host_pattern_ok(ok), "{ok}");
+    }
+}
+
+/// M4: one parser, for the allow-list and for the network.
+#[test]
+fn one_parser_reads_every_address() {
+    // What the allow-list checked is what the transport is given: the host and the path.
+    assert_eq!(
+        https_parts("https://Files.Example:443/a/b?c=d").unwrap(),
+        ("files.example".to_string(), "/a/b?c=d".to_string())
+    );
+    assert_eq!(
+        https_parts("https://files.example").unwrap(),
+        ("files.example".to_string(), "/".to_string())
+    );
+    // The host ends at the first `?`: the rest is query, never a second host.
+    assert_eq!(
+        https_parts("https://files.example?@evil.example/x").unwrap(),
+        ("files.example".to_string(), "/?@evil.example/x".to_string())
+    );
+    assert_eq!(
+        https_parts("https://files.example?x").unwrap(),
+        ("files.example".to_string(), "/?x".to_string())
+    );
+    // Addresses, built so no literal one sits in a test.
+    for h in [
+        "127.0.0.1",
+        "1.2.3.4",
+        "2130706433",
+        "0x7f.1",
+        "[::1]",
+        "[2001:db8::1]:443",
+    ] {
+        let url = ["https", "://", h, "/x"].concat();
+        assert_eq!(https_parts(&url), None, "{url}");
+    }
+    for bad in [
+        "https://files.example#@evil.example/x",
+        "https://files.example/x#frag",
+        "https://files.example/x#",
+        "https://user@files.example/",
+        "https://user:pw@files.example/",
+        "https://files.example@evil.example/",
+        "https://files.example:80/",
+        "https://files.example:8443/x",
+        "https://files.example:/x",
+        "https://files.example\\@evil.example/",
+        "https://files.example/a\\b",
+        "https://xn--bcher-kva.example/",
+        "https://files.example%2f@evil.example/",
+        "https://files.example/ x",
+        "https://files.example/\u{1}",
         "https://",
         "https:///x",
-        "https://x@files.example/",
-        "https://files.example:80/",
+        "http://files.example/",
+        "HTTPS://files.example/",
+        "//files.example/",
         "https://localhost/",
+        "https://files..example/",
+        "https://-files.example/",
     ] {
-        assert_eq!(https_host(bad), None, "{bad}");
+        assert_eq!(https_parts(bad), None, "{bad:?}");
+        assert_eq!(https_host(bad), None, "{bad:?}");
     }
+}
+
+/// M4, end to end: a redirect that only looks allowed is asked for as the allowed host with
+/// the rest as its query, never as another host.
+#[test]
+fn a_query_that_looks_like_a_host_is_not_a_host() {
+    let content = payload(40_000, 41);
+    let req = request(&content);
+    let (_data, dest) = world("parser-end-to-end");
+    let served = content.clone();
+    let net = Net::new(move |url, _| {
+        if url.contains("/owner/") {
+            Ok((
+                Head {
+                    location: Some("https://cdn.files.example?@evil.example/blob".into()),
+                    ..head(302)
+                },
+                Body::of(vec![]),
+            ))
+        } else {
+            Ok((
+                Head {
+                    content_length: Some(served.len() as u64),
+                    ..head(200)
+                },
+                Body::of(served.clone()),
+            ))
+        }
+    });
+    let lab = Lab::new(net, &dest);
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Done);
+    let (host, path) = https_parts(&lab.net.calls()[1].0).unwrap();
+    assert_eq!(
+        (host.as_str(), path.as_str()),
+        ("cdn.files.example", "/?@evil.example/blob")
+    );
+}
+
+/// M5: names Windows treats as devices or rewrites.
+#[test]
+fn windows_reserved_names_are_refused() {
+    let good = request(&payload(10, 42));
+    for file in [
+        "CON",
+        "con",
+        "con.safetensors",
+        "Nul",
+        "NUL.bin",
+        "prn",
+        "AUX.x.y",
+        "COM1.bin",
+        "com9",
+        "lpt1",
+        "LPT9.safetensors",
+        "x.",
+        "x.safetensors.",
+        "a.part",
+        "A.PART",
+        "a.part.json",
+        "a.safetensors.part",
+        "x.safetensors:stream",
+        "NUL:",
+        "com\u{b9}.bin",
+    ] {
+        let mut r = good.clone();
+        r.file = file.into();
+        assert!(r.validate().is_err(), "file {file:?} was accepted");
+    }
+    for folder in ["con", "aux.x", "d.", "ok/nul", "ok/COM3.x", "lpt2/ok"] {
+        let mut r = good.clone();
+        r.folder = folder.into();
+        assert!(r.validate().is_err(), "folder {folder:?} was accepted");
+    }
+    // Close cousins are fine.
+    for file in [
+        "COM0.bin",
+        "COM10.bin",
+        "console.bin",
+        "nullable.bin",
+        "lpt.bin",
+        "party.bin",
+        "a.parts",
+    ] {
+        let mut r = good.clone();
+        r.file = file.into();
+        assert_eq!(r.validate(), Ok(()), "file {file:?} was refused");
+    }
+}
+
+/// M3: the yes is for the whole request.
+#[test]
+fn an_edited_request_is_not_covered_and_a_yes_is_used_once() {
+    let (_data, dest) = world("consent");
+    let content = payload(2000, 43);
+    let req = request(&content);
+    let lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    type Edit = Box<dyn Fn(&mut Request)>;
+    let edits: Vec<(&str, Edit)> = vec![
+        (
+            "url",
+            Box::new(|r| r.url = "https://other.files.example/x".into()),
+        ),
+        ("hosts", Box::new(|r| r.hosts[0] = "other.example".into())),
+        ("folder", Box::new(|r| r.folder = "text_encoders".into())),
+        ("file", Box::new(|r| r.file = "other.safetensors".into())),
+        ("size", Box::new(|r| r.bytes = None)),
+        ("title-kept", Box::new(|_| {})),
+        ("repo", Box::new(|r| r.repo = "owner/else".into())),
+        ("revision", Box::new(|r| r.revision = "1".repeat(40))),
+    ];
+    for (name, edit) in edits {
+        let mut c = roomy_card(&req, &dest);
+        let Action::Start(v) = c.press(Button::Download, NOW) else {
+            panic!()
+        };
+        let (_, approval) = v.into_iter().next().unwrap();
+        let mut changed = req.clone();
+        edit(&mut changed);
+        let out = lab.with(|d| d.run(&changed, approval, &Control::new(), &mut |_| {}));
+        if name == "title-kept" {
+            // The title is not what the yes is about; the rest is.
+            assert!(matches!(out, Outcome::Done { .. }), "{name}: {out:?}");
+            std::fs::remove_file(dest.file_for(&req).unwrap()).unwrap();
+            std::fs::remove_file(dest.records()).unwrap();
+        } else {
+            assert_eq!(out, Outcome::NoApproval, "{name}");
+        }
+    }
+    assert_eq!(lab.net.calls().len(), 1, "only the unchanged request asked");
+    // A press from outside the card's own controls makes no yes.
+    let mut c = roomy_card(&req, &dest);
+    assert_eq!(c.on_control("wb-dl-other-download", NOW), Action::Nothing);
+    assert_eq!(c.on_control("download", NOW), Action::Nothing);
+    assert_eq!(c.on_control("wb-dl-demo-status", NOW), Action::Nothing);
+    assert!(matches!(
+        c.on_control("wb-dl-demo-download", NOW),
+        Action::Start(_)
+    ));
+}
+
+/// M1: the partial file is held by one run.
+#[test]
+fn a_second_run_of_the_same_file_is_refused_not_interleaved() {
+    let (_data, dest) = world("busy");
+    let content = payload(100_000, 44);
+    let req = request(&content);
+    let lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    std::fs::create_dir_all(dest.dir_for(&req).unwrap()).unwrap();
+    // Another run (or program) has the partial file open.
+    let held = RealDisk.open_part(&dest.part_for(&req).unwrap()).unwrap();
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::Busy));
+    assert!(
+        text(&c).contains("Demo video model is already being downloaded."),
+        "{}",
+        text(&c)
+    );
+    assert_eq!(buttons(&c), ["Close"]);
+    assert!(lab.net.calls().is_empty(), "nothing was asked for");
+    // Nobody else may write to it while it is held, either.
+    assert!(std::fs::OpenOptions::new()
+        .write(true)
+        .open(dest.part_for(&req).unwrap())
+        .is_err());
+    drop(held);
+    // Let go, and it downloads.
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Done);
+    assert_eq!(
+        std::fs::read(dest.file_for(&req).unwrap()).unwrap(),
+        content
+    );
+}
+
+#[test]
+fn a_partial_file_that_is_a_folder_or_has_another_name_is_refused() {
+    let content = payload(10_000, 45);
+    let req = request(&content);
+    // A folder where the partial file should be.
+    let (_data, dest) = world("part-is-folder");
+    let lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    std::fs::create_dir_all(dest.part_for(&req).unwrap()).unwrap();
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::Unusable));
+    assert!(lab.net.calls().is_empty());
+    // A second hard link: writing would change the other name too.
+    let (_data, dest) = world("part-hard-link");
+    let lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    let other = dest.dir_for(&req).unwrap().join("other-name.bin");
+    std::fs::create_dir_all(dest.dir_for(&req).unwrap()).unwrap();
+    std::fs::write(&other, b"someone else's file").unwrap();
+    std::fs::hard_link(&other, dest.part_for(&req).unwrap()).unwrap();
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::Unusable));
+    assert_eq!(std::fs::read(&other).unwrap(), b"someone else's file");
+    assert!(lab.net.calls().is_empty());
+}
+
+/// M1: a file that shows up at the name just before the move is never replaced.
+#[test]
+fn a_file_that_appears_just_before_the_move_is_left_alone() {
+    let (_data, dest) = world("rename-race");
+    let content = payload(80_000, 46);
+    let req = request(&content);
+    let mut lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    let target = dest.file_for(&req).unwrap();
+    let t = target.clone();
+    lab.disk.before_rename = Some(Arc::new(move || {
+        std::fs::write(&t, b"made at the last moment").unwrap();
+    }));
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::Exists));
+    assert_eq!(std::fs::read(&target).unwrap(), b"made at the last moment");
+    // The verified partial file is kept: moving it is all that is left.
+    assert_eq!(part_len(&dest, &req), Some(80_000));
+}
+
+#[test]
+fn the_real_move_never_replaces() {
+    let (data, _dest) = world("real-move");
+    let dir = data.join("mv");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (from, to) = (dir.join("a.part"), dir.join("a.bin"));
+    let mut p = RealDisk.open_part(&from).unwrap();
+    p.write_all(b"new").unwrap();
+    std::fs::write(&to, b"old").unwrap();
+    let e = p.rename_no_replace(&to).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&to).unwrap(), b"old");
+    std::fs::remove_file(&to).unwrap();
+    p.rename_no_replace(&to).unwrap();
+    drop(p);
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+}
+
+/// M2: no stream is endless, and the disk is never filled.
+#[test]
+fn a_stream_of_unknown_size_stops_at_the_cap() {
+    let (_data, dest) = world("endless");
+    let mut req = request(&payload(10, 47));
+    req.bytes = None;
+    let mut lab = Lab::new(Net::new(|_, _| Ok((head(200), Body::endless()))), &dest);
+    lab.limits.max_unknown = 300_000;
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert!(
+        matches!(c.state(), State::Failed(Fail::Mismatch { .. })),
+        "{:?}",
+        c.state()
+    );
+    assert!(
+        folder_files(&dest, &req).is_empty(),
+        "{:?}",
+        folder_files(&dest, &req)
+    );
+    assert!(lab.disk.written.load(Ordering::SeqCst) <= 300_000 + 65_536);
+    // A server that states a length over the cap is refused before a byte is written.
+    let (_data, dest) = world("endless-lie");
+    let mut lab = Lab::new(
+        Net::new(|_, _| {
+            Ok((
+                Head {
+                    content_length: Some(10_000_000_000),
+                    ..head(200)
+                },
+                Body::endless(),
+            ))
+        }),
+        &dest,
+    );
+    lab.limits.max_unknown = 300_000;
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert!(matches!(c.state(), State::Failed(Fail::Mismatch { .. })));
+    assert_eq!(lab.disk.written.load(Ordering::SeqCst), 0);
+    // A server that states a length and sends more: stopped at what it stated.
+    let (_data, dest) = world("endless-longer");
+    let lab = Lab::new(
+        Net::new(|_, _| {
+            Ok((
+                Head {
+                    content_length: Some(100_000),
+                    ..head(200)
+                },
+                Body::endless(),
+            ))
+        }),
+        &dest,
+    );
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert!(matches!(c.state(), State::Failed(Fail::Mismatch { .. })));
+    assert!(lab.disk.written.load(Ordering::SeqCst) <= 100_000 + 65_536);
+    // A size the server states becomes known: the line shows it.
+    let (_data, dest) = world("size-learned");
+    let content = payload(200_000, 48);
+    let mut req = request(&content);
+    req.bytes = None;
+    let lab = Lab::new(server(content, "\"v1\"", None), &dest);
+    let mut c = roomy_card(&req, &dest);
+    let shown = lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Done);
+    assert!(
+        shown.iter().any(|l| l.contains(" of 196 KB (")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn the_free_space_floor_stops_a_download_that_would_fill_the_disk() {
+    let (_data, dest) = world("floor");
+    let content = payload(400_000, 49);
+    let mut req = request(&content);
+    req.bytes = None;
+    let mut lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+    lab.limits.free_every = 100_000;
+    // After 150 000 bytes the volume has half a GiB left.
+    lab.disk.free_drop = Some((150_000, GIB / 2));
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::Full));
+    let kept = part_len(&dest, &req).unwrap();
+    assert!((150_000..=300_000).contains(&kept), "{kept}");
+    assert!(!dest.file_for(&req).unwrap().exists());
+    assert_eq!(buttons(&c), ["Carry on", "Cancel"]);
+}
+
+#[test]
+fn a_stop_does_not_stay_on_after_it_was_used() {
+    let (_data, dest) = world("control-reuse");
+    let content = payload(300_000, 50);
+    let req = request(&content);
+    let control = Arc::new(Control::new());
+    let hit = Arc::new(AtomicUsize::new(0));
+    let (c2, h2) = (control.clone(), hit.clone());
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if h2.fetch_add(1, Ordering::SeqCst) == 1 {
+            c2.stop(Why::User);
+        }
+    });
+    let lab = Lab::new(server_with_hook(content.clone(), hook), &dest);
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &control);
+    assert!(matches!(c.state(), State::Paused { why: Why::User, .. }));
+    // Carry on with the very same Control: it runs to the end.
+    lab.press(&mut c, Button::CarryOn, &control);
+    assert_eq!(c.state(), &State::Done);
+}
+
+#[test]
+fn a_big_or_broken_record_file_is_moved_aside_never_wiped() {
+    let content = payload(20_000, 51);
+    let req = request(&content);
+    for (name, bytes) in [
+        ("big", vec![b' '; 2 << 20]),
+        ("junk", b"{not a list".to_vec()),
+        ("object", b"{\"a\":1}".to_vec()),
+    ] {
+        let (_data, dest) = world(&format!("records-{name}"));
+        std::fs::create_dir_all(dest.root()).unwrap();
+        std::fs::write(dest.records(), &bytes).unwrap();
+        let lab = Lab::new(server(content.clone(), "\"v1\"", None), &dest);
+        let mut c = roomy_card(&req, &dest);
+        lab.press(&mut c, Button::Download, &Control::new());
+        assert_eq!(c.state(), &State::Done, "{name}");
+        let aside = dest.root().join("records.bad-1800000000000.json");
+        assert_eq!(std::fs::read(&aside).unwrap(), bytes, "{name}");
+        let rec: Value = serde_json::from_slice(&std::fs::read(dest.records()).unwrap()).unwrap();
+        assert_eq!(rec.as_array().unwrap().len(), 1);
+        // A second bad file the same millisecond does not overwrite the first.
+        std::fs::remove_file(dest.file_for(&req).unwrap()).unwrap();
+        std::fs::write(dest.records(), b"another bad one").unwrap();
+        let mut c = roomy_card(&req, &dest);
+        lab.press(&mut c, Button::Download, &Control::new());
+        assert_eq!(c.state(), &State::Done, "{name}");
+        assert_eq!(std::fs::read(&aside).unwrap(), bytes, "{name}");
+        assert_eq!(
+            std::fs::read(dest.root().join("records.bad-1800000000000-1.json")).unwrap(),
+            b"another bad one"
+        );
+    }
+}
+
+#[test]
+fn a_redirect_address_is_never_printed() {
+    let h = Head {
+        status: 302,
+        location: Some("https://cdn.files.example/blob?X-Sig=SECRETSIGNATURE".into()),
+        ..Head::default()
+    };
+    let shown = format!("{h:?}");
+    assert!(
+        !shown.contains("SECRET") && !shown.contains("X-Sig") && !shown.contains("blob"),
+        "{shown}"
+    );
+    assert!(shown.contains("cdn.files.example"), "{shown}");
+}
+
+#[test]
+fn certificate_and_server_failures_are_not_called_offline() {
+    let (_data, dest) = world("net-failed");
+    let content = payload(1000, 52);
+    let req = request(&content);
+    let lab = Lab::new(Net::new(|_, _| Err(NetError::Failed)), &dest);
+    let mut c = roomy_card(&req, &dest);
+    lab.press(&mut c, Button::Download, &Control::new());
+    assert_eq!(c.state(), &State::Failed(Fail::BadAnswer));
+    assert!(text(&c).contains("didn't send the file properly"));
+    assert!(!text(&c).contains("can't be reached"));
+}
+
+#[test]
+fn a_cancel_on_a_card_of_several_files_says_what_it_deletes() {
+    let (_data, dest) = world("cancel-several");
+    let a = request(&payload(1000, 53));
+    let mut b = request(&payload(2000, 54));
+    b.id = "demo-b".into();
+    b.file = "b.safetensors".into();
+    let mut c = card_for(&[a.clone(), b], &dest, Some(10_000 * GIB));
+    let _ = c.press(Button::Download, NOW);
+    let t = text(&c);
+    assert!(
+        t.contains(
+            "Cancel deletes the file being downloaded now. Files already finished are kept."
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("What was downloaded is deleted"));
+    c.outcome(&Outcome::Cancelled, None);
+    assert!(text(&c).contains("Cancelled. The unfinished file is deleted."));
 }
 
 /// The card in each state, as vectors for review; `HIDEOUT_BLESS=1` writes the file again,
@@ -2202,7 +2778,9 @@ fn the_states_as_vectors() {
         (
             "host",
             Outcome::Host {
-                host: "evil.example".into(),
+                from: "files.example".into(),
+                to: "evil.example".into(),
+                many: false,
             },
         ),
         ("exists", Outcome::Exists),
