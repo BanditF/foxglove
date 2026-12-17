@@ -53,6 +53,12 @@ pub enum Refusal {
     NotLocked,
     /// The folders could not be read, so nothing is assumed.
     Unreadable,
+    /// A program this install would run (uv, or the Python it makes the environment from), or a
+    /// folder it sits in, can be changed by another account.
+    Tool(Vec<String>),
+    /// Something already inside the install folder is a link, is owned by another account, or
+    /// lets another account change it: nothing there is trusted.
+    Inside(Vec<String>),
 }
 
 impl Refusal {
@@ -64,6 +70,8 @@ impl Refusal {
             Refusal::Above(v) => format!("install folder refused: {}", v.join("; ")),
             Refusal::NotLocked => "install folder refused: other accounts can write to it".into(),
             Refusal::Unreadable => "install folder refused: its access lists can't be read".into(),
+            Refusal::Tool(v) => format!("a program refused: {}", v.join("; ")),
+            Refusal::Inside(v) => format!("install folder refused: {}", v.join("; ")),
         }
     }
 
@@ -75,6 +83,8 @@ impl Refusal {
             Refusal::Hard(_) | Refusal::Above(_) => "Move the install folder somewhere only you and Windows can change (a folder inside your own user folder), or have an administrator remove other accounts' rights to delete or rename the folders above it. Then press Set up again.",
             Refusal::NotLocked => "The install folder has to be closed to other accounts first. That is a change to this PC's security that needs your own yes. Ask for it, then press Set up again.",
             Refusal::Unreadable => "Close other programs that may be using the folder, then press Set up again.",
+            Refusal::Tool(_) => "A program that setting up has to run (or the folder it is in) can be changed by other accounts on this PC, so it isn't used. Install uv and Python for all users in a folder only you, Windows and administrators can change, then press Set up again.",
+            Refusal::Inside(_) => "Something already in the install folder isn't yours alone: it is a link, or other accounts can change it. Nothing was touched. Remove the folder's contents yourself, or have an administrator fix who can change them, then press Set up again.",
         }
     }
 }
@@ -106,6 +116,84 @@ pub trait Chain {
     /// One fact for each folder from the drive root down to `root`, the root last; `None` when it
     /// can't be read.
     fn facts(&self, root: &Path) -> Option<Vec<Fact>>;
+
+    /// One fact for each file and folder under `root` (not `root` itself), never entering a link
+    /// (a link is a fact with `reparse`); `None` when it can't be read or there are too many.
+    /// A fake with nothing in it is `Some(vec![])`.
+    fn subtree(&self, _root: &Path) -> Option<Vec<Fact>> {
+        Some(Vec::new())
+    }
+}
+
+/// What another account must not hold on a program or the folder it is in: write data / add file,
+/// append / add folder, write extended attributes, delete child, delete, change permissions, take
+/// ownership, generic write, generic all.
+pub const WRITE_MASK: u32 =
+    0x2 | 0x4 | 0x10 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x4000_0000 | 0x1000_0000;
+
+/// The problems of a path to a program (the last fact is the file): a link or a foreign owner
+/// anywhere; another account able to delete, rename or re-permission any folder above; another
+/// account able to write the file or the folder it sits in (where its libraries are).
+pub fn tool_problems(facts: &[Fact]) -> Vec<String> {
+    let mut out = problems(facts);
+    let mut all = std::mem::take(&mut out.hard);
+    all.append(&mut out.above);
+    let n = facts.len();
+    for (i, f) in facts.iter().enumerate() {
+        if !f.exists {
+            all.push(format!("{} is not there", f.path));
+            continue;
+        }
+        // The file itself and the folder it sits in.
+        if i + 2 >= n {
+            for o in &f.others {
+                if o.mask & WRITE_MASK != 0 {
+                    all.push(format!("{} lets {} change it", f.path, o.name));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Judges a program's path: `Ok` only when it was read and nothing is wrong ([`tool_problems`]).
+pub fn judge_tool(facts: Option<&[Fact]>) -> Result<(), Refusal> {
+    let Some(facts) = facts.filter(|f| !f.is_empty()) else {
+        return Err(Refusal::Unreadable);
+    };
+    let p = tool_problems(facts);
+    if p.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::Tool(p))
+    }
+}
+
+/// Judges what is already inside the install folder: nothing may be a link, owned by another
+/// account, or open to another account's writes (an account holding any allow entry that is not
+/// inherit-only). A reading that failed is a refusal.
+pub fn judge_inside(facts: Option<&[Fact]>) -> Result<(), Refusal> {
+    let Some(facts) = facts else {
+        return Err(Refusal::Unreadable);
+    };
+    let mut bad = Vec::new();
+    for f in facts {
+        if f.reparse {
+            bad.push(format!("{} is a junction or link", f.path));
+        } else if !f.owner_trusted {
+            bad.push(format!("{} is owned by {}", f.path, f.owner));
+        } else if let Some(o) = f.others.iter().find(|o| o.mask & WRITE_MASK != 0) {
+            bad.push(format!("{} lets {} change it", f.path, o.name));
+        }
+        if bad.len() >= 8 {
+            break;
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::Inside(bad))
+    }
 }
 
 impl Roots {
@@ -272,6 +360,10 @@ pub struct RealChain;
 impl Chain for RealChain {
     fn facts(&self, root: &Path) -> Option<Vec<Fact>> {
         win::facts(root)
+    }
+
+    fn subtree(&self, root: &Path) -> Option<Vec<Fact>> {
+        win::subtree(root)
     }
 }
 
@@ -448,6 +540,73 @@ mod win {
         out
     }
 
+    /// The most entries a walk of the install folder reads.
+    const SUBTREE_MAX: usize = 400_000;
+
+    pub(super) fn subtree(root: &Path) -> Option<Vec<Fact>> {
+        let me = my_sid()?;
+        let trusted = [me.as_str(), SID_SYSTEM, SID_ADMINS, SID_TRUSTED_INSTALLER];
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).ok()? {
+                let p = e.ok()?.path();
+                let m = std::fs::symlink_metadata(&p).ok()?;
+                let link = crate::download::disk::is_reparse(&m);
+                let fact = one_fact(&p, link, &trusted, false)?;
+                out.push(fact);
+                if out.len() > SUBTREE_MAX {
+                    return None;
+                }
+                if m.is_dir() && !link {
+                    stack.push(p);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The fact for one existing path.
+    fn one_fact(p: &Path, reparse: bool, trusted: &[&str], locked_wanted: bool) -> Option<Fact> {
+        let r = read(p)?;
+        let mut others = Vec::new();
+        let mut closed = true;
+        match &r.allows {
+            // No access list at all lets everyone in.
+            None => {
+                closed = false;
+                others.push(Other {
+                    name: "everyone".into(),
+                    mask: GENERIC_ALL,
+                });
+            }
+            Some(allows) => {
+                for (sid, mask, inherit_only) in allows {
+                    if trusted.contains(&sid.as_str()) {
+                        continue;
+                    }
+                    // Any other account on the install folder opens it, whether or not it is inherit-only.
+                    closed = false;
+                    if !inherit_only {
+                        others.push(Other {
+                            name: sid.clone(),
+                            mask: *mask,
+                        });
+                    }
+                }
+            }
+        }
+        Some(Fact {
+            path: p.display().to_string(),
+            exists: true,
+            reparse,
+            owner_trusted: trusted.contains(&r.owner.as_str()),
+            owner: r.owner,
+            others,
+            locked: locked_wanted && r.protected && closed,
+        })
+    }
+
     pub(super) fn facts(root: &Path) -> Option<Vec<Fact>> {
         let me = my_sid()?;
         let trusted = [me.as_str(), SID_SYSTEM, SID_ADMINS, SID_TRUSTED_INSTALLER];
@@ -471,43 +630,12 @@ mod win {
                 }
                 Err(_) => return None,
             };
-            let r = read(p)?;
-            let mut others = Vec::new();
-            let mut closed = true;
-            match &r.allows {
-                // No access list at all lets everyone in.
-                None => {
-                    closed = false;
-                    others.push(Other {
-                        name: "everyone".into(),
-                        mask: GENERIC_ALL,
-                    });
-                }
-                Some(allows) => {
-                    for (sid, mask, inherit_only) in allows {
-                        if trusted.contains(&sid.as_str()) {
-                            continue;
-                        }
-                        // Any other account on the install folder opens it, whether or not it is inherit-only.
-                        closed = false;
-                        if !inherit_only {
-                            others.push(Other {
-                                name: sid.clone(),
-                                mask: *mask,
-                            });
-                        }
-                    }
-                }
-            }
-            out.push(Fact {
-                path: p.display().to_string(),
-                exists: true,
-                reparse: crate::download::disk::is_reparse(&m),
-                owner_trusted: trusted.contains(&r.owner.as_str()),
-                owner: r.owner,
-                others,
-                locked: i == last && r.protected && closed,
-            });
+            out.push(one_fact(
+                p,
+                crate::download::disk::is_reparse(&m),
+                &trusted,
+                i == last,
+            )?);
         }
         Some(out)
     }

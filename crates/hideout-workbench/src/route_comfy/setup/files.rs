@@ -223,9 +223,24 @@ pub fn write_record(pin: &Pin, uv_version: &str, installed: &str) -> Result<(), 
     let (home, pyver) = pyvenv(&cfg).ok_or(Odd::NoInterpreter)?;
     let base = Path::new(&home).join("python.exe");
     let base_size = fs_real.stat(&base).ok_or(Odd::NoInterpreter)?.size;
+    let (base_sha, _) = sha256_of(&base)?;
+    // `python312.dll` for 3.12.x, beside the interpreter: its bytes are recorded too.
+    let mut ver = pyver.split('.');
+    let dll_name = match (ver.next(), ver.next()) {
+        (Some(a), Some(b))
+            if a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            format!("python{a}{b}.dll")
+        }
+        _ => return Err(Odd::NoInterpreter),
+    };
+    let dll_path = Path::new(&home).join(&dll_name);
+    let dll_size = fs_real.stat(&dll_path).ok_or(Odd::NoInterpreter)?.size;
+    let (dll_sha, _) = sha256_of(&dll_path)?;
     let record: Value = json!({
         "version": 1, "commit": pin.commit, "folder": pin.folder, "installed": installed, "uv": uv_version,
-        "python": {"path": base.to_string_lossy(), "size": base_size, "version": pyver},
+        "python": {"path": base.to_string_lossy(), "size": base_size, "version": pyver, "sha256": base_sha,
+                   "dll": {"name": dll_name, "size": dll_size, "sha256": dll_sha}},
         "files": Value::Object(files),
     });
     let tmp = dir.join(format!("{RECORD}.tmp"));

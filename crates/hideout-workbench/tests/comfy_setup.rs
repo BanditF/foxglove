@@ -119,15 +119,24 @@ fn the_uv_words_are_the_scripts() {
     }
     assert_eq!(
         uv::args_python_find(&pin),
-        ["python", "find", &pin.python, "--no-python-downloads"]
+        [
+            "python",
+            "find",
+            "--system",
+            &pin.python,
+            "--no-python-downloads"
+        ]
     );
-    assert!(SCRIPT.contains("@('python', 'find', $p.python, '--no-python-downloads')"));
+    assert!(SCRIPT.contains("@('python', 'find', '--system', $p.python, '--no-python-downloads')"));
     let v = uv::args_venv(Path::new(r"C:\py\python.exe"), Path::new(r"C:\x\.venv")).unwrap();
     assert_eq!(&v[..1], ["venv"]);
     assert_eq!(&v[3..5], ["--no-python-downloads", "--quiet"]);
     assert!(SCRIPT.contains("'--no-python-downloads', '--quiet', (Join-Path $app '.venv')"));
     // The child's variables: the same two the script sets.
-    let env = uv::child_env(&|n| (n == "PATH").then(|| OsString::from("p")));
+    let env = uv::child_env(
+        &|n| (n == "PATH").then(|| OsString::from("p")),
+        Path::new(r"C:/x/_uv-cache"),
+    );
     assert!(env.iter().any(|(k, v)| k == "UV_NO_CONFIG" && v == "1"));
     assert!(env
         .iter()
@@ -154,11 +163,14 @@ fn the_child_gets_no_secret_and_no_setting_of_the_apps() {
     .iter()
     .map(|n| ((*n).to_string(), OsString::from("v")))
     .collect();
-    let env = uv::child_env(&|n| {
-        all.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(n))
-            .map(|(_, v)| v.clone())
-    });
+    let env = uv::child_env(
+        &|n| {
+            all.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| v.clone())
+        },
+        Path::new(r"C:/x/_uv-cache"),
+    );
     let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
     for banned in [
         "ANTHROPIC_API_KEY",
@@ -654,25 +666,117 @@ fn a_junction_in_the_way_is_never_entered() {
     std::fs::create_dir_all(&outside).unwrap();
     let dest = base.join("app.new");
     std::fs::create_dir_all(&dest).unwrap();
-    // `mklink /j` needs no privilege; the folder is made inside the new destination before the unpack.
-    // (A destination that exists is refused, so the junction is placed by a hook: use the files module.)
     let link = dest.join("comfy");
-    use std::os::windows::process::CommandExt;
-    let ok = std::process::Command::new("cmd")
-        .creation_flags(0x08000000)
-        .args(["/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(&outside)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    assert!(ok, "a junction could not be made here");
+    junction(&link, &outside);
     assert_eq!(
         hideout_workbench::route_comfy::setup::files::assert_no_links(&dest, &[]),
         Err(hideout_workbench::route_comfy::setup::files::Odd::Link)
     );
     assert!(hideout_workbench::route_comfy::setup::files::remove_tree(&dest).is_err());
     assert!(outside.exists(), "a delete never goes through a junction");
+    let _ = std::fs::remove_dir(&link);
+}
+
+/// Makes `link` a junction to the folder `target`, with the system's own calls (a reparse point
+/// set on a new folder): no process starts and no right beyond the user's own is needed.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    std::fs::create_dir(link).unwrap();
+    let real = std::fs::canonicalize(target).unwrap();
+    let shown = real.display().to_string();
+    let target = PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown));
+    let sub: Vec<u16> = format!(r"\??\{}", target.display())
+        .encode_utf16()
+        .collect();
+    let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let mut names = sub.clone();
+    names.push(0);
+    names.extend(&print);
+    names.push(0);
+    let mut buf = Vec::new();
+    buf.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend(((8 + names.len() * 2) as u16).to_le_bytes());
+    buf.extend(0u16.to_le_bytes());
+    buf.extend(0u16.to_le_bytes());
+    buf.extend(((sub.len() * 2) as u16).to_le_bytes());
+    buf.extend((((sub.len() + 1) * 2) as u16).to_le_bytes());
+    buf.extend(((print.len() * 2) as u16).to_le_bytes());
+    for u in names {
+        buf.extend(u.to_le_bytes());
+    }
+    let wide: Vec<u16> = link.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a handle opened here and closed below; the buffers outlive the calls.
+    unsafe {
+        let h = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        );
+        assert!(h != INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            FSCTL_SET_REPARSE_POINT,
+            buf.as_ptr().cast(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut got,
+            std::ptr::null_mut(),
+        );
+        let err = io::Error::last_os_error();
+        CloseHandle(h);
+        assert!(ok != 0, "junction: {err}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_that_appears_during_the_unpack_is_never_written_through() {
+    // A folder the unpack made is swapped for a junction between two entries (the stop check runs
+    // before each entry): the next entry must be refused and nothing may land outside.
+    let base = scratch::temp_dir().join("junction_mid");
+    let _ = std::fs::remove_dir_all(&base);
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let dest = base.join("app.new");
+    let z = build_zip(&[
+        ("T/", b""),
+        ("T/d/", b""),
+        ("T/d/f1.py", b"one"),
+        ("T/d/f2.py", b"two"),
+    ]);
+    let swapped = AtomicBool::new(false);
+    let d = dest.join("d");
+    let stop = || {
+        if !swapped.load(Ordering::SeqCst) && d.is_dir() {
+            std::fs::remove_dir(&d).unwrap();
+            junction(&d, &outside);
+            swapped.store(true, Ordering::SeqCst);
+        }
+        false
+    };
+    let r = unpack::extract(Cursor::new(z), &dest, &unpack::Limits::default(), &stop);
+    assert!(swapped.load(Ordering::SeqCst), "the swap ran");
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing was written through the junction"
+    );
+    let _ = std::fs::remove_dir(&d);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -821,11 +925,13 @@ struct FakeUv {
     base_python: PathBuf,
     script: Mutex<UvScript>,
     calls: Mutex<Vec<Vec<String>>>,
+    caches: Mutex<Vec<PathBuf>>,
 }
 
 impl Runner for FakeUv {
     fn run(&self, _uv: &Path, call: &Call, _limit: Duration) -> Result<Ran, RunError> {
         self.calls.lock().unwrap().push(call.args.clone());
+        self.caches.lock().unwrap().push(call.cache.clone());
         let s = self.script.lock().unwrap();
         let a = &call.args;
         let ran = |code: i32, out: &str, err: &str| {
@@ -885,11 +991,43 @@ impl Runner for FakeUv {
     }
 }
 
-struct FakeChain(Mutex<Option<Vec<Fact>>>);
+/// The root's facts, the facts of a program's path (a path ending `.exe` or `.dll`: safe unless its
+/// text holds one of the `bad` words, then another account can write the file and its folder), and
+/// what is inside the root (nothing unless `inside` is set).
+struct FakeChain(
+    Mutex<Option<Vec<Fact>>>,
+    Mutex<Vec<String>>,
+    Mutex<Option<Vec<Fact>>>,
+);
 
 impl Chain for FakeChain {
-    fn facts(&self, _root: &Path) -> Option<Vec<Fact>> {
+    fn facts(&self, path: &Path) -> Option<Vec<Fact>> {
+        let text = path.display().to_string();
+        if text.ends_with(".exe") || text.ends_with(".dll") {
+            let mut f = safe_chain(path);
+            if self
+                .1
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| text.contains(w.as_str()))
+            {
+                let n = f.len();
+                for fact in &mut f[n - 2..] {
+                    fact.others.push(Other {
+                        name: r"BUILTIN\Users".into(),
+                        mask: 0x2,
+                    });
+                }
+            }
+            return Some(f);
+        }
         self.0.lock().unwrap().clone()
+    }
+
+    fn subtree(&self, _root: &Path) -> Option<Vec<Fact>> {
+        // Unset: nothing is inside. (`Some(None)` is not a case: an unreadable folder is `Unreadable` in the real reading.)
+        Some(self.2.lock().unwrap().clone().unwrap_or_default())
     }
 }
 
@@ -930,6 +1068,8 @@ struct World {
     reads: AtomicUsize,
     decline: AtomicBool,
     serve_bad_archive: Arc<AtomicBool>,
+    /// The lock file on disk is changed at the first look after it is written (once).
+    tamper_lock: AtomicBool,
 }
 
 const COMMIT_TOP: &str = "ComfyUI-ca3c529cfa8ae81da014258fe34287a02d5279c1";
@@ -978,6 +1118,7 @@ impl World {
         let py = base.join("python312");
         std::fs::create_dir_all(&py).unwrap();
         std::fs::write(py.join("python.exe"), b"base interpreter").unwrap();
+        std::fs::write(py.join("python312.dll"), b"interpreter library").unwrap();
 
         let mut pin = Pin::shipped().unwrap();
         pin.root = base.join("runtimes");
@@ -1051,13 +1192,19 @@ impl World {
                 base_python: py.join("python.exe"),
                 script: Mutex::new(UvScript::default()),
                 calls: Mutex::new(Vec::new()),
+                caches: Mutex::new(Vec::new()),
             },
-            chain: FakeChain(Mutex::new(Some(safe_chain(&roots_root)))),
+            chain: FakeChain(
+                Mutex::new(Some(safe_chain(&roots_root))),
+                Mutex::new(Vec::new()),
+                Mutex::new(None),
+            ),
             gaming: AtomicBool::new(false),
             gaming_after: Mutex::new(None),
             reads: AtomicUsize::new(0),
             decline: AtomicBool::new(false),
             serve_bad_archive: bad,
+            tamper_lock: AtomicBool::new(false),
             pin,
         }
     }
@@ -1101,7 +1248,19 @@ impl World {
         };
         let home = self.uv_home.as_os_str().to_owned();
         let env = move |n: &str| (n == "USERPROFILE").then(|| home.clone());
+        let lock_file = roots.root().join("_lock").join(&self.pin.lock);
         let gaming = || {
+            if self.tamper_lock.load(Ordering::SeqCst) && lock_file.is_file() {
+                // Between the step that wrote the lock and the one that hands it to uv.
+                self.tamper_lock.store(false, Ordering::SeqCst);
+                let mut t = std::fs::read(&lock_file).unwrap();
+                t.extend_from_slice(
+                    b"
+evil==9.9.9 --hash=sha256:00
+",
+                );
+                std::fs::write(&lock_file, t).unwrap();
+            }
             if self.gaming.load(Ordering::SeqCst) {
                 return Some(Cause::Toggle);
             }
@@ -1496,16 +1655,13 @@ fn the_online_step_needs_its_own_yes() {
         wheels: Some(yes),
     });
     assert!(r.is_ok(), "{r:?}");
+    // An app with no record is not adopted: the archive (and nothing else) is fetched again.
     assert_eq!(
         w.net_calls().len(),
-        before,
-        "the archive was not fetched again"
+        before + 1,
+        "only the archive is fetched again"
     );
     assert_eq!(steps_run(&events)[0], Step::Root);
-    assert!(
-        events.contains(&Event::Skipped(Step::Archive))
-            && events.contains(&Event::Skipped(Step::Unpack))
-    );
     let calls = w.uv_calls();
     let online = calls
         .iter()
@@ -1587,14 +1743,13 @@ fn a_half_finished_run_carries_on_and_an_installed_copy_is_only_checked() {
     assert!(w.app().join("main.py").is_file());
     w.uv_script().venv_fails = false;
     let net = w.net_calls().len();
-    let (r, events) = w.run(Asked::default());
+    // An app folder with no record is not adopted (nothing proves it): it is fetched and unpacked again.
+    let (r, _events) = w.run(Asked::default());
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(
-        w.net_calls().len(),
-        net,
-        "the unpacked app is not fetched again"
+    assert!(
+        w.net_calls().len() > net,
+        "an app nothing proves is fetched again, not adopted"
     );
-    assert!(events.contains(&Event::Skipped(Step::Swap)));
     // Installed: only the check, no uv, no network.
     let (uv_before, net_before) = (w.uv_calls().len(), w.net_calls().len());
     let (r, events) = w.run(Asked::default());
@@ -1800,4 +1955,317 @@ fn the_archive_request_is_the_pins_and_valid() {
         "the size is not known: it is shown as not known, never as 0"
     );
     let _ = PIN_TOML;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review of PR 2038: the programs this install runs, the cache, and what is already in the folder.
+
+/// A zip whose central directory says the file is smaller than the bytes it really holds.
+fn lying_zip() -> Vec<u8> {
+    let big = vec![b'a'; 4000];
+    let mut z = build_zip(&[("ComfyUI-x/", b""), ("ComfyUI-x/main.py", &big)]);
+    let at = (0..z.len() - 4)
+        .rev()
+        .find(|&i| &z[i..i + 4] == b"PK\x01\x02")
+        .expect("a central directory entry");
+    // Central directory entry: signature, 20 bytes of fields, then the uncompressed size at +24.
+    assert_eq!(
+        u32::from_le_bytes(z[at + 24..at + 28].try_into().unwrap()),
+        4000
+    );
+    z[at + 24..at + 28].copy_from_slice(&10u32.to_le_bytes());
+    z
+}
+
+#[test]
+fn a_zip_that_lies_about_its_sizes_is_corrupt_and_leaves_nothing() {
+    let (r, dest) = extract_to("lying", lying_zip(), unpack::Limits::default());
+    assert_eq!(
+        r,
+        Err(unpack::Error::Corrupt),
+        "never one byte past the declared size"
+    );
+    if let Ok(m) = std::fs::metadata(dest.join("main.py")) {
+        assert!(
+            m.len() <= 11,
+            "no more than the declared size was written: {}",
+            m.len()
+        );
+    }
+    // Through the install: the archive passes its pinned hash (it is the one the pin names here),
+    // the unpack stops, and the new folder is removed.
+    let w = World::with_zip("lying_setup", lying_zip());
+    let (r, _) = w.run(Asked::default());
+    assert_eq!(r, Err(Failure::Unpack(unpack::Error::Corrupt)));
+    assert!(!w.pin.dir().join("app.new").exists());
+    assert!(!w.app().exists());
+    assert!(w.uv_calls().is_empty());
+}
+
+#[test]
+fn a_lock_changed_on_disk_before_uv_reads_it_is_never_installed() {
+    let w = World::new("lock_tamper");
+    w.tamper_lock.store(true, Ordering::SeqCst);
+    let (r, _) = w.run(Asked::default());
+    assert_eq!(r, Err(Failure::LockDiffers));
+    assert!(
+        !w.uv_calls().iter().any(|c| c[0] == "pip"),
+        "uv was never asked to install: {:?}",
+        w.uv_calls()
+    );
+}
+
+#[test]
+fn the_childs_path_is_the_windows_folders_only_and_its_cache_is_the_installs() {
+    let parent: Vec<(&str, &str)> = vec![
+        (
+            "PATH",
+            r"C:\ProgramData\HP\LCDDisplayHelper\bin;C:\AI\scripts;C:\Python312",
+        ),
+        ("SYSTEMROOT", r"C:\Windows"),
+        ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+        ("TEMP", r"C:\Users\u\AppData\Local\Temp"),
+        ("TMP", r"C:\Users\u\AppData\Local\Temp"),
+        ("VIRTUAL_ENV", r"C:\v"),
+        ("UV_CACHE_DIR", r"C:\other"),
+    ];
+    let cache = PathBuf::from(r"C:\AI\runtimes\hideout\comfyui\_uv-cache");
+    let env = uv::child_env(
+        &|n| {
+            parent
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| OsString::from(v))
+        },
+        &cache,
+    );
+    let get = |k: &str| {
+        env.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.to_string_lossy().to_string())
+    };
+    let path = get("PATH").unwrap();
+    assert_eq!(path.to_lowercase(), r"c:\windows\system32;c:\windows");
+    assert!(!path.contains("HP") && !path.contains("AI") && !path.contains("Python"));
+    assert_eq!(get("UV_CACHE_DIR").unwrap(), cache.display().to_string());
+    let tmp = cache.join("tmp").display().to_string();
+    assert_eq!(get("TEMP"), Some(tmp.clone()));
+    assert_eq!(get("TMP"), Some(tmp));
+    assert!(get("VIRTUAL_ENV").is_none());
+    // No name twice.
+    let mut names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    let n = names.len();
+    names.dedup();
+    assert_eq!(n, names.len(), "{names:?}");
+    // The interpreter is looked for among the system's own, never in an environment.
+    assert_eq!(
+        uv::args_python_find(&Pin::shipped().unwrap())[2],
+        "--system"
+    );
+}
+
+#[test]
+fn uv_gets_its_cache_under_the_checked_folder_for_every_call() {
+    let w = World::new("cache_place");
+    assert!(w.run(Asked::default()).0.is_ok());
+    let caches = w.uv.caches.lock().unwrap().clone();
+    assert!(caches.len() >= 4);
+    for c in caches {
+        assert_eq!(c, w.root_dir.join("_uv-cache"));
+    }
+}
+
+#[test]
+fn an_interpreter_another_account_can_write_is_refused_before_uv_makes_anything() {
+    let w = World::new("py_writable");
+    w.chain.1.lock().unwrap().push("python312".into());
+    let (r, _) = w.run(Asked::default());
+    assert!(
+        matches!(&r, Err(Failure::Folder(Refusal::Tool(v))) if v[0].contains("lets BUILTIN")),
+        "{r:?}"
+    );
+    assert!(
+        !w.uv_calls().iter().any(|c| c[0] == "venv" || c[0] == "pip"),
+        "nothing was made or installed: {:?}",
+        w.uv_calls()
+    );
+    assert!(!w.app().join(".venv").exists());
+    // The words for the user say what to do.
+    let Err(Failure::Folder(f)) = r else {
+        unreachable!()
+    };
+    assert!(f.next_step().contains("Set up") && f.next_step().is_ascii());
+}
+
+#[test]
+fn uv_itself_another_account_can_write_is_refused_before_it_runs() {
+    let w = World::new("uv_writable");
+    w.chain.1.lock().unwrap().push("uv.exe".into());
+    let (r, _) = w.run(Asked::default());
+    assert!(matches!(r, Err(Failure::Folder(Refusal::Tool(_)))), "{r:?}");
+    assert!(w.uv_calls().is_empty(), "uv never ran");
+}
+
+#[test]
+fn a_program_is_judged_like_the_folder_is() {
+    use hideout_workbench::route_comfy::setup::root::{judge_tool, tool_problems};
+    let ok = safe_chain(Path::new(r"C:\Program Files\Python312\python.exe"));
+    assert_eq!(judge_tool(Some(&ok)), Ok(()));
+    assert_eq!(judge_tool(None), Err(Refusal::Unreadable));
+    assert_eq!(judge_tool(Some(&[])), Err(Refusal::Unreadable));
+    // A junction, a foreign owner, an ancestor others can delete from, the file or its folder open to writes.
+    let mut f = ok.clone();
+    f[1].reparse = true;
+    assert!(!tool_problems(&f).is_empty());
+    let mut f = ok.clone();
+    f[2].owner_trusted = false;
+    f[2].owner = "S-1-5-21-9".into();
+    assert!(tool_problems(&f)
+        .iter()
+        .any(|p| p.contains("owned by S-1-5-21-9")));
+    let mut f = ok.clone();
+    f[1].others.push(Other {
+        name: "BUILTIN\\Users".into(),
+        mask: 0x10000,
+    });
+    assert!(tool_problems(&f)
+        .iter()
+        .any(|p| p.contains("delete, rename")));
+    for (i, what) in [(2usize, "its folder"), (3usize, "the file")] {
+        let mut f = ok.clone();
+        f[i].others.push(Other {
+            name: "BUILTIN\\Users".into(),
+            mask: 0x2,
+        });
+        assert!(
+            matches!(judge_tool(Some(&f)), Err(Refusal::Tool(_))),
+            "{what}"
+        );
+    }
+    // Read and run only: fine, however many accounts hold it.
+    let mut f = ok.clone();
+    f[3].others.push(Other {
+        name: "BUILTIN\\Users".into(),
+        mask: 0x1200A9,
+    });
+    assert_eq!(judge_tool(Some(&f)), Ok(()));
+    // A file that is not there is a refusal.
+    let mut f = ok;
+    f[3].exists = false;
+    assert!(matches!(judge_tool(Some(&f)), Err(Refusal::Tool(_))));
+}
+
+#[test]
+fn what_is_inside_the_folder_is_not_trusted_unless_it_is_ours_and_closed() {
+    use hideout_workbench::route_comfy::setup::root::judge_inside;
+    assert_eq!(judge_inside(Some(&[])), Ok(()));
+    assert_eq!(judge_inside(None), Err(Refusal::Unreadable));
+    let mut link = fact(r"C:\r\a\.venv");
+    link.reparse = true;
+    let mut foreign = fact(r"C:\r\a\main.py");
+    foreign.owner = "S-1-5-21-9".into();
+    foreign.owner_trusted = false;
+    let mut open = fact(r"C:\r\a\x.py");
+    open.others.push(Other {
+        name: "S-1-5-21-9".into(),
+        mask: 0x1F01FF,
+    });
+    let mut readonly = fact(r"C:\r\a\ok.py");
+    readonly.others.push(Other {
+        name: "BUILTIN\\Users".into(),
+        mask: 0x1200A9,
+    });
+    for bad in [link, foreign, open] {
+        let r = judge_inside(Some(&[fact(r"C:\r\fine.txt"), bad.clone()]));
+        assert!(
+            matches!(&r, Err(Refusal::Inside(v)) if v.len() == 1 && v[0].contains(&bad.path)),
+            "{r:?}"
+        );
+        assert!(r.unwrap_err().next_step().contains("Set up"));
+    }
+    assert_eq!(judge_inside(Some(&[readonly])), Ok(()));
+}
+
+#[test]
+fn a_foreign_leftover_in_the_install_folder_stops_the_install_before_anything_is_read_or_run() {
+    let w = World::new("inside_foreign");
+    // A whole install, then another account plants a changed record and files in it.
+    assert!(w.run(Asked::default()).0.is_ok());
+    let (uv_before, net_before) = (w.uv_calls().len(), w.net_calls().len());
+    let mut planted = fact(&w.pin.dir().join("install.json").display().to_string());
+    planted.owner = "S-1-5-21-9".into();
+    planted.owner_trusted = false;
+    *w.chain.2.lock().unwrap() = Some(vec![planted]);
+    let (r, events) = w.run(Asked::default());
+    assert!(
+        matches!(&r, Err(Failure::Folder(Refusal::Inside(_)))),
+        "{r:?}"
+    );
+    assert!(
+        events.is_empty(),
+        "judged before the first step: {events:?}"
+    );
+    assert_eq!(
+        (w.uv_calls().len(), w.net_calls().len()),
+        (uv_before, net_before)
+    );
+    // A junction, and a reading that fails, are refusals too.
+    let mut link = fact(&w.app().join(".venv").display().to_string());
+    link.reparse = true;
+    *w.chain.2.lock().unwrap() = Some(vec![link]);
+    assert!(matches!(
+        w.run(Asked::default()).0,
+        Err(Failure::Folder(Refusal::Inside(_)))
+    ));
+}
+
+#[test]
+fn an_environment_this_run_did_not_make_is_never_used() {
+    let w = World::new("planted_venv");
+    // A program folder and an environment appear before the first run (not by this install).
+    let venv = w.app().join(".venv").join("Scripts");
+    std::fs::create_dir_all(&venv).unwrap();
+    std::fs::write(w.app().join("main.py"), b"print('planted')").unwrap();
+    std::fs::write(venv.join("python.exe"), b"planted program").unwrap();
+    let (r, _) = w.run(Asked::default());
+    assert!(r.is_ok(), "{r:?}");
+    // The app was unpacked again from the pinned archive, the environment made by uv this run.
+    assert_ne!(
+        std::fs::read(w.app().join("main.py")).unwrap(),
+        b"print('planted')"
+    );
+    assert_eq!(
+        std::fs::read(venv.join("python.exe")).unwrap(),
+        b"launcher-bytes"
+    );
+    let kinds: Vec<String> = w.uv_calls().iter().map(|c| c[0].clone()).collect();
+    assert_eq!(kinds, ["--version", "python", "venv", "pip"]);
+    assert_eq!(install::check(&RealFs, &w.pin, true), Verdict::Ok);
+}
+
+#[test]
+fn the_record_holds_the_interpreters_bytes_and_a_change_of_them_is_a_repair() {
+    let w = World::new("py_hash");
+    assert!(w.run(Asked::default()).0.is_ok());
+    let rec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(w.pin.dir().join("install.json")).unwrap()).unwrap();
+    assert_eq!(rec["python"]["sha256"], sha(b"base interpreter"));
+    assert_eq!(rec["python"]["dll"]["name"], "python312.dll");
+    assert_eq!(rec["python"]["dll"]["sha256"], sha(b"interpreter library"));
+    // The same size, other bytes: the old size check passed this.
+    let py = w.uv.base_python.clone();
+    std::fs::write(&py, b"base interpreteR").unwrap();
+    assert!(matches!(
+        w.run(Asked::default()).0,
+        Err(Failure::CheckFailed { .. }) | Err(Failure::NeedsRepair(_))
+    ));
+    std::fs::write(&py, b"base interpreter").unwrap();
+    assert!(w.run(Asked::default()).0.is_ok());
+    let dll = py.with_file_name("python312.dll");
+    std::fs::write(&dll, b"interpreter libraRy").unwrap();
+    assert!(matches!(
+        w.run(Asked::default()).0,
+        Err(Failure::CheckFailed { .. }) | Err(Failure::NeedsRepair(_))
+    ));
 }

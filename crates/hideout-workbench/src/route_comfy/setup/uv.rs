@@ -9,6 +9,13 @@
 //!   (no build step runs, so no unhashed build requirement is fetched; the lock's hashes judge every
 //!   part). `--index-strategy unsafe-best-match` with the extra torch index is safe only with them.
 //!   Python is found, never downloaded (`--no-python-downloads`). The first install is `--offline`.
+//! - **Nothing outside the judged folders is run or trusted.** uv runs Python interpreters (to read
+//!   their version) and installs what its cache holds, so: its `PATH` is only the Windows folders
+//!   (never the user's, which holds folders other accounts can write), `python find` is `--system`
+//!   (no `.venv` in the folder or any parent folder, none of the user's environments), the
+//!   interpreter it names and uv itself are judged first ([`super::root::judge_tool`]), and its
+//!   cache and temporary folders are under the install folder (`UV_CACHE_DIR`, `TEMP`, `TMP`), so
+//!   what `--offline` finds was put there by this install.
 //! - **The child's own world.** [`ProcRunner`] starts it hidden, below normal priority, in its own
 //!   Job Object (kill on close, 6 GiB of memory), with a scrubbed environment: only the Windows
 //!   variables an ordinary program needs plus `UV_NO_CONFIG=1`, `UV_PYTHON_DOWNLOADS=never`, no
@@ -53,6 +60,8 @@ pub struct Call {
     pub args: Vec<String>,
     /// The folder it runs in (the install folder).
     pub cwd: PathBuf,
+    /// uv's cache folder, under the install folder (`UV_CACHE_DIR`); its `tmp` inside is `TEMP`.
+    pub cache: PathBuf,
 }
 
 /// Starts uv. The real one is [`ProcRunner`]; tests supply a fake.
@@ -65,11 +74,13 @@ pub fn args_version() -> Vec<String> {
     vec!["--version".into()]
 }
 
-/// `uv python find <python> --no-python-downloads`.
+/// `uv python find --system <python> --no-python-downloads` (`--system`: no environment in the folder
+/// or a parent folder, no user environment).
 pub fn args_python_find(pin: &Pin) -> Vec<String> {
     vec![
         "python".into(),
         "find".into(),
+        "--system".into(),
         pin.python.clone(),
         "--no-python-downloads".into(),
     ]
@@ -182,13 +193,36 @@ pub fn find(
         .find(|c| c.is_absolute() && is_file(c))
 }
 
-/// The environment the child gets: names and values, nothing else.
-pub fn child_env(parent: &dyn Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
+/// The environment the child gets: names and values, nothing else. `PATH` is the Windows folders
+/// only (`SYSTEMROOT\System32;SYSTEMROOT`), never the user's; the cache and temporary folders are
+/// the install's own.
+pub fn child_env(
+    parent: &dyn Fn(&str) -> Option<OsString>,
+    cache: &Path,
+) -> Vec<(String, OsString)> {
     let mut v: Vec<(String, OsString)> = Vec::new();
+    let root = parent("SYSTEMROOT")
+        .or_else(|| parent("WINDIR"))
+        .unwrap_or_else(|| OsString::from(r"C:\Windows"));
     for name in hideout_acp::env::WINDOWS_VARS {
+        if matches!(*name, "PATH" | "TEMP" | "TMP") {
+            continue;
+        }
         if let Some(val) = parent(name) {
             v.push(((*name).to_string(), val));
         }
+    }
+    let r = Path::new(&root);
+    let path = std::env::join_paths([r.join("System32"), r.to_path_buf()])
+        .unwrap_or_else(|_| OsString::from(r"C:\Windows\System32"));
+    v.push(("PATH".to_string(), path));
+    let tmp = cache.join("tmp");
+    for (k, val) in [
+        ("TEMP", tmp.clone().into_os_string()),
+        ("TMP", tmp.into_os_string()),
+        ("UV_CACHE_DIR", cache.as_os_str().to_owned()),
+    ] {
+        v.push((k.to_string(), val));
     }
     for (k, val) in [
         ("UV_NO_CONFIG", "1"),
@@ -244,6 +278,8 @@ pub struct ProcRunner;
 impl Runner for ProcRunner {
     fn run(&self, uv: &Path, call: &Call, limit: Duration) -> Result<Ran, RunError> {
         use std::process::{Command, Stdio};
+        // The cache and its temporary folder are the install's own, made before uv starts.
+        std::fs::create_dir_all(call.cache.join("tmp")).map_err(|_| RunError::NotStarted)?;
         let job = hideout_acp::job::EngineJob::create(JOB_MIB).map_err(|_| RunError::NotStarted)?;
         let mut cmd = Command::new(uv);
         cmd.args(&call.args)
@@ -252,7 +288,7 @@ impl Runner for ProcRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
-        for (k, v) in child_env(&|n| std::env::var_os(n)) {
+        for (k, v) in child_env(&|n| std::env::var_os(n), &call.cache) {
             cmd.env(k, v);
         }
         let mut child = job.spawn(cmd).map_err(|_| RunError::NotStarted)?;

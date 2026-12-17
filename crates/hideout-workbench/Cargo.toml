@@ -35,7 +35,7 @@ sha2 = "0.10"
 toml = "0.9"
 # (G4f) The pinned archive is read by the zip reader (MIT) with deflate only; every entry name, size and
 # type is judged by `route_comfy::unpack` before a byte is written.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # The store's atomic replace (MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH), and the
 # local route (A3 S2): Thicket's GPU lock (an overlapped byte-range lock), the tool's runs

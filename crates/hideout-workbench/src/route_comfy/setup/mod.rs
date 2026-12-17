@@ -302,6 +302,9 @@ pub struct Setup<'a> {
 
 /// The folder for the maker's work while it installs: the lock for uv.
 const LOCK_DIR: &str = "_lock";
+/// uv's cache, inside the judged install folder (`UV_CACHE_DIR`): what `--offline` finds there was
+/// put there by this install, not by another account.
+pub const CACHE_DIR: &str = "_uv-cache";
 /// Room the archive step wants on the install folder's drive (the script's `Assert-Space 6GB`) and
 /// the margin beyond it.
 pub const ARCHIVE_ROOM: u64 = 6 << 30;
@@ -314,7 +317,7 @@ impl Setup<'_> {
         self.pin_ok()?;
         // The folder is judged before anything in it is read, so a folder another account can change is
         // never trusted for its record either. (The step runs again in its place, and says so.)
-        root::judge(self.chain.facts(self.roots.root()).as_deref()).map_err(Failure::Folder)?;
+        self.judge_root()?;
         let state = self.state()?;
         let steps = plan(state);
         let of = steps.len();
@@ -337,6 +340,23 @@ impl Setup<'_> {
             set_up: state != State::Installed,
             models,
         })
+    }
+
+    /// The folder, then what is already in it: nothing there is trusted unless it is a plain file
+    /// or folder owned by this user, SYSTEM or Administrators that no other account can change.
+    fn judge_root(&self) -> Result<(), Failure> {
+        let root = self.roots.root();
+        root::judge(self.chain.facts(root).as_deref()).map_err(Failure::Folder)?;
+        root::judge_inside(self.chain.subtree(root).as_deref()).map_err(Failure::Folder)
+    }
+
+    /// A program this install runs, judged as the folder is: the file and every folder above it.
+    fn judge_program(&self, p: &Path) -> Result<(), Failure> {
+        root::judge_tool(self.chain.facts(p).as_deref()).map_err(Failure::Folder)
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.roots.root().join(CACHE_DIR)
     }
 
     fn refuse_if_gaming(&self) -> Result<(), Failure> {
@@ -395,7 +415,13 @@ impl Setup<'_> {
             Ok(_) => {
                 let main = app.join("main.py");
                 match fs::symlink_metadata(&main) {
-                    Ok(m) if m.is_file() && !is_reparse(&m) => Ok(State::Unpacked),
+                    Ok(m) if m.is_file() && !is_reparse(&m) => {
+                        // An app folder with no record is not adopted: nothing proves what is in it
+                        // (the archive that made it is gone). It is this install's own fixed name,
+                        // so it is removed (never through a link) and unpacked again.
+                        files::remove_tree(&app)?;
+                        Ok(State::Fresh)
+                    }
                     _ => Err(Failure::Odd(
                         "the app folder is there with no record and no program in it",
                     )),
@@ -413,9 +439,7 @@ impl Setup<'_> {
         wheels: &mut Option<WheelsYes>,
     ) -> Result<(), Failure> {
         match step {
-            Step::Root => {
-                root::judge(self.chain.facts(self.roots.root()).as_deref()).map_err(Failure::Folder)
-            }
+            Step::Root => self.judge_root(),
             Step::Archive => self.archive(env),
             Step::Verify => self.verify(env),
             Step::Unpack => self.unpack(env),
@@ -572,6 +596,7 @@ impl Setup<'_> {
         let is_file =
             |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !is_reparse(&m));
         let found = uv::find(self.env, &is_file).ok_or(Failure::NoUv)?;
+        self.judge_program(&found)?;
         env.uv = Some(found.clone());
         Ok(found)
     }
@@ -581,6 +606,7 @@ impl Setup<'_> {
         let call = Call {
             args,
             cwd: self.roots.root().to_path_buf(),
+            cache: self.cache_dir(),
         };
         let ran = self
             .uv
@@ -609,22 +635,31 @@ impl Setup<'_> {
             return Err(Failure::UvOld { found });
         }
         env.version = Some(found);
-        if self.venv_python().exists() {
-            return Ok(());
-        }
         let f = self.call(env, Step::Python, uv::args_python_find(self.pin))?;
         if f.code != Some(0) {
             return Err(Failure::NoPython);
         }
-        env.found = Some(uv::python_path(&f.out).ok_or(Failure::NoPython)?);
+        let py = uv::python_path(&f.out).ok_or(Failure::NoPython)?;
+        // uv will run it, and the environment will load its library: it and its folder are judged
+        // like the install folder is, and so is the library beside it.
+        self.judge_program(&py)?;
+        let ver = format!(
+            "{}{}",
+            found_py_major_minor(&self.pin.python).0,
+            found_py_major_minor(&self.pin.python).1
+        );
+        if let Some(dir) = py.parent() {
+            self.judge_program(&dir.join(format!("python{ver}.dll")))?;
+        }
+        env.found = Some(py);
         Ok(())
     }
 
     fn venv(&mut self, env: &mut EnvState) -> Result<(), Failure> {
-        let Some(found) = env.found.clone() else {
-            // The environment is there already (an earlier run): nothing to make.
-            return Ok(());
-        };
+        let found = env.found.clone().ok_or(Failure::NoPython)?;
+        // An environment this run did not make is never used: it is removed (never through a link)
+        // and made again.
+        files::remove_tree(&self.app().join(".venv"))?;
         let args = uv::args_venv(&found, &self.app().join(".venv"))
             .ok_or(Failure::Pin("a path is not text"))?;
         let r = self.call(env, Step::Venv, args)?;
@@ -751,6 +786,15 @@ struct EnvState {
     uv: Option<PathBuf>,
     version: Option<(u64, u64, u64)>,
     found: Option<PathBuf>,
+}
+
+/// `(3, 12)` from a pinned Python request such as `3.12` or `3.12.4` (digits only, else `(0, 0)`).
+fn found_py_major_minor(req: &str) -> (u64, u64) {
+    let mut it = req.split('.').map(|x| x.parse::<u64>().ok());
+    match (it.next().flatten(), it.next().flatten()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => (0, 0),
+    }
 }
 
 /// `owner/name` of a GitHub archive address (`https://github.com/<owner>/<name>/archive/<commit>.zip`).

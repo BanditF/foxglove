@@ -588,7 +588,7 @@ function Install-Environment([bool]$Online) {
     Write-Log ("uv version: " + $v.Out.Trim())
     $py = Join-Path $app '.venv\Scripts\python.exe'
     if (-not (Test-Path -LiteralPath $py)) {
-        $f = Invoke-Uv @('python', 'find', $p.python, '--no-python-downloads')
+        $f = Invoke-Uv @('python', 'find', '--system', $p.python, '--no-python-downloads')
         if ($f.Code -ne 0 -or -not $f.Out.Trim()) { Stop-Script 2 "no Python $($p.python) on this PC and none is downloaded: $(($f.Err).Trim())" }
         $found = ($f.Out.Trim() -split "`r?`n")[0]
         $r = Invoke-Uv @('venv', '--python', $found, '--no-python-downloads', '--quiet', (Join-Path $app '.venv'))
@@ -613,7 +613,7 @@ function Write-Probe {
     Remove-Tree $scratch
     New-Item -ItemType Directory -Force $scratch | Out-Null
     try {
-        $f = Invoke-Uv @('python', 'find', $p.python, '--no-python-downloads')
+        $f = Invoke-Uv @('python', 'find', '--system', $p.python, '--no-python-downloads')
         if ($f.Code -ne 0 -or -not $f.Out.Trim()) { Stop-Script 2 'no Python found (none is downloaded)' }
         $found = ($f.Out.Trim() -split "`r?`n")[0]
         $venv = Join-Path $scratch 'venv'

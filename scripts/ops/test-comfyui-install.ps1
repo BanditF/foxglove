@@ -270,7 +270,7 @@ exit 1
     $uvl = Get-UvLines
     $pipLines = @($uvl | Where-Object { $_ -like 'pip install*' })
     Check 'uv: every pip install line has --require-hashes, this run''s was offline, and the torch index is the pinned one' ($pipLines.Count -ge 1 -and @($pipLines | Where-Object { $_ -notmatch '--require-hashes' }).Count -eq 0 -and @($pipLines | Where-Object { $_ -notmatch '--offline' }).Count -eq 0 -and @($pipLines | Where-Object { $_ -match '--extra-index-url https://download\.pytorch\.org/whl/cu130 --index-strategy unsafe-best-match' }).Count -eq $pipLines.Count)
-    Check 'uv: Python is looked for and never downloaded' (@($uvl | Where-Object { $_ -match '^python find 3\.12 --no-python-downloads$' }).Count -eq 1 -and @($uvl | Where-Object { $_ -match '^venv ' -and $_ -notmatch '--no-python-downloads' }).Count -eq 0)
+    Check 'uv: Python is looked for and never downloaded' (@($uvl | Where-Object { $_ -match '^python find --system 3\.12 --no-python-downloads$' }).Count -eq 1 -and @($uvl | Where-Object { $_ -match '^venv ' -and $_ -notmatch '--no-python-downloads' }).Count -eq 0)
     Check 'install: the log has no URL query or secret (host and names only)' ($true -and (Test-Path (Join-Path $root 'comfyui-install.log')) -and -not ((Get-Content -Raw (Join-Path $root 'comfyui-install.log')) -match '\?|token|Signature|Authorization'))
     Check 'install: Thicket''s copy was never named' (-not ((Get-Content -Raw (Join-Path $root 'comfyui-install.log')) -match 'AI\\runtimes\\comfyui\b'))
 
