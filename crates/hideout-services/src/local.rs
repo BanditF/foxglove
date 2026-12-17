@@ -919,6 +919,7 @@ impl LocalServices {
     fn end_roots(&self, s: &LocalService, roots: &[Root]) {
         let r = &self.0.runner;
         let deadline = r.now() + Duration::from_secs(u64::from(s.stop_s));
+        let mut ended_any = false;
         for root in roots {
             let Some(image) = root.image.as_deref() else {
                 log::warn!(
@@ -929,7 +930,23 @@ impl LocalServices {
                 continue;
             };
             let left = deadline.saturating_duration_since(r.now());
-            self.end_one(s, &root.owner, image, left);
+            ended_any |= self.end_one(s, &root.owner, image, left);
+        }
+        // One bounded read, as the normal end does: a program the root started itself (a launcher's
+        // interpreter) may have outlived it, and nothing else would say so.
+        if ended_any {
+            if let Some(address) = s.health_address() {
+                let left = deadline.saturating_duration_since(r.now());
+                if r.healthy(
+                    &address,
+                    HEALTH_READ.min(left.max(Duration::from_millis(1))),
+                ) {
+                    log::warn!(
+                        "local services: {}: still answers after ending what this start spawned: a program it started may still run, or another program answers there",
+                        s.name
+                    );
+                }
+            }
         }
     }
 

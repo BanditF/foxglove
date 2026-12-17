@@ -174,7 +174,7 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     on the same terms as the end above (the program outside `%SystemRoot%` and the folders an
     app can write; the runner ends it only if all three still match; a program that ended, or
     whose pid another program took, is not ended; within `stop_s`; never by name, port or tree,
-    so what such a program started itself is left to it). A start that spawned nothing, or
+    so what such a program started itself is left to it; after the end the hub reads `health` once and logs a line if the service still answers). A start that spawned nothing, or
     found the port answering already, ends nothing. No wire shape changes;
   - the Allow dialog's sentence for such a service ends with "When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
     (§4.12), and a changed `stop` is a changed program line, so the hub asks again.

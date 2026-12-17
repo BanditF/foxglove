@@ -1804,3 +1804,82 @@ fn a_later_command_that_does_not_spawn_ends_what_the_first_spawned() {
     );
     assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
 }
+
+// ---- (#2035 review) the check after the end, a root under the hub folder, a start that comes up ----
+
+/// Collects the warn lines of this test binary (one logger for the process).
+struct Warns;
+static WARNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+impl log::Log for Warns {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn
+    }
+    fn log(&self, r: &log::Record) {
+        WARNS.lock().unwrap().push(format!("{}", r.args()));
+    }
+    fn flush(&self) {}
+}
+
+#[test]
+fn a_service_that_still_answers_after_its_root_was_ended_is_warned_about() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::set_logger(&Warns).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+    let still = |n: &str| {
+        WARNS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains("still answers after ending") && l.contains(n))
+            .count()
+    };
+    // The root's child keeps the port: the check after the end sees it and says so.
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.answers_after_end = u32::MAX;
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
+    assert_eq!(still("Model Server"), 1, "{:?}", WARNS.lock().unwrap());
+    // Ending the root closed the port: no warning for this one.
+    let before = still("Model Server");
+    let dir2 = scratch::temp_dir().join("two");
+    std::fs::create_dir_all(&dir2).unwrap();
+    let (_b, _app) = timed_out(&dir2, proc(SPAWNED, TOOL), TOOL);
+    assert_eq!(still("Model Server"), before);
+}
+
+#[test]
+fn a_root_under_the_hubs_folder_is_not_ended() {
+    let dir = scratch::temp_dir();
+    let inside = format!(r"{}\tool\tool.exe", dir.display());
+    let (b, _app) = timed_out(&dir, proc(SPAWNED, &inside), &inside);
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty() && p.refused.is_empty(), "never asked");
+    assert_eq!(p.table.len(), 1);
+}
+
+#[test]
+fn a_start_that_comes_up_ends_nothing() {
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, true);
+    pc_.lock().unwrap().root_proc = Some(proc(SPAWNED, TOOL));
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "running", "{told}");
+    assert_eq!(told["params"]["ours"], true, "{told}");
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+    assert!(p.up);
+}

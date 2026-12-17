@@ -41,7 +41,8 @@ pub const SERVICE: &str = "comfyui";
 pub const START_S: u64 = 300;
 /// The manifest's `stop_s`.
 pub const STOP_S: u64 = 30;
-/// Slack on top of the hub's own start limit for its answer and event to arrive.
+/// Slack on top of the hub's own start limit (and, for a start that fails, the `stop_s` it
+/// may spend ending what it spawned) for its answer and event to arrive.
 pub const HUB_SLACK_S: u64 = 10;
 /// How long a job waits for the card's lock held by another AI job (the Workbench's own
 /// `lock_wait_s`, `runtimes/lm-studio.toml`).
@@ -418,8 +419,9 @@ impl Gen {
     }
 
     /// The hub's start, until it settles. Sets `ours` for a start that worked, and also for one
-    /// that did not settle or could not be read: the hub may have finished it as ours (a start
-    /// that outlives `start_s`), and a recorded service is stopped at a quit. Never for one the
+    /// that did not settle or could not be read: the hub may have finished it as ours, and a
+    /// recorded service is stopped at a quit (a start that outlives `start_s` is failed by the hub,
+    /// which ends what it spawned). Never for one the
     /// hub said failed: it took its record line away. The hub refuses a stop of what it did not start.
     fn start(&self) -> Result<(), GenFailure> {
         self.say("start asked");
@@ -429,7 +431,7 @@ impl Gen {
         };
         let mut read = Server::read(&answer, SERVICE);
         if matches!(read, Some((Server::Starting, _))) {
-            let limit = Duration::from_secs(START_S + HUB_SLACK_S);
+            let limit = Duration::from_secs(START_S + STOP_S + HUB_SLACK_S);
             read = self
                 .hub
                 .settle(SERVICE, limit)
