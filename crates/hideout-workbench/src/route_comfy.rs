@@ -13,6 +13,8 @@
 //! - [`job`] (G4d): the job client: submit with our own id, follow the events, collect the files into the
 //!   outputs folder, stop, `/free`; with [`socket`] (the event stream behind a trait: the websocket crate
 //!   is not added yet), [`template`], [`outputs`] and [`times`].
+//! - [`setup`] (G4f): the in-app install of the pinned copy: the same steps as the script, the
+//!   download core for each file, uv as the Workbench's own child, every step behind a fake in tests.
 //! - [`gen`] (G4c): the service through the hub (start, `ours`, idle, gaming and quit stops) and the
 //!   GPU stand-in; effects are traits, so tests use a fake hub and a fake clock.
 
@@ -24,6 +26,7 @@ pub mod pin;
 pub mod socket;
 pub mod template;
 pub mod times;
+pub mod setup;
 
 /// The shipped pin: the version, the archive and its SHA-256, the hosts, the model files.
 pub const PIN_TOML: &str = include_str!("../runtimes/comfyui.toml");

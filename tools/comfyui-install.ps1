@@ -79,6 +79,11 @@ if (-not $OpsScripts) { $OpsScripts = Join-Path $here '..\scripts\ops' }
 # The hosts this script will ever talk to, in code. A host must be here AND in the pin data. `*.` = one or more labels under it.
 $HardAllow = @('github.com', 'codeload.github.com', 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'huggingface.co', '*.huggingface.co', '*.hf.co')
 if (Test-NetworkTestMode) { $HardAllow += @('fake.test', '*.fake.test') }   # test mode only: the fake host a test's pin names (the guard still serves it from the test's own downloader)
+# The install's steps, in order, as one list. The Workbench's own install (route_comfy::setup::Step::ALL) does the same steps, and a
+# test fails when the two lists differ. root = the install folder is acceptable (Assert-RootLocked); archive = get the zip; verify = its
+# SHA-256 against the pin; unpack = Expand-Guarded; swap = app.new becomes app; python/venv/lock/requirements = uv; beside = the files
+# beside the app; record = install.json; check = the record describes what is on the disk.
+$InstallSteps = @('root', 'archive', 'verify', 'unpack', 'swap', 'python', 'venv', 'lock', 'requirements', 'beside', 'record', 'check')
 $script:LogFile = $null
 $script:Dry = (-not $Apply) -or $Plan   # -Plan wins over -Apply
 
@@ -430,7 +435,7 @@ if ($script:Dry) {
     if ($Plan -and $Apply) { Write-Log '-Plan wins over -Apply: this is a dry run, nothing is changed' }
     Write-Questions
     if ($script:Dry) {
-        Write-Log 'dry run: the steps -Yes archive -Apply would take: check the archive SHA-256 -> unpack to app.new (skips .. and reserved names) -> swap -> uv venv (found Python, no downloads) -> uv pip install --offline --require-hashes -> extra_model_paths.yaml, work\ folders, install.json'
+        Write-Log ('dry run: the steps -Yes archive -Apply would take: ' + ($InstallSteps -join ' -> ') + ' (the archive is checked against its SHA-256 before it is unpacked; unpacking skips .. and reserved names; uv runs offline first with --require-hashes)')
         exit 0
     }
 }
@@ -668,6 +673,20 @@ function Write-Record {
     Write-Log ("install.json written: {0} files recorded" -f $files.Count)
 }
 
+# ---- step: check ----
+function Test-Install {
+    # The 'check' step: the record just written describes what is on the disk (the size and the SHA-256 of each file that runs first).
+    $rec = Get-Content -Raw -LiteralPath $recordPath -Encoding UTF8 | ConvertFrom-Json
+    foreach ($s in @($inst.start_files)) {
+        $prop = $rec.files.PSObject.Properties[$s]
+        if (-not $prop) { Stop-Script 5 "check: start file $s is not in the record" }
+        $path = Join-Path $dir ($s.Replace('/', [string][char]92))
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Script 5 "check: start file $s is missing" }
+        if ((Get-Item -LiteralPath $path).Length -ne $prop.Value.size -or (Get-Sha256 $path) -ne $prop.Value.sha256) { Stop-Script 5 "check: start file $s does not match the record" }
+    }
+    Write-Log 'check: the record matches the files that run first'
+}
+
 # ---- step: one model file ----
 function Install-Model($d) {
     $destDir = Join-Path $models $d.folder
@@ -708,6 +727,7 @@ if ($needEnv -and (Test-Path -LiteralPath (Join-Path $app 'main.py'))) {
     Install-Environment ($yesList -contains 'wheels')
     Write-Beside
     Write-Record
+    Test-Install
     $ranSomething = $true
 }
 foreach ($d in $cfg.Downloads) { if ($yesList -contains $d.id) { Install-Model $d; $ranSomething = $true } }

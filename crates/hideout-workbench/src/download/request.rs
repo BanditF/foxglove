@@ -301,6 +301,22 @@ impl Destination {
         })
     }
 
+    /// A shared model folder that is not under the app's data (G4f: the pin's `image_models`, where
+    /// Thicket's files already are): the files land at `<folder>\<model folder>\<file>`. The same
+    /// plain-path rules as [`Destination::under`]; the caller confines the folder to the one the
+    /// pin names, and a user-typed path never reaches it.
+    pub fn at(folder: &Path) -> Result<Destination, Invalid> {
+        // `under` judges the path; its `downloads` leaf is dropped again.
+        let probe = Destination::under(folder)?;
+        Ok(Destination {
+            root: probe
+                .root
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or(Invalid("data folder"))?,
+        })
+    }
+
     /// The downloads folder.
     pub fn root(&self) -> &Path {
         &self.root

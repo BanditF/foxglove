@@ -100,6 +100,11 @@ OPEN = {
         "expands %NAME% in the local route's tool path (runtimes/lm-studio.toml); reads no switch",
     ('crates/hideout-workbench/src/route_local/tool.rs', 'run'):
         "copies only the fixed WINDOWS_VARS list into the model server tool's block; reads no switch",
+    ('crates/hideout-workbench/src/route_comfy/setup/root.rs', 'scratch'):
+        "the install's folders for a test, only when FOXGLOVE_TEST_MODE is set (the install script's own default-deny): "
+        'without it the call is refused. The page and the install use Roots::confined, which reads no variable',
+    ('crates/hideout-workbench/src/route_comfy/setup/uv.rs', 'run'):
+        "copies only the fixed WINDOWS_VARS list into the environment tool's block (child_env); reads no switch",
     ('crates/hideout/src/find_installed.rs', 'env'):
         'system folder variables for finding installed programs; no switch',
 }
