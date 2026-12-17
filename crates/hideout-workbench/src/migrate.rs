@@ -29,7 +29,10 @@
 //! - The old folder is never deleted, moved or written to (a lock file that is missing is not
 //!   made there either).
 //! - A marker is final, but it is not blind: at every start, once, the old folder's
-//!   `conversations.json` is compared with the marker file's date. If it is newer (an older
+//!   `conversations.json` is compared with what the marker recorded of it at copy time
+//!   (`old_index`: length, modified time, SHA-256), so a clock set back, or a restored identical
+//!   list, changes nothing. A marker without that field (or with one that does not parse) falls
+//!   back to the list's date against the marker file's date. If it changed (an older
 //!   Workbench ran on the old folder after the copy, e.g. after a downgrade), the root is still
 //!   used, nothing is copied or merged, the start is logged and the page says some conversations
 //!   are not listed ([`Outcome::RootOldNewer`]). A missing index, or any read error, says
@@ -351,19 +354,121 @@ fn run_with(root: &Path, old: &Path, seams: &Seams) -> Run {
     Run { outcome, lock }
 }
 
-/// Whether the old folder's conversation list was changed after the marker was written (the one
-/// file-date check at start). Slack for clocks and copies that end within the same moment. A
-/// missing list is "not newer". Only metadata is read. Both dates come from one volume (the
-/// root and the old folder sit under the hub's home), so the clocks of two machines or file
-/// systems never meet; a later move of the root to another volume would weaken this check.
+/// The old conversation list as it was when the copy was made (the marker's `old_index`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OldIndex {
+    len: u64,
+    modified_ms: u64,
+    sha256: String,
+}
+
+/// The most the check reads of the old list (the copy itself is not capped; this is only a read
+/// at every start).
+const INDEX_CAP: u64 = 64 * 1024 * 1024;
+
+/// The recorded fingerprint, from the marker's parsed text. `None`: no field (an older marker),
+/// or one that is not what this writes (logged; the date check then stands in).
+fn recorded_index(marker: &serde_json::Value) -> Option<OldIndex> {
+    let v = marker.get("old_index")?;
+    let parsed = (|| {
+        let o = v.as_object()?;
+        let sha = o.get("sha256")?.as_str()?;
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(OldIndex {
+            len: o.get("len")?.as_u64()?,
+            modified_ms: o.get("modified_ms")?.as_u64()?,
+            sha256: sha.to_ascii_lowercase(),
+        })
+    })();
+    if parsed.is_none() {
+        eprintln!(
+            "{}: the marker's old_index is not usable; the list's date is compared instead",
+            crate::service::ID
+        );
+    }
+    parsed
+}
+
+fn modified_ms(m: &fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// SHA-256 of a plain file of at most `cap` bytes (never reads more); `Ok(None)`: no such file.
+fn capped_sha(p: &Path, cap: u64) -> io::Result<Option<(u64, [u8; 32])>> {
+    let f = match File::open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::other("the old list is not a plain file"));
+    }
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    let mut f = f.take(cap + 1);
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        len += n as u64;
+    }
+    if len > cap {
+        return Err(io::Error::other("the old list is too big to compare"));
+    }
+    Ok(Some((len, h.finalize().into())))
+}
+
+/// Whether the old list differs from the recorded one: another length, or (same length, other
+/// time) other bytes. The same length and time is the same file without a read. Dates are never
+/// compared with each other, so a clock change cannot hide a change, and a restored identical
+/// list (any date) is not one. A missing list is "not changed".
+fn old_differs(lold: &Path, rec: &OldIndex) -> io::Result<bool> {
+    let m = match fs::metadata(lold.join(INDEX)) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if m.len() != rec.len {
+        return Ok(true);
+    }
+    if modified_ms(&m) == rec.modified_ms {
+        return Ok(false);
+    }
+    Ok(match capped_sha(&lold.join(INDEX), INDEX_CAP)? {
+        None => false,
+        Some((len, h)) => len != rec.len || hex(h) != rec.sha256,
+    })
+}
+
+/// Whether the old folder's conversation list was changed after the copy (the one check at
+/// start). With the marker's `old_index`: by its fingerprint (see [`old_differs`]). Without
+/// one: the list's date against the marker file's date, with slack for clocks and copies that
+/// end within the same moment (this one a set-back clock can defeat). A missing list is "not
+/// newer". Nothing is written there.
 fn old_is_newer(lroot: &Path, lold: &Path) -> io::Result<bool> {
     const SLACK: std::time::Duration = std::time::Duration::from_secs(2);
+    let marker = lroot.join(MARKER);
+    let text = crate::context::read_capped(&marker)
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    if let Some(rec) = text.as_ref().and_then(recorded_index) {
+        return old_differs(lold, &rec);
+    }
     let old = match fs::metadata(lold.join(INDEX)) {
         Ok(m) => m.modified()?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    let marked = fs::metadata(lroot.join(MARKER))?.modified()?;
+    let marked = fs::metadata(&marker)?.modified()?;
     Ok(old > marked + SLACK)
 }
 
@@ -405,7 +510,7 @@ fn decide(root: &Path, old: &Path, lroot: &Path, lold: &Path, seams: &Seams) -> 
         }
         // Nothing to copy: the root is the live folder. The marker says so to every reader
         // (recall, the tools), which look at nothing else.
-        return match write_marker(lroot, None, 0, 0, &Sha256::new().finalize().into()) {
+        return match write_marker(lroot, None, 0, 0, &Sha256::new().finalize().into(), None) {
             Ok(()) => Outcome::Root,
             Err(e) => failed(format!("the data root can't be marked ({e})")),
         };
@@ -592,6 +697,21 @@ fn copy_all(
         Err(Walk::Link(p)) => return Err(Keep::Link(p)),
         Err(Walk::Io(e)) => return Err(fail(e)),
     }
+    // The old list as it was copied (the source was checked unchanged just above, and the copy
+    // was read back equal): what the check at every start compares the old folder's list with.
+    let old_index = tree
+        .files
+        .iter()
+        .zip(&sums)
+        .find(|(f, _)| f.rel == Path::new(INDEX))
+        .map(|(f, (_, len, hash))| OldIndex {
+            len: *len,
+            modified_ms: f.mtime.map_or(0, |t| {
+                t.duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+            }),
+            sha256: hex(*hash),
+        });
     // Last: with the marker the root is final.
     write_marker(
         root,
@@ -599,6 +719,7 @@ fn copy_all(
         sums.len(),
         bytes,
         &tree_hash.finalize().into(),
+        old_index,
     )
     .map_err(fail)?;
     if seams.dies(Step::Marker, root) {
@@ -619,14 +740,23 @@ fn write_marker(
     files: usize,
     bytes: u64,
     tree: &[u8; 32],
+    old_index: Option<OldIndex>,
 ) -> io::Result<()> {
-    let marker = serde_json::json!({
+    let mut marker = serde_json::json!({
         "from": from.map(|p| p.to_string_lossy().into_owned()),
         "at": crate::store::now_ms(),
         "files": files,
         "bytes": bytes,
         "tree_sha256": hex(*tree),
     });
+    // Additive: a marker without it is compared by dates, as before.
+    if let Some(i) = old_index {
+        marker["old_index"] = serde_json::json!({
+            "len": i.len,
+            "modified_ms": i.modified_ms,
+            "sha256": i.sha256,
+        });
+    }
     let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
     hideout_acl::write_replace(&root.join(MARKER), &text)
 }
@@ -913,7 +1043,8 @@ mod tests {
         assert!(run(&root, &old).outcome.uses_root());
         put(&old, "transcripts/new.jsonl", b"later");
         fs::write(old.join(INDEX), b"changed").unwrap();
-        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        // Noted (the list differs from the one recorded), and still not copied.
+        assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
         assert!(!root.join("transcripts/new.jsonl").exists());
         assert_ne!(fs::read(root.join(INDEX)).unwrap(), b"changed");
         let _ = fs::remove_dir_all(base_of(&root));
@@ -1623,6 +1754,134 @@ mod tests {
         );
         assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn marker_json(root: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(root.join(MARKER)).unwrap()).unwrap()
+    }
+
+    fn write_marker_json(root: &Path, v: &serde_json::Value) {
+        fs::write(root.join(MARKER), serde_json::to_vec_pretty(v).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_marker_records_the_old_list() {
+        let (root, old) = setup("mig-fp-rec");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let m = marker_json(&root);
+        let body = fs::read(old.join(INDEX)).unwrap();
+        assert_eq!(m["old_index"]["len"].as_u64().unwrap(), body.len() as u64);
+        assert_eq!(
+            m["old_index"]["sha256"].as_str().unwrap(),
+            hex(Sha256::digest(&body).into())
+        );
+        let ms = modified_ms(&fs::metadata(old.join(INDEX)).unwrap());
+        assert_eq!(m["old_index"]["modified_ms"].as_u64().unwrap(), ms);
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn fingerprint_normal_changed_clock_back_and_restored() {
+        let (root, old) = setup("mig-fp");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let original = fs::read(old.join(INDEX)).unwrap();
+        let t0 = fs::metadata(old.join(INDEX)).unwrap().modified().unwrap();
+        // Normal: nothing changed.
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        // Changed after the move, same length, and the clock set back (an older date).
+        let mut other = original.clone();
+        let i = other.iter().position(|b| *b == b'[').unwrap();
+        other[i] = b'{';
+        fs::write(old.join(INDEX), &other).unwrap();
+        set_mtime(
+            &old.join(INDEX),
+            t0 - std::time::Duration::from_secs(86_400),
+        );
+        let before = snapshot(&old);
+        let r = run(&root, &old);
+        assert_eq!(
+            r.outcome,
+            Outcome::RootOldNewer,
+            "same length, earlier date"
+        );
+        assert_eq!(r.outcome.note(), Some(Note::OldNewer));
+        drop(r);
+        assert_eq!(snapshot(&old), before, "read-only");
+        // A different length, clock back.
+        fs::write(old.join(INDEX), b"{}").unwrap();
+        set_mtime(
+            &old.join(INDEX),
+            t0 - std::time::Duration::from_secs(86_400),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
+        // Restored identical content, with a much later date: no note.
+        fs::write(old.join(INDEX), &original).unwrap();
+        set_mtime(
+            &old.join(INDEX),
+            t0 + std::time::Duration::from_secs(86_400),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_marker_without_old_index_is_compared_by_dates_as_before() {
+        let (root, old) = setup("mig-fp-old");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let mut m = marker_json(&root);
+        m.as_object_mut().unwrap().remove("old_index");
+        write_marker_json(&root, &m);
+        // Changed, but dated before the marker: the old rule misses it.
+        put(&old, INDEX, b"{\"changed\":true}");
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) - std::time::Duration::from_secs(3600),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::Root);
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    #[test]
+    fn a_tampered_old_index_is_ignored() {
+        let (root, old) = setup("mig-fp-bad");
+        assert!(matches!(run(&root, &old).outcome, Outcome::Migrated { .. }));
+        let good = marker_json(&root);
+        let bads = [
+            serde_json::json!("x"),
+            serde_json::json!({"len": "1", "modified_ms": 1, "sha256": "0".repeat(64)}),
+            serde_json::json!({"len": 1, "modified_ms": 1, "sha256": "zz"}),
+            serde_json::json!({"len": 1, "modified_ms": 1}),
+            serde_json::json!({"len": -1, "modified_ms": 1, "sha256": "0".repeat(64)}),
+        ];
+        for bad in bads {
+            let mut m = good.clone();
+            m["old_index"] = bad.clone();
+            write_marker_json(&root, &m);
+            // Dates decide: an old list dated before the marker says nothing, after it a note.
+            set_mtime(
+                &old.join(INDEX),
+                marker_time(&root) - std::time::Duration::from_secs(3600),
+            );
+            assert_eq!(run(&root, &old).outcome, Outcome::Root, "{bad}");
+            set_mtime(
+                &old.join(INDEX),
+                marker_time(&root) + std::time::Duration::from_secs(60),
+            );
+            assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer, "{bad}");
+        }
+        // A marker that is not JSON at all: dates as well.
+        fs::write(root.join(MARKER), b"not json").unwrap();
+        set_mtime(
+            &old.join(INDEX),
+            marker_time(&root) + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(run(&root, &old).outcome, Outcome::RootOldNewer);
+        let _ = fs::remove_dir_all(base_of(&root));
     }
 
     #[test]
