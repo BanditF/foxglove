@@ -49,7 +49,20 @@ struct World {
     outputs: PathBuf,
 }
 
+/// Every rig's folder name, to see that no two tests share one: a shared folder is emptied by
+/// whichever test starts last (a flaky failure that depends on timing).
+fn only_once(name: &str) {
+    static USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        !used.iter().any(|n| n == name),
+        "the test folder name {name:?} is used twice"
+    );
+    used.push(name.to_string());
+}
+
 fn world(name: &str) -> World {
+    only_once(name);
     let exe = std::env::current_exe().unwrap();
     let root = exe
         .parent()
@@ -155,6 +168,7 @@ fn detail(job: &Job, description: &str) -> Detail {
         model: "MiniMax H3".into(),
         seed: 482_910,
         made: "2026-12-14 14:02".into(),
+        ..Default::default()
     }
 }
 
@@ -2911,4 +2925,2181 @@ fn making_now_names_the_game_or_the_toggle_and_a_check_that_cant_say_pauses_noth
         );
     }
     let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+// =============================================================================================
+// G5b: the Generate page, the line and a job's states (plan `ux-plan-g5b-generate.md` 8.1).
+// Nothing real makes a video: the maker is the recording fake, its words are played by the test.
+
+use hideout_workbench::generate::draft::{self, Base, Code, Draft, ModelView, Stamp};
+use hideout_workbench::generate::{Made, Progress, Run};
+use hideout_workbench::route_comfy::job::{Done, JobFailure, Outcome, Took, Update};
+use hideout_workbench::route_comfy::options::{Options, Picks};
+use hideout_workbench::route_comfy::pin::{Estimate, VideoModel};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const T0: u64 = 1_797_000_000;
+
+const OPTS: &str = r#"
+[[shape]]
+id = "wide"
+title = "Wide"
+width = 832
+height = 480
+[[shape]]
+id = "square"
+title = "Square"
+width = 640
+height = 640
+[[length]]
+id = "short"
+title = "Short, about 3 seconds"
+frames = 49
+fps = 16
+[[length]]
+id = "long"
+title = "Long, about 10 seconds"
+frames = 161
+fps = 16
+[[quality]]
+id = "draft"
+title = "Draft, faster"
+steps = 12
+[[quality]]
+id = "best"
+title = "Best, slower"
+steps = 30
+[[style]]
+id = "cinematic"
+title = "Cinematic"
+text = "cinematic lighting"
+[cheaper]
+quality = "draft"
+length = "short"
+words = "shorter and less detailed"
+"#;
+
+fn entry(id: &str, title: &str, rank: u32, sound: bool) -> VideoModel {
+    let row = |size: &str, seconds: u64| Estimate {
+        size: size.into(),
+        seconds,
+        cold_seconds: seconds,
+    };
+    VideoModel {
+        id: id.into(),
+        title: title.into(),
+        rank,
+        sound,
+        template: format!("tpl-{id}"),
+        comfy_template: "none".into(),
+        files: vec![],
+        download: true,
+        licence: "Test licence.".into(),
+        licence_note: String::new(),
+        mib: 0,
+        mib_measured: false,
+        estimate: vec![
+            row("832x480x49x12", 20),
+            row("832x480x49x30", 60),
+            row("832x480x161x12", 150),
+            row("832x480x161x30", 400),
+        ],
+    }
+}
+
+fn mv(id: &str, title: &str, rank: u32, sound: bool, files: usize, here: usize) -> ModelView {
+    ModelView {
+        entry: entry(id, title, rank, sound),
+        files,
+        here,
+        missing: (here..files)
+            .map(|i| format!("{id}-part-{i}.safetensors"))
+            .collect(),
+        options: Some(Options::parse(OPTS).unwrap()),
+    }
+}
+
+fn gworld() -> draft::World {
+    draft::World {
+        base: Base::Ready,
+        ready: true,
+        models: vec![
+            mv("h3", "MiniMax H3", 10, true, 3, 3),
+            mv("wan", "Wan Video", 20, false, 2, 2),
+        ],
+        cold: false,
+        ..draft::World::default()
+    }
+}
+
+struct G {
+    app: Service,
+    hub: Hub,
+    w: World,
+    fake: FakeClient,
+    world: draft::World,
+    all: Vec<Value>,
+    n: u64,
+    clock: Arc<AtomicU64>,
+    trees: HashMap<String, Value>,
+    titles: HashMap<String, String>,
+}
+
+fn gen_rig(name: &str, world: draft::World) -> G {
+    gen_rig_with(name, world, true, Surface::NORMAL, |_, _| {})
+}
+
+fn gen_rig_with(
+    name: &str,
+    world: draft::World,
+    options: bool,
+    surface: Surface,
+    make: impl FnOnce(&World, &mut Jobs),
+) -> G {
+    gen_rig_full(name, world, options, surface, true, make)
+}
+
+/// A rig whose list the app may not write (the list was saved by a newer version).
+fn gen_rig_read_only(name: &str, world: draft::World) -> G {
+    gen_rig_full(name, world, true, Surface::NORMAL, false, |_, _| {})
+}
+
+fn gen_rig_full(
+    name: &str,
+    world: draft::World,
+    options: bool,
+    surface: Surface,
+    writable: bool,
+    make: impl FnOnce(&World, &mut Jobs),
+) -> G {
+    let w = self::world(name);
+    let mut jobs = w.jobs();
+    make(&w, &mut jobs);
+    let fake = FakeClient::default();
+    let clock = Arc::new(AtomicU64::new(T0));
+    let c2 = clock.clone();
+    let opts: HashMap<String, Options> = if options {
+        world
+            .models
+            .iter()
+            .map(|m| (m.id().to_string(), Options::parse(OPTS).unwrap()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let g = Generate::new(&w.gen_dir(), &w.outputs, writable)
+        .with_data(&w.data)
+        .with_setup(Setup::Installed)
+        .with_client(Box::new(fake.clone()))
+        .with_options(opts)
+        .with_surface(surface)
+        .with_clock(Arc::new(move || Stamp::of_epoch(c2.load(Ordering::SeqCst))));
+    let app = Service::new(Store::open(&w.data).0, Engine::claude_local(MODEL), "i1")
+        .with_generate(g)
+        .with_gen_world(world.clone());
+    G {
+        app,
+        hub: Hub::new(),
+        w,
+        fake,
+        world,
+        all: Vec::new(),
+        n: 100,
+        clock,
+        trees: HashMap::new(),
+        titles: HashMap::new(),
+    }
+}
+
+impl G {
+    fn out(&mut self) -> Vec<Value> {
+        let o = self.hub.out(&mut self.app);
+        self.all.extend(o.clone());
+        o
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.n += 1;
+        let n = self.n;
+        self.hub.send(&mut self.app, call(n, method, params));
+        let o = self.out();
+        reply(&o, n).expect("an answer")
+    }
+
+    fn new_page(&mut self) -> (String, Value) {
+        let r = self.call(
+            "ui.child.open",
+            json!({"panel": PANEL, "new": true, "group": "gen"}),
+        );
+        let id = r["result"]["child"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_string();
+        let tree = r["result"]["tree"].clone();
+        self.trees.insert(id.clone(), tree.clone());
+        self.titles.insert(
+            id.clone(),
+            r["result"]["title"].as_str().unwrap_or_default().into(),
+        );
+        (id, tree)
+    }
+
+    fn open(&mut self, id: &str) -> Value {
+        let r = self.call("ui.child.open", json!({"panel": panel_of(id)}));
+        let tree = r["result"]["tree"].clone();
+        self.trees.insert(id.to_string(), tree.clone());
+        self.titles.insert(
+            id.to_string(),
+            r["result"]["title"].as_str().unwrap_or_default().into(),
+        );
+        tree
+    }
+
+    fn press(&mut self, id: &str, node: &str, kind: &str, value: Value) -> Value {
+        self.call(
+            "ui.event",
+            json!({"panel": panel_of(id), "node": node, "kind": kind, "value": value}),
+        )
+    }
+
+    fn click(&mut self, id: &str, node: &str) -> Value {
+        self.press(id, node, "click", Value::Null)
+    }
+
+    fn tree(&self, id: &str) -> Value {
+        let panel = panel_of(id);
+        self.all
+            .iter()
+            .rev()
+            .find(|m| m["method"] == "ui.child.set" && m["params"]["panel"] == panel)
+            .map(|m| m["params"]["tree"].clone())
+            .or_else(|| self.trees.get(id).cloned())
+            .unwrap_or_else(|| panic!("no tree for {id}"))
+    }
+
+    fn field(&self, id: &str) -> String {
+        let mut found = Vec::new();
+        fn walk(n: &Value, out: &mut Vec<String>) {
+            if n["type"] == "text_input" {
+                out.push(n["id"].as_str().unwrap().to_string());
+            }
+            for c in n["children"].as_array().into_iter().flatten() {
+                walk(c, out);
+            }
+        }
+        walk(&self.tree(id), &mut found);
+        found.into_iter().next().expect("a description field")
+    }
+
+    fn send(&mut self, id: &str, text: &str) -> Value {
+        let f = self.field(id);
+        self.press(id, &f, "submit", json!(text))
+    }
+
+    fn pick(&mut self, id: &str, node: &str, to: &str) -> Value {
+        self.press(id, node, "change", json!(to))
+    }
+
+    fn gaming(&mut self, on: bool) {
+        self.app.set_gaming(on);
+        self.out();
+    }
+
+    fn reserved(&mut self, on: bool) {
+        self.app.set_reserved(on);
+        self.out();
+    }
+
+    fn set_world(&mut self, f: impl FnOnce(&mut draft::World)) {
+        f(&mut self.world);
+        self.app.set_gen_world(self.world.clone());
+        self.out();
+    }
+
+    fn progress(&mut self, id: &str, p: Progress) {
+        self.app.feed_generate(Made::Progress {
+            id: id.into(),
+            progress: p,
+        });
+        self.out();
+    }
+
+    fn started(&self) -> Vec<Run> {
+        self.fake.started.lock().unwrap().clone()
+    }
+
+    fn job(&self, id: &str) -> Job {
+        self.w
+            .jobs()
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no job {id}"))
+    }
+
+    fn record(&self, id: &str) -> Detail {
+        self.w.jobs().detail(id)
+    }
+
+    fn state(&self, id: &str) -> String {
+        text_of(find(&self.tree(id), "wb-job-state").unwrap(), "value")
+    }
+
+    fn tick(&self, s: u64) {
+        self.clock.fetch_add(s, Ordering::SeqCst);
+    }
+
+    /// Makes a video with the description and the picks (node, option title); returns its id.
+    fn make(&mut self, picks: &[(&str, &str)], text: &str) -> String {
+        let (id, _) = self.new_page();
+        for (node, to) in picks {
+            let r = self.pick(&id, node, to);
+            assert!(r.get("error").is_none(), "{r}");
+        }
+        let r = self.send(&id, text);
+        assert!(r.get("error").is_none(), "{r}");
+        id
+    }
+}
+
+fn labels(tree: &Value) -> Vec<String> {
+    fn walk(n: &Value, out: &mut Vec<String>) {
+        if n["type"] == "button" {
+            out.push(text_of(n, "label"));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    let mut v = Vec::new();
+    walk(tree, &mut v);
+    v
+}
+
+/// The words a description field's own send control carries.
+fn sends(tree: &Value) -> Vec<String> {
+    fn walk(n: &Value, out: &mut Vec<String>) {
+        if n["type"] == "text_input" {
+            if let Some(s) = n["props"]["send"].as_str() {
+                out.push(s.to_string());
+            }
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    let mut v = Vec::new();
+    walk(tree, &mut v);
+    v
+}
+
+fn value_of(tree: &Value, id: &str) -> String {
+    let n = find(tree, id).unwrap_or_else(|| panic!("no {id} in {tree:#}"));
+    let v = text_of(n, "value");
+    if v.is_empty() {
+        text_of(n, "text")
+    } else {
+        v
+    }
+}
+
+fn reason(r: &Value) -> String {
+    r["error"]["data"]["reason"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no refusal in {r}"))
+        .to_string()
+}
+
+const BIG: &str = "Best, slower";
+const LONG: &str = "Long, about 10 seconds";
+
+// ---- 1: the table, highest first ----
+
+#[test]
+fn the_page_state_follows_the_table_highest_first() {
+    let d = Draft::default();
+    let code = |w: &draft::World| draft::page(w, &d).code;
+    let w = gworld();
+    assert_eq!(code(&w), Code::Ok);
+    let with = |f: &dyn Fn(&mut draft::World)| {
+        let mut x = gworld();
+        f(&mut x);
+        x
+    };
+    for (base, c) in [
+        (Base::NotSet, Code::B1),
+        (Base::Setting, Code::B2),
+        (Base::Cant, Code::B3),
+        (Base::Repair, Code::B4),
+        (Base::NotReadyVersion, Code::B5),
+    ] {
+        // A blocking base beats everything below it, gaming and a missing model included.
+        let x = with(&|x| {
+            x.base = base;
+            x.gaming = true;
+            x.models.clear();
+        });
+        assert_eq!(code(&x), c, "{base:?}");
+    }
+    assert_eq!(code(&with(&|x| x.ready = false)), Code::B5);
+    assert_eq!(code(&with(&|x| x.models.clear())), Code::B6);
+    assert_eq!(
+        code(&with(&|x| x
+            .models
+            .iter_mut()
+            .for_each(|m| m.options = None))),
+        Code::B7
+    );
+    // A model's files beat Gaming mode: the model is the page's own business.
+    let m1 = with(&|x| {
+        x.models.iter_mut().for_each(|m| m.here = 0);
+        x.gaming = true;
+    });
+    assert_eq!(code(&m1), Code::M1);
+    let m3 = with(&|x| x.models[0].here = 0);
+    // The default is the lowest rank that is all here; the picked one is the page's model.
+    assert_eq!(code(&m3), Code::Ok);
+    let d = Draft {
+        model: Some("h3".into()),
+        ..Draft::default()
+    };
+    let code = |w: &draft::World| draft::page(w, &d).code;
+    assert_eq!(code(&m3), Code::M3);
+    let m2 = with(&|x| {
+        x.models[0].here = 1;
+        x.models[1].here = 0;
+    });
+    assert_eq!(code(&m2), Code::M2);
+    assert_eq!(code(&with(&|x| x.gaming = true)), Code::G1);
+    assert_eq!(code(&with(&|x| x.reserved = true)), Code::G2);
+    assert_eq!(
+        code(&with(&|x| {
+            x.gaming = true;
+            x.reserved = true
+        })),
+        Code::G1
+    );
+    // A blocked page hides the form; a model state hides only the field.
+    assert!(!draft::page(&with(&|x| x.base = Base::NotSet), &d).form);
+    let p = draft::page(&m3, &d);
+    assert!(p.form && !p.field);
+    let d = Draft::default();
+    let p = draft::page(&with(&|x| x.gaming = true), &d);
+    assert!(p.form && p.field);
+}
+
+// ---- 2: the form, drawn from the data ----
+
+#[test]
+fn a_new_page_is_the_form_the_data_offers_and_every_word_is_clean() {
+    let mut g = gen_rig("form", gworld());
+    let (_, tree) = g.new_page();
+    check_tree("new page", &tree);
+    let mut all = Vec::new();
+    ids(&tree, &mut all);
+    assert_eq!(
+        all,
+        [
+            "wb-gen-new",
+            "wb-gen-h",
+            "wb-gen-local",
+            "wb-gen-only",
+            "wb-gen-model",
+            "wb-gen-shape",
+            "wb-gen-length",
+            "wb-gen-quality",
+            "wb-gen-style",
+            "wb-gen-time",
+            "wb-gen-prompt"
+        ]
+    );
+    assert_eq!(value_of(&tree, "wb-gen-time"), "About 20 seconds.");
+    assert_eq!(
+        text_of(find(&tree, "wb-gen-only").unwrap(), "text"),
+        words::VIDEO_ONLY
+    );
+    // The video model choice carries the sound and what is on this PC.
+    let model = find(&tree, "wb-gen-model").unwrap();
+    assert_eq!(model["props"]["options"][0], "MiniMax H3 \u{b7} with sound");
+    assert_eq!(model["props"]["options"][1], "Wan Video \u{b7} no sound");
+    assert_eq!(
+        find(&tree, "wb-gen-style").unwrap()["props"]["options"][0],
+        "No style"
+    );
+    let f = find(&tree, "wb-gen-prompt").unwrap();
+    assert_eq!(f["props"]["send"], "Make it");
+    assert_eq!(f["props"]["multiline"], true);
+    // One model: no model choice.
+    let mut one = gworld();
+    one.models.truncate(1);
+    let mut g1 = gen_rig("form1", one);
+    let (_, t1) = g1.new_page();
+    assert!(find(&t1, "wb-gen-model").is_none());
+    // The data reader refuses a banned word in a title, and a length title that lies.
+    let bad = OPTS.replace("Cinematic", "Prompt style");
+    assert!(Options::parse(&bad).is_err());
+    let bad = OPTS.replace("about 3 seconds", "about 9 seconds");
+    assert!(Options::parse(&bad).is_err());
+}
+
+#[test]
+fn a_pick_the_page_does_not_draw_is_never_taken() {
+    let mut g = gen_rig("stale-pick", gworld());
+    let (id, _) = g.new_page();
+    // A value the data doesn't list changes nothing; the page is drawn again; nothing is refused.
+    let before = g.all.len();
+    let r = g.pick(&id, "wb-gen-shape", "Tall");
+    assert!(r.get("error").is_none(), "{r}");
+    assert!(g.all[before..]
+        .iter()
+        .any(|m| m["method"] == "ui.child.set"));
+    assert_eq!(value_of(&g.tree(&id), "wb-gen-time"), "About 20 seconds.");
+    assert_eq!(
+        text_of(find(&g.tree(&id), "wb-gen-shape").unwrap(), "value"),
+        "Wide"
+    );
+    for (node, kind) in [
+        ("wb-gen-nothing", "change"),
+        ("wb-gen-shape", "click"),
+        ("wb-gen-prompt-9", "submit"),
+    ] {
+        let r = g.press(&id, node, kind, json!("x"));
+        assert!(r.get("error").is_some(), "{node} {kind}: {r}");
+    }
+    // A page id that isn't a job id never reaches the app's pages.
+    let r = g.call(
+        "ui.event",
+        json!({"panel": "workbench.g-zzzz", "node": "wb-gen-shape", "kind": "change", "value": "Wide"}),
+    );
+    assert!(r.get("error").is_some());
+    // A pick that is listed is taken and remembered (ids only).
+    g.pick(&id, "wb-gen-quality", BIG);
+    assert_eq!(value_of(&g.tree(&id), "wb-gen-time"), "About 1 minute.");
+    let toml = std::fs::read_to_string(g.w.data.join("workbench.toml")).unwrap();
+    assert!(
+        toml.contains("quality = \"best\"") && toml.contains("video_model = \"h3\""),
+        "{toml}"
+    );
+    assert!(
+        toml.contains("video_model_title = \"MiniMax H3\""),
+        "{toml}"
+    );
+}
+
+// ---- 3: what blocks, and what only hides the field ----
+
+type Mutate = Box<dyn Fn(&mut draft::World)>;
+
+#[test]
+fn a_blocked_page_says_why_with_the_button_that_helps_and_no_form() {
+    let cases: Vec<(&str, Mutate, &str, Option<&str>)> = vec![
+        (
+            "b1",
+            Box::new(|w| w.base = Base::NotSet),
+            words::NOT_SET_UP,
+            Some("Set up\u{2026}"),
+        ),
+        (
+            "b2",
+            Box::new(|w| w.base = Base::Setting),
+            words::V4,
+            Some("Go to Engines"),
+        ),
+        (
+            "b3",
+            Box::new(|w| w.base = Base::Cant),
+            words::V1,
+            Some("Go to Engines"),
+        ),
+        (
+            "b4",
+            Box::new(|w| w.base = Base::Repair),
+            words::V2,
+            Some("Go to Engines"),
+        ),
+        ("b5", Box::new(|w| w.ready = false), words::V3, None),
+        ("b6", Box::new(|w| w.models.clear()), words::V5B, None),
+    ];
+    for (name, f, line, button) in cases {
+        let mut w = gworld();
+        f(&mut w);
+        let mut g = gen_rig(name, w);
+        let (_, t) = g.new_page();
+        check_tree(name, &t);
+        assert_eq!(value_of(&t, "wb-gen-line"), line, "{name}");
+        assert!(
+            find(&t, "wb-gen-prompt").is_none() && find(&t, "wb-gen-shape").is_none(),
+            "{name}"
+        );
+        assert!(find(&t, "wb-gen-only").is_none(), "{name}");
+        assert_eq!(
+            labels(&t),
+            button.map(String::from).into_iter().collect::<Vec<_>>(),
+            "{name}"
+        );
+    }
+    assert!(words::V3.contains("Update Hideout"));
+    // B7: the model has no usable data.
+    let mut g = gen_rig_with("b7", gworld(), false, Surface::NORMAL, |_, _| {});
+    let (_, t) = g.new_page();
+    assert_eq!(value_of(&t, "wb-gen-line"), words::S33);
+    assert!(find(&t, "wb-gen-prompt").is_none());
+}
+
+#[test]
+fn a_model_that_is_not_here_hides_only_the_field_and_says_what_to_do() {
+    let mut w = gworld();
+    w.models[0].here = 0;
+    w.models[1].here = 0;
+    let mut g = gen_rig("m1", w);
+    let (_, t) = g.new_page();
+    assert_eq!(value_of(&t, "wb-gen-line"), words::s31("MiniMax H3"));
+    assert!(find(&t, "wb-gen-prompt").is_none() && find(&t, "wb-gen-time").is_some());
+    assert_eq!(labels(&t), ["Go to Models"]);
+    // Some of its files are here, no other model is.
+    g.set_world(|w| {
+        w.models[0].here = 1;
+        w.models[0].missing = vec!["a".into(), "b".into()];
+    });
+    let (_, t) = g.new_page();
+    assert_eq!(value_of(&t, "wb-gen-line"), words::s77("MiniMax H3", 2, 3));
+    // Another model is all here: the page uses it; picking the one that isn't names it.
+    g.set_world(|w| w.models[1].here = 2);
+    let (id, t) = g.new_page();
+    assert!(find(&t, "wb-gen-prompt").is_some());
+    g.pick(
+        &id,
+        "wb-gen-model",
+        "MiniMax H3 \u{b7} with sound \u{b7} not on this PC",
+    );
+    let t = g.tree(&id);
+    assert_eq!(
+        value_of(&t, "wb-gen-line"),
+        words::s76("MiniMax H3", "Wan Video")
+    );
+    let opts = find(&t, "wb-gen-model").unwrap()["props"]["options"].clone();
+    assert_eq!(
+        opts[0],
+        "MiniMax H3 \u{b7} with sound \u{b7} not on this PC"
+    );
+    // Go to Models only where the page has Models.
+    g.set_world(|w| w.models_page = false);
+    let (_, t) = g.new_page();
+    assert!(labels(&t).is_empty(), "{:?}", labels(&t));
+    g.set_world(|w| w.models[1].here = 0);
+    // A submit that finds the files gone says so, starts nothing and writes nothing.
+    g.set_world(|w| {
+        w.models_page = true;
+        w.models[1].here = 2;
+    });
+    let (id, _) = g.new_page();
+    g.set_world(|w| w.models[1].here = 0);
+    let r = g.press(&id, "wb-gen-prompt", "submit", json!("A fox runs"));
+    assert!(reason(&r).contains("nothing was started"), "{r}");
+    assert!(g.started().is_empty() && !g.w.gen_dir().join("jobs.json").exists());
+}
+
+// ---- 4: refusals write nothing ----
+
+#[test]
+fn a_refused_submit_says_what_to_do_and_writes_nothing() {
+    let mut g = gen_rig("refusing", gworld());
+    let (id, _) = g.new_page();
+    let long = "a".repeat(2001);
+    for (text, words) in [
+        ("", words::V7),
+        ("  \n\t ", words::V7),
+        (long.as_str(), words::S28),
+        ("a sexual scene with a 12 year old", words::AGE),
+    ] {
+        let r = g.send(&id, text);
+        assert_eq!(reason(&r), words);
+    }
+    // 2000 is the most.
+    assert_eq!(
+        draft::check_text(&"a".repeat(2000)).map(|t| t.len()),
+        Ok(2000)
+    );
+    assert!(g.started().is_empty());
+    assert!(!g.w.gen_dir().join("jobs.json").exists());
+    assert!(!g.w.gen_dir().join("jobs").exists());
+    assert!(!g.w.data.join("workbench.toml").exists());
+    assert!(g.app.generate().store().jobs().is_empty());
+}
+
+// ---- 5: a job from a draft ----
+
+#[test]
+fn make_it_makes_the_job_with_the_pages_own_id_and_hands_it_over_once() {
+    let mut g = gen_rig("make", gworld());
+    let id = g.make(
+        &[("wb-gen-style", "Cinematic")],
+        "A fox runs through snow\nwith a second line",
+    );
+    let run = g.started().remove(0);
+    assert_eq!(run.id, id);
+    assert!(id.starts_with("g-") && id.len() == 18);
+    assert!(run.video && run.model_id == "h3" && run.model_title == "MiniMax H3");
+    assert_eq!(run.stem, "2026-12-11_14-40-00_video");
+    assert_eq!(run.size_key, "832x480x49x12");
+    let prompt = run.values.iter().find(|(k, _)| k == "prompt").unwrap();
+    assert_eq!(
+        prompt.1,
+        json!("A fox runs through snow\nwith a second line\n\ncinematic lighting")
+    );
+    // The page is now the job's: same tab, being made, with Stop.
+    assert_eq!(g.state(&id), "Making it\u{2026}");
+    assert_eq!(
+        labels(&g.tree(&id)).first().map(String::as_str),
+        Some("Stop")
+    );
+    let job = g.job(&id);
+    assert_eq!(job.title, "A fox runs through snow");
+    assert_eq!(job.state, State::Making);
+    let d = g.record(&id);
+    assert_eq!(d.description, "A fox runs through snow\nwith a second line");
+    assert_eq!(
+        (
+            d.model_id.as_str(),
+            d.shape_id.as_str(),
+            d.size_key.as_str()
+        ),
+        ("h3", "wide", "832x480x49x12")
+    );
+    let toml = std::fs::read_to_string(g.w.data.join("workbench.toml")).unwrap();
+    assert!(
+        toml.contains("style = \"cinematic\"") && toml.contains("video_model_title"),
+        "{toml}"
+    );
+    // A second send on the same page starts nothing more.
+    let r = g.press(&id, "wb-gen-prompt", "submit", json!("again"));
+    assert!(r.get("error").is_some());
+    assert_eq!(g.started().len(), 1);
+}
+
+#[test]
+fn the_description_is_one_value_and_the_graph_keeps_its_own_shape() {
+    use hideout_workbench::route_comfy::template::{
+        prepare, At, Kind as SK, Loader, Slot, Template,
+    };
+    use std::collections::HashSet;
+    let at = |n: &str, i: &str| At {
+        node: n.into(),
+        input: i.into(),
+    };
+    let int = |name: &str, i: &str| Slot {
+        name: name.into(),
+        at: at("2", i),
+        kind: SK::Int {
+            min: 0,
+            max: 1 << 54,
+        },
+    };
+    let t = Template {
+        id: "tpl-h3".into(),
+        graph: json!({
+            "1": {"class_type": "LoadThing", "inputs": {"name": "h3.safetensors"}},
+            "2": {"class_type": "SampleThing", "inputs": {"prompt": "x", "width": 1, "height": 1, "frames": 1, "steps": 1, "seed": 1}},
+            "3": {"class_type": "SaveThing", "inputs": {"filename_prefix": "ComfyUI"}},
+        }),
+        slots: vec![
+            Slot {
+                name: "prompt".into(),
+                at: at("2", "prompt"),
+                kind: SK::Text { max: 2400 },
+            },
+            int("width", "width"),
+            int("height", "height"),
+            int("frames", "frames"),
+            int("steps", "steps"),
+            int("seed", "seed"),
+        ],
+        loaders: vec![Loader {
+            at: at("1", "name"),
+            file: "h3.safetensors".into(),
+        }],
+        prefixes: vec![at("3", "filename_prefix")],
+        progress_node: Some("2".into()),
+        audio: true,
+    };
+    let mut model = entry("h3", "MiniMax H3", 10, true);
+    model.files = vec!["h3-a".into()];
+    let files: HashSet<&str> = ["h3.safetensors"].into();
+    let classes: HashSet<&str> = ["LoadThing", "SampleThing", "SaveThing"].into();
+    let o = Options::parse(OPTS).unwrap();
+    let picks = o.defaults(&Picks::default());
+    let shape = |g: &Value| -> Vec<(String, String, Vec<String>)> {
+        let mut v: Vec<_> = g
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, n)| {
+                let mut keys: Vec<String> =
+                    n["inputs"].as_object().unwrap().keys().cloned().collect();
+                keys.sort();
+                (
+                    k.clone(),
+                    n["class_type"].as_str().unwrap().to_string(),
+                    keys,
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let tricks = [
+        r#"","3":{"class_type":"Evil","inputs":{}},"x":""#,
+        "\"}, \"1\": {\"class_type\": \"LoadThing\", \"inputs\": {\"name\": \"C:/Windows/x\"}}, \"y\": {\"",
+        "{\"inputs\":{\"filename_prefix\":\"../../escape\"}}",
+        "a\\\"b \\u0000 \\n ${job} {{prompt}} %s",
+        "line one\r\nline two\ttabbed",
+    ];
+    for text in tricks {
+        let cleaned = draft::clean(text);
+        let values = o.values(&picks, &cleaned, 7);
+        // The page hands the description over as exactly one string value.
+        assert_eq!(values.iter().filter(|(k, _)| k == "prompt").count(), 1);
+        assert_eq!(
+            values[0],
+            ("prompt".to_string(), Value::String(cleaned.clone()))
+        );
+        let p = prepare(&t, &model, &files, &classes, "g-0000000000000001", &values).unwrap();
+        assert_eq!(shape(&p.graph), shape(&t.graph), "{text}");
+        assert_eq!(p.graph["2"]["inputs"]["prompt"], json!(cleaned));
+        assert_eq!(p.graph["1"]["inputs"]["name"], "h3.safetensors");
+        assert_eq!(
+            p.graph["3"]["inputs"]["filename_prefix"],
+            "hw/g-0000000000000001"
+        );
+    }
+    // A control character becomes a space; CR LF becomes LF; nothing else is changed.
+    assert_eq!(draft::clean("a\u{0}b\r\nc\u{7}"), "a b\nc");
+    assert_eq!(draft::clean("  x  "), "x");
+}
+
+// ---- 6: the description goes nowhere else ----
+
+struct Capture(Mutex<Vec<String>>);
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, r: &log::Record) {
+        self.0.lock().unwrap().push(format!("{}", r.args()));
+    }
+    fn flush(&self) {}
+}
+static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+
+fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        out.push(p.clone());
+        if p.is_dir() {
+            all_files(&p, out);
+        }
+    }
+}
+
+#[test]
+fn the_description_is_in_its_record_and_nowhere_else_and_delete_removes_it() {
+    let _ = log::set_logger(&CAPTURE);
+    log::set_max_level(log::LevelFilter::Trace);
+    let secret = "zebrafish stampede at dawn";
+    let mut g = gen_rig("privacy", gworld());
+    let id = g.make(&[], secret);
+    g.progress(&id, Progress::Update(Update::Working));
+    let name = format!("{}.mp4", g.started()[0].stem);
+    std::fs::write(g.w.outputs.join(&name), b"video").unwrap();
+    g.progress(
+        &id,
+        Progress::Ended(Ok(Outcome::Done(Done {
+            files: vec![name.clone()],
+            took: Took {
+                queue_s: 1,
+                load_s: Some(5),
+                run_s: 30,
+            },
+            cold: false,
+        }))),
+    );
+    assert_eq!(g.job(&id).state, State::Done);
+    let mut files = Vec::new();
+    all_files(&g.w.root, &mut files);
+    let mut holders: Vec<String> = Vec::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&g.w.root)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(!rel.contains("zebrafish"), "a file name carries it: {rel}");
+        if f.is_file() && std::fs::read_to_string(f).is_ok_and(|t| t.contains(secret)) {
+            holders.push(rel);
+        }
+    }
+    // The index's title is cut from the first line, so a short one is its own title.
+    holders.retain(|h| !h.ends_with("jobs.json"));
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert!(holders[0].contains(&id), "{holders:?}");
+    for f in ["workbench.toml", "generation-times.json"] {
+        let t = std::fs::read_to_string(g.w.data.join(f)).unwrap_or_default();
+        assert!(!t.contains("zebrafish"), "{f}");
+    }
+    let times = std::fs::read_to_string(g.w.data.join("generation-times.json")).unwrap();
+    assert!(
+        times.contains("h3") && times.contains("832x480x49x12"),
+        "{times}"
+    );
+    assert!(CAPTURE
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|l| !l.contains("zebrafish")));
+    // Delete forever removes the record.
+    g.open(&id);
+    g.click(&id, "wb-job-delete");
+    g.click(&id, "wb-job-confirm-yes");
+    let mut files = Vec::new();
+    all_files(&g.w.root, &mut files);
+    for f in files.iter().filter(|f| f.is_file()) {
+        assert!(
+            !std::fs::read_to_string(f).is_ok_and(|t| t.contains("zebrafish")),
+            "{f:?} still holds it"
+        );
+    }
+}
+
+// ---- 7: the time rules ----
+
+#[test]
+fn a_short_job_shows_one_line_a_middle_one_a_meter_and_a_long_one_asks_first() {
+    let mut g = gen_rig("rules", gworld());
+    // 20 seconds: "Making it..." and nothing else.
+    let a = g.make(&[], "short one");
+    g.progress(&a, Progress::Update(Update::Step { value: 3, max: 12 }));
+    let t = g.tree(&a);
+    assert_eq!(value_of(&t, "wb-job-state"), "Making it\u{2026}");
+    assert!(find(&t, "wb-job-meter").is_none() && find(&t, "wb-job-left").is_none());
+    g.progress(&a, Progress::Ended(Ok(Outcome::Stopped)));
+
+    // 60 seconds: phases, a meter and the time left; past its time nothing counts down.
+    let b = g.make(&[("wb-gen-quality", BIG)], "middle one");
+    assert_eq!(g.state(&b), words::GETTING_READY);
+    g.progress(&b, Progress::Update(Update::Working));
+    g.tick(20);
+    g.progress(&b, Progress::Update(Update::Step { value: 9, max: 30 }));
+    let t = g.tree(&b);
+    assert_eq!(value_of(&t, "wb-job-state"), "Making it\u{2026}");
+    assert_eq!(
+        find(&t, "wb-job-meter").unwrap()["props"]["label"],
+        "Step 9 of 30"
+    );
+    assert_eq!(
+        text_of(find(&t, "wb-job-left").unwrap(), "text"),
+        "About 40 seconds left."
+    );
+    g.tick(100);
+    g.progress(&b, Progress::Update(Update::Step { value: 20, max: 30 }));
+    assert!(find(&g.tree(&b), "wb-job-left").is_none());
+    g.progress(&b, Progress::Update(Update::Collecting));
+    assert_eq!(g.state(&b), "Finishing the video\u{2026}");
+    g.progress(&b, Progress::Ended(Ok(Outcome::Stopped)));
+
+    // 400 seconds: nothing is handed over until the user says go; the card names the faster one.
+    let before = g.started().len();
+    let c = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "long one",
+    );
+    assert_eq!(g.started().len(), before);
+    assert_eq!(g.state(&c), "Needs your go");
+    let t = g.tree(&c);
+    assert_eq!(
+        value_of(&t, "wb-job-go-line"),
+        "This takes about 7 minutes. A faster version, shorter and less detailed, takes about 20 seconds."
+    );
+    assert_eq!(
+        labels(&t)[..3],
+        ["Make it", "Make the faster one", "Change it"]
+    );
+    g.click(&c, "wb-job-go-yes");
+    assert_eq!(g.started().len(), before + 1);
+    assert_eq!(g.job(&c).state, State::Making);
+    g.progress(&c, Progress::Ended(Ok(Outcome::Stopped)));
+
+    // The faster one changes the job's own picks and starts it.
+    let d = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "long two",
+    );
+    g.click(&d, "wb-job-go-faster");
+    let r = g.record(&d);
+    assert_eq!(
+        (
+            r.length_id.as_str(),
+            r.quality_id.as_str(),
+            r.size_key.as_str()
+        ),
+        ("short", "draft", "832x480x49x12")
+    );
+    assert_eq!(g.job(&d).state, State::Making);
+    g.progress(&d, Progress::Ended(Ok(Outcome::Stopped)));
+
+    // Not known: it runs with no question, and the page never calls it quick.
+    let e = g.make(&[("wb-gen-shape", "Square")], "unknown one");
+    assert_eq!(g.job(&e).state, State::Making);
+    let (id, _) = g.new_page();
+    g.pick(&id, "wb-gen-shape", "Square");
+    assert_eq!(
+        value_of(&g.tree(&id), "wb-gen-time"),
+        "Not known yet. The first one is timed."
+    );
+}
+
+#[test]
+fn nothing_polls_a_page_is_drawn_by_events_only() {
+    let mut g = gen_rig("nopoll", gworld());
+    let (id, _) = g.new_page();
+    assert_eq!(g.app.generate().time_reads(), 1);
+    for to in [BIG, "Draft, faster", BIG] {
+        g.pick(&id, "wb-gen-quality", to);
+    }
+    g.pick(&id, "wb-gen-length", LONG);
+    // The history of times and the disk are read when a page opens, never by choosing.
+    assert_eq!(g.app.generate().time_reads(), 1);
+    assert!(
+        !g.app.pump(Duration::from_millis(200)),
+        "something came by itself"
+    );
+    assert!(g.out().is_empty());
+    assert!(g.started().is_empty());
+}
+
+// ---- 8: the line, Stop, Gaming mode ----
+
+#[test]
+fn jobs_wait_in_order_and_carry_on_one_at_a_time() {
+    let mut g = gen_rig("line", gworld());
+    let a = g.make(&[], "one");
+    let b = g.make(&[], "two");
+    let c = g.make(&[], "three");
+    assert_eq!(g.started().len(), 1);
+    assert_eq!(g.state(&b), "Waiting: 1 ahead of it.");
+    assert_eq!(g.state(&c), "Waiting: 2 ahead of it.");
+    assert_eq!(labels(&g.tree(&b))[..1], ["Cancel"]);
+    assert!(!labels(&g.tree(&b)).contains(&"Make it next".to_string()));
+    assert!(labels(&g.tree(&c)).contains(&"Make it next".to_string()));
+    // Make it next moves it ahead of the one before it.
+    g.click(&c, "wb-job-next");
+    assert_eq!(g.state(&c), "Waiting: 1 ahead of it.");
+    assert_eq!(g.state(&b), "Waiting: 2 ahead of it.");
+    // Cancel: gone from the line.
+    g.click(&b, "wb-job-cancel");
+    assert_eq!(g.state(&b), "Cancelled before it started.");
+    assert_eq!(g.job(&b).state, State::Cancelled);
+    // The maker finishing the first hands over the next, with no press.
+    g.progress(&a, Progress::Ended(Ok(Outcome::Stopped)));
+    assert_eq!(
+        g.started().iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+        [a.clone(), c.clone()]
+    );
+    assert_eq!(g.job(&c).state, State::Making);
+    // An update for a job that isn't the one being made is ignored.
+    g.progress(&a, Progress::Update(Update::Working));
+    assert_eq!(g.job(&a).state, State::Stopped);
+}
+
+#[test]
+fn stop_says_stopping_and_a_stuck_stop_says_so() {
+    let mut g = gen_rig("stop-g5b", gworld());
+    let a = g.make(&[], "one");
+    g.click(&a, "wb-job-stop");
+    assert_eq!(
+        g.fake.stopped.lock().unwrap().clone(),
+        std::slice::from_ref(&a)
+    );
+    assert_eq!(g.state(&a), "Stopping\u{2026}");
+    assert!(!labels(&g.tree(&a)).contains(&"Stop".to_string()));
+    g.progress(&a, Progress::StuckStop);
+    assert_eq!(g.state(&a), words::STUCK);
+    assert_eq!(g.job(&a).state, State::StuckStop);
+    assert!(labels(&g.tree(&a)).contains(&"Make it again".to_string()));
+    let b = g.make(&[], "two");
+    g.click(&b, "wb-job-stop");
+    g.progress(&b, Progress::Ended(Ok(Outcome::Stopped)));
+    assert_eq!(g.state(&b), "Stopped. Nothing was saved.");
+}
+
+#[test]
+fn gaming_mode_holds_the_line_and_releasing_it_carries_on_by_itself() {
+    let mut g = gen_rig("gaming", gworld());
+    g.gaming(true);
+    let (id, t) = g.new_page();
+    // The page says so and still takes a description.
+    assert_eq!(value_of(&t, "wb-gen-line"), words::S29);
+    assert!(find(&t, "wb-gen-prompt").is_some());
+    g.send(&id, "wait for it");
+    assert!(g.started().is_empty());
+    assert_eq!(g.job(&id).state, State::Waiting);
+    assert_eq!(g.state(&id), GAMING_JOB);
+    // The card set aside has its own words.
+    g.reserved(true);
+    g.gaming(false);
+    assert_eq!(g.state(&id), words::S30B);
+    assert!(g.started().is_empty());
+    // Released: it starts with no press from anyone.
+    g.reserved(false);
+    assert_eq!(g.started().len(), 1);
+    assert_eq!(g.job(&id).state, State::Making);
+    // Gaming mode that comes on while it is made cuts nothing and says so.
+    g.gaming(true);
+    assert_eq!(value_of(&g.tree(&id), "wb-job-note"), words::V12);
+    assert!(g.fake.stopped.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_job_deleted_while_it_is_made_keeps_its_place_until_the_maker_says_so() {
+    let mut g = gen_rig("ghost", gworld());
+    let a = g.make(&[], "one");
+    let b = g.make(&[], "two");
+    g.open(&a);
+    g.click(&a, "wb-job-delete");
+    g.click(&a, "wb-job-confirm-yes");
+    assert!(g.fake.stopped.lock().unwrap().contains(&a));
+    assert!(g.w.jobs().get(&a).is_none());
+    // The maker is still on it: the next one is not handed over yet.
+    assert_eq!(g.started().len(), 1);
+    g.progress(&a, Progress::Ended(Ok(Outcome::Stopped)));
+    assert_eq!(g.started().len(), 2);
+    assert_eq!(g.job(&b).state, State::Making);
+}
+
+// ---- 9: failures say what to do, and name only buttons that are there ----
+
+fn gdetail(j: &Job) -> Detail {
+    Detail {
+        description: "A fox in the snow".into(),
+        kind: "Video".into(),
+        shape: "Wide".into(),
+        length: Some("Long, about 10 seconds".into()),
+        quality: "Best, slower".into(),
+        model: "MiniMax H3".into(),
+        seed: 1,
+        made: "2026-12-14 14:02".into(),
+        model_id: "h3".into(),
+        shape_id: "wide".into(),
+        length_id: "long".into(),
+        quality_id: "best".into(),
+        size_key: "832x480x161x30".into(),
+        stem: format!("2026-12-14_14-02-0{}_video", j.at % 10),
+        ..Default::default()
+    }
+}
+
+fn causes() -> Vec<Cause> {
+    vec![
+        Cause::Memory { faster: true },
+        Cause::Memory { faster: false },
+        Cause::NoRoom {
+            model: "MiniMax H3".into(),
+            need_mib: 28_200,
+            free_mib: 9_000,
+        },
+        Cause::Crashed,
+        Cause::Closed,
+        Cause::DriveFull { drive: "C:".into() },
+        Cause::NotSaved {
+            folder: "C:\\AI".into(),
+        },
+        Cause::ModelGone {
+            model: "MiniMax H3".into(),
+        },
+        Cause::NotSetUp,
+        Cause::Age,
+        Cause::NotAllowed,
+        Cause::PortTaken,
+        Cause::StartFailed,
+        Cause::HubRefused,
+        Cause::GpuBusy,
+        Cause::Template { video: true },
+        Cause::NoStream,
+        Cause::ModelFile {
+            model: "MiniMax H3".into(),
+            file: "h3-part-1.safetensors".into(),
+        },
+        Cause::ModelGoneOther {
+            model: "MiniMax H3".into(),
+            other: "Wan Video".into(),
+        },
+        Cause::ModelUnlisted {
+            model: "Old Model".into(),
+        },
+        Cause::TooLong { limit_s: 3600 },
+        Cause::Interrupted,
+        Cause::RefusedOutput,
+        Cause::Other,
+        Cause::ClosedWaiting,
+    ]
+}
+
+#[test]
+fn every_failure_says_what_to_do_and_every_button_it_names_is_on_the_page() {
+    let all = causes();
+    let mut g = gen_rig_with("s4", gworld(), true, Surface::NORMAL, |_, jobs| {
+        for (n, c) in causes().into_iter().enumerate() {
+            let j = job(200 + n as u64, Kind::Video, State::Failed(c), "A fox");
+            jobs.put(j.clone(), Some(&gdetail(&j))).unwrap();
+        }
+    });
+    let known = [
+        "Retry",
+        "Make the faster one",
+        "Make it again",
+        "Set up",
+        "Make it",
+        "Delete",
+        "Go to Models",
+        "Stop",
+    ];
+    for (n, c) in all.iter().enumerate() {
+        let id = jid(200 + n as u64);
+        let t = g.open(&id);
+        check_tree(&format!("{c:?}"), &t);
+        let line = value_of(&t, "wb-job-state");
+        assert!(!line.is_empty());
+        let on: Vec<String> = labels(&t)
+            .into_iter()
+            .map(|l| l.trim_end_matches('\u{2026}').to_string())
+            .chain(sends(&t))
+            .collect();
+        for k in known {
+            if line.contains(&format!("press {k}")) || line.contains(&format!("Press {k}")) {
+                assert!(
+                    on.contains(&k.to_string()),
+                    "{c:?}: {line:?} names {k}, page has {on:?}"
+                );
+            }
+        }
+        // Every refusal ends with what to do: a press, a place to go, or something to change.
+        assert!(
+            [
+                "press",
+                "Press",
+                "Open ",
+                "Update",
+                "Reinstall",
+                "Get it",
+                "restart",
+                "Close what",
+                "Free some",
+                "Check that"
+            ]
+            .iter()
+            .any(|k| line.contains(k)),
+            "{c:?}: {line:?} says nothing to do"
+        );
+        assert!(on.contains(&"Delete".to_string()));
+        if matches!(
+            c,
+            Cause::ModelGone { .. } | Cause::ModelFile { .. } | Cause::ModelGoneOther { .. }
+        ) {
+            assert!(on.contains(&"Go to Models".to_string()), "{c:?}");
+        }
+        // A failure that names "Change it and make another" has that section on the page.
+        if line.contains("Change it and make another") {
+            assert!(find(&t, "wb-job-change").is_some(), "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn retry_looks_at_the_files_again_and_starts_nothing_while_they_are_gone() {
+    let mut g = gen_rig("retry", gworld());
+    let a = g.make(&[("wb-gen-quality", BIG)], "A fox");
+    g.progress(&a, Progress::Ended(Err(JobFailure::Crashed)));
+    assert_eq!(g.job(&a).state, State::Failed(Cause::Crashed));
+    assert!(labels(&g.tree(&a)).contains(&"Retry".to_string()));
+    let starts = g.started().len();
+    // Its model's files went: nothing starts, the failure stays, and the page says why.
+    g.set_world(|w| {
+        w.models[0].here = 0;
+        w.models[1].here = 0;
+    });
+    g.click(&a, "wb-job-retry");
+    assert_eq!(g.started().len(), starts);
+    assert_eq!(g.job(&a).state, State::Failed(Cause::Crashed));
+    assert_eq!(
+        value_of(&g.tree(&a), "wb-job-said"),
+        words::v9("MiniMax H3")
+    );
+    // The model isn't in this version of the app any more.
+    g.set_world(|w| w.models.retain(|m| m.id() != "h3"));
+    g.click(&a, "wb-job-retry");
+    assert_eq!(g.started().len(), starts);
+    assert_eq!(
+        value_of(&g.tree(&a), "wb-job-said"),
+        words::v9b("MiniMax H3")
+    );
+    // The files are back: it starts again, with the same id.
+    g.set_world(|w| {
+        w.models.insert(0, mv("h3", "MiniMax H3", 10, true, 3, 3));
+        w.models[1].here = 2;
+    });
+    g.click(&a, "wb-job-retry");
+    assert_eq!(g.started().len(), starts + 1);
+    assert_eq!(g.started().last().unwrap().id, a);
+    assert_eq!(g.job(&a).state, State::Making);
+    // A build that can make nothing offers no Retry and starts nothing.
+    g.progress(&a, Progress::Ended(Err(JobFailure::Oom)));
+    assert!(labels(&g.tree(&a)).contains(&"Make the faster one".to_string()));
+    g.set_world(|w| w.ready = false);
+    assert!(!labels(&g.tree(&a)).contains(&"Retry".to_string()));
+    let r = g.click(&a, "wb-job-retry");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(g.started().len(), starts + 1);
+    assert_eq!(value_of(&g.tree(&a), "wb-job-said"), words::V3);
+}
+
+#[test]
+fn the_faster_one_after_a_memory_failure_changes_the_picks_and_runs_it_again() {
+    let mut g = gen_rig("faster", gworld());
+    let a = g.make(&[("wb-gen-length", LONG), ("wb-gen-quality", BIG)], "A fox");
+    g.click(&a, "wb-job-go-yes");
+    g.progress(&a, Progress::Ended(Err(JobFailure::Oom)));
+    assert_eq!(
+        g.job(&a).state,
+        State::Failed(Cause::Memory { faster: true })
+    );
+    assert_eq!(labels(&g.tree(&a))[..2], ["Make the faster one", "Retry"]);
+    g.click(&a, "wb-job-faster");
+    let r = g.record(&a);
+    assert_eq!(
+        (r.length_id.as_str(), r.quality_id.as_str()),
+        ("short", "draft")
+    );
+    assert_eq!(g.started().last().unwrap().size_key, "832x480x49x12");
+    assert_eq!(g.job(&a).state, State::Making);
+}
+
+#[test]
+fn a_finished_video_offers_another_like_it_with_a_new_seed_and_name() {
+    let mut g = gen_rig("another", gworld());
+    let a = g.make(&[], "A fox");
+    let name = format!("{}.mp4", g.started()[0].stem);
+    std::fs::write(g.w.outputs.join(&name), b"video").unwrap();
+    g.progress(
+        &a,
+        Progress::Ended(Ok(Outcome::Done(Done {
+            files: vec![name],
+            took: Took {
+                queue_s: 0,
+                load_s: None,
+                run_s: 20,
+            },
+            cold: false,
+        }))),
+    );
+    let t = g.open(&a);
+    assert!(
+        labels(&t).contains(&"Make another like this (about 20 seconds)".to_string()),
+        "{:?}",
+        labels(&t)
+    );
+    g.tick(5);
+    g.click(&a, "wb-job-another");
+    assert_eq!(g.app.generate().store().jobs().len(), 2);
+    let runs = g.started();
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0].id, runs[1].id);
+    assert_ne!(runs[0].stem, runs[1].stem);
+    let seed = |r: &Run| {
+        r.values
+            .iter()
+            .find(|(k, _)| k == "seed")
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_ne!(seed(&runs[0]), seed(&runs[1]));
+    assert_eq!(value_of(&g.tree(&a), "wb-job-said"), words::STARTED_ANOTHER);
+}
+
+#[test]
+fn change_it_and_make_another_is_a_form_and_make_it_starts_a_new_job() {
+    let mut g = gen_rig("change", gworld());
+    let a = g.make(&[], "A fox");
+    g.progress(&a, Progress::Ended(Err(JobFailure::Failed("odd"))));
+    let t = g.open(&a);
+    assert!(find(&t, "wb-job-change").is_some());
+    let r = g.press(&a, "wb-gen-quality", "change", json!(BIG));
+    assert!(r.get("error").is_none(), "{r}");
+    let t = g.tree(&a);
+    assert_eq!(text_of(find(&t, "wb-gen-quality").unwrap(), "value"), BIG);
+    let f = g.field(&a);
+    assert_eq!(text_of(find(&t, &f).unwrap(), "value"), "A fox");
+    g.tick(3);
+    let r = g.press(&a, &f, "submit", json!("A fox, again"));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(g.app.generate().store().jobs().len(), 2);
+    assert_eq!(g.job(&a).state, State::Failed(Cause::Other));
+}
+
+#[test]
+fn change_it_on_the_card_turns_the_job_into_a_new_page_with_its_words() {
+    let mut g = gen_rig("card-change", gworld());
+    let a = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "A long fox",
+    );
+    g.click(&a, "wb-job-go-change");
+    assert!(g.w.jobs().get(&a).is_none());
+    let t = g.tree(&a);
+    assert!(find(&t, "wb-gen-new").is_some());
+    let f = g.field(&a);
+    assert_eq!(text_of(find(&t, &f).unwrap(), "value"), "A long fox");
+    assert_eq!(text_of(find(&t, "wb-gen-length").unwrap(), "value"), LONG);
+    assert!(g.started().is_empty());
+}
+
+// ---- 10: what a restart leaves ----
+
+#[test]
+fn a_restart_ends_what_was_waiting_or_being_made_with_its_own_words() {
+    let w = world("restart");
+    let mut jobs = w.jobs();
+    for (n, s) in [
+        (1, State::Making),
+        (2, State::Waiting),
+        (3, State::NeedsGo),
+        (4, State::Done),
+    ] {
+        let j = job(n, Kind::Video, s, "X");
+        jobs.put(j.clone(), Some(&gdetail(&j))).unwrap();
+    }
+    // Opening the store alone changes nothing (the G5a fixtures have waiting jobs).
+    let mut g = Generate::new(&w.gen_dir(), &w.outputs, true);
+    assert_eq!(g.store().get(&jid(2)).unwrap().state, State::Waiting);
+    g.after_restart();
+    let st = |n| g.store().get(&jid(n)).unwrap().state.clone();
+    assert_eq!(st(1), State::Failed(Cause::Closed));
+    assert_eq!(st(2), State::Failed(Cause::ClosedWaiting));
+    assert_eq!(st(3), State::Failed(Cause::ClosedWaiting));
+    assert_eq!(st(4), State::Done);
+    assert_eq!(
+        w.jobs().get(&jid(2)).unwrap().state,
+        State::Failed(Cause::ClosedWaiting)
+    );
+    assert_eq!(
+        words::CLOSED_WAITING,
+        "Hideout closed before this one started, so it wasn't made. Press Make it again."
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+// ---- 11: the saved model ----
+
+#[test]
+fn a_saved_model_the_app_no_longer_lists_is_named_and_its_key_is_not_rewritten() {
+    let mut g = gen_rig_with("unlisted", gworld(), true, Surface::NORMAL, |w, _| {
+        std::fs::write(
+            w.data.join("workbench.toml"),
+            "[generate]\nvideo_model = \"old-one\"\nvideo_model_title = \"Old One\"\nshape = \"square\"\n",
+        )
+        .unwrap();
+    });
+    let before = std::fs::read(g.w.data.join("workbench.toml")).unwrap();
+    let (_, t) = g.new_page();
+    assert_eq!(
+        value_of(&t, "wb-gen-note"),
+        words::v5(Some("Old One"), "MiniMax H3")
+    );
+    assert!(value_of(&t, "wb-gen-note").contains("Old One, the video model you picked"));
+    assert_eq!(
+        text_of(find(&t, "wb-gen-shape").unwrap(), "value"),
+        "Square"
+    );
+    assert_eq!(
+        std::fs::read(g.w.data.join("workbench.toml")).unwrap(),
+        before
+    );
+    // Without a title saved, it still says so.
+    std::fs::write(
+        g.w.data.join("workbench.toml"),
+        "[generate]\nvideo_model = \"old-one\"\n",
+    )
+    .unwrap();
+    let (_, t) = g.new_page();
+    assert_eq!(value_of(&t, "wb-gen-note"), words::v5(None, "MiniMax H3"));
+    assert!(
+        value_of(&t, "wb-gen-note").starts_with("The video model you picked isn't in this version")
+    );
+}
+
+// ---- 12: names and collisions ----
+
+#[test]
+fn file_names_come_from_time_and_kind_and_never_replace_a_file() {
+    let mut g = gen_rig("names-g5b", gworld());
+    let stem = "2026-12-11_14-40-00_video";
+    std::fs::write(g.w.outputs.join(format!("{stem}.mp4")), b"mine").unwrap();
+    std::fs::write(g.w.outputs.join(format!("{stem}_2-1.webm")), b"mine too").unwrap();
+    let a = g.make(&[], "one");
+    assert_eq!(g.started()[0].stem, format!("{stem}_3"));
+    g.progress(&a, Progress::Ended(Ok(Outcome::Stopped)));
+    // Two in the same second: the second takes the next name while the first is in the line.
+    let b = g.make(&[], "two");
+    let c = g.make(&[], "three");
+    let stems: Vec<_> = [&b, &c].iter().map(|i| g.record(i).stem).collect();
+    assert_ne!(stems[0], stems[1]);
+    assert!(stems
+        .iter()
+        .all(|s| s.starts_with(stem) && !s.contains("one") && !s.contains("two")));
+    // All 99 taken: nothing is made and nothing is replaced.
+    for n in 2..=99 {
+        std::fs::write(g.w.outputs.join(format!("{stem}_{n}.mp4")), format!("n{n}")).unwrap();
+    }
+    let (id, _) = g.new_page();
+    let before = g.app.generate().store().jobs().len();
+    let r = g.send(&id, "no room");
+    assert!(reason(&r).contains("couldn't be saved"), "{r}");
+    assert_eq!(g.app.generate().store().jobs().len(), before);
+    assert_eq!(
+        std::fs::read(g.w.outputs.join(format!("{stem}.mp4"))).unwrap(),
+        b"mine"
+    );
+    assert_eq!(
+        std::fs::read(g.w.outputs.join(format!("{stem}_50.mp4"))).unwrap(),
+        b"n50"
+    );
+}
+
+// ---- 13: a private surface keeps no record ----
+
+#[test]
+fn a_private_surface_makes_the_job_in_memory_only() {
+    let private = Surface {
+        records: false,
+        files: false,
+        paths: false,
+        text_titles: false,
+        thumb_cache: false,
+    };
+    let mut g = gen_rig_with("private-make", gworld(), true, private, |_, _| {});
+    let a = g.make(&[], "A fox");
+    assert_eq!(g.started().len(), 1);
+    assert_eq!(g.app.generate().store().jobs().len(), 1);
+    assert!(!g.w.gen_dir().join("jobs.json").exists());
+    assert!(!g.w.gen_dir().join("jobs").exists());
+    g.progress(&a, Progress::Ended(Err(JobFailure::Crashed)));
+    assert!(!g.w.gen_dir().join("jobs.json").exists());
+    g.open(&a);
+    g.click(&a, "wb-job-delete");
+    g.click(&a, "wb-job-confirm-yes");
+    assert!(g.app.generate().store().jobs().is_empty());
+}
+
+// ---- 14: only buttons the page draws are answered ----
+
+#[test]
+fn a_press_of_a_control_the_page_never_draws_is_refused() {
+    let mut g = gen_rig("refused-press", gworld());
+    let a = g.make(&[], "A fox");
+    for node in ["wb-job-nothing", "wb-job-show", "wb-job-play"] {
+        let r = g.click(&a, node);
+        assert!(r.get("error").is_some(), "{node}");
+    }
+    // A press of a button the state just left only draws the page again.
+    let r = g.click(&a, "wb-job-retry");
+    assert!(r.get("error").is_none());
+    assert_eq!(g.started().len(), 1);
+}
+
+// =============================================================================================
+// G5b: the kept pages (`workbench-generate-page.json`), which the shell's window-free tests draw
+// and the review pictures come from. Written with HIDEOUT_BLESS=1; the existing golden of G5a
+// (`workbench-generate.json`) is not touched.
+
+const PAGE_VECTORS: &str = "../hideout-panels/tests/vectors/workbench-generate-page.json";
+
+/// Job ids a test gives: 1, 2, 3 ... so that the kept pages never change with the run.
+fn counter() -> hideout_workbench::generate::IdSource {
+    let n = Arc::new(AtomicU64::new(0x9000));
+    Arc::new(move || n.fetch_add(1, Ordering::SeqCst))
+}
+
+fn counted_rig(name: &str, world: draft::World, make: impl FnOnce(&World, &mut Jobs)) -> G {
+    let w = self::world(name);
+    let mut jobs = w.jobs();
+    make(&w, &mut jobs);
+    let fake = FakeClient::default();
+    let clock = Arc::new(AtomicU64::new(T0));
+    let c2 = clock.clone();
+    let opts: HashMap<String, Options> = world
+        .models
+        .iter()
+        .map(|m| (m.id().to_string(), Options::parse(OPTS).unwrap()))
+        .collect();
+    let g = Generate::new(&w.gen_dir(), &w.outputs, true)
+        .with_data(&w.data)
+        .with_setup(Setup::Installed)
+        .with_client(Box::new(fake.clone()))
+        .with_options(opts)
+        .with_ids(counter())
+        .with_clock(Arc::new(move || Stamp::of_epoch(c2.load(Ordering::SeqCst))));
+    let app = Service::new(Store::open(&w.data).0, Engine::claude_local(MODEL), "i1")
+        .with_generate(g)
+        .with_gen_world(world.clone());
+    G {
+        app,
+        hub: Hub::new(),
+        w,
+        fake,
+        world,
+        all: Vec::new(),
+        n: 100,
+        clock,
+        trees: HashMap::new(),
+        titles: HashMap::new(),
+    }
+}
+
+fn kept(g: &G, id: &str) -> Value {
+    let panel = panel_of(id);
+    let set = g
+        .all
+        .iter()
+        .rev()
+        .find(|m| m["method"] == "ui.child.set" && m["params"]["panel"] == panel);
+    let (title, tree) = match set {
+        Some(m) => (
+            m["params"]["title"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            m["params"]["tree"].clone(),
+        ),
+        None => (
+            g.titles.get(id).cloned().unwrap_or_default(),
+            g.trees.get(id).cloned().expect("a tree"),
+        ),
+    };
+    json!({"child": id, "title": title, "tree": tree})
+}
+
+/// The hub shows a refusal's words itself; the review picture stands them in as a line.
+fn with_refusal(mut page: Value, words: &str) -> Value {
+    page["tree"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "label", "id": "wb-gen-refused",
+                     "props": {"text": words, "tone": "attention"}}));
+    page
+}
+
+#[test]
+fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
+    let mut pages = serde_json::Map::new();
+    let mut put = |name: &str, page: Value| {
+        assert!(pages.insert(name.into(), page).is_none(), "{name} twice");
+    };
+
+    // The new page, in every state of the table.
+    let mut g = counted_rig("vec-new", gworld(), |_, _| {});
+    let (id, _) = g.new_page();
+    put("g5-gen-new-video", kept(&g, &id));
+    g.pick(&id, "wb-gen-length", LONG);
+    g.pick(&id, "wb-gen-quality", BIG);
+    put("g5-gen-video-long", kept(&g, &id));
+    g.pick(&id, "wb-gen-length", "Short, about 3 seconds");
+    g.pick(&id, "wb-gen-shape", "Square");
+    put("g5-gen-time-unknown", kept(&g, &id));
+    let (id, _) = g.new_page();
+    for (name, text, words) in [
+        ("g5-gen-empty-refused", "", words::V7),
+        ("g5-gen-too-long", &"a".repeat(2001), words::S28),
+        (
+            "g5-gen-age-refused",
+            "a sexual scene with a 12 year old",
+            words::AGE,
+        ),
+    ] {
+        let r = g.send(&id, text);
+        assert_eq!(reason(&r), words);
+        put(name, with_refusal(kept(&g, &id), words));
+    }
+    // A files check that fails at submit.
+    g.set_world(|w| {
+        w.models[0].here = 0;
+        w.models[1].here = 0;
+    });
+    let r = g.press(&id, "wb-gen-prompt", "submit", json!("A fox runs"));
+    assert!(reason(&r).contains("isn't all on this PC"), "{r}");
+    put("g5-gen-stale-at-submit", kept(&g, &id));
+    let (id, _) = g.new_page();
+    put("g5-gen-model-missing", kept(&g, &id));
+    g.set_world(|w| {
+        w.models[0].here = 1;
+        w.models[0].missing = vec![
+            "h3-part-1.safetensors".into(),
+            "h3-part-2.safetensors".into(),
+        ];
+    });
+    let (id, _) = g.new_page();
+    put("g5-gen-model-partial", kept(&g, &id));
+    g.set_world(|w| w.models[1].here = 2);
+    let (id, _) = g.new_page();
+    g.pick(
+        &id,
+        "wb-gen-model",
+        "MiniMax H3 \u{b7} with sound \u{b7} not on this PC",
+    );
+    put("g5-gen-model-other", kept(&g, &id));
+
+    for (name, f) in [
+        (
+            "g5-gen-cant-make-here",
+            Box::new(|w: &mut draft::World| w.ready = false) as Mutate,
+        ),
+        ("g5-gen-cant-set-up", Box::new(|w| w.base = Base::NotSet)),
+        ("g5-gen-setting-up", Box::new(|w| w.base = Base::Setting)),
+        ("g5-gen-cant-on-this-pc", Box::new(|w| w.base = Base::Cant)),
+        ("g5-gen-needs-repair", Box::new(|w| w.base = Base::Repair)),
+        ("g5-gen-no-model-in-app", Box::new(|w| w.models.clear())),
+    ] {
+        let mut w = gworld();
+        f(&mut w);
+        let mut g = counted_rig(&format!("vec-{name}"), w, |_, _| {});
+        let (id, _) = g.new_page();
+        put(name, kept(&g, &id));
+    }
+    for (name, toml) in [
+        (
+            "g5-gen-model-gone-named",
+            "[generate]\nvideo_model = \"old-one\"\nvideo_model_title = \"Old One\"\n",
+        ),
+        (
+            "g5-gen-model-gone-unnamed",
+            "[generate]\nvideo_model = \"old-one\"\n",
+        ),
+    ] {
+        let mut g = counted_rig(&format!("vec-{name}"), gworld(), |w, _| {
+            std::fs::write(w.data.join("workbench.toml"), toml).unwrap();
+        });
+        let (id, _) = g.new_page();
+        put(name, kept(&g, &id));
+    }
+    let mut g = counted_rig("vec-gaming", gworld(), |_, _| {});
+    g.gaming(true);
+    let (id, _) = g.new_page();
+    put("g5-gen-gaming", kept(&g, &id));
+    g.gaming(false);
+    g.reserved(true);
+    let (id, _) = g.new_page();
+    put("g5-gen-reserved", kept(&g, &id));
+
+    // A job held by a game, and by the card set aside.
+    let mut g = counted_rig("vec-held", gworld(), |_, _| {});
+    g.gaming(true);
+    g.app.set_gaming(true);
+    g.app.set_why(Some("game".into()));
+    g.app.set_games(Some(hideout_workbench::gaming::Games {
+        check: hideout_workbench::gaming::Check::Ok,
+        running: vec!["Escape from Tarkov".into()],
+        set_aside: Vec::new(),
+    }));
+    let h = g.make(&[], "A fox waits for the game");
+    put("g5-job-waiting-gaming", kept(&g, &h));
+    g.reserved(true);
+    g.gaming(false);
+    put("g5-job-waiting-reserved", kept(&g, &h));
+
+    // A job in each live and ended state.
+    let mut g = counted_rig("vec-jobs", gworld(), |_, _| {});
+    let a = g.make(&[], "A red fox runs through fresh snow at dawn");
+    put("g5-job-getting-ready-folded", kept(&g, &a));
+    let b = g.make(&[("wb-gen-quality", BIG)], "A paper boat on a rainy street");
+    let c = g.make(&[], "A kite over the dunes");
+    put("g5-job-waiting", kept(&g, &c));
+    put("g5-job-waiting-with-next", kept(&g, &c));
+    g.progress(&a, Progress::Ended(Ok(Outcome::Stopped)));
+    put("g5-job-stopped", kept(&g, &a));
+    g.progress(&b, Progress::Update(Update::Waiting));
+    put("g5-job-getting-ready", kept(&g, &b));
+    g.progress(&b, Progress::Update(Update::Working));
+    g.tick(20);
+    g.progress(&b, Progress::Update(Update::Step { value: 9, max: 30 }));
+    put("g5-job-making-meter", kept(&g, &b));
+    g.progress(&b, Progress::Slow);
+    g.gaming(true);
+    put("g5-job-gaming-during", kept(&g, &b));
+    g.gaming(false);
+    g.click(&b, "wb-job-stop");
+    put("g5-job-stopping", kept(&g, &b));
+    g.progress(&b, Progress::StuckStop);
+    put("g5-job-stuck-stop", kept(&g, &b));
+    // Cancelled: a job that was still waiting while another one ran.
+    let x = g.make(&[], "A small cloud");
+    g.click(&x, "wb-job-cancel");
+    put("g5-job-cancelled", kept(&g, &x));
+    let d = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "A long walk in a forest",
+    );
+    put("g5-job-needs-go", kept(&g, &d));
+    let list = serde_json::to_value(g.app.children()).unwrap();
+
+    // One job at a time, so each ends the way the picture is named.
+    let mut g = counted_rig("vec-jobs2", gworld(), |_, _| {});
+    let d = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "A long walk in a forest",
+    );
+    g.click(&d, "wb-job-go-faster");
+    g.progress(&d, Progress::Ended(Err(JobFailure::Oom)));
+    put("g5-job-failed-memory-faster", kept(&g, &d));
+    let e = g.make(
+        &[
+            ("wb-gen-length", "Short, about 3 seconds"),
+            ("wb-gen-quality", "Draft, faster"),
+        ],
+        "A lighthouse in a storm",
+    );
+    let name = format!("{}.mp4", g.started().last().unwrap().stem);
+    std::fs::write(g.w.outputs.join(&name), b"video").unwrap();
+    g.progress(
+        &e,
+        Progress::Ended(Ok(Outcome::Done(Done {
+            files: vec![name],
+            took: Took {
+                queue_s: 0,
+                load_s: Some(8),
+                run_s: 22,
+            },
+            cold: false,
+        }))),
+    );
+    g.open(&e);
+    put("g5-job-done-video-g5b", kept(&g, &e));
+    g.click(&e, "wb-job-another");
+    put("g5-job-done-another-said", kept(&g, &e));
+
+    let mut g = counted_rig("vec-jobs3", gworld(), |_, _| {});
+    let d = g.make(&[], "A fox in the snow");
+    g.progress(&d, Progress::Ended(Err(JobFailure::Crashed)));
+    g.click(&d, "wb-job-change-btn");
+    put("g5-job-change-open", kept(&g, &d));
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 0));
+    g.click(&d, "wb-job-retry");
+    put("g5-job-retry-still-gone", kept(&g, &d));
+
+    // Every failure the page can say, from fixtures (the same words as the S4 test).
+    let mut f = counted_rig("vec-failed", gworld(), |_, jobs| {
+        for (n, c) in causes().into_iter().enumerate() {
+            let j = job(
+                300 + n as u64,
+                Kind::Video,
+                State::Failed(c),
+                &format!("Failed {n}"),
+            );
+            jobs.put(j.clone(), Some(&gdetail(&j))).unwrap();
+        }
+    });
+    for (n, c) in causes().iter().enumerate() {
+        let id = jid(300 + n as u64);
+        f.open(&id);
+        let page = json!({"child": id, "title": format!("Failed {n}"), "tree": f.trees[&id]});
+        put(&format!("g4-job-failed-{}", slug(c)), page);
+    }
+    let failed_list = serde_json::to_value(f.app.children()).unwrap();
+
+    let own = g.app.page_tree();
+    let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": {"page": own},
+                       "lists": {"list": list, "failed": failed_list},
+                       "pages": Value::Object(pages)});
+    let text = fix(&serde_json::to_string_pretty(&v).unwrap());
+    v = serde_json::from_str(&text).unwrap();
+    let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(PAGE_VECTORS);
+    if std::env::var_os("HIDEOUT_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        kept.replace("\r\n", "\n") == text,
+        "{} is not what the states are now; run with HIDEOUT_BLESS=1 and review the diff",
+        path.display()
+    );
+}
+
+fn slug(c: &Cause) -> String {
+    let d = format!("{c:?}");
+    let name: String = d
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric())
+        .collect::<String>();
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if ch.is_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    match c {
+        Cause::Memory { faster: true } => "memory-faster".into(),
+        _ => out,
+    }
+}
+
+/// `wbgen-<name>-<pid>` folder names become `wbgen-<name>`, so that the pages don't change.
+fn fix(text: &str) -> String {
+    // The folder the test binary sits in depends on where cargo builds: a fixed one stands in.
+    let dir = std::env::current_exe().unwrap();
+    let dir = dir
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let text = text.replace(&dir, "C:\\\\work\\\\deps");
+    let text = text.as_str();
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("wbgen-") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + "wbgen-".len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(tail.len());
+        let name = &tail[..end];
+        let name = match name.rsplit_once('-') {
+            Some((n, pid)) if pid.chars().all(|c| c.is_ascii_digit()) => n,
+            _ => name,
+        };
+        out.push_str("wbgen-");
+        out.push_str(name);
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+// ---- review fixes: the data reader, a result the job did not name, a full list ----
+
+#[test]
+fn the_data_reader_refuses_a_repeated_title_a_page_word_a_huge_file_and_a_huge_number() {
+    assert!(Options::parse(&OPTS.replace("Square", "Wide")).is_err());
+    assert!(Options::parse(&OPTS.replace("Cinematic", "No style")).is_err());
+    assert!(
+        Options::parse(&OPTS.replace("about 3 seconds", "about 99999999999999999999 seconds"))
+            .is_err()
+    );
+    assert!(Options::parse(&format!("{OPTS}\n{}", "#".repeat(70_000))).is_err());
+}
+
+#[test]
+fn a_result_the_job_did_not_name_is_never_listed_as_its_own() {
+    let mut g = gen_rig("foreign", gworld());
+    let id = g.make(&[], "A fox in the snow");
+    let stem = g.started().last().unwrap().stem.clone();
+    for (n, name) in ["other.mp4".to_string(), format!("../{stem}.mp4")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut g = gen_rig(&format!("foreign-{n}"), gworld());
+        let id = g.make(&[], "A fox in the snow");
+        g.progress(
+            &id,
+            Progress::Ended(Ok(Outcome::Done(Done {
+                files: vec![name],
+                took: Took {
+                    queue_s: 0,
+                    load_s: None,
+                    run_s: 5,
+                },
+                cold: false,
+            }))),
+        );
+        assert!(matches!(
+            g.job(&id).state,
+            State::Failed(Cause::RefusedOutput)
+        ));
+        assert!(g.job(&id).file.is_none());
+    }
+    drop((g, id));
+}
+
+#[test]
+fn a_hidden_character_does_not_get_a_description_past_the_age_check() {
+    let mut g = gen_rig("hidden", gworld());
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "n\u{200b}aked c\u{ad}hild, 12yo");
+    assert_eq!(reason(&r), words::AGE);
+    assert!(g.started().is_empty());
+}
+
+/// The line of a job held by Gaming mode: the app's own words that name the cause.
+const GAMING_JOB: &str =
+    "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.";
+
+// ---- review of PR 2050: the shipped state, the section gate, the read-only list ----
+
+#[test]
+fn a_read_only_list_refuses_make_it_in_its_own_words_and_writes_nothing() {
+    let mut g = gen_rig_read_only("ro-make", gworld());
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "A fox in the snow");
+    assert_eq!(reason(&r), words::newer_list("Make it"));
+    assert!(!reason(&r).contains("drive"), "{}", reason(&r));
+    assert!(g.started().is_empty());
+    // Nothing on disk: no index, no record.
+    let records = g.w.gen_dir().join("jobs");
+    assert!(
+        !records.exists() || std::fs::read_dir(&records).unwrap().next().is_none(),
+        "a record was written"
+    );
+    assert!(!g.w.gen_dir().join("jobs.json").exists());
+    // The page is still the form, with its field.
+    assert!(find(&g.tree(&id), "wb-gen-prompt").is_some());
+}
+
+#[test]
+fn a_failed_save_removes_only_the_record_this_start_wrote() {
+    let w = world("rollback");
+    let mut jobs = w.jobs();
+    let keep = job(1, Kind::Video, State::Done, "keep");
+    jobs.put(keep.clone(), Some(&gdetail(&keep))).unwrap();
+    let mine = w.outputs.join("mine.mp4");
+    std::fs::write(&mine, b"v").unwrap();
+    let note = w.gen_dir().join("jobs").join("note.txt");
+    std::fs::write(&note, b"n").unwrap();
+    // The index can't be written: a folder sits where the file goes.
+    let index = w.gen_dir().join(store::INDEX);
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let new = job(2, Kind::Video, State::Waiting, "new");
+    assert!(jobs.put(new.clone(), Some(&gdetail(&new))).is_err());
+    // Not on the list, no record of it; everything else is where it was.
+    assert!(jobs.get(&new.id).is_none());
+    assert_eq!(jobs.jobs().len(), 1);
+    assert!(!jobs.record_path(&new.id).exists());
+    assert!(jobs.record_path(&keep.id).exists());
+    assert!(note.exists());
+    assert!(mine.exists());
+    assert!(index.is_dir());
+}
+
+#[test]
+fn a_full_line_and_a_full_list_are_said_and_write_nothing() {
+    let mut g = gen_rig("full-line", gworld());
+    for n in 0..33 {
+        g.make(&[], &format!("number {n}"));
+    }
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "one too many");
+    assert_eq!(reason(&r), words::LINE_FULL);
+    assert!(find(&g.tree(&id), "wb-gen-prompt").is_some());
+
+    let mut g = gen_rig_with("full-list", gworld(), true, Surface::NORMAL, |_, jobs| {
+        for n in 0..store::MAX_JOBS as u64 {
+            jobs.put(job(n + 1, Kind::Video, State::Done, "x"), None)
+                .unwrap();
+        }
+    });
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "one too many");
+    assert_eq!(reason(&r), words::LIST_FULL);
+    assert!(g.started().is_empty());
+}
+
+#[test]
+fn files_that_went_before_submit_keep_the_field_and_the_words_and_show_where_you_look() {
+    let mut g = gen_rig("v8", gworld());
+    let (id, before) = g.new_page();
+    let field_before = g.field(&id);
+    assert_eq!(field_before, "wb-gen-prompt");
+    let _ = before;
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 0));
+    // The hub still shows the page as it was drawn, with its field.
+    let r = g.press(
+        &id,
+        "wb-gen-prompt",
+        "submit",
+        json!("A fox runs through snow"),
+    );
+    let said = reason(&r);
+    assert!(said.contains("isn't all on this PC"), "{said}");
+    let t = g.tree(&id);
+    // The description is still in a field, and V8 is a line of the page itself.
+    let fid = g.field(&id);
+    assert_ne!(fid, "wb-gen-prompt", "a fresh field takes the words back");
+    let f = find(&t, &fid).expect("the field stays");
+    assert_eq!(f["props"]["value"], "A fox runs through snow");
+    assert_eq!(value_of(&t, "wb-gen-refused"), said);
+    assert!(g.started().is_empty());
+    // The files came back: the line goes, the words stay in the field.
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 3));
+    let t = g.tree(&id);
+    assert!(find(&t, "wb-gen-refused").is_none());
+    let fid = g.field(&id);
+    assert_eq!(
+        find(&t, &fid).unwrap()["props"]["value"],
+        "A fox runs through snow"
+    );
+    let r = g.send(&id, "A fox runs through snow");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(g.started().len(), 1);
+}
+
+#[test]
+fn a_waiting_job_held_by_a_game_names_the_game_and_the_tray_step() {
+    let mut g = gen_rig("held-game", gworld());
+    g.set_world(|w| {
+        w.gaming = true;
+        w.cause = hideout_workbench::gaming::Cause::Games(vec!["Escape from Tarkov".into()]);
+    });
+    g.app.set_gaming(true);
+    g.app.set_why(Some("game".into()));
+    g.app.set_games(Some(hideout_workbench::gaming::Games {
+        check: hideout_workbench::gaming::Check::Ok,
+        running: vec!["Escape from Tarkov".into()],
+        set_aside: Vec::new(),
+    }));
+    let id = g.make(&[], "wait for it");
+    let said = g.state(&id);
+    assert!(said.contains("Escape from Tarkov"), "{said}");
+    assert!(said.contains("I'm not gaming"), "{said}");
+    assert!(!said.contains("Gaming mode is on"), "{said}");
+}
+
+#[test]
+fn the_same_description_is_data_whatever_hidden_or_bidi_character_it_has() {
+    // The cleaned text never carries a hidden or reversing character, and what is left is one
+    // string value (the injection test above runs the values through `prepare`).
+    for text in [
+        "a\u{0}b",
+        "fox\u{200f}\u{202e}snow",
+        "\u{1f98a} in snow",
+        "}, \"9\": {\"class_type\": \"SaveImage\", \"inputs\": {}}",
+    ] {
+        let cleaned = draft::clean(text);
+        assert!(!cleaned
+            .chars()
+            .any(|c| c == '\u{0}' || c == '\u{200f}' || c == '\u{202e}'));
+        let o = Options::parse(OPTS).unwrap();
+        let values = o.values(&o.defaults(&Picks::default()), &cleaned, 7);
+        assert_eq!(values.iter().filter(|(k, _)| k == "prompt").count(), 1);
+    }
+}
+
+#[test]
+fn a_hidden_or_bidi_character_in_a_saved_title_is_not_shown() {
+    let w = world("bidi-title");
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "[generate]\nvideo_model = \"old-one\"\nvideo_model_title = \"Old\u{202e}One\"\n",
+    )
+    .unwrap();
+    let saved = draft::Saved::read(&w.data);
+    assert!(saved.model_title.is_none(), "{:?}", saved.model_title);
 }

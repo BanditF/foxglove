@@ -78,6 +78,8 @@ pub enum State {
     Done,
     /// Stopped while it was being made.
     Stopped,
+    /// Stopped, but only by closing the maker: it didn't answer the stop (G5b).
+    StuckStop,
     /// Cancelled while it waited.
     Cancelled,
 }
@@ -121,6 +123,18 @@ pub struct Detail {
     pub seed: u64,
     /// When it was made, as a line of words ("2026-12-14 14:02").
     pub made: String,
+    // ---- G5b: what a run again needs (the job owns its model and its values) ----
+    /// The video model's entry id, copied at Make it.
+    pub model_id: String,
+    /// The option ids of the picks (titles are above).
+    pub shape_id: String,
+    pub length_id: String,
+    pub quality_id: String,
+    pub style_id: String,
+    /// `WxHxFRAMESxSTEPS`, for the time table.
+    pub size_key: String,
+    /// The name its files get (a plain name; never built from the description).
+    pub stem: String,
 }
 
 impl Job {
@@ -179,6 +193,16 @@ struct WireCause {
     /// A drive or a folder.
     #[serde(default)]
     place: String,
+    /// A file of a model (G5b).
+    #[serde(default)]
+    file: String,
+    /// Another model that is all here (G5b).
+    #[serde(default)]
+    other: String,
+    #[serde(default)]
+    limit_s: u64,
+    #[serde(default)]
+    video: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,6 +225,20 @@ struct WireDetail {
     seed: u64,
     #[serde(default)]
     made: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    model_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    shape_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    length_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    quality_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    style_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    size_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    stem: String,
 }
 
 /// A text from a file: one line of plain text, cut to `max` characters.
@@ -215,10 +253,12 @@ fn state_of(w: &Wire) -> Option<State> {
         "needs_go" => State::NeedsGo,
         "done" => State::Done,
         "stopped" => State::Stopped,
+        "stuck" => State::StuckStop,
         "cancelled" => State::Cancelled,
         "failed" => {
             let c = w.cause.as_ref()?;
             let (model, place) = (line(&c.model, WORD), line(&c.place, 200));
+            let (file, other) = (line(&c.file, 200), line(&c.other, WORD));
             State::Failed(match c.why.as_str() {
                 "memory" => Cause::Memory { faster: c.faster },
                 "no_room" => Cause::NoRoom {
@@ -233,6 +273,21 @@ fn state_of(w: &Wire) -> Option<State> {
                 "model_gone" => Cause::ModelGone { model },
                 "not_set_up" => Cause::NotSetUp,
                 "age" => Cause::Age,
+                "not_allowed" => Cause::NotAllowed,
+                "port_taken" => Cause::PortTaken,
+                "start_failed" => Cause::StartFailed,
+                "hub_refused" => Cause::HubRefused,
+                "gpu_busy" => Cause::GpuBusy,
+                "template" => Cause::Template { video: c.video },
+                "no_stream" => Cause::NoStream,
+                "model_file" => Cause::ModelFile { model, file },
+                "model_gone_other" => Cause::ModelGoneOther { model, other },
+                "model_unlisted" => Cause::ModelUnlisted { model },
+                "too_long" => Cause::TooLong { limit_s: c.limit_s },
+                "interrupted" => Cause::Interrupted,
+                "refused_output" => Cause::RefusedOutput,
+                "failed_other" => Cause::Other,
+                "closed_waiting" => Cause::ClosedWaiting,
                 _ => return None,
             })
         }
@@ -248,6 +303,10 @@ fn cause_wire(c: &Cause) -> WireCause {
         free_mib: 0,
         faster: false,
         place: String::new(),
+        file: String::new(),
+        other: String::new(),
+        limit_s: 0,
+        video: false,
     };
     match c {
         Cause::Memory { faster } => WireCause {
@@ -297,6 +356,73 @@ fn cause_wire(c: &Cause) -> WireCause {
             why: "age".into(),
             ..blank
         },
+        Cause::NotAllowed => WireCause {
+            why: "not_allowed".into(),
+            ..blank
+        },
+        Cause::PortTaken => WireCause {
+            why: "port_taken".into(),
+            ..blank
+        },
+        Cause::StartFailed => WireCause {
+            why: "start_failed".into(),
+            ..blank
+        },
+        Cause::HubRefused => WireCause {
+            why: "hub_refused".into(),
+            ..blank
+        },
+        Cause::GpuBusy => WireCause {
+            why: "gpu_busy".into(),
+            ..blank
+        },
+        Cause::Template { video } => WireCause {
+            why: "template".into(),
+            video: *video,
+            ..blank
+        },
+        Cause::NoStream => WireCause {
+            why: "no_stream".into(),
+            ..blank
+        },
+        Cause::ModelFile { model, file } => WireCause {
+            why: "model_file".into(),
+            model: model.clone(),
+            file: file.clone(),
+            ..blank
+        },
+        Cause::ModelGoneOther { model, other } => WireCause {
+            why: "model_gone_other".into(),
+            model: model.clone(),
+            other: other.clone(),
+            ..blank
+        },
+        Cause::ModelUnlisted { model } => WireCause {
+            why: "model_unlisted".into(),
+            model: model.clone(),
+            ..blank
+        },
+        Cause::TooLong { limit_s } => WireCause {
+            why: "too_long".into(),
+            limit_s: *limit_s,
+            ..blank
+        },
+        Cause::Interrupted => WireCause {
+            why: "interrupted".into(),
+            ..blank
+        },
+        Cause::RefusedOutput => WireCause {
+            why: "refused_output".into(),
+            ..blank
+        },
+        Cause::Other => WireCause {
+            why: "failed_other".into(),
+            ..blank
+        },
+        Cause::ClosedWaiting => WireCause {
+            why: "closed_waiting".into(),
+            ..blank
+        },
     }
 }
 
@@ -308,6 +434,7 @@ fn state_word(s: &State) -> &'static str {
         State::Failed(_) => "failed",
         State::Done => "done",
         State::Stopped => "stopped",
+        State::StuckStop => "stuck",
         State::Cancelled => "cancelled",
     }
 }
@@ -376,6 +503,8 @@ pub struct Store {
     jobs: Vec<Job>,
     opened: Opened,
     writable: bool,
+    /// Records of jobs kept in memory only (a surface that keeps no record, plan section 7).
+    memory: std::collections::HashMap<String, Detail>,
 }
 
 impl Store {
@@ -387,6 +516,7 @@ impl Store {
             jobs: Vec::new(),
             opened: Opened::default(),
             writable,
+            memory: std::collections::HashMap::new(),
         };
         let path = dir.join(INDEX);
         let meta = match std::fs::symlink_metadata(&path) {
@@ -473,6 +603,9 @@ impl Store {
         if !id_ok(id) {
             return Detail::default();
         }
+        if let Some(d) = self.memory.get(id) {
+            return d.clone();
+        }
         let path = self.dir.join(RECORDS).join(format!("{id}.json"));
         let read = || -> Option<WireDetail> {
             let meta = std::fs::symlink_metadata(&path).ok()?;
@@ -504,6 +637,13 @@ impl Store {
             model: line(&w.model, WORD),
             seed: w.seed,
             made: line(&w.made, WORD),
+            model_id: line(&w.model_id, WORD),
+            shape_id: line(&w.shape_id, WORD),
+            length_id: line(&w.length_id, WORD),
+            quality_id: line(&w.quality_id, WORD),
+            style_id: line(&w.style_id, WORD),
+            size_key: line(&w.size_key, WORD),
+            stem: line(&w.stem, WORD),
         }
     }
 
@@ -543,14 +683,31 @@ impl Store {
     ///
     /// [`save`]: Store::save
     pub fn put(&mut self, job: Job, detail: Option<&Detail>) -> io::Result<()> {
+        // A store the app may not write to keeps no record: nothing is written, nothing waits.
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the list is read-only",
+            ));
+        }
         if let Some(d) = detail {
             self.write_detail(&job.id, d)?;
         }
+        let before = self.jobs.clone();
         self.jobs.retain(|j| j.id != job.id);
+        let id = job.id.clone();
         self.jobs.push(job);
         self.jobs
             .sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-        self.save()
+        if let Err(e) = self.save() {
+            // Not on the list, so not on disk either: a refused start leaves no record.
+            self.jobs = before;
+            if detail.is_some() && !self.jobs.iter().any(|j| j.id == id) {
+                let _ = std::fs::remove_file(self.record_path(&id));
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn write_detail(&self, id: &str, d: &Detail) -> io::Result<()> {
@@ -569,6 +726,13 @@ impl Store {
             model: d.model.clone(),
             seed: d.seed,
             made: d.made.clone(),
+            model_id: d.model_id.clone(),
+            shape_id: d.shape_id.clone(),
+            length_id: d.length_id.clone(),
+            quality_id: d.quality_id.clone(),
+            style_id: d.style_id.clone(),
+            size_key: d.size_key.clone(),
+            stem: d.stem.clone(),
         };
         let tmp = folder.join(format!("{id}.json.tmp"));
         hideout_acl::write_temp(
@@ -578,6 +742,43 @@ impl Store {
         crate::store::replace_file(&tmp, &folder.join(format!("{id}.json")))
     }
 
+    /// Adds `job` and its record **in memory only**: nothing is written (a surface that keeps no
+    /// record). It is gone when the app closes.
+    pub fn put_in_memory(&mut self, job: Job, detail: &Detail) {
+        self.memory.insert(job.id.clone(), detail.clone());
+        self.jobs.retain(|j| j.id != job.id);
+        self.jobs.push(job);
+        self.jobs
+            .sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    }
+
+    /// Changes job `id` in place (its state, its file). Not written until [`Store::save`]. True
+    /// when the job is there.
+    pub fn update(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> bool {
+        match self.jobs.iter_mut().find(|j| j.id == id) {
+            Some(j) => {
+                f(j);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Writes a changed record of job `id`, or keeps it in memory when the job is.
+    pub fn set_detail(&mut self, id: &str, d: &Detail) -> io::Result<()> {
+        if self.memory.contains_key(id) {
+            self.memory.insert(id.to_string(), d.clone());
+            return Ok(());
+        }
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the list is read-only",
+            ));
+        }
+        self.write_detail(id, d)
+    }
+
     /// Takes job `id` off the index and writes it (the record and the thumbnails are the
     /// caller's to remove, after this holds). Err: nothing changed.
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
@@ -585,6 +786,9 @@ impl Store {
             return Ok(());
         };
         let job = self.jobs.remove(at);
+        if self.memory.remove(id).is_some() {
+            return Ok(());
+        }
         match self.save() {
             Ok(()) => Ok(()),
             Err(e) => {

@@ -66,6 +66,84 @@ pub const JOB_RESULT: &str = "wb-job-result";
 pub const JOB_CAP: &str = "wb-job-cap";
 pub const JOB_PLAYS: &str = "wb-job-plays";
 pub const JOB_RECAP: &str = "wb-job-recap";
+// (G5b) The rest of a job's page.
+pub const JOB_METER: &str = "wb-job-meter";
+pub const JOB_LEFT: &str = "wb-job-left";
+pub const JOB_NOTE: &str = "wb-job-note";
+pub const JOB_GO: &str = "wb-job-go";
+pub const JOB_GO_LINE: &str = "wb-job-go-line";
+pub const JOB_GO_BUTTONS: &str = "wb-job-go-buttons";
+pub const JOB_GO_YES: &str = "wb-job-go-yes";
+pub const JOB_GO_FASTER: &str = "wb-job-go-faster";
+pub const JOB_GO_CHANGE: &str = "wb-job-go-change";
+pub const JOB_CANCEL: &str = "wb-job-cancel";
+pub const JOB_NEXT: &str = "wb-job-next";
+pub const JOB_STOP: &str = "wb-job-stop";
+pub const JOB_RETRY: &str = "wb-job-retry";
+pub const JOB_AGAIN: &str = "wb-job-again";
+pub const JOB_ANOTHER: &str = "wb-job-another";
+pub const JOB_FASTER: &str = "wb-job-faster";
+pub const JOB_MODELS: &str = "wb-job-models";
+pub const JOB_SETUP: &str = "wb-job-setup";
+pub const JOB_CHANGE: &str = "wb-job-change";
+pub const JOB_CHANGE_BTN: &str = "wb-job-change-btn";
+
+/// A button of a job's page that G5b adds: its words are its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub id: &'static str,
+    pub label: String,
+    /// The line that takes the keyboard after the press.
+    pub focus: Option<&'static str>,
+    /// A page or section it takes the user to (it starts nothing).
+    pub opens: Option<&'static str>,
+}
+
+impl Button {
+    pub fn new(id: &'static str, label: impl Into<String>) -> Button {
+        Button {
+            id,
+            label: label.into(),
+            focus: Some(JOB_STATE),
+            opens: None,
+        }
+    }
+
+    fn node(&self) -> Value {
+        let mut props = json!({"label": self.label});
+        if let Some(f) = self.focus {
+            props["focus_after"] = json!(f);
+        }
+        if let Some(o) = self.opens {
+            props["opens"] = json!(o);
+        }
+        node("button", self.id, props)
+    }
+}
+
+/// The time card of a job that needs the user's go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoCard {
+    pub text: String,
+    pub buttons: Vec<Button>,
+}
+
+/// What G5b adds to a job's page: the live state line, the meter, the time left, the card, the
+/// buttons that come before Play, Show file and Delete, and the form of "Change it and make
+/// another". `Ui::default()` is the G5a page, unchanged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ui {
+    /// The state line when it isn't the stored state's own words.
+    pub line: Option<(String, &'static str)>,
+    pub meter: Option<(u64, u64)>,
+    pub left: Option<String>,
+    pub note: Option<String>,
+    pub card: Option<GoCard>,
+    pub buttons: Vec<Button>,
+    /// The form's nodes, drawn in the collapsed section "Change it and make another".
+    pub change: Option<Vec<Value>>,
+    pub change_open: bool,
+}
 
 /// Whether the runtime that makes pictures is on this PC (G4's to answer; in G5a only a switch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +219,7 @@ pub fn mark_of(job: &Job) -> Option<(&'static str, &'static str)> {
         State::NeedsGo => Some(("attention", words::NEEDS_GO)),
         State::Failed(_) => Some(("attention", words::DIDNT_FINISH)),
         State::Done if !job.opened => Some(("ok", words::DONE)),
-        State::Done | State::Stopped | State::Cancelled => None,
+        State::Done | State::Stopped | State::StuckStop | State::Cancelled => None,
     }
 }
 
@@ -337,6 +415,7 @@ fn aspect(w: u32, h: u32) -> f64 {
 pub struct JobView<'a> {
     pub job: &'a Job,
     pub detail: &'a Detail,
+    pub ui: Ui,
     /// The row's title (the page's heading and the picture's name).
     pub title: String,
     /// A finished job's file is in the outputs folder.
@@ -367,6 +446,7 @@ fn state_line(surface: &Surface, v: &JobView) -> (String, &'static str) {
         ),
         State::Done => (words::done(v.job.took), "ok"),
         State::Stopped => (words::STOPPED.into(), "off"),
+        State::StuckStop => (words::STUCK.into(), "off"),
         State::Cancelled => (words::CANCELLED.into(), "off"),
     }
 }
@@ -376,7 +456,7 @@ fn state_line(surface: &Surface, v: &JobView) -> (String, &'static str) {
 pub fn job_page(surface: &Surface, v: &JobView) -> Value {
     let job = v.job;
     let mut kids = vec![heading(JOB_H, 1, &v.title)];
-    let (line, tone) = state_line(surface, v);
+    let (line, tone) = v.ui.line.clone().unwrap_or_else(|| state_line(surface, v));
     let label = match job.kind {
         Kind::Picture => words::PICTURE,
         Kind::Video => words::VIDEO,
@@ -386,7 +466,37 @@ pub fn job_page(surface: &Surface, v: &JobView) -> Value {
         JOB_STATE,
         json!({"label": label, "value": line, "tone": tone, "live": true}),
     ));
-    let mut buttons = Vec::new();
+    if let Some((k, n)) = v.ui.meter {
+        kids.push(node(
+            "meter",
+            JOB_METER,
+            json!({"label": words::step_of(k, n), "value": k, "max": n}),
+        ));
+    }
+    if let Some(left) = &v.ui.left {
+        kids.push(toned(JOB_LEFT, left.clone(), "off"));
+    }
+    if let Some(note) = &v.ui.note {
+        kids.push(toned(JOB_NOTE, note.clone(), "off"));
+    }
+    if let Some(card) = &v.ui.card {
+        kids.push(with_children(
+            node("column", JOB_GO, json!({})),
+            vec![
+                node(
+                    "value",
+                    JOB_GO_LINE,
+                    json!({"label": words::GO_CARD, "value": card.text, "tone": "attention",
+                           "live": true}),
+                ),
+                with_children(
+                    node("row", JOB_GO_BUTTONS, json!({})),
+                    card.buttons.iter().map(Button::node).collect(),
+                ),
+            ],
+        ));
+    }
+    let mut buttons: Vec<Value> = v.ui.buttons.iter().map(Button::node).collect();
     // Play, Show file: they leave traces in recent files and the player's history, so a surface
     // that opens no files has neither (plan §7.1). Both need the file to be there.
     let finished = job.state == State::Done && v.file_there;
@@ -463,6 +573,16 @@ pub fn job_page(surface: &Surface, v: &JobView) -> Value {
         }
     }
     kids.push(recap(surface, v));
+    if let Some(form) = &v.ui.change {
+        kids.push(with_children(
+            node(
+                "section",
+                JOB_CHANGE,
+                json!({"title": words::CHANGE_SECTION, "open": v.ui.change_open}),
+            ),
+            form.clone(),
+        ));
+    }
     with_children(node("column", JOB, json!({})), kids)
 }
 

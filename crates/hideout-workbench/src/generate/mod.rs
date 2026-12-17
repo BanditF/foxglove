@@ -35,14 +35,21 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::pictures::{Refused, Thumb};
+use crate::route_comfy::options::Options;
 use files::{Got, Open, Opener, Outcome};
 use page::{JobView, SectionView, Setup, Shown};
 use store::{Job, Kind, State, Store};
 
+pub mod age;
+pub mod draft;
 pub mod files;
+mod jobs;
 pub mod page;
+mod run;
 pub mod store;
 pub mod words;
+
+pub use run::{Progress, Run};
 
 /// The list group's id, and the page button's `group`.
 pub const GROUP: &str = page::GROUP;
@@ -135,16 +142,28 @@ struct Switch {
     fake_jobs: bool,
 }
 
-/// What the app asks of the thing that makes pictures. G5a has no real one.
+/// What the app asks of the thing that makes pictures and videos. The real one (PR 2 of G5b) is
+/// the job client over `route_comfy::job`; today only the test double stands behind it.
 pub trait JobClient: Send {
-    /// Stops job `id` (waiting or being made) before its Delete removes it.
+    /// Stops job `id` (waiting or being made): Stop, and Delete of a job that is still going.
     fn stop(&mut self, id: &str);
+
+    /// Hands job `run` to the maker, now: nothing else is being made. Err: it couldn't be handed
+    /// over, and nothing runs. Its updates and its end come back as [`Progress`]
+    /// ([`Made::Progress`]). The default has no maker behind it.
+    fn start(&mut self, _run: &Run) -> Result<(), words::Cause> {
+        Err(words::Cause::NoStream)
+    }
 }
 
-/// The test double: records every stop.
+/// The test double: records every start and stop, and can refuse a start.
 #[derive(Clone, Default)]
 pub struct FakeClient {
     pub stopped: Arc<Mutex<Vec<String>>>,
+    /// Every job handed over, in order.
+    pub started: Arc<Mutex<Vec<Run>>>,
+    /// What the next start answers (None: it takes the job).
+    pub refuse: Arc<Mutex<Option<words::Cause>>>,
 }
 
 impl JobClient for FakeClient {
@@ -153,6 +172,17 @@ impl JobClient for FakeClient {
             .lock()
             .expect("the fake's log")
             .push(id.to_string());
+    }
+
+    fn start(&mut self, run: &Run) -> Result<(), words::Cause> {
+        if let Some(c) = self.refuse.lock().expect("the fake's answer").clone() {
+            return Err(c);
+        }
+        self.started
+            .lock()
+            .expect("the fake's log")
+            .push(run.clone());
+        Ok(())
     }
 }
 
@@ -169,6 +199,8 @@ pub enum Made {
         job: Option<String>,
         outcome: Outcome,
     },
+    /// (G5b) The maker said something of job `id`: how far it is, or how it ended.
+    Progress { id: String, progress: Progress },
 }
 
 /// What the app must send the hub after a call into [`Generate`].
@@ -182,6 +214,8 @@ pub enum Fx {
     Set(String),
     /// A job is gone: its tabs close.
     Gone(String),
+    /// (G5b) Last picks to save in `[generate]` of the settings file, in one write.
+    Save(Vec<(&'static str, String)>),
 }
 
 /// A thumbnail's state.
@@ -201,6 +235,10 @@ struct JobPage {
     confirming: bool,
     /// The last answer: words, tone, and the button it answers (its label on the page).
     said: Option<(String, &'static str, &'static str)>,
+    /// (G5b) The form of "Change it and make another": what was changed on this page.
+    change: draft::Draft,
+    /// The form is open (Change it was pressed).
+    change_open: bool,
 }
 
 /// Pictures and videos in the Workbench.
@@ -227,7 +265,35 @@ pub struct Generate {
     assets: Vec<UiAssetPut>,
     in_sight: bool,
     fx: Vec<Fx>,
+    // ---- G5b ----
+    /// What the page knows besides itself, as the app last said.
+    world: draft::World,
+    /// The option data of each video model's template (none is shipped yet: fixtures only).
+    options: HashMap<String, Options>,
+    /// `<data>`: where the settings file and the history of times are.
+    data: Option<PathBuf>,
+    saved: draft::Saved,
+    clock: draft::Clock,
+    /// New pictures or videos being described: by their future job id.
+    drafts: HashMap<String, draft::Draft>,
+    /// What is known of the jobs in the line or being made, in memory only.
+    live: HashMap<String, run::Live>,
+    /// The jobs that wait, in the order they were pressed.
+    line: VecDeque<String>,
+    /// The job being made (a job deleted meanwhile stays here until the maker says it ended).
+    running: Option<String>,
+    /// A waiting job's description exactly as cleaned: the one value its run is made from.
+    texts: HashMap<String, String>,
+    /// How this PC's own runs timed; read when a draft opens and when a job ends.
+    times: crate::route_comfy::times::Times,
+    /// How many times the history of times was read (the tests count).
+    time_reads: usize,
+    /// A test's own source of job ids.
+    ids: Option<IdSource>,
 }
+
+/// Where job ids come from when a test gives them.
+pub type IdSource = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl Generate {
     /// The shipped state: the switches of `generate.toml` (off), the store under `data`. With
@@ -238,7 +304,10 @@ impl Generate {
             &data.join("generate"),
             Path::new(files::DEFAULT_OUTPUTS),
             writable,
-        );
+        )
+        .with_data(data);
+        // What was waiting or being made when Hideout closed did not finish (plan Q3 A).
+        g.after_restart();
         if switch.fake_jobs {
             g = g.with_setup(Setup::Installed).with_fake_client();
         }
@@ -270,6 +339,19 @@ impl Generate {
             assets: Vec::new(),
             in_sight: false,
             fx: Vec::new(),
+            world: draft::World::default(),
+            options: HashMap::new(),
+            data: None,
+            saved: draft::Saved::default(),
+            clock: Arc::new(draft::Stamp::now),
+            drafts: HashMap::new(),
+            live: HashMap::new(),
+            line: VecDeque::new(),
+            running: None,
+            texts: HashMap::new(),
+            times: crate::route_comfy::times::Times::default(),
+            time_reads: 0,
+            ids: None,
         }
     }
 
@@ -277,6 +359,20 @@ impl Generate {
     /// otherwise).
     pub fn available(&self) -> bool {
         self.setup == Some(Setup::Installed)
+    }
+
+    pub fn setup(&self) -> Option<Setup> {
+        self.setup
+    }
+
+    /// The app's reading of the maker (G5b): what the section shows. Nothing is changed when the
+    /// answer is the same.
+    pub fn set_setup(&mut self, setup: Option<Setup>) {
+        if self.setup != setup {
+            self.setup = setup;
+            self.push(Fx::Page);
+            self.push(Fx::List);
+        }
     }
 
     pub fn with_setup(mut self, setup: Setup) -> Generate {
@@ -292,6 +388,31 @@ impl Generate {
 
     pub fn with_client(mut self, client: Box<dyn JobClient>) -> Generate {
         self.client = Some(client);
+        self
+    }
+
+    /// The option data of each video model's template, by the model's id (fixtures; the shipped
+    /// data comes with PR 3).
+    pub fn with_options(mut self, options: HashMap<String, Options>) -> Generate {
+        self.options = options;
+        self
+    }
+
+    /// `<data>`: where `workbench.toml` and `generation-times.json` are.
+    pub fn with_data(mut self, data: &Path) -> Generate {
+        self.data = Some(data.to_path_buf());
+        self
+    }
+
+    /// Where job ids come from (a test's own numbers).
+    pub fn with_ids(mut self, ids: IdSource) -> Generate {
+        self.ids = Some(ids);
+        self
+    }
+
+    /// Where the time comes from (a test's clock can stand still).
+    pub fn with_clock(mut self, clock: draft::Clock) -> Generate {
+        self.clock = clock;
         self
     }
 
@@ -469,6 +590,7 @@ impl Generate {
         detail: &'a Detail,
         path: &'a str,
         folder: &'a str,
+        ui: page::Ui,
     ) -> JobView<'a> {
         let page = self.pages.get(&job.id);
         let file_there = job
@@ -483,6 +605,7 @@ impl Generate {
         JobView {
             job,
             detail,
+            ui,
             title: page::title_of(&self.surface, self.store.jobs(), job),
             file_there,
             result: self.thumb_of(job, key),
@@ -504,8 +627,11 @@ impl Generate {
         }
     }
 
-    /// Job `id`'s page: its title and tree.
+    /// Job `id`'s page: its title and tree. A draft's is the form.
     pub fn job_tree(&self, id: &str) -> Option<(String, Value)> {
+        if let Some(d) = self.drafts.get(id) {
+            return Some((words::NEW.to_string(), draft::draft_tree(&self.world, d)));
+        }
         let job = self.store.get(id)?;
         let detail = self.store.detail(id);
         let folder = files::shown_path(&self.outputs);
@@ -514,21 +640,34 @@ impl Generate {
             .as_deref()
             .map(|f| files::shown_path(&self.outputs.join(f)))
             .unwrap_or_default();
-        let view = self.view_of(job, &detail, &path, &folder);
+        let ui = self.ui_of(job, &detail);
+        let view = self.view_of(job, &detail, &path, &folder, ui);
         Some((view.title.clone(), page::job_page(&self.surface, &view)))
     }
 
     /// The hub opens job `id`'s page.
     pub fn open(&mut self, id: &str) -> Result<ChildOpened, RpcError> {
+        // (G5b) A new picture or video that is being described.
+        if self.drafts.contains_key(id) {
+            let (title, tree) = self.job_tree(id).expect("the draft is there");
+            return Ok(ChildOpened {
+                child: None,
+                title,
+                tree,
+            });
+        }
         let Some(job) = self.store.get(id).cloned() else {
             return Err(RpcError::new(code::DENIED, "gone"));
         };
+        let change = self.change_of(&job);
         self.pages.insert(
             id.to_string(),
             JobPage {
                 visible: true,
                 confirming: false,
                 said: None,
+                change,
+                change_open: false,
             },
         );
         if job.state == State::Done && self.store.mark_opened(id) {
@@ -551,6 +690,13 @@ impl Generate {
 
     /// A page's visibility: closed forgets what it held.
     pub fn job_visibility(&mut self, id: &str, state: &str) {
+        // A draft that is closed is dropped: what was typed was never kept.
+        if self.drafts.contains_key(id) {
+            if state == "closed" {
+                self.drafts.remove(id);
+            }
+            return;
+        }
         match state {
             "closed" => {
                 self.pages.remove(id);
@@ -701,6 +847,7 @@ impl Generate {
                 }
                 self.sync_assets();
             }
+            Made::Progress { id, progress } => self.progress(&id, progress),
             Made::Opened { what, job, outcome } => {
                 self.opening = self.opening.saturating_sub(1);
                 if outcome == Outcome::Opened {
@@ -842,10 +989,28 @@ impl Generate {
         self.pump();
     }
 
-    /// A press on job `id`'s page.
-    pub fn job_event(&mut self, id: &str, node: &str, kind: &str) -> Result<Value, RpcError> {
-        if kind != "click" || self.store.get(id).is_none() || !self.pages.contains_key(id) {
-            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+    /// A press or a pick on job `id`'s page (or on a new picture or video's). `value` is what a
+    /// choice picked or a field sent.
+    pub fn job_event(
+        &mut self,
+        id: &str,
+        node: &str,
+        kind: &str,
+        value: &Value,
+    ) -> Result<Value, RpcError> {
+        let unsupported = || RpcError::new(code::UNSUPPORTED, "no such control");
+        if self.drafts.contains_key(id) {
+            return self.draft_event(id, node, kind, value);
+        }
+        if self.store.get(id).is_none() || !self.pages.contains_key(id) {
+            return Err(unsupported());
+        }
+        // The form of "Change it and make another" (a pick or a submit).
+        if node.starts_with("wb-gen-") {
+            return self.change_event(id, node, kind, value);
+        }
+        if kind != "click" {
+            return Err(unsupported());
         }
         match node {
             page::JOB_DELETE => {
@@ -874,18 +1039,25 @@ impl Generate {
                     }
                 }
             },
-            page::JOB_SHOW if self.surface.files => {
+            page::JOB_SHOW if self.surface.files && self.finished(id) => {
                 self.spawn_open(Open::ShowFile, Some(id));
                 return Ok(json!({}));
             }
-            page::JOB_PLAY if self.surface.files => {
+            page::JOB_PLAY if self.surface.files && self.finished(id) => {
                 self.spawn_open(Open::Play, Some(id));
                 return Ok(json!({}));
             }
-            _ => return Err(RpcError::new(code::UNSUPPORTED, "no such control")),
+            _ => return self.job_press(id, node),
         }
         self.push(Fx::Set(id.to_string()));
         Ok(json!({}))
+    }
+
+    /// Whether job `id` is a finished one with a file (the only kind Show file and Play act on).
+    fn finished(&self, id: &str) -> bool {
+        self.store
+            .get(id)
+            .is_some_and(|j| j.state == State::Done && j.file.is_some())
     }
 
     /// Asks the shell, off the app's thread, to open what a press named; the answer comes back
@@ -936,6 +1108,7 @@ impl Generate {
             if let Some(c) = self.client.as_mut() {
                 c.stop(id);
             }
+            self.leave_line(id);
         }
         let names: Vec<&str> = [job.file.as_deref(), job.poster.as_deref()]
             .into_iter()
@@ -953,6 +1126,8 @@ impl Generate {
 
     fn forget(&mut self, id: &str) {
         self.pages.remove(id);
+        self.live.remove(id);
+        self.texts.remove(id);
         self.thumbs.retain(|(j, _), _| j != id);
         self.queue.retain(|(j, _)| j != id);
         self.push(Fx::Gone(id.to_string()));

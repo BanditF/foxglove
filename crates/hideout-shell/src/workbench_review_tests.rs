@@ -481,6 +481,8 @@ mod field;
 mod folders;
 #[path = "workbench_generate_tests.rs"]
 mod generate;
+#[path = "workbench_generate_page_tests.rs"]
+mod generate_page;
 #[path = "workbench_key_tests.rs"]
 mod key;
 #[path = "workbench_keyerrors_tests.rs"]

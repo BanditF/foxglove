@@ -508,6 +508,9 @@ pub struct Service {
     generate: Generate,
     /// (G5c) The Models section: drawn only where pictures and videos are.
     library: crate::library::Library,
+    /// (G5b) A world for the Generate page that a test or render gives; Gaming mode and the
+    /// reservation are always the service's own.
+    gen_world: Option<generate::draft::World>,
     /// (G4f) The Engines block "Pictures and videos on this PC".
     maker: crate::maker::Maker,
 }
@@ -823,6 +826,7 @@ impl Service {
             key_waits: Vec::new(),
             generate,
             library,
+            gen_world: None,
             maker,
         }
     }
@@ -832,6 +836,28 @@ impl Service {
         library.attach(self.tx.clone());
         self.library = library;
         self
+    }
+
+    /// (G5b) The Generate page's world, given (tests and renders): what the maker and the models
+    /// say. Gaming mode and the reservation stay the service's own.
+    pub fn with_gen_world(mut self, world: generate::draft::World) -> Service {
+        self.set_gen_world(world);
+        self
+    }
+
+    /// (G5b) The same, when the world changes while the app runs (tests and renders).
+    pub fn set_gen_world(&mut self, world: generate::draft::World) {
+        self.gen_world = Some(world);
+        self.sync_generate(false);
+        self.generate_effects();
+    }
+
+    /// (G5b) The maker's word about a job, as the app's loop would hear it (PR 2 sends it; tests
+    /// and renders play the maker).
+    pub fn feed_generate(&mut self, made: generate::Made) {
+        self.sync_generate(false);
+        self.generate.made(made);
+        self.generate_effects();
     }
 
     /// (G5c) The Models section.
@@ -844,6 +870,8 @@ impl Service {
     pub fn with_maker(mut self, mut maker: crate::maker::Maker) -> Service {
         maker.attach(self.tx.clone());
         self.maker = maker;
+        // The Pictures and videos section follows the maker's state, not an event.
+        self.sync_generate(false);
         self
     }
 
@@ -2011,6 +2039,7 @@ impl Service {
     }
 
     fn list(&mut self) {
+        self.sync_generate(false);
         self.share_in_use();
         let list = self.children();
         // An earlier conversation's New button carries its folder's group, when it has one.
@@ -2022,6 +2051,7 @@ impl Service {
     }
 
     fn page_changed(&mut self) {
+        self.sync_generate(false);
         let reg = self.registration();
         self.out.retain(|o| !matches!(o, Out::Register(_)));
         self.out.push(Out::Register(reg));
@@ -3324,6 +3354,7 @@ impl Service {
                 self.earlier_effects();
             }
             Input::Generate(made) => {
+                self.sync_generate(false);
                 self.generate.made(made);
                 self.generate_effects();
             }
@@ -3791,6 +3822,9 @@ impl Service {
 
     /// The reservation or Gaming mode changed.
     fn hold_changed(&mut self, before: bool) {
+        // (G5b) A line held by Gaming mode or the set-aside card carries on by itself when it ends.
+        self.sync_generate(false);
+        self.generate_effects();
         let held = self.reserved || self.gaming;
         if held {
             // (SD3) A wake is not said under Gaming mode or the reservation.
@@ -4044,7 +4078,12 @@ impl Service {
             }
             crate::library::Press::Use(id) => {
                 self.library.picked(&id);
-                let saved = self.save_setting(|t| crate::library::edit(&id, t));
+                let title = self
+                    .library
+                    .pin()
+                    .and_then(|p| p.video_model(&id))
+                    .map(|m| m.title.clone());
+                let saved = self.save_setting(|t| crate::library::edit(&id, title.as_deref(), t));
                 if saved.is_err() {
                     self.library.clear_said();
                 }
@@ -4053,10 +4092,99 @@ impl Service {
         }
     }
 
+    /// (G5b) What the Generate page is told of the maker, the models, Gaming mode and the card:
+    /// its section's gate (plan Q1 A) and its world. A world a test gave stands in for the
+    /// maker's and the models'.
+    fn sync_generate(&mut self, reread: bool) {
+        use crate::generate::draft::{Base, World};
+        use crate::generate::page::Setup;
+        use crate::maker::Phase as P;
+        let shown = self.maker.shown();
+        let phase = self.maker.phase().map(|(p, _, _)| p);
+        if shown {
+            // The section is drawn once the engine is installed (and for its repair); never while
+            // it is only being set up or can't be. While it is being read the gate stays as it
+            // was: the section doesn't vanish during every Check.
+            let setup = match &phase {
+                Some(P::Checking) => self.generate.setup(),
+                Some(
+                    P::NotChecked
+                    | P::Asleep { .. }
+                    | P::Declined { .. }
+                    | P::Waking
+                    | P::Making { .. }
+                    | P::Awake
+                    | P::CantStart(_)
+                    | P::NotReadyVersion
+                    | P::Repair { .. },
+                ) => Some(Setup::Installed),
+                _ => None,
+            };
+            self.generate.set_setup(setup);
+        }
+        if reread {
+            self.library.refresh();
+        }
+        let mut w = match &self.gen_world {
+            Some(w) => w.clone(),
+            None => {
+                let base = Self::base_of(phase.as_ref());
+                World {
+                    base,
+                    // The page can make something only where this build can: an installed maker
+                    // with no way to run a job says "can't make here" (B5), never "damaged".
+                    ready: base == Base::Ready && self.maker.can_make(),
+                    // The disk is read only where this is drawn (the Models section's own rule).
+                    models: if self.generate.shown() {
+                        self.library.views()
+                    } else {
+                        Vec::new()
+                    },
+                    cold: !matches!(phase, Some(P::Awake | P::Making { .. })),
+                    ..World::default()
+                }
+            }
+        };
+        w.gaming = self.gaming;
+        w.cause = self.cause();
+        w.reserved = self.reserved;
+        self.generate.set_world(w);
+    }
+
+    /// The page's row for the maker's phase (plan 3.1). Not known and Can't start don't block:
+    /// only what is surely not installed, being set up, repair or this version says so.
+    pub fn base_of(phase: Option<&crate::maker::Phase>) -> crate::generate::draft::Base {
+        use crate::generate::draft::Base;
+        use crate::maker::Phase as P;
+        match phase {
+            Some(P::NotSet { .. } | P::NotFinished { .. }) => Base::NotSet,
+            Some(P::Setting(_)) => Base::Setting,
+            Some(P::Cant { .. }) => Base::Cant,
+            Some(P::Repair { .. }) => Base::Repair,
+            Some(P::NotReadyVersion) | None => Base::NotReadyVersion,
+            Some(
+                P::Checking
+                | P::NotKnown
+                | P::NotChecked
+                | P::CantStart(_)
+                | P::Declined { .. }
+                | P::Asleep { .. }
+                | P::Waking
+                | P::Making { .. }
+                | P::Awake,
+            ) => Base::Ready,
+        }
+    }
+
     fn generate_effects(&mut self) {
         self.generate.pump();
         for fx in self.generate.take_fx() {
             match fx {
+                Fx::Save(pairs) => {
+                    // The picks are remembered in `[generate]`: ids and a title, never words of
+                    // the description. A save that fails is logged by the settings code.
+                    let _ = self.save_setting(|t| generate::draft::edit(&pairs, t));
+                }
                 Fx::Page => self.page_changed(),
                 Fx::List => self.list(),
                 Fx::Set(id) => {
