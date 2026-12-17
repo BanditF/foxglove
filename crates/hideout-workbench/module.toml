@@ -23,7 +23,12 @@ run = ["hideout-workbench.exe"]
 # until then answers the app's secret calls with "not allowed". `net.connect:api.anthropic.com:443`
 # is declared so that card truthfully says the app reaches Anthropic (the hub does not enforce it
 # for an ordinary program; it rides the same single Allow). Contract 1.31's `secret` field, hub 1.16.
-permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "local.service:lm-studio", "secrets", "net.connect:api.anthropic.com:443"]
+# (Gaming v2, #1987) `facts.read:hub.gaming.why` and `facts.read:hub.gaming.games` (contract 1.50) let the
+# Workbench name the game, or the toggle, in the lines that say work is paused, and say so when
+# Hideout can't check for games. They only choose words: `hub.gaming` alone holds work. Without
+# them (or on an older hub) the lines keep their old words. The hub shows the one-time review of
+# the two new reads when the user installs this version.
+permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "facts.read:hub.gaming.why", "facts.read:hub.gaming.games", "local.service:lm-studio", "secrets", "net.connect:api.anthropic.com:443"]
 
 [activation]
 on = ["open"]

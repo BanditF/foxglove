@@ -136,6 +136,8 @@ impl NoStart {
 pub struct Decisions {
     sink: Mutex<Sink>,
     last: Mutex<Option<Option<NoStart>>>,
+    /// (Gaming v2) What names the hold in a "Gaming mode is on" line: the game, or the toggle.
+    gaming_note: Mutex<Option<String>>,
 }
 
 impl Decisions {
@@ -143,7 +145,13 @@ impl Decisions {
         Decisions {
             sink: Mutex::new(sink),
             last: Mutex::new(None),
+            gaming_note: Mutex::new(None),
         }
+    }
+
+    /// (Gaming v2) The words that name the hold in the log, as last told.
+    pub fn set_gaming_note(&self, note: String) {
+        *self.gaming_note.lock().unwrap_or_else(|p| p.into_inner()) = Some(note);
     }
 
     /// Where the lines go from now.
@@ -176,6 +184,11 @@ impl Decisions {
             *last = Some(now);
         }
         let line = match now {
+            Some(NoStart::Gaming) => {
+                let note = self.gaming_note.lock().unwrap_or_else(|p| p.into_inner());
+                let words = note.as_deref().unwrap_or(NoStart::Gaming.words());
+                bounded(&format!("local start not asked: {words}"))
+            }
             Some(why) => bounded(&format!("local start not asked: {}", why.words())),
             None => bounded("local start asked"),
         };

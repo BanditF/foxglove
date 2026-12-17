@@ -100,6 +100,9 @@ pub struct Conversation {
     /// (W3-4b) The conversation runs with the user's own API key (its title says so); false is
     /// Claude on this PC. Set when it is made or folded, and never changes.
     pub key_route: bool,
+    /// (Gaming v2) A failed turn that Gaming mode held says why, as the app was last told: the
+    /// service sets it before each page. None: today's words.
+    pub gaming_turn: Option<String>,
     pub phase: Phase,
     pub notice: Option<Notice>,
     /// How long a card waits before it is answered `cancelled`, for its words.
@@ -150,6 +153,7 @@ impl Conversation {
             user_mode: None,
             show_cost: false,
             key_route: false,
+            gaming_turn: None,
             phase: Phase::Ready,
             notice: None,
             card_limit: hideout_acp::Limits::default().permission,

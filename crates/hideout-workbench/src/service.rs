@@ -424,6 +424,11 @@ pub struct Service {
     /// The request id of the app's own `facts.get hub.gaming`, so its answer isn't taken for
     /// the reservation's.
     gaming_get: Option<i64>,
+    /// (Gaming v2) What `hub.gaming.why` and `hub.gaming.games` last said, and the ids of the
+    /// app's own reads of them. They choose words only: nothing here holds, loads or waits.
+    reading: crate::gaming::Reading,
+    why_get: Option<i64>,
+    games_get: Option<i64>,
     /// Starts asked for before that answer: they begin (or are refused) when it arrives, so a
     /// page opened during a game never loads a model in the first moments.
     deferred_starts: Vec<(Arc<Setup>, StartJob)>,
@@ -766,6 +771,9 @@ impl Service {
             reserved: false,
             gaming: false,
             gaming_get: None,
+            reading: Default::default(),
+            why_get: None,
+            games_get: None,
             deferred_starts: Vec::new(),
             readiness: Readiness::NotChecked,
             room: VecDeque::new(),
@@ -1400,14 +1408,17 @@ impl Service {
         let memory_view = self.memory_view();
         // (G5a) Pictures and videos: after the conversation lines, before the machinery. Not drawn
         // while there is no runtime and no job, so a PC without them sees nothing.
-        kids.extend(self.generate.section(self.gaming));
-        let mut engines = crate::engines::section_with(
+        let cause = self.cause();
+        kids.extend(self.generate.section_say(self.gaming, &cause));
+        let mut engines = crate::engines::section_say(
             &self.readiness,
             self.reserved,
             self.gaming,
             &self.engine.short,
             view.as_ref(),
             memory_view.as_ref(),
+            &cause,
+            self.reading.note(self.gaming),
         );
         // (W3-4a) The API-key block: after the local rows, before Long conversations.
         if let Some(rows) = engines["children"].as_array_mut() {
@@ -1419,7 +1430,12 @@ impl Service {
         let mut long = crate::long::Long::read(self.store.dir(), &self.engine.id);
         long.aside.clone_from(&self.settings_aside);
         let folders = self.long_folders(&long);
-        kids.push(crate::long::section(&long, self.search_hold(), &folders));
+        kids.push(crate::long::section_say(
+            &long,
+            self.search_hold(),
+            &folders,
+            &cause,
+        ));
         with_children(node("column", "workbench", json!({})), kids)
     }
 
@@ -2160,6 +2176,7 @@ impl Service {
     }
 
     fn send_page(&mut self, id: &str) {
+        self.sync_turn_words(id);
         let (Some(c), Some(e)) = (self.convs.get(id), self.store.get(id)) else {
             return;
         };
@@ -3594,6 +3611,70 @@ impl Service {
         self.gaming
     }
 
+    /// (Gaming v2) Why Gaming mode holds, for the words: the game, the toggle, or (not told)
+    /// today's. Never decides whether anything is held.
+    pub fn cause(&self) -> crate::gaming::Cause {
+        self.reading.cause(self.gaming)
+    }
+
+    /// (Gaming v2) The check for games, as last told (None: not told).
+    pub fn games(&self) -> Option<&crate::gaming::Games> {
+        self.reading.games.as_ref()
+    }
+
+    /// Notes the request ids of the app's own `facts.get` of the reason and of the games.
+    pub fn gaming_reasons_requested(&mut self, why: i64, games: i64) {
+        self.why_get = Some(why);
+        self.games_get = Some(games);
+    }
+
+    /// `hub.gaming.why` was told (None: no value, or not allowed).
+    pub fn set_why(&mut self, why: Option<String>) {
+        if self.reading.why == why {
+            return;
+        }
+        self.reading.why = why;
+        self.said_changed();
+    }
+
+    /// `hub.gaming.games` was told (None: no value, not allowed, or a shape not known).
+    pub fn set_games(&mut self, games: Option<crate::gaming::Games>) {
+        if self.reading.games == games {
+            return;
+        }
+        self.reading.games = games;
+        self.said_changed();
+    }
+
+    /// What Gaming mode says changed: the status line's words, every page, and each open
+    /// conversation (a failed turn that Gaming mode held names its cause). Nothing is held or
+    /// started by this.
+    fn said_changed(&mut self) {
+        if let Some(w) = self.warm() {
+            w.set_gaming_cause(self.reading.cause(true));
+        }
+        self.page_changed();
+        let open: Vec<String> = self.visible.iter().cloned().collect();
+        for id in open {
+            self.touch_page(&id);
+        }
+    }
+
+    /// Conversation `id`'s words for a turn Gaming mode held, as they are now.
+    /// While Gaming mode holds they follow the cause (today's words when it isn't named). Once
+    /// the hold ends they are kept as they were: they still end in "press Retry", which is the
+    /// right step then, where today's "Turn off Gaming mode" would turn it on.
+    fn sync_turn_words(&mut self, id: &str) {
+        if !self.gaming {
+            return;
+        }
+        let cause = self.cause();
+        let words = (cause != crate::gaming::Cause::Unnamed).then(|| cause.turn());
+        if let Some(c) = self.convs.get_mut(id) {
+            c.gaming_turn = words;
+        }
+    }
+
     /// Notes the request id of the app's own `facts.get hub.gaming`.
     pub fn gaming_requested(&mut self, id: i64) {
         self.gaming_get = Some(id);
@@ -3973,6 +4054,24 @@ impl Service {
         if self.earlier.owns(id) {
             self.earlier.answered(id, outcome, Instant::now());
             self.earlier_effects();
+            return;
+        }
+        // (Gaming v2) The reads of the reason and the games: a refusal (no permission, an older
+        // hub) or a shape not known is no reading, and today's words stay.
+        if method == "facts.get" && self.why_get == Some(id) {
+            self.why_get = None;
+            let why = outcome
+                .ok()
+                .and_then(|v| v["value"].as_str().map(str::to_string));
+            self.set_why(why);
+            return;
+        }
+        if method == "facts.get" && self.games_get == Some(id) {
+            self.games_get = None;
+            let games = outcome
+                .ok()
+                .and_then(|v| crate::gaming::Games::from_value(&v["value"]));
+            self.set_games(games);
             return;
         }
         if method == "facts.get" && self.gaming_get == Some(id) {
@@ -4426,6 +4525,13 @@ pub fn serve<R: BufRead, W: Write>(
     // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
     let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
     service.gaming_requested(id);
+    // (Gaming v2) Why, and which games: words only, never a hold. Refused without the two
+    // reads, and then today's words stay.
+    session.subscribe(crate::gaming::WHY_FACT)?;
+    session.subscribe(crate::gaming::GAMES_FACT)?;
+    let why = session.request("facts.get", json!({"key": crate::gaming::WHY_FACT}))?;
+    let games = session.request("facts.get", json!({"key": crate::gaming::GAMES_FACT}))?;
+    service.gaming_reasons_requested(why, games);
     // (W3-4a) Whether an API key is saved, for the Engines section.
     service.key_start();
     service.list();
@@ -4539,6 +4645,13 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(
     // The Gaming mode fact as it is now (each change comes as a fact; no value is off).
     let id = session.request("facts.get", json!({"key": GAMING_FACT}))?;
     service.gaming_requested(id);
+    // (Gaming v2) Why, and which games: words only, never a hold. Refused without the two
+    // reads, and then today's words stay.
+    session.subscribe(crate::gaming::WHY_FACT)?;
+    session.subscribe(crate::gaming::GAMES_FACT)?;
+    let why = session.request("facts.get", json!({"key": crate::gaming::WHY_FACT}))?;
+    let games = session.request("facts.get", json!({"key": crate::gaming::GAMES_FACT}))?;
+    service.gaming_reasons_requested(why, games);
     // (W3-4a) Whether an API key is saved, for the Engines section.
     service.key_start();
     // (A3 S7) Thicket's conversations, for the list: after the app's own list, as in `serve`.

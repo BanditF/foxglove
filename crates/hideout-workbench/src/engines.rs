@@ -24,12 +24,10 @@ pub const TEST: &str = "wb-engine-test";
 
 /// Said wherever the local route is paused because Gaming mode is on: the failed turn, the
 /// prewarm line and the Engines section. One place, so the words and the accessible names agree.
-pub const GAMING_WORDS: &str =
-    "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.";
+pub const GAMING_WORDS: &str = crate::gaming::ENGINE_UNNAMED;
 /// Said on a failed turn (and a reply that stopped while gaming): turning Gaming mode off changes
 /// nothing on a conversation's page, so the step that is needed, Retry, is said.
-pub const GAMING_TURN_WORDS: &str =
-    "Paused while you're gaming. Turn off Gaming mode in the tray menu, then press Retry.";
+pub const GAMING_TURN_WORDS: &str = crate::gaming::TURN_UNNAMED;
 /// The Engines section's value while Gaming mode is on.
 pub const PAUSED: &str = "Paused";
 /// The Engines section's gaming line.
@@ -129,6 +127,32 @@ pub fn section_with(
     sleep: Option<&SleepView>,
     memory: Option<&crate::memory::View>,
 ) -> Value {
+    section_say(
+        r,
+        reserved,
+        gaming,
+        engine,
+        sleep,
+        memory,
+        &crate::gaming::Cause::Unnamed,
+        None,
+    )
+}
+
+/// [`section_with`] with what Gaming mode says (gaming v2): `cause` names why the hold is on
+/// (said when `gaming`), and `note` is the line for a check that can't say no game runs (said
+/// only while nothing is held).
+#[allow(clippy::too_many_arguments)]
+pub fn section_say(
+    r: &Readiness,
+    reserved: bool,
+    gaming: bool,
+    engine: &str,
+    sleep: Option<&SleepView>,
+    memory: Option<&crate::memory::View>,
+    cause: &crate::gaming::Cause,
+    note: Option<&str>,
+) -> Value {
     // While the GPU is set aside, "Ready" in green would contradict the line under it.
     let (words, tone) = match r {
         Readiness::Ready if gaming => (PAUSED.to_string(), "attention"),
@@ -157,13 +181,17 @@ pub fn section_with(
     ];
     // Gaming mode's words win: the reservation's show only when it is on alone.
     if gaming {
-        kids.push(toned(GAMING_LINE, GAMING_WORDS.to_string(), "attention"));
+        kids.push(toned(GAMING_LINE, cause.engine(), "attention"));
     } else if reserved {
         kids.push(toned(
             "wb-engine-reserved",
             reserved_words(engine),
             "attention",
         ));
+    }
+    // Nothing is held here: the line says the check isn't sure, and what to do.
+    if let (false, Some(words)) = (gaming, note) {
+        kids.push(toned(GAMING_LINE, words.to_string(), "info"));
     }
     kids.push(with_children(
         node("row", "wb-engine-buttons", json!({})),

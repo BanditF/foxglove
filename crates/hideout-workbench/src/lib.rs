@@ -63,6 +63,7 @@ pub mod download;
 pub mod earlier;
 pub mod engines;
 pub mod folders;
+pub mod gaming;
 pub mod generate;
 pub mod key;
 pub mod keyroute;
