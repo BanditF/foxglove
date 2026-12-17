@@ -683,14 +683,31 @@ impl Store {
     ///
     /// [`save`]: Store::save
     pub fn put(&mut self, job: Job, detail: Option<&Detail>) -> io::Result<()> {
+        // A store the app may not write to keeps no record: nothing is written, nothing waits.
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the list is read-only",
+            ));
+        }
         if let Some(d) = detail {
             self.write_detail(&job.id, d)?;
         }
+        let before = self.jobs.clone();
         self.jobs.retain(|j| j.id != job.id);
+        let id = job.id.clone();
         self.jobs.push(job);
         self.jobs
             .sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-        self.save()
+        if let Err(e) = self.save() {
+            // Not on the list, so not on disk either: a refused start leaves no record.
+            self.jobs = before;
+            if detail.is_some() && !self.jobs.iter().any(|j| j.id == id) {
+                let _ = std::fs::remove_file(self.record_path(&id));
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn write_detail(&self, id: &str, d: &Detail) -> io::Result<()> {

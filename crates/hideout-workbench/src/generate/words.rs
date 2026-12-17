@@ -503,6 +503,10 @@ pub fn v9b(model: &str) -> String {
 /// Too many new pictures or videos are open.
 pub const TOO_MANY: &str =
     "Too many new pictures or videos are open. Close one, then press New again.";
+pub const LIST_FULL: &str =
+    "The list is full. Delete some pictures or videos from it, then press Make it.";
+pub const LINE_FULL: &str =
+    "Too many are waiting. Wait for one to finish or cancel one, then press Make it.";
 /// The line couldn't be saved, so nothing was started.
 pub const SAVE_FAILED: &str = "Nothing was started: the list couldn't be saved. Check that the drive has space, then press Make it.";
 

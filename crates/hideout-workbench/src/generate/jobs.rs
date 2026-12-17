@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use super::draft::{self, Base, Btn, Code, Draft, Refusal, Rule, World};
 use super::page::{self, Button, GoCard, Ui};
 use super::run::{Live, Progress, Run};
-use super::store::{Detail, Job, Kind, State};
+use super::store::{self, Detail, Job, Kind, State};
 use super::words::{self, Cause};
 use super::{files, refused, Fx, Generate, JobPage};
 use crate::route_comfy::job::{Outcome, Update};
@@ -473,6 +473,12 @@ impl Generate {
 
     /// The job and its record, then the line.
     fn create(&mut self, id: String, mi: usize, picks: &Picks, text: &str) -> Result<(), String> {
+        if self.surface.records && self.store.jobs().len() >= store::MAX_JOBS {
+            return Err(words::LIST_FULL.into());
+        }
+        if self.line.len() >= MAX_LINE {
+            return Err(words::LINE_FULL.into());
+        }
         let m = self.world.models[mi].clone();
         let o = m.options.clone().ok_or_else(|| words::V3.to_string())?;
         if !o.fits(picks) {
@@ -623,6 +629,10 @@ impl Generate {
         if text.is_empty() || !o.fits(&picks) {
             return Err(Cause::Template { video: true });
         }
+        // A record that was edited by hand gets the same check as a new description.
+        if draft::check_text(&text).is_err() {
+            return Err(Cause::Other);
+        }
         let stem = self
             .live
             .get(id)
@@ -729,14 +739,21 @@ impl Generate {
         let detail = self.store.detail(id);
         match r {
             Ok(Outcome::Done(done)) => {
+                // Only a file the job's own name begins: nothing else is ever listed as its result,
+                // so Delete never reaches a file the job did not name.
+                let ours = |f: &&String| {
+                    store::file_name_ok(f) && !detail.stem.is_empty() && f.starts_with(&detail.stem)
+                };
                 let video = done
                     .files
                     .iter()
+                    .filter(ours)
                     .find(|f| files::VIDEOS.contains(&ext_of(f).as_str()))
                     .cloned();
                 let poster = done
                     .files
                     .iter()
+                    .filter(ours)
                     .find(|f| files::PICTURES.contains(&ext_of(f).as_str()))
                     .cloned();
                 match video {
@@ -979,7 +996,7 @@ impl Generate {
                 }
             }
         }
-        if l.slow && ui.left.is_none() {
+        if l.slow && !l.stopping && ui.left.is_none() {
             ui.left = Some(words::LONGER.into());
         }
         if l.gaming_during {
@@ -1142,6 +1159,10 @@ impl Generate {
             (page::JOB_GO_FASTER, State::NeedsGo) => self.rerun(id, true, words::MAKE_FASTER),
             (page::JOB_GO_YES, State::NeedsGo) => {
                 if self.live.contains_key(id) {
+                    if self.line.len() >= MAX_LINE {
+                        self.said_on(id, words::LINE_FULL.into(), words::MAKE_IT);
+                        return Ok(json!({}));
+                    }
                     self.enqueue(id);
                     self.set_state(id, State::Waiting);
                     self.start_next();
@@ -1176,6 +1197,12 @@ impl Generate {
         let mut detail = self.store.detail(id);
         if let Some(line) = self.blocked_line() {
             return self.said_on(id, line, label);
+        }
+        if self.line.len() >= MAX_LINE && !self.line.iter().any(|x| x == id) {
+            return self.said_on(id, words::LINE_FULL.into(), label);
+        }
+        if let Err(r) = draft::check_text(&detail.description) {
+            return self.said_on(id, r.words().into(), label);
         }
         match draft::gone_cause(&self.world, &detail.model_id, &detail.model) {
             Some(Cause::ModelUnlisted { model }) => {
@@ -1311,6 +1338,9 @@ impl Generate {
             return;
         };
         let draft = self.change_of(&job);
+        if self.surface.records && !self.store.writable() {
+            return self.said_on(id, words::DELETE_FAILED.into(), words::CHANGE_IT);
+        }
         if self.store.writable() || !self.surface.records {
             if let Err(e) = self.store.remove(id) {
                 log::warn!("workbench: couldn't take a job off the list: {e}");

@@ -121,13 +121,23 @@ fn title_ok(s: &str) -> bool {
         && !crate::generate::words::has_banned_word(s)
 }
 
-/// The whole seconds in a title written "about {n} second(s)", when it says so.
-fn seconds_in(title: &str) -> Option<u32> {
-    let rest = title.split("about ").nth(1)?;
-    let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let tail = rest[n.len()..].trim_start();
-    (tail.starts_with("second")).then(|| n.parse().ok())?
+/// Every whole number of seconds a title promises as "about {n} second(s)". A number too big to
+/// read counts as the biggest, so it never matches a real length.
+fn seconds_in(title: &str) -> Vec<u32> {
+    title
+        .split("about ")
+        .skip(1)
+        .filter_map(|rest| {
+            let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let tail = rest[n.len()..].trim_start();
+            tail.starts_with("second")
+                .then(|| n.parse().unwrap_or(u32::MAX))
+        })
+        .collect()
 }
+
+/// The largest option data read: far more than any model's.
+const DATA_MAX: usize = 64 * 1024;
 
 impl Length {
     /// How long the video is, to the nearest second.
@@ -139,6 +149,9 @@ impl Length {
 impl Options {
     /// Reads the option data. Err: a reason for the log; the model then offers nothing.
     pub fn parse(text: &str) -> Result<Options, &'static str> {
+        if text.len() > DATA_MAX {
+            return Err("the option data is too big");
+        }
         let raw: Raw = toml::from_str(text).map_err(|_| "the option data isn't readable")?;
         let unique = |ids: Vec<&str>| {
             ids.iter().all(|i| id_ok(i)) && ids.iter().collect::<HashSet<_>>().len() == ids.len()
@@ -157,6 +170,20 @@ impl Options {
         {
             return Err("an option id is repeated or not a plain id");
         }
+        // Choices are matched by title in the page, so a title is never repeated, and "No style"
+        // is the page's own.
+        let titles = |t: Vec<&str>| t.iter().collect::<HashSet<_>>().len() == t.len();
+        if !titles(raw.shape.iter().map(|s| s.title.as_str()).collect())
+            || !titles(raw.length.iter().map(|s| s.title.as_str()).collect())
+            || !titles(raw.quality.iter().map(|s| s.title.as_str()).collect())
+            || !titles(raw.style.iter().map(|s| s.title.as_str()).collect())
+            || raw
+                .style
+                .iter()
+                .any(|s| s.title == crate::generate::words::NO_STYLE)
+        {
+            return Err("an option title is repeated");
+        }
         if raw.shape.is_empty() || raw.quality.is_empty() {
             return Err("a model needs at least one shape and one quality");
         }
@@ -170,7 +197,7 @@ impl Options {
                 && (1..=2000).contains(&l.frames)
                 && (1..=120).contains(&l.fps)
                 // A title never promises a length the run doesn't make.
-                && seconds_in(&l.title).is_none_or(|n| n == l.seconds())
+                && seconds_in(&l.title).iter().all(|n| *n == l.seconds())
         }) {
             return Err("a length is out of bounds or its title promises another length");
         }
@@ -185,6 +212,7 @@ impl Options {
             title_ok(&s.title)
                 && (1..=STYLE_TEXT_MAX).contains(&s.text.chars().count())
                 && !s.text.chars().any(char::is_control)
+                && !crate::generate::words::has_banned_word(&s.text)
         }) {
             return Err("a style is out of bounds");
         }

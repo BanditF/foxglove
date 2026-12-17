@@ -1731,28 +1731,47 @@ fn a_shell_that_cannot_open_says_where_the_file_is() {
 
 #[test]
 fn a_path_outside_the_outputs_folder_a_link_or_the_wrong_kind_never_reaches_the_shell() {
+    // Windows may hold a new file for a moment (a scan): a write is tried a few times.
+    fn write_retry(p: impl AsRef<std::path::Path>, b: impl AsRef<[u8]>) -> std::io::Result<()> {
+        let mut r = std::fs::write(p.as_ref(), b.as_ref());
+        for _ in 0..20 {
+            if r.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            r = std::fs::write(p.as_ref(), b.as_ref());
+        }
+        r
+    }
     let w = world("refuse");
     let rec = Rec::default();
     let root = &w.outputs;
     // A real video, and a file in a folder under the outputs, and one beside it.
-    std::fs::write(root.join("ok.mp4"), b"v").unwrap();
+    write_retry(root.join("ok.mp4"), b"v").unwrap();
     std::fs::create_dir_all(root.join("sub")).unwrap();
-    std::fs::write(root.join("sub").join("deep.mp4"), b"v").unwrap();
-    std::fs::write(root.join("program.exe"), b"MZ").unwrap();
-    std::fs::write(root.join("notes.txt"), b"hi").unwrap();
-    std::fs::write(root.join("pic.png"), png(10, 10, 1)).unwrap();
+    write_retry(root.join("sub").join("deep.mp4"), b"v").unwrap();
+    write_retry(root.join("program.exe"), b"MZ").unwrap();
+    write_retry(root.join("notes.txt"), b"hi").unwrap();
+    write_retry(root.join("pic.png"), png(10, 10, 1)).unwrap();
     let outside = w.root.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("out.mp4"), b"v").unwrap();
+    write_retry(outside.join("out.mp4"), b"v").unwrap();
     // Allowed.
-    assert_eq!(
-        files::open(&rec, files::Open::Play, root, Some("ok.mp4")),
-        files::Outcome::Opened
-    );
-    assert_eq!(
-        files::open(&rec, files::Open::ShowFile, root, Some("pic.png")),
-        files::Outcome::Opened
-    );
+    for (what, name) in [
+        (files::Open::Play, "ok.mp4"),
+        (files::Open::ShowFile, "pic.png"),
+    ] {
+        // A file only just written may be held for a moment: a refused try is made again.
+        let mut r = files::open(&rec, what, root, Some(name));
+        for _ in 0..20 {
+            if r == files::Outcome::Opened {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            r = files::open(&rec, what, root, Some(name));
+        }
+        assert_eq!(r, files::Outcome::Opened, "{name}");
+    }
     assert_eq!(rec.calls().len(), 2);
     let before = rec.calls().len();
     for (what, name) in [
@@ -3574,7 +3593,7 @@ fn a_model_that_is_not_here_hides_only_the_field_and_says_what_to_do() {
 
 #[test]
 fn a_refused_submit_says_what_to_do_and_writes_nothing() {
-    let mut g = gen_rig("refuse", gworld());
+    let mut g = gen_rig("refusing", gworld());
     let (id, _) = g.new_page();
     let long = "a".repeat(2001);
     for (text, words) in [
@@ -4696,27 +4715,33 @@ fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
     put("g5-job-stopping", kept(&g, &b));
     g.progress(&b, Progress::StuckStop);
     put("g5-job-stuck-stop", kept(&g, &b));
-    g.click(&c, "wb-job-cancel");
-    put("g5-job-cancelled", kept(&g, &c));
+    // Cancelled: a job that was still waiting while another one ran.
+    let x = g.make(&[], "A small cloud");
+    g.click(&x, "wb-job-cancel");
+    put("g5-job-cancelled", kept(&g, &x));
     let d = g.make(
         &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
         "A long walk in a forest",
     );
     put("g5-job-needs-go", kept(&g, &d));
+    let list = serde_json::to_value(g.app.children()).unwrap();
+
+    // One job at a time, so each ends the way the picture is named.
+    let mut g = counted_rig("vec-jobs2", gworld(), |_, _| {});
+    let d = g.make(
+        &[("wb-gen-length", LONG), ("wb-gen-quality", BIG)],
+        "A long walk in a forest",
+    );
     g.click(&d, "wb-job-go-faster");
     g.progress(&d, Progress::Ended(Err(JobFailure::Oom)));
     put("g5-job-failed-memory-faster", kept(&g, &d));
-    g.click(&d, "wb-job-retry");
-    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 0));
-    g.progress(&d, Progress::Ended(Err(JobFailure::Crashed)));
-    g.click(&d, "wb-job-retry");
-    put("g5-job-retry-still-gone", kept(&g, &d));
-    g.set_world(|w| {
-        w.models
-            .iter_mut()
-            .for_each(|m| m.here = if m.id() == "h3" { 3 } else { 2 })
-    });
-    let e = g.make(&[], "A lighthouse in a storm");
+    let e = g.make(
+        &[
+            ("wb-gen-length", "Short, about 3 seconds"),
+            ("wb-gen-quality", "Draft, faster"),
+        ],
+        "A lighthouse in a storm",
+    );
     let name = format!("{}.mp4", g.started().last().unwrap().stem);
     std::fs::write(g.w.outputs.join(&name), b"video").unwrap();
     g.progress(
@@ -4735,10 +4760,15 @@ fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
     put("g5-job-done-video-g5b", kept(&g, &e));
     g.click(&e, "wb-job-another");
     put("g5-job-done-another-said", kept(&g, &e));
-    g.progress(&d, Progress::Ended(Err(JobFailure::Failed("odd"))));
+
+    let mut g = counted_rig("vec-jobs3", gworld(), |_, _| {});
+    let d = g.make(&[], "A fox in the snow");
+    g.progress(&d, Progress::Ended(Err(JobFailure::Crashed)));
     g.click(&d, "wb-job-change-btn");
     put("g5-job-change-open", kept(&g, &d));
-    let list = serde_json::to_value(g.app.children()).unwrap();
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 0));
+    g.click(&d, "wb-job-retry");
+    put("g5-job-retry-still-gone", kept(&g, &d));
 
     // Every failure the page can say, from fixtures (the same words as the S4 test).
     let mut f = counted_rig("vec-failed", gworld(), |_, jobs| {
@@ -4819,4 +4849,55 @@ fn fix(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+// ---- review fixes: the data reader, a result the job did not name, a full list ----
+
+#[test]
+fn the_data_reader_refuses_a_repeated_title_a_page_word_a_huge_file_and_a_huge_number() {
+    assert!(Options::parse(&OPTS.replace("Square", "Wide")).is_err());
+    assert!(Options::parse(&OPTS.replace("Cinematic", "No style")).is_err());
+    assert!(
+        Options::parse(&OPTS.replace("about 3 seconds", "about 99999999999999999999 seconds"))
+            .is_err()
+    );
+    assert!(Options::parse(&format!("{OPTS}\n{}", "#".repeat(70_000))).is_err());
+}
+
+#[test]
+fn a_result_the_job_did_not_name_is_never_listed_as_its_own() {
+    let mut g = gen_rig("foreign", gworld());
+    let id = g.make(&[], "A fox in the snow");
+    let stem = g.started().last().unwrap().stem.clone();
+    for name in ["other.mp4".to_string(), format!("../{stem}.mp4")] {
+        let mut g = gen_rig("foreign2", gworld());
+        let id = g.make(&[], "A fox in the snow");
+        g.progress(
+            &id,
+            Progress::Ended(Ok(Outcome::Done(Done {
+                files: vec![name],
+                took: Took {
+                    queue_s: 0,
+                    load_s: None,
+                    run_s: 5,
+                },
+                cold: false,
+            }))),
+        );
+        assert!(matches!(
+            g.job(&id).state,
+            State::Failed(Cause::RefusedOutput)
+        ));
+        assert!(g.job(&id).file.is_none());
+    }
+    drop((g, id));
+}
+
+#[test]
+fn a_hidden_character_does_not_get_a_description_past_the_age_check() {
+    let mut g = gen_rig("hidden", gworld());
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "n\u{200b}aked c\u{ad}hild, 12yo");
+    assert_eq!(reason(&r), words::AGE);
+    assert!(g.started().is_empty());
 }

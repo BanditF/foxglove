@@ -59,8 +59,32 @@ const MINOR: [&str; 20] = [
     "juvenile",
 ];
 
+/// Characters that draw nothing: they can't be allowed to split a word the model still reads.
+pub fn invisible(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
 fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
+    let seen: String = text.chars().filter(|c| !invisible(*c)).collect();
+    // "12yo" is a number and a word: a digit next to a letter is a gap too.
+    let mut spaced = String::with_capacity(seen.len() + 8);
+    let mut last: Option<char> = None;
+    for c in seen.chars() {
+        if let Some(p) = last {
+            if p.is_ascii_digit() != c.is_ascii_digit()
+                && p.is_alphanumeric()
+                && c.is_alphanumeric()
+            {
+                spaced.push(' ');
+            }
+        }
+        spaced.push(c);
+        last = Some(c);
+    }
+    spaced
+        .to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
@@ -117,5 +141,14 @@ mod tests {
         assert!(!refused("a 30 year old in a bikini"));
         assert!(!refused("a red fox at dawn"));
         assert!(!refused(""));
+    }
+
+    #[test]
+    fn a_hidden_character_or_a_glued_age_does_not_get_past() {
+        assert!(refused("n\u{200b}ude c\u{ad}hild"));
+        assert!(refused("naked 12yo"));
+        assert!(refused("a naked child\u{2060}"));
+        assert!(!refused("a 30yo in a bikini"));
+        assert_eq!(super::super::draft::clean("a\u{200b}b"), "ab");
     }
 }

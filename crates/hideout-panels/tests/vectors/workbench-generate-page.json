@@ -51,16 +51,6 @@
               }
             },
             {
-              "type": "value",
-              "id": "wb-gen-now",
-              "props": {
-                "label": "Making now",
-                "value": "“A kite over the dunes”. 1 more waiting.",
-                "tone": "active",
-                "live": true
-              }
-            },
-            {
               "type": "row",
               "id": "wb-gen-new-row",
               "props": {},
@@ -265,23 +255,22 @@
           "rows": [
             {
               "id": "g-0000000000009003",
-              "title": "A long walk in a forest",
-              "mark": "running",
-              "said": "Waiting",
+              "title": "A small cloud",
+              "mark": "none",
               "action": {
                 "label": "Delete",
-                "ask": "Delete “A long walk in a forest” forever? Making it stops now, and nothing is saved.",
+                "ask": "Delete “A small cloud” forever? Nothing was saved for it.",
                 "confirm": "Delete forever"
               }
             },
             {
               "id": "g-0000000000009004",
-              "title": "A lighthouse in a storm",
+              "title": "A long walk in a forest",
               "mark": "attention",
               "said": "Needs your go",
               "action": {
                 "label": "Delete",
-                "ask": "Delete “A lighthouse in a storm” forever? Making it stops now, and nothing is saved.",
+                "ask": "Delete “A long walk in a forest” forever? Making it stops now, and nothing is saved.",
                 "confirm": "Delete forever"
               }
             },
@@ -3432,14 +3421,6 @@
           },
           {
             "type": "label",
-            "id": "wb-job-left",
-            "props": {
-              "text": "Taking longer than usual.",
-              "tone": "off"
-            }
-          },
-          {
-            "type": "label",
             "id": "wb-job-note",
             "props": {
               "text": "Gaming mode came on while this was being made. It isn't cut off; the picture and video maker stops when it's done.",
@@ -3702,8 +3683,8 @@
       }
     },
     "g5-job-cancelled": {
-      "child": "g-0000000000009002",
-      "title": "A kite over the dunes",
+      "child": "g-0000000000009003",
+      "title": "A small cloud",
       "tree": {
         "type": "column",
         "id": "wb-job",
@@ -3713,7 +3694,7 @@
             "type": "markdown",
             "id": "wb-job-h",
             "props": {
-              "text": "# A kite over the dunes"
+              "text": "# A small cloud"
             }
           },
           {
@@ -3721,8 +3702,8 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Getting ready…",
-              "tone": "active",
+              "value": "Cancelled before it started.",
+              "tone": "off",
               "live": true
             }
           },
@@ -3733,9 +3714,17 @@
             "children": [
               {
                 "type": "button",
-                "id": "wb-job-stop",
+                "id": "wb-job-again",
                 "props": {
-                  "label": "Stop",
+                  "label": "Make it again",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
                   "focus_after": "wb-job-state"
                 }
               },
@@ -3772,7 +3761,7 @@
                 "type": "text",
                 "id": "wb-job-recap-text",
                 "props": {
-                  "text": "A kite over the dunes"
+                  "text": "A small cloud"
                 }
               },
               {
@@ -3787,8 +3776,98 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36866 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36867 · 2026-12-11 14:40",
                   "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "wb-job-change",
+            "props": {
+              "title": "Change it and make another",
+              "open": false
+            },
+            "children": [
+              {
+                "type": "choice",
+                "id": "wb-gen-model",
+                "props": {
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound",
+                    "Wan Video · no sound"
+                  ],
+                  "value": "MiniMax H3 · with sound"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-shape",
+                "props": {
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-length",
+                "props": {
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Short, about 3 seconds"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-quality",
+                "props": {
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Best, slower"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-style",
+                "props": {
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
+                }
+              },
+              {
+                "type": "value",
+                "id": "wb-gen-time",
+                "props": {
+                  "label": "Time",
+                  "value": "About 1 minute.",
+                  "live": true
+                }
+              },
+              {
+                "type": "text_input",
+                "id": "wb-gen-prompt",
+                "props": {
+                  "label": "Description",
+                  "hint": "Describe the picture or video",
+                  "multiline": true,
+                  "send": "Make it",
+                  "home": true
                 }
               }
             ]
@@ -3797,7 +3876,7 @@
       }
     },
     "g5-job-needs-go": {
-      "child": "g-0000000000009003",
+      "child": "g-0000000000009004",
       "title": "A long walk in a forest",
       "tree": {
         "type": "column",
@@ -3922,7 +4001,7 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36867 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36868 · 2026-12-11 14:40",
                   "tone": "off"
                 }
               }
@@ -3932,7 +4011,7 @@
       }
     },
     "g5-job-failed-memory-faster": {
-      "child": "g-0000000000009003",
+      "child": "g-0000000000009000",
       "title": "A long walk in a forest",
       "tree": {
         "type": "column",
@@ -3951,8 +4030,8 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Waiting: 1 ahead of it.",
-              "tone": "active",
+              "value": "There wasn't enough graphics memory to finish it. Close what else uses the graphics card, then press Retry.",
+              "tone": "attention",
               "live": true
             }
           },
@@ -3963,9 +4042,17 @@
             "children": [
               {
                 "type": "button",
-                "id": "wb-job-cancel",
+                "id": "wb-job-retry",
                 "props": {
-                  "label": "Cancel",
+                  "label": "Retry",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
                   "focus_after": "wb-job-state"
                 }
               },
@@ -4017,103 +4104,98 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36867 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36864 · 2026-12-11 14:40",
                   "tone": "off"
                 }
               }
             ]
-          }
-        ]
-      }
-    },
-    "g5-job-retry-still-gone": {
-      "child": "g-0000000000009003",
-      "title": "A long walk in a forest",
-      "tree": {
-        "type": "column",
-        "id": "wb-job",
-        "props": {},
-        "children": [
-          {
-            "type": "markdown",
-            "id": "wb-job-h",
-            "props": {
-              "text": "# A long walk in a forest"
-            }
           },
           {
-            "type": "value",
-            "id": "wb-job-state",
+            "type": "section",
+            "id": "wb-job-change",
             "props": {
-              "label": "Video",
-              "value": "Waiting: 1 ahead of it.",
-              "tone": "active",
-              "live": true
-            }
-          },
-          {
-            "type": "row",
-            "id": "wb-job-buttons",
-            "props": {},
+              "title": "Change it and make another",
+              "open": false
+            },
             "children": [
               {
-                "type": "button",
-                "id": "wb-job-cancel",
+                "type": "choice",
+                "id": "wb-gen-model",
                 "props": {
-                  "label": "Cancel",
-                  "focus_after": "wb-job-state"
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound",
+                    "Wan Video · no sound"
+                  ],
+                  "value": "MiniMax H3 · with sound"
                 }
               },
               {
-                "type": "button",
-                "id": "wb-job-delete",
+                "type": "choice",
+                "id": "wb-gen-shape",
                 "props": {
-                  "label": "Delete",
-                  "focus_after": "wb-job-confirm-line"
-                }
-              }
-            ]
-          },
-          {
-            "type": "column",
-            "id": "wb-job-recap",
-            "props": {},
-            "children": [
-              {
-                "type": "markdown",
-                "id": "wb-job-recap-title",
-                "props": {
-                  "text": "## What you asked for"
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
                 }
               },
               {
-                "type": "label",
-                "id": "wb-job-recap-label",
+                "type": "choice",
+                "id": "wb-gen-length",
                 "props": {
-                  "text": "Description"
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Long, about 10 seconds"
                 }
               },
               {
-                "type": "text",
-                "id": "wb-job-recap-text",
+                "type": "choice",
+                "id": "wb-gen-quality",
                 "props": {
-                  "text": "A long walk in a forest"
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Best, slower"
                 }
               },
               {
-                "type": "label",
-                "id": "wb-job-recap-settings",
+                "type": "choice",
+                "id": "wb-gen-style",
                 "props": {
-                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
-                  "tone": "off"
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
                 }
               },
               {
-                "type": "label",
-                "id": "wb-job-recap-made",
+                "type": "value",
+                "id": "wb-gen-time",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36867 · 2026-12-11 14:40",
-                  "tone": "off"
+                  "label": "Time",
+                  "value": "About 7 minutes. When you press Make it, you can pick a faster version.",
+                  "live": true
+                }
+              },
+              {
+                "type": "text_input",
+                "id": "wb-gen-prompt",
+                "props": {
+                  "label": "Description",
+                  "hint": "Describe the picture or video",
+                  "multiline": true,
+                  "send": "Make it",
+                  "home": true
                 }
               }
             ]
@@ -4122,7 +4204,7 @@
       }
     },
     "g5-job-done-video-g5b": {
-      "child": "g-0000000000009004",
+      "child": "g-0000000000009001",
       "title": "A lighthouse in a storm",
       "tree": {
         "type": "column",
@@ -4141,64 +4223,48 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Needs your go",
-              "tone": "attention",
+              "value": "Done. Took 22 seconds.",
+              "tone": "ok",
               "live": true
             }
-          },
-          {
-            "type": "column",
-            "id": "wb-job-go",
-            "props": {},
-            "children": [
-              {
-                "type": "value",
-                "id": "wb-job-go-line",
-                "props": {
-                  "label": "Time",
-                  "value": "This takes about 7 minutes. A faster version, shorter and less detailed, takes about 20 seconds.",
-                  "tone": "attention",
-                  "live": true
-                }
-              },
-              {
-                "type": "row",
-                "id": "wb-job-go-buttons",
-                "props": {},
-                "children": [
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-yes",
-                    "props": {
-                      "label": "Make it",
-                      "focus_after": "wb-job-state"
-                    }
-                  },
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-faster",
-                    "props": {
-                      "label": "Make the faster one",
-                      "focus_after": "wb-job-state"
-                    }
-                  },
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-change",
-                    "props": {
-                      "label": "Change it",
-                      "focus_after": "wb-job-state"
-                    }
-                  }
-                ]
-              }
-            ]
           },
           {
             "type": "row",
             "id": "wb-job-buttons",
             "props": {},
             "children": [
+              {
+                "type": "button",
+                "id": "wb-job-another",
+                "props": {
+                  "label": "Make another like this (about 30 seconds)",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-play",
+                "props": {
+                  "label": "Play",
+                  "focus_after": "wb-job-said"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-show",
+                "props": {
+                  "label": "Show file",
+                  "focus_after": "wb-job-said"
+                }
+              },
               {
                 "type": "button",
                 "id": "wb-job-delete",
@@ -4208,6 +4274,22 @@
                 }
               }
             ]
+          },
+          {
+            "type": "label",
+            "id": "wb-job-cap",
+            "props": {
+              "text": "Video · 0:03 · with sound",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-job-plays",
+            "props": {
+              "text": "Plays in your usual video player.",
+              "tone": "off"
+            }
           },
           {
             "type": "column",
@@ -4239,7 +4321,7 @@
                 "type": "label",
                 "id": "wb-job-recap-settings",
                 "props": {
-                  "text": "Video · Wide · Long, about 10 seconds · Best, slower",
+                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
                   "tone": "off"
                 }
               },
@@ -4247,8 +4329,106 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36868 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36865 · 2026-12-11 14:40",
                   "tone": "off"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-file",
+                "props": {
+                  "text": "File: C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "wb-job-change",
+            "props": {
+              "title": "Change it and make another",
+              "open": false
+            },
+            "children": [
+              {
+                "type": "choice",
+                "id": "wb-gen-model",
+                "props": {
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound",
+                    "Wan Video · no sound"
+                  ],
+                  "value": "MiniMax H3 · with sound"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-shape",
+                "props": {
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-length",
+                "props": {
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Short, about 3 seconds"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-quality",
+                "props": {
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Draft, faster"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-style",
+                "props": {
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
+                }
+              },
+              {
+                "type": "value",
+                "id": "wb-gen-time",
+                "props": {
+                  "label": "Time",
+                  "value": "About 30 seconds.",
+                  "live": true
+                }
+              },
+              {
+                "type": "text_input",
+                "id": "wb-gen-prompt",
+                "props": {
+                  "label": "Description",
+                  "hint": "Describe the picture or video",
+                  "multiline": true,
+                  "send": "Make it",
+                  "home": true
                 }
               }
             ]
@@ -4257,7 +4437,7 @@
       }
     },
     "g5-job-done-another-said": {
-      "child": "g-0000000000009004",
+      "child": "g-0000000000009001",
       "title": "A lighthouse in a storm",
       "tree": {
         "type": "column",
@@ -4276,64 +4456,48 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Needs your go",
-              "tone": "attention",
+              "value": "Done. Took 22 seconds.",
+              "tone": "ok",
               "live": true
             }
-          },
-          {
-            "type": "column",
-            "id": "wb-job-go",
-            "props": {},
-            "children": [
-              {
-                "type": "value",
-                "id": "wb-job-go-line",
-                "props": {
-                  "label": "Time",
-                  "value": "This takes about 7 minutes. A faster version, shorter and less detailed, takes about 20 seconds.",
-                  "tone": "attention",
-                  "live": true
-                }
-              },
-              {
-                "type": "row",
-                "id": "wb-job-go-buttons",
-                "props": {},
-                "children": [
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-yes",
-                    "props": {
-                      "label": "Make it",
-                      "focus_after": "wb-job-state"
-                    }
-                  },
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-faster",
-                    "props": {
-                      "label": "Make the faster one",
-                      "focus_after": "wb-job-state"
-                    }
-                  },
-                  {
-                    "type": "button",
-                    "id": "wb-job-go-change",
-                    "props": {
-                      "label": "Change it",
-                      "focus_after": "wb-job-state"
-                    }
-                  }
-                ]
-              }
-            ]
           },
           {
             "type": "row",
             "id": "wb-job-buttons",
             "props": {},
             "children": [
+              {
+                "type": "button",
+                "id": "wb-job-another",
+                "props": {
+                  "label": "Make another like this (about 30 seconds)",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-play",
+                "props": {
+                  "label": "Play",
+                  "focus_after": "wb-job-said"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-show",
+                "props": {
+                  "label": "Show file",
+                  "focus_after": "wb-job-said"
+                }
+              },
               {
                 "type": "button",
                 "id": "wb-job-delete",
@@ -4343,6 +4507,32 @@
                 }
               }
             ]
+          },
+          {
+            "type": "value",
+            "id": "wb-job-said",
+            "props": {
+              "label": "Make another like this",
+              "value": "Started another one. It's at the top of Pictures and videos in the list.",
+              "tone": "ok",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-job-cap",
+            "props": {
+              "text": "Video · 0:03 · with sound",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-job-plays",
+            "props": {
+              "text": "Plays in your usual video player.",
+              "tone": "off"
+            }
           },
           {
             "type": "column",
@@ -4374,7 +4564,7 @@
                 "type": "label",
                 "id": "wb-job-recap-settings",
                 "props": {
-                  "text": "Video · Wide · Long, about 10 seconds · Best, slower",
+                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
                   "tone": "off"
                 }
               },
@@ -4382,8 +4572,107 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36868 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36865 · 2026-12-11 14:40",
                   "tone": "off"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-file",
+                "props": {
+                  "text": "File: C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "wb-job-change",
+            "props": {
+              "title": "Change it and make another",
+              "open": false
+            },
+            "children": [
+              {
+                "type": "choice",
+                "id": "wb-gen-model",
+                "props": {
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound",
+                    "Wan Video · no sound"
+                  ],
+                  "value": "MiniMax H3 · with sound"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-shape",
+                "props": {
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-length",
+                "props": {
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Short, about 3 seconds"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-quality",
+                "props": {
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Draft, faster"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-style",
+                "props": {
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
+                }
+              },
+              {
+                "type": "value",
+                "id": "wb-gen-time",
+                "props": {
+                  "label": "Time",
+                  "value": "About 30 seconds.",
+                  "live": true
+                }
+              },
+              {
+                "type": "text_input",
+                "id": "wb-gen-prompt",
+                "props": {
+                  "label": "Description",
+                  "hint": "Describe the picture or video",
+                  "multiline": true,
+                  "send": "Make it",
+                  "home": true,
+                  "value": "A lighthouse in a storm"
                 }
               }
             ]
@@ -4392,8 +4681,8 @@
       }
     },
     "g5-job-change-open": {
-      "child": "g-0000000000009003",
-      "title": "A long walk in a forest",
+      "child": "g-0000000000009000",
+      "title": "A fox in the snow",
       "tree": {
         "type": "column",
         "id": "wb-job",
@@ -4403,7 +4692,7 @@
             "type": "markdown",
             "id": "wb-job-h",
             "props": {
-              "text": "# A long walk in a forest"
+              "text": "# A fox in the snow"
             }
           },
           {
@@ -4411,8 +4700,8 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Waiting: 1 ahead of it.",
-              "tone": "active",
+              "value": "Making it stopped unexpectedly. Press Retry. If it happens again, restart Hideout.",
+              "tone": "attention",
               "live": true
             }
           },
@@ -4423,9 +4712,17 @@
             "children": [
               {
                 "type": "button",
-                "id": "wb-job-cancel",
+                "id": "wb-job-retry",
                 "props": {
-                  "label": "Cancel",
+                  "label": "Retry",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
                   "focus_after": "wb-job-state"
                 }
               },
@@ -4462,7 +4759,7 @@
                 "type": "text",
                 "id": "wb-job-recap-text",
                 "props": {
-                  "text": "A long walk in a forest"
+                  "text": "A fox in the snow"
                 }
               },
               {
@@ -4477,8 +4774,313 @@
                 "type": "label",
                 "id": "wb-job-recap-made",
                 "props": {
-                  "text": "Made with MiniMax H3 · Seed 36867 · 2026-12-11 14:40",
+                  "text": "Made with MiniMax H3 · Seed 36864 · 2026-12-11 14:40",
                   "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "wb-job-change",
+            "props": {
+              "title": "Change it and make another",
+              "open": true
+            },
+            "children": [
+              {
+                "type": "choice",
+                "id": "wb-gen-model",
+                "props": {
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound",
+                    "Wan Video · no sound"
+                  ],
+                  "value": "MiniMax H3 · with sound"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-shape",
+                "props": {
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-length",
+                "props": {
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Short, about 3 seconds"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-quality",
+                "props": {
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Draft, faster"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-style",
+                "props": {
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
+                }
+              },
+              {
+                "type": "value",
+                "id": "wb-gen-time",
+                "props": {
+                  "label": "Time",
+                  "value": "About 20 seconds.",
+                  "live": true
+                }
+              },
+              {
+                "type": "text_input",
+                "id": "wb-gen-prompt",
+                "props": {
+                  "label": "Description",
+                  "hint": "Describe the picture or video",
+                  "multiline": true,
+                  "send": "Make it",
+                  "home": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "g5-job-retry-still-gone": {
+      "child": "g-0000000000009000",
+      "title": "A fox in the snow",
+      "tree": {
+        "type": "column",
+        "id": "wb-job",
+        "props": {},
+        "children": [
+          {
+            "type": "markdown",
+            "id": "wb-job-h",
+            "props": {
+              "text": "# A fox in the snow"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-job-state",
+            "props": {
+              "label": "Video",
+              "value": "Making it stopped unexpectedly. Press Retry. If it happens again, restart Hideout.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-job-buttons",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-job-retry",
+                "props": {
+                  "label": "Retry",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-change-btn",
+                "props": {
+                  "label": "Change it",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-delete",
+                "props": {
+                  "label": "Delete",
+                  "focus_after": "wb-job-confirm-line"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-job-said",
+            "props": {
+              "label": "Retry",
+              "value": "Nothing was started: MiniMax H3 still isn't all on this PC.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "column",
+            "id": "wb-job-recap",
+            "props": {},
+            "children": [
+              {
+                "type": "markdown",
+                "id": "wb-job-recap-title",
+                "props": {
+                  "text": "## What you asked for"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-label",
+                "props": {
+                  "text": "Description"
+                }
+              },
+              {
+                "type": "text",
+                "id": "wb-job-recap-text",
+                "props": {
+                  "text": "A fox in the snow"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-settings",
+                "props": {
+                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
+                  "tone": "off"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-made",
+                "props": {
+                  "text": "Made with MiniMax H3 · Seed 36864 · 2026-12-11 14:40",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "wb-job-change",
+            "props": {
+              "title": "Change it and make another",
+              "open": true
+            },
+            "children": [
+              {
+                "type": "label",
+                "id": "wb-gen-line",
+                "props": {
+                  "text": "MiniMax H3 isn't on this PC. Get it under Models on the Workbench page, then come back.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "wb-gen-line-row",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "wb-gen-line-go",
+                    "props": {
+                      "label": "Go to Models",
+                      "opens": "page#wb-models"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-model",
+                "props": {
+                  "label": "Video model",
+                  "options": [
+                    "MiniMax H3 · with sound · not on this PC",
+                    "Wan Video · no sound · not on this PC"
+                  ],
+                  "value": "MiniMax H3 · with sound · not on this PC"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-shape",
+                "props": {
+                  "label": "Shape",
+                  "options": [
+                    "Wide",
+                    "Square"
+                  ],
+                  "value": "Wide"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-length",
+                "props": {
+                  "label": "Length",
+                  "options": [
+                    "Short, about 3 seconds",
+                    "Long, about 10 seconds"
+                  ],
+                  "value": "Short, about 3 seconds"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-quality",
+                "props": {
+                  "label": "Quality",
+                  "options": [
+                    "Draft, faster",
+                    "Best, slower"
+                  ],
+                  "value": "Draft, faster"
+                }
+              },
+              {
+                "type": "choice",
+                "id": "wb-gen-style",
+                "props": {
+                  "label": "Style",
+                  "options": [
+                    "No style",
+                    "Cinematic"
+                  ],
+                  "value": "No style"
+                }
+              },
+              {
+                "type": "value",
+                "id": "wb-gen-time",
+                "props": {
+                  "label": "Time",
+                  "value": "About 20 seconds.",
+                  "live": true
                 }
               }
             ]

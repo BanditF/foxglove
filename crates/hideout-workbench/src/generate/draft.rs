@@ -567,6 +567,7 @@ pub fn rule(est: Option<u64>) -> Rule {
 pub fn clean(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
+        .filter(|c| !super::age::invisible(*c))
         .map(|c| {
             if c.is_control() && !matches!(c, '\n' | '\t') {
                 ' '
