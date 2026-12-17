@@ -1983,6 +1983,65 @@ mod tests {
     }
 
     #[test]
+    fn the_lab_and_a_handed_root_still_win_over_a_marked_hub_root() {
+        let (root, old) = setup("mig-older-hub-order");
+        let base = base_of(&root);
+        assert!(run(&root, &old).outcome.uses_root());
+        let lab_dir = base.join("lab");
+        let var = |k: &str| match k {
+            "HIDEOUT_HOME" => Some(base.as_os_str().to_owned()),
+            "FOXGLOVE_CONFIG_DIR" => Some(lab_dir.as_os_str().to_owned()),
+            _ => None,
+        };
+        let got = crate::store::data_dir_for_with(None, var, |p| p.is_file());
+        assert_eq!(got, Some((lab_dir.join("workbench"), Source::Lab)));
+        let handed = base.join("handed");
+        let var = |k: &str| (k == "HIDEOUT_HOME").then(|| base.as_os_str().to_owned());
+        let got = crate::store::data_dir_for_with(Some(&handed), var, |p| p.is_file());
+        assert_eq!(got, Some((handed, Source::Handed)));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_unfinished_copy_under_an_older_hub_runs_through_choose_and_open_store() {
+        // The old folder has data: the copy is redone into the root, which is then used.
+        let (root, _old) = setup("mig-older-hub-torn-data");
+        let base = base_of(&root);
+        put(&root, PARTIAL, b"x");
+        put(&root, "transcripts/half.jsonl", b"x");
+        let (source, c) = older_hub_start(&base, false);
+        assert_eq!(source, Source::OlderHubRoot);
+        assert_eq!(opened(&c), (root.clone(), None));
+        assert!(root.join(MARKER).exists());
+        assert!(root.join(INDEX).exists());
+        assert!(!root.join(PARTIAL).exists());
+        assert!(!root.join("transcripts/half.jsonl").exists());
+        drop(c);
+        let _ = fs::remove_dir_all(&base);
+        // The old folder is empty: it is opened read-only and nothing is written anywhere.
+        let (root, old) = setup("mig-older-hub-torn-empty");
+        let base = base_of(&root);
+        fs::remove_dir_all(&old).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        put(&root, PARTIAL, b"x");
+        put(&root, "transcripts/half.jsonl", b"x");
+        let (root_before, old_before) = (snapshot(&root), snapshot(&old));
+        let (source, c) = older_hub_start(&base, false);
+        assert_eq!(source, Source::OlderHubRoot);
+        let Choice::Open { dir, lock, note } = c else {
+            panic!("expected the old folder to be opened");
+        };
+        assert_eq!((dir.clone(), note), (old.clone(), Some(Note::Torn)));
+        let (_store, op) = open_store(&dir, lock, note, crate::store::replace_file);
+        assert_eq!(op, crate::store::Opened::Unfinished);
+        assert_eq!(snapshot(&old), old_before);
+        assert_eq!(snapshot(&root), root_before);
+        assert!(!root.join(MARKER).exists());
+        assert!(!old.join("conversations.lock").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_note_per_outcome() {
         assert_eq!(Outcome::Root.note(), None);
         assert_eq!(Outcome::Migrated { files: 1, bytes: 1 }.note(), None);
