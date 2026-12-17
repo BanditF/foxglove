@@ -748,6 +748,50 @@ your PC to end that copy.
 A permission that says **Couldn't check** may not be limited: Hideout couldn't see how the app
 runs. Restart your PC so Hideout can check again.
 
+## Hideout: Gaming mode
+
+While you play, Hideout holds back the heavy work that would take the PC's graphics card or
+processor from the game: loading a local AI model, search, and making pictures. They carry on
+by themselves when the hold ends.
+
+Two things start the hold, and the tray menu says which. Right-click Hideout's tray icon:
+
+- **Gaming mode: turned on by you.** You chose **Gaming mode** in the tray menu. It stays on,
+  also after a restart, until you choose it again.
+- **Gaming mode: Escape from Tarkov is running.** A game from Hideout's list of games is
+  running. Two games read `Escape from Tarkov and Rust are running`, three or more
+  `Escape from Tarkov and 2 other games are running`. Nothing is saved: the hold ends when the game closes.
+
+When nothing holds, the item reads plain **Gaming mode**, with no check mark.
+
+**I'm not gaming.** It is in the tray menu only while a game is what holds, right below **Gaming
+mode**. Choose it when the game was caught by mistake, or you are only in its launcher, and work
+carries on. The item then reads **Gaming mode: off, you said you're not gaming**, and **I'm not
+gaming** goes. It lasts until that game closes. It is never remembered: start the game again,
+start another one, or restart Hideout, and the hold comes back. Unchecking **Gaming mode** while
+a game holds does the same thing. If you turned Gaming mode on yourself, **I'm not gaming** is
+not shown: choose **Gaming mode** to turn it off.
+
+If a program is caught again and again, add a word from its program name to `not_games` in
+`%LOCALAPPDATA%\Hideout\games.toml` (next to `hideout.toml`), for example
+`not_games = ["updater"]`, and restart Hideout. The same file lists your own games, one full
+folder path per line in `games`; the last folder's name is the name the tray shows.
+
+**Checking for games.** For a moment after Hideout starts, the item reads **Gaming mode:
+checking for games…**. Nothing is held and nothing says "off" meanwhile. If it stays, quit Hideout
+from the tray menu and start it again. If it reads **Gaming mode: can't check for games**, Hideout
+can't see which games run, so nothing pauses for them: choose **Gaming mode** in the tray menu while you play.
+
+**The keyboard's game layer** is only a hint. It pauses nothing, and nothing needs clearing.
+To leave the layer, switch layers on the keyboard as usual (see "The layers").
+
+**Where you see it.** In the Workbench, the Engines page, search and Making say what is paused and
+why, for example `Paused while Escape from Tarkov is running. Not playing? Choose "I'm not gaming" in
+the tray menu.` or `Paused because you turned on Gaming mode. Turn it off in the tray menu to continue.`
+A turn that failed because of the pause says `...then press Retry.` At the command line,
+`hideout --gaming` prints `on (...)`, `off` or `unknown (...)` and exits 3, 0 or 6; only 0 means
+off and only 3 means on.
+
 ## Where things are kept
 
 | what | where |

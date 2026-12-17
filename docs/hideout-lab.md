@@ -525,3 +525,34 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
 - Read these from an agent session through `\localhost\C$\Users\<user>\AppData\Local\Hideout\
   logs\`: a packaged app's own view of `%LOCALAPPDATA%` can be a virtualized copy that holds
   only what was written from inside it.
+
+## Gaming mode rows (On-call, real window, #1987)
+
+For the real-window pass after an app-main swap: 5+ idle minutes, never while the user games.
+Setup: a lab hub (its own `HIDEOUT_CONFIG_DIR`, outside `%LOCALAPPDATA%`) whose `games.toml` in
+that folder lists `%TEMP%\hideout-lab-game\Lab Game` (a lab hub reads only that file, never the
+built-in list). Put a copy of a windowless program in that folder and start it with
+`run-hidden.vbs`. Check each row by UI Automation (the accessible name equals the visible
+text) and, where marked, one tray shot. Each row is one action and one expected line.
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | Open the tray menu with no game running | Item `Gaming mode`, unchecked; no `I'm not gaming` |
+| 2 | Start the lab hub and open the tray menu at once | Item `Gaming mode: checking for games…`, unchecked |
+| 3 | Start the program named `Lab Game`, open the tray menu (tray shot) | Item `Gaming mode: Lab Game is running`, checked; `I'm not gaming` right below it |
+| 4 | Run `hideout --gaming` while it runs | `on (Lab Game is running)`, exit 3 |
+| 5 | Open the Workbench Engines page | `Paused while Lab Game is running. Not playing? Choose "I'm not gaming" in the tray menu.` |
+| 6 | Open the Workbench search while it runs | `Search is paused while Lab Game is running. It carries on by itself when the game closes, or choose "I'm not gaming" in the tray menu.` |
+| 7 | Queue a picture in Making while it runs | `Paused while Lab Game is running: 1 waiting. Making carries on by itself when the game closes, or choose "I'm not gaming" in the tray menu.` |
+| 8 | Let a Workbench turn fail while it runs | `Paused while Lab Game is running. Not playing? Choose "I'm not gaming" in the tray menu, then press Retry.` |
+| 9 | With the keyboard only, open the tray menu, press Down to `I'm not gaming`, press Enter | Item `Gaming mode: off, you said you're not gaming`; `I'm not gaming` gone |
+| 10 | Look at the Workbench Engines page after row 9 | The paused line is gone; nothing is held |
+| 11 | Run `hideout --gaming` after row 9 | `off (you said you're not gaming; Lab Game stays set aside until it closes)`, exit 0 |
+| 12 | End the `Lab Game` process | Item `Gaming mode` |
+| 13 | Start `Lab Game` again | Item `Gaming mode: Lab Game is running` again, `I'm not gaming` shown |
+| 14 | Choose `Gaming mode` (turn it on) while it does not run | Item `Gaming mode: turned on by you`, checked; no `I'm not gaming` |
+| 15 | Open the Workbench Engines page | `Paused because you turned on Gaming mode. Turn it off in the tray menu to continue.` |
+| 16 | Stop the app watch (end its worker) with Gaming mode off | Item `Gaming mode: can't check for games`; `hideout --gaming` prints `unknown (Hideout can't check for games right now. Turn on Gaming mode in the tray menu while you play.)`, exit 6 |
+| 17 | Open the Workbench Engines page in row 16's state | `Hideout can't check for games right now, so nothing pauses for them. Turn on Gaming mode in the tray menu while you play.` |
+| 18 | With the keyboard's game layer on and no game, open the tray menu | Item `Gaming mode`, unchecked; `hideout --gaming` prints `off (keyboard game layer is on; it pauses nothing)`, exit 0 |
+| 19 | Install the Workbench update that adds the two reads | The update review lists two new read permissions (`hub.gaming.why`, `hub.gaming.games`); Allow works; the paused lines above name the game |

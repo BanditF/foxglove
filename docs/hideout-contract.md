@@ -3200,10 +3200,11 @@ program that doesn't speak the router pipe (a script, a local model queue, an ap
 command line). It is read-only, and unlike `grant` it answers a caller inside a module's Job
 Object too. That is by design: any process of the user can read whether Hideout is gaming this way,
 so an app's `facts.read:hub.gaming` consent line is informational, not a gate. A caller that may
-not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its request, within about
+not grant gets only `on`, `off` or (v1.50) `unknown` (the pipe reads at most 16 bytes of its request, within about
 200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
-the reason in words (`you turned it on`, `game running`), and exits **0** when gaming is off
-and **3** when it is on. (v1.50) While the hub is still checking for games, or can't, and the toggle is
+the reason in words (`you turned it on`, or the games: `Escape from Tarkov is running`; both
+are joined as `you turned it on; Escape from Tarkov is running`), and exits **0** when gaming is
+off and **3** when it is on. (v1.50) While the hub is still checking for games, or can't, and the toggle is
 off, it prints `unknown (<what to do>)` and exits **6**: not off, and nothing is held for it. It names
 a running game (`on (Escape from Tarkov is running)`) and says when the user set one aside. While only the keyboard's game layer is on it prints `off (keyboard game
 layer is on; it pauses nothing)` and exits 0: the layer is no reason to hold work. Any argument
@@ -4345,14 +4346,15 @@ two keys: `games`, a list of full folder paths; `not_games`, a list of words. Wh
 
 How it is seen: the app watch (§4.6) already wakes for each new top-level window and for the end of
 each process it waits on; a window's process whose program file is a game is then waited on the same
-way, and its end clears it. No timer runs. The hub holds only whether any game runs.
+way, and its end clears it. No timer runs. The hub holds the names of the games that run (v1.50,
+`hub.gaming.games` below), and nothing else about them.
 
 `hub.gaming.why` is a string, `toggle`, `game`, `keyboard` or (v1.50) `not_gaming`. `toggle` and `game` come with
 `hub.gaming` true; `keyboard` is the hint and `not_gaming` says a set-aside game still runs, and both come with `hub.gaming` false (nothing is held). It has no
 value when none applies, and none while the game check (below) is unknown. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
 an app asks `facts.read:hub.gaming.why` like any fact. The pipe is a different path: any process
 of the user can read `hub.gaming` through `hideout.exe --gaming` (§7.4), so the consent line for
-`facts.read:hub.gaming` is informational. A process that may not grant gets only `on` or `off` there,
+`facts.read:hub.gaming` is informational. A process that may not grant gets only `on`, `off` or `unknown` there,
 never the reason. An app that only needs to know whether to
 pause reads `hub.gaming` (`facts.read:hub.gaming`, existing grammar; its consent line is "see whether
 you're gaming").
