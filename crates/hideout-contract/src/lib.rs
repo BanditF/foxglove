@@ -92,15 +92,16 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// ignored by an older hub, which draws the tile as before and opens its picture larger. Spec v1.50 stays 1.17: `hub.gaming.games` is a fact an
 /// older hub never publishes (a reader finds no value), the reason `not_gaming` is a token a reader
 /// that doesn't know it reads as no reason, and `--gaming` exit 6 is a code every reader treats as
-/// "can't tell"; there is no message, manifest key or error id.
+/// "can't tell"; there is no message, manifest key or error id. Spec v1.51 is hub 1.18: `from` on
+/// `ui.child.open` for a page `new` button press; an app that relies on it declares `hub = "1.18"`.
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 17,
+    minor: 18,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.50";
+pub const SPEC_VERSION: &str = "1.51";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -472,7 +473,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.17"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.18"), Some(HUB_VERSION));
+        assert!(Version::parse("1.17").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.16").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.15").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.14").unwrap().served_by(HUB_VERSION));

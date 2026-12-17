@@ -225,6 +225,26 @@ fn transcript_child_open_group() {
 }
 
 #[test]
+fn transcript_child_open_from() {
+    let mut host = host();
+    replay(&mut host, "child-open-from", |host, params| {
+        // A page `new` button press: the hub's `from` is the page and the button.
+        let page = params["from"]["panel"].as_str().unwrap();
+        assert_eq!(params["from"], json!({"panel": page, "node": "go"}));
+        assert_eq!(params["panel"], "art");
+        host.new_pressed(&PanelKey::new(M, page), "go", None);
+    });
+    assert_eq!(host.take_child_tabs(), [ChildTab::Open(child("study-6"))]);
+    // The last press was on the child page: its refusal shows there and on the parent.
+    for key in [art(), child("study-6")] {
+        assert_eq!(
+            host.panel(&key).unwrap().notice.as_deref(),
+            Some("That folder is gone. Pick another.")
+        );
+    }
+}
+
+#[test]
 fn transcript_child_open_gone() {
     let mut host = host();
     let key = child("study-9");

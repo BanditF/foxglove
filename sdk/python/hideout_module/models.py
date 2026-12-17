@@ -10,8 +10,8 @@ from typing import Any, ClassVar, Literal, Optional, Union
 
 from ._model import Model
 
-HUB = '1.17'
-SPEC = '1.50'
+HUB = '1.18'
+SPEC = '1.51'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -784,15 +784,30 @@ forgets its title."""
 
 
 @dataclass(kw_only=True)
+class ChildFrom(Model):
+    """Where a page `new` button press came from (v1.51, §5.10): the page and the button."""
+
+    node: str
+    panel: str
+
+    FIELDS: ClassVar[dict] = {
+        'node': ('node', 'str'),
+        'panel': ('panel', 'str'),
+    }
+
+
+@dataclass(kw_only=True)
 class UiChildOpen(Model):
     """`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`
 (`<parent>.<child>`), or with `new: true` a new child of the page `panel`."""
 
+    from_: Any = None
     group: Optional[str] = None
     new: Optional[bool] = None
     panel: str
 
     FIELDS: ClassVar[dict] = {
+        'from_': ('from', 'any'),
         'group': ('group', ('opt', 'str')),
         'new': ('new', ('opt', 'bool')),
         'panel': ('panel', 'str'),

@@ -2337,7 +2337,7 @@ name = "Kiln"
 version = "2.0.0"
 kind = "service"
 family = "third-party"
-hub = "1.18"
+hub = "1.19"
 run = ["kiln.exe"]
 glaze = { colour = "blue" }
 
@@ -2359,17 +2359,17 @@ anything = true
             h.hub,
             Version {
                 major: 1,
-                minor: 18
+                minor: 19
             }
         );
         assert!(h.needs_newer_hub());
         // A newer major needs a newer hub too; an older major or a served hub doesn't.
-        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.18\"", hub)).unwrap();
+        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.19\"", hub)).unwrap();
         assert!(with("\"2.0\"").needs_newer_hub());
         assert!(!with("\"0.9\"").needs_newer_hub());
         assert!(!with(&format!("\"{HUB_VERSION}\"")).needs_newer_hub());
         // An unknown key in a manifest this reader serves is still refused as one.
-        let served = NEWER.replace("\"1.18\"", &format!("\"{HUB_VERSION}\""));
+        let served = NEWER.replace("\"1.19\"", &format!("\"{HUB_VERSION}\""));
         assert_eq!(
             Module::parse(&served, &Context::default()).unwrap_err().id,
             ErrorId::ManifestUnknownKey
@@ -2386,7 +2386,7 @@ anything = true
             ErrorId::ManifestId
         );
         assert_eq!(bad("\"2.0.0\"", "\"2.0\""), ErrorId::ManifestVersion);
-        assert_eq!(bad("\"1.18\"", "\"1.15.1\""), ErrorId::ManifestHub);
+        assert_eq!(bad("\"1.19\"", "\"1.15.1\""), ErrorId::ManifestHub);
         assert_eq!(bad("name = \"Kiln\"", "name = 3"), ErrorId::ManifestSyntax);
         assert_eq!(bad("name = \"Kiln\"\n", ""), ErrorId::ManifestMissingKey);
         assert_eq!(
@@ -2455,7 +2455,7 @@ anything = true
         let newer = NEWER.replace("name = \"Kiln\"", &format!("name = \"{escaped}\""));
         assert_eq!(Head::parse(&newer).unwrap().name, "Kiln Glaze");
         let served = newer
-            .replace("\"1.18\"", &format!("\"{HUB_VERSION}\""))
+            .replace("\"1.19\"", &format!("\"{HUB_VERSION}\""))
             .replace("glaze = { colour = \"blue\" }\n", "")
             .replace("\n[future_table]\nanything = true\n", "");
         assert_eq!(

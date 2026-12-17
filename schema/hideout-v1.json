@@ -1,5 +1,5 @@
 {
-  "hub": "1.17",
+  "hub": "1.18",
   "icons": [
     "module",
     "battery",
@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.50",
+  "spec": "1.51",
   "streams": {
     "nodes": [
       "canvas",
@@ -1401,8 +1401,37 @@
       "type": "object"
     },
     "messages.UiChildOpen": {
+      "$defs": {
+        "ChildFrom": {
+          "description": "Where a page `new` button press came from (v1.51, §5.10): the page and the button.",
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "panel": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "panel",
+            "node"
+          ],
+          "type": "object"
+        }
+      },
       "description": "`ui.child.open` (H → M, v1.33, §5.10): the tree of the child page `panel`\n(`<parent>.<child>`), or with `new: true` a new child of the page `panel`.",
       "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "(v1.51) The page and button of a page `new` button press, with `new: true` only. Opaque\nids the hub drew itself; the hub never carries a path or a folder."
+        },
         "group": {
           "description": "The group whose New button was pressed (v1.34), with `new: true` only.",
           "type": [

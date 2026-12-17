@@ -328,6 +328,17 @@ pub struct UiChildOpen {
     /// The group whose New button was pressed (v1.34), with `new: true` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// (v1.51) The page and button of a page `new` button press, with `new: true` only. Opaque
+    /// ids the hub drew itself; the hub never carries a path or a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<ChildFrom>,
+}
+
+/// Where a page `new` button press came from (v1.51, §5.10): the page and the button.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChildFrom {
+    pub panel: String,
+    pub node: String,
 }
 
 /// The result of [`UiChildOpen`]. `child` names the new child, with `new: true` only.
@@ -962,5 +973,113 @@ mod tests {
         ] {
             assert!(check_params("ui.activity", &bad).is_err(), "{bad}");
         }
+    }
+
+    /// (v1.51) `from` round-trips, is left off the wire when absent, and carries nothing but the
+    /// two ids.
+    #[test]
+    fn ui_child_open_from_round_trips() {
+        let open = UiChildOpen {
+            panel: "chat".into(),
+            new: Some(true),
+            group: Some("fox-den".into()),
+            from: Some(ChildFrom {
+                panel: "chat.c1".into(),
+                node: "go".into(),
+            }),
+        };
+        let wire = serde_json::to_value(&open).unwrap();
+        assert_eq!(
+            wire,
+            json!({"panel": "chat", "new": true, "group": "fox-den",
+                   "from": {"panel": "chat.c1", "node": "go"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<UiChildOpen>(wire.clone()).unwrap(),
+            open
+        );
+        assert!(check_params("ui.child.open", &wire).is_ok());
+        let plain = UiChildOpen { from: None, ..open };
+        assert!(serde_json::to_value(&plain).unwrap().get("from").is_none());
+        // A 1.50 message (no `from`) still parses.
+        let old: UiChildOpen =
+            serde_json::from_value(json!({"panel": "chat", "new": true})).unwrap();
+        assert_eq!(old.from, None);
+    }
+
+    /// Old-module compatibility (§8.1, unknown fields in messages are ignored): a reader written
+    /// for 1.50, whose `ui.child.open` has only `{panel, new?, group?}`, takes a 1.51 call with
+    /// `from` (and an unknown key inside it) and reads the same call.
+    #[test]
+    fn an_app_that_ignores_from_still_reads_the_call() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Open150 {
+            panel: String,
+            #[serde(default)]
+            new: Option<bool>,
+            #[serde(default)]
+            group: Option<String>,
+        }
+        let call = json!({"panel": "chat", "new": true, "group": "fox-den",
+            "from": {"panel": "chat.c1", "node": "go", "later": 1}});
+        let old: Open150 = serde_json::from_value(call.clone()).unwrap();
+        assert_eq!(
+            old,
+            Open150 {
+                panel: "chat".into(),
+                new: Some(true),
+                group: Some("fox-den".into())
+            }
+        );
+        // This crate's own type drops the unknown key inside `from` as well.
+        let new: UiChildOpen = serde_json::from_value(call).unwrap();
+        let from = new.from.unwrap();
+        assert_eq!((from.panel.as_str(), from.node.as_str()), ("chat.c1", "go"));
+    }
+
+    /// `from` is two opaque strings: a hostile value is only text to the contract. What may be
+    /// sent as `from.node` is decided by [`crate::children::from_node_ok`], which no path rule
+    /// feeds.
+    #[test]
+    fn a_hostile_from_is_only_text() {
+        let hostile = [
+            r"\?\C:\Windows".to_string(),
+            r"\server\share\..\x".to_string(),
+            "a\u{7}b".to_string(),
+            "x".repeat(300_000),
+        ];
+        for text in hostile {
+            let call = json!({"panel": "chat", "new": true,
+                "from": {"panel": text.clone(), "node": text.clone()}});
+            let open: UiChildOpen = serde_json::from_value(call).unwrap();
+            let from = open.from.unwrap();
+            assert_eq!((from.panel, from.node), (text.clone(), text));
+        }
+        // `from` is an object of strings: a path or a number in its place is refused.
+        for bad in [
+            json!(r"C:\x"),
+            json!(7),
+            json!({"panel": "a"}),
+            json!({"panel": 1, "node": "b"}),
+        ] {
+            let call = json!({"panel": "chat", "new": true, "from": bad});
+            assert!(check_params("ui.child.open", &call).is_err(), "{call}");
+        }
+        use crate::children::from_node_ok;
+        assert!(from_node_ok("go") && from_node_ok(&"x".repeat(128)));
+        for bad in [
+            "",
+            "a\u{7}",
+            "a\nb",
+            "\u{85}",
+            "a\u{202e}b",
+            "a\u{200b}",
+            "a\u{2066}",
+            &"x".repeat(129),
+        ] {
+            assert!(!from_node_ok(bad), "{bad:?}");
+        }
+        // Odd printable text is an id and nothing more: no path is read from it.
+        assert!(from_node_ok(r"\?\C:\x"));
     }
 }
