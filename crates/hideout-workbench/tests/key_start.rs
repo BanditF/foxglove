@@ -480,6 +480,7 @@ impl Rig {
         let setup = Setup {
             spec: w.spec.clone(),
             install: Some(w.install.clone()),
+            lookup: None,
             config_dir: w.root.join("engine-config"),
             extra_args: vec![path.display().to_string()],
             parent: Some(Arc::new(move |n: &str| {

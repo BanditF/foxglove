@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use hideout_acp::model::{Answer, Failure, Modes, TurnEnd, INTERRUPTED};
+use hideout_acp::model::{Answer, EngineFilesWhy, Failure, Modes, TurnEnd, INTERRUPTED};
 use hideout_workbench::conversation::{Conversation, Phase};
 use hideout_workbench::page::page;
 use hideout_workbench::service::{Engine, Service};
@@ -95,6 +95,20 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     let mut engine_stopped = working.clone();
     engine_stopped.push(end_line(&TurnEnd::Failed(Failure::EngineStopped)));
 
+    // (#2015) A start that failed on the engine's files, one page per check that failed.
+    let files = |why: EngineFilesWhy| {
+        let mut l = first();
+        l.push(end_line(&TurnEnd::Failed(Failure::EngineFiles(why))));
+        l
+    };
+    let no_folder = files(EngineFilesWhy::NoFolder);
+    let no_program = files(EngineFilesWhy::NoProgram);
+    let not_pinned = files(EngineFilesWhy::NotPinned);
+    let changed = files(EngineFilesWhy::Changed {
+        file: "claude.exe".into(),
+    });
+    let cant_start = files(EngineFilesWhy::CantStart);
+
     let mut starting = Conversation::new(FOLDER.into(), "Claude", "default");
     starting.model_name = Some(MODEL.into());
     transcript::fold(
@@ -115,6 +129,11 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
         ("after_restart_interrupted", folded(&interrupted, None)),
         ("resume_refused", folded(&resume_refused, None)),
         ("engine_stopped", folded(&engine_stopped, None)),
+        ("engine_files_no_folder", folded(&no_folder, None)),
+        ("engine_files_no_program", folded(&no_program, None)),
+        ("engine_files_not_pinned", folded(&not_pinned, None)),
+        ("engine_files_changed", folded(&changed, None)),
+        ("engine_files_cant_start", folded(&cant_start, None)),
     ]
 }
 
@@ -199,7 +218,7 @@ fn the_live_pages_pass_the_contract_and_say_only_what_they_may() {
             let lower = text.to_lowercase();
             for banned in [
                 "module", "plugin", "provider", "runner", "vendor", "adapter", "acp", "session",
-                "thicket",
+                "thicket", "hash", "grant", "token", "sdk", "hub", "vram", "lm",
             ] {
                 assert!(
                     !lower
@@ -276,5 +295,50 @@ fn the_restart_and_refusal_lines_say_what_to_do_next() {
     assert_eq!(
         find(&pages["live_working"], "wb-model").unwrap()["props"]["text"],
         "Model: qwen/qwen4-35b-a3b"
+    );
+}
+
+/// (#2015) A start that failed on the engine's files says which check failed and what to do
+/// next; the line is the turn's one failure line, and nothing in it is a file name or a path.
+#[test]
+fn an_engine_start_that_fails_says_what_to_do_next() {
+    let pages: std::collections::HashMap<String, Value> = all().into_iter().collect();
+    let mut lines = Vec::new();
+    for (name, next) in [
+        ("engine_files_no_folder", "reinstall Hideout"),
+        ("engine_files_no_program", "reinstall Hideout"),
+        ("engine_files_not_pinned", "Update or reinstall Hideout"),
+        ("engine_files_changed", "Reinstall Hideout"),
+        ("engine_files_cant_start", "restart Hideout"),
+    ] {
+        let mut w = Vec::new();
+        words(&pages[name], &mut w);
+        let why = w
+            .iter()
+            .find(|(id, _, _)| id == "t0-why")
+            .unwrap_or_else(|| panic!("{name}: no failure line in {w:?}"));
+        assert!(
+            why.2.contains("your message wasn't sent"),
+            "{name}: {}",
+            why.2
+        );
+        assert!(why.2.contains(next), "{name}: {}", why.2);
+        assert!(why.2.contains("Retry"), "{name}: {}", why.2);
+        assert!(
+            !why.2.contains("claude.exe") && !why.2.contains('\\'),
+            "{}",
+            why.2
+        );
+        lines.push(why.2.clone());
+        assert!(find(&pages[name], "t0-retry").is_some(), "{name}");
+        let state = find(&pages[name], "wb-state").unwrap()["props"]["value"].clone();
+        assert_eq!(state, "Not running", "{name}");
+    }
+    lines.sort();
+    lines.dedup();
+    assert_eq!(
+        lines.len(),
+        5,
+        "the five different causes are told apart: {lines:?}"
     );
 }

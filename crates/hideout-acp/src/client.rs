@@ -26,7 +26,7 @@ use crate::conn::{Cmd, Conn, Method, ModeState, Shared};
 use crate::engine::{EngineProblem, EngineSpec};
 use crate::env::{mask_secrets, ChildEnv};
 use crate::install::VerifiedInstall;
-use crate::model::{Answer, Failure, Modes, TurnEnd, NOT_FOUND};
+use crate::model::{Answer, EngineFilesWhy, Failure, Modes, TurnEnd, NOT_FOUND};
 use crate::pipes::{read_capped_line, CappedLines, LINE_LIMIT, STDERR_LINE};
 use crate::sink::Sink;
 
@@ -129,8 +129,14 @@ impl std::error::Error for StartError {}
 impl StartError {
     pub fn failure(&self) -> Failure {
         match self {
-            StartError::Engine(_) => Failure::NotInstalled,
-            StartError::Io(_) => Failure::NotInstalled,
+            // (#2015) The check that failed is kept, not folded into "not installed".
+            StartError::Engine(e) => Failure::EngineFiles(match e {
+                EngineProblem::NotInstalled => EngineFilesWhy::NoProgram,
+                EngineProblem::NotPinned => EngineFilesWhy::NotPinned,
+                EngineProblem::Damaged { path } => EngineFilesWhy::Changed { file: path.clone() },
+                EngineProblem::Spec(_) => EngineFilesWhy::CantStart,
+            }),
+            StartError::Io(_) => Failure::EngineFiles(EngineFilesWhy::CantStart),
             StartError::Call(c) => c.failure(),
         }
     }
@@ -957,5 +963,38 @@ mod tests {
             assert_eq!(back["_meta"], p["_meta"]);
             assert_eq!(back["systemPrompt"], p["systemPrompt"]);
         }
+    }
+
+    #[test]
+    fn a_start_failure_keeps_which_check_failed() {
+        use EngineFilesWhy::*;
+        let f = |e: StartError| e.failure();
+        assert_eq!(
+            f(StartError::Engine(EngineProblem::NotInstalled)),
+            Failure::EngineFiles(NoProgram)
+        );
+        assert_eq!(
+            f(StartError::Engine(EngineProblem::NotPinned)),
+            Failure::EngineFiles(NotPinned)
+        );
+        assert_eq!(
+            f(StartError::Engine(EngineProblem::Damaged {
+                path: "claude.exe".into()
+            })),
+            Failure::EngineFiles(Changed {
+                file: "claude.exe".into()
+            })
+        );
+        assert_eq!(
+            f(StartError::Engine(EngineProblem::Spec("x".into()))),
+            Failure::EngineFiles(CantStart)
+        );
+        assert_eq!(
+            f(StartError::Io(std::io::Error::other("no"))),
+            Failure::EngineFiles(CantStart)
+        );
+        // Old transcripts hold the plain word; it still reads.
+        let old: Failure = serde_json::from_str("\"NotInstalled\"").unwrap();
+        assert_eq!(old, Failure::NotInstalled);
     }
 }

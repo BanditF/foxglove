@@ -137,8 +137,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_models(dir.join(hideout_workbench::route_local::models::FILE)),
     ));
     // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
-    let install = settings::engine_install(&dir, store::hub_home().as_deref(), &spec);
+    // (#2015) The data folder the app actually opened (`dir`), so a file somewhere else is never
+    // read; a lab hub with no engine of its own falls back to the user's, read-only.
+    let lookup = settings::engine_lookup(
+        &dir,
+        store::hub_home().as_deref(),
+        hideout_workbench::search::local_app_data().as_deref(),
+        &spec,
+    );
+    eprintln!("{ID}: engine: {}", lookup.describe());
+    let install = lookup.folder.clone();
     let setup = Setup {
+        lookup: Some(lookup),
         config_dir: dir.join("engine").join(&spec.id),
         install,
         extra_args: Vec::new(),

@@ -517,6 +517,11 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
   bounded line (`workbench: ...`, at most 240 characters) per failed hub call (method, code, id;
   the hub's words only for `local.service.*`), per failed server word, and per change in why the
   warm-up did or didn't ask the hub to start the server. Never chat text, file contents or keys.
+  A start that fails on the engine's files adds one line (up to 480 characters): `workbench: the engine didn't
+  start: <cause>; looked in <folder>, <source>`, naming the folder looked in, the `engine_install` file read or the
+  runtime folder, and the file or pin that failed. In a lab hub, `engine_install` goes in
+  `<hub>\lab-app-data\hideout.workbench\workbench.toml`, not `<hub>\workbench`; with none, the user's installed
+  engine is used read-only (#2015).
 - Read these from an agent session through `\localhost\C$\Users\<user>\AppData\Local\Hideout\
   logs\`: a packaged app's own view of `%LOCALAPPDATA%` can be a virtualized copy that holds
   only what was written from inside it.

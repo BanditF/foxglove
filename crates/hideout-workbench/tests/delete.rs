@@ -226,6 +226,7 @@ fn app_in(w: &World, name: &str, sc: &Scenario, config: &Path) -> (Service, Show
     let setup = Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
+        lookup: None,
         config_dir: config.to_path_buf(),
         extra_args: vec![path.display().to_string()],
         parent: Some(Arc::new(move |n: &str| parent.get(n).cloned())),
