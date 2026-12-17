@@ -176,14 +176,28 @@ fn box_visuals(p: &Palette, mut v: egui::Visuals, checked: bool) -> egui::Visual
 
 /// The visuals an editable text field is drawn with (#2030): the resting edge is
 /// `control_edge` (3:1 against the ground, a card, a raised row and the field's `well` fill,
-/// WCAG 1.4.11), and the focus ring, which egui draws with `selection.stroke`, is a 2 px
-/// accent ring. The global `selection.stroke` stays `on_accent`: it is also the text colour on
-/// selected buttons and labels. The ring is the same total width as the 1 px edge plus the
-/// 1 px expansion egui gives a focused field, so nothing moves.
+/// WCAG 1.4.11). `selection.stroke` stays `on_accent`: egui also colours selected text with it,
+/// on the `selection.bg_fill` box, so changing it here would hide selected text. The focus ring
+/// is painted by [`focus_ring`] instead.
 fn text_field_visuals(p: &Palette, mut v: egui::Visuals) -> egui::Visuals {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
-    v.selection.stroke = Stroke::new(2.0, p.accent);
     v
+}
+
+/// The focus ring of a text field: 2 px accent, painted over the 1 px `selection.stroke` line
+/// egui draws on a focused, editable field. egui's frame is the response rect grown by the
+/// active `expansion` and strokes `Inside`; so is this, and it covers that line exactly. The
+/// field's size and text do not move.
+fn focus_ring(ui: &egui::Ui, r: &egui::Response, p: &Palette) {
+    if r.has_focus() {
+        let active = ui.visuals().widgets.active;
+        ui.painter().rect_stroke(
+            r.rect.expand(active.expansion),
+            active.corner_radius,
+            Stroke::new(2.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 /// Checkboxes and radios with an edge that reaches 3:1 (#1786) and a focus ring that does not
@@ -250,7 +264,11 @@ impl ThemedUi for egui::Ui {
     }
 
     fn themed_text_edit(&mut self, edit: egui::TextEdit<'_>) -> egui::Response {
-        with_visuals(self, text_field_visuals, |ui| ui.add(edit))
+        with_visuals(self, text_field_visuals, |ui| {
+            let r = ui.add(edit);
+            focus_ring(ui, &r, palette(ui));
+            r
+        })
     }
 
     fn themed_text_edit_sized(
@@ -258,7 +276,11 @@ impl ThemedUi for egui::Ui {
         size: egui::Vec2,
         edit: egui::TextEdit<'_>,
     ) -> egui::Response {
-        with_visuals(self, text_field_visuals, |ui| ui.add_sized(size, edit))
+        with_visuals(self, text_field_visuals, |ui| {
+            let r = ui.add_sized(size, edit);
+            focus_ring(ui, &r, palette(ui));
+            r
+        })
     }
 }
 
@@ -2280,7 +2302,7 @@ mod tests {
             assert_eq!(boxed.widgets.active.bg_fill, p.accent);
             let field = text_field_visuals(p, v.clone());
             assert_eq!(field.widgets.inactive.bg_stroke.color, p.control_edge);
-            assert_eq!(field.selection.stroke, Stroke::new(2.0, p.accent));
+            assert_eq!(field.selection, v.selection);
             for helper in [boxed, box_visuals(p, v.clone(), false), field] {
                 assert_eq!(helper.widgets.hovered, v.widgets.hovered);
                 assert_eq!(helper.widgets.noninteractive, v.widgets.noninteractive);
@@ -2293,8 +2315,8 @@ mod tests {
 
     /// A text field's edge reaches 3:1 (WCAG 1.4.11) at rest on the ground, a card, a raised
     /// row and its own `well` fill, and its focus ring (egui draws a focused, editable field
-    /// with `selection.stroke`) reaches 3:1 against the fill and the surfaces too, in every
-    /// theme (#2030). Prints the numbers before (the plain theme) and after (the helper).
+    /// with `selection.stroke`, which [`focus_ring`] covers with `accent`) reaches 3:1 against the
+    /// fill and the surfaces too, in every theme (#2030). Prints the numbers before (the plain theme) and after (the helper).
     #[test]
     fn text_field_edge_and_focus_ring_reach_3_to_1_in_every_theme() {
         let mut low = Vec::new();
@@ -2310,7 +2332,14 @@ mod tests {
             for (when, v) in [("before", &plain), ("after", &themed)] {
                 for (what, color) in [
                     ("rest edge", v.widgets.inactive.bg_stroke.color),
-                    ("focus ring", v.selection.stroke.color),
+                    (
+                        "focus ring",
+                        if when == "before" {
+                            v.selection.stroke.color
+                        } else {
+                            p.accent
+                        },
+                    ),
                 ] {
                     for (name, bg) in under {
                         let c = contrast(color, bg);
@@ -2326,6 +2355,30 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "below 3:1: {low:#?}");
+    }
+
+    /// Selected text in a field: egui paints the glyphs with `selection.stroke.color` on a box
+    /// of `selection.bg_fill` (`text_selection/visuals.rs`), inside the helper's scope, so the
+    /// helper's visuals must keep them readable: 4.5:1 in every theme (#2030 review).
+    #[test]
+    fn selected_text_in_a_field_is_readable_in_every_theme() {
+        let mut low = Vec::new();
+        for p in &every_theme() {
+            for (when, v) in [
+                ("plain", visuals(p)),
+                ("helper", text_field_visuals(p, visuals(p))),
+            ] {
+                let c = contrast(v.selection.stroke.color, v.selection.bg_fill);
+                println!(
+                    "selected text vs selection box, {when}, dark {}: {c:.2}",
+                    p.dark
+                );
+                if when == "helper" && c < 4.5 {
+                    low.push(format!("dark {}: {c:.2}", p.dark));
+                }
+            }
+        }
+        assert!(low.is_empty(), "selected text below 4.5:1: {low:#?}");
     }
 
     /// A focused or pressed unchecked checkbox or radio shows the focus as a ring on its own
