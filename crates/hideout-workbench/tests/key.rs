@@ -1247,3 +1247,112 @@ fn the_sign_in_refusal_says_where_to_make_a_key_and_that_plans_bill_apart() {
     assert!(key::SAID_SIGN_IN.contains("platform.claude.com"));
     assert!(key::SAID_SIGN_IN.contains("bills separately from a Claude plan"));
 }
+
+// ---- (#1898) The refusal is remembered across a restart, never with the key.
+
+/// A second app on the same folder, as after a restart; the vault carries over.
+fn restart(h: Hub) -> Hub {
+    let Hub {
+        app, dir, vault, ..
+    } = h;
+    // The old app lets go of the store's lock first, as a quit does.
+    drop(app);
+    let store = Store::open(&dir).0;
+    let app = Service::new(store, Engine::claude_local(MODEL), "i1");
+    let mut h2 = Hub {
+        app,
+        s: Session::new(io::empty(), Vec::new()),
+        vault,
+        seen: 0,
+        sent: Vec::new(),
+        held: Vec::new(),
+        hold: false,
+        dir,
+    };
+    h2.start();
+    h2
+}
+
+fn flag_path(h: &Hub) -> PathBuf {
+    h.dir.join(key::FLAG_FILE)
+}
+
+#[test]
+fn a_refused_key_is_still_refused_after_a_restart() {
+    let mut h = started("refused-restart", Some(&fake_key()));
+    h.app.key_refused();
+    h.settle();
+    assert!(flag_path(&h).is_file());
+    let h = restart(h);
+    assert_eq!(h.value(), key::NOT_ACCEPTED);
+    assert_eq!(h.text(key::LINE).unwrap(), key::LINE_NOT_ACCEPTED);
+}
+
+#[test]
+fn replace_and_remove_clear_the_remembered_refusal() {
+    let mut h = started("refused-replace", Some(&fake_key()));
+    h.app.key_refused();
+    h.settle();
+    h.click(key::REPLACE);
+    h.paste(&format!(
+        "sk-ant-api03-FAKE-CANARY-{}",
+        "other_key-2".repeat(4)
+    ));
+    assert!(!flag_path(&h).exists());
+    let h = restart(h);
+    assert_eq!(h.value(), key::KEY_SAVED);
+
+    let mut h = started("refused-remove", Some(&fake_key()));
+    h.app.key_refused();
+    h.settle();
+    h.click(key::REMOVE);
+    h.click(key::REMOVE_YES);
+    assert!(!flag_path(&h).exists());
+    let mut h = restart(h);
+    assert_eq!(h.value(), key::NO_KEY);
+    // A new key after that starts clean.
+    h.paste(&fake_key());
+    assert_eq!(h.value(), key::KEY_SAVED);
+}
+
+#[test]
+fn a_remembered_refusal_for_a_key_that_is_gone_is_dropped() {
+    let mut h = started("refused-gone", Some(&fake_key()));
+    h.app.key_refused();
+    h.settle();
+    h.vault.value = None;
+    let h = restart(h);
+    assert_eq!(h.value(), key::NO_KEY);
+    assert!(!flag_path(&h).exists());
+}
+
+#[test]
+fn the_refusal_file_never_holds_key_shaped_text() {
+    let mut h = started("refused-canary", Some(&fake_key()));
+    h.app.key_refused();
+    h.settle();
+    let text = std::fs::read_to_string(flag_path(&h)).unwrap();
+    assert!(!text.contains("sk-ant"));
+    for n in needles() {
+        assert!(!text.contains(&n));
+    }
+    assert!(text.len() < 64, "a flag and nothing else: {text}");
+}
+
+#[test]
+fn a_damaged_refusal_file_is_ignored() {
+    for (i, junk) in [
+        &b"{not json"[..],
+        b"",
+        b"\xff\xfe",
+        b"{\"refused\":\"yes\"}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = started(&format!("refused-junk{i}"), Some(&fake_key()));
+        std::fs::write(flag_path(&h), junk).unwrap();
+        let h = restart(h);
+        assert_eq!(h.value(), key::KEY_SAVED);
+    }
+}

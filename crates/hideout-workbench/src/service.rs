@@ -734,6 +734,12 @@ impl Service {
         let undo_root = store.dir().join(crate::undo::FOLDER);
         let mut generate = Generate::shipped(store.dir(), store.writable());
         generate.attach(tx.clone());
+        // (#1898) A refused key is remembered in the data folder, beside the other app files.
+        let key = if store.writable() {
+            crate::key::Row::remembering(store.dir().join(crate::key::FLAG_FILE))
+        } else {
+            crate::key::Row::new()
+        };
         Service {
             saved_role: std::sync::Mutex::new(None),
             key_gen: 0,
@@ -785,7 +791,7 @@ impl Service {
             earlier: Earlier::new(),
             offering: None,
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
-            key: crate::key::Row::new(),
+            key,
             key_waits: Vec::new(),
             generate,
         }

@@ -184,12 +184,43 @@ pub enum Sent {
     Set(Op),
 }
 
+const FLAG_KEY: &str = "refused";
+
+/// Whether `file` says the key was refused. Anything else (missing, torn, odd) is "no".
+fn read_flag(file: &std::path::Path) -> bool {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "workbench: couldn't read the refused-key note ({})",
+                    e.kind()
+                );
+            }
+            return false;
+        }
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(v) => v.get(FLAG_KEY).and_then(|b| b.as_bool()) == Some(true),
+        Err(_) => {
+            log::warn!("workbench: the refused-key note is damaged; ignoring it");
+            false
+        }
+    }
+}
+
+/// The file's name inside the Workbench data folder.
+pub const FLAG_FILE: &str = "key-refused.json";
+
 /// The row's state.
 #[derive(Debug)]
 pub struct Row {
     access: Access,
     /// Anthropic refused the key (W3-4c sets it; a Save or Remove clears it).
     refused: bool,
+    /// (#1898) Where the refusal is remembered across restarts: a small file in the Workbench
+    /// data folder. It holds the flag and nothing else, never the key.
+    flag_file: Option<std::path::PathBuf>,
     replacing: bool,
     confirming: bool,
     said: Option<&'static str>,
@@ -215,6 +246,7 @@ impl Row {
         Row {
             access: Access::Checking,
             refused: false,
+            flag_file: None,
             replacing: false,
             confirming: false,
             said: None,
@@ -223,6 +255,40 @@ impl Row {
             set: None,
             queue: Vec::new(),
             retired: false,
+        }
+    }
+
+    /// (#1898) A row that remembers "Anthropic didn't accept this key" in `file` (in the data
+    /// folder the app resolved). A missing or unreadable file is "not refused"; it never fails.
+    pub fn remembering(file: std::path::PathBuf) -> Row {
+        let mut row = Row::new();
+        row.refused = read_flag(&file);
+        row.flag_file = Some(file);
+        row
+    }
+
+    /// Sets the refusal and keeps the file in step (written or removed only when it changes).
+    fn set_refused(&mut self, on: bool) {
+        if self.refused == on {
+            return;
+        }
+        self.refused = on;
+        let Some(file) = &self.flag_file else { return };
+        if on {
+            let text = format!("{{\"{FLAG_KEY}\":true}}");
+            if let Err(e) = hideout_acl::write_replace(file, text.as_bytes()) {
+                log::warn!(
+                    "workbench: couldn't remember the refused API key ({})",
+                    e.kind()
+                );
+            }
+        } else if let Err(e) = std::fs::remove_file(file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "workbench: couldn't forget the refused API key ({})",
+                    e.kind()
+                );
+            }
         }
     }
 
@@ -251,13 +317,13 @@ impl Row {
     /// Anthropic didn't accept the key (a conversation's turn ended that way): W3-4c.
     pub fn key_refused(&mut self) {
         if self.has_key() {
-            self.refused = true;
+            self.set_refused(true);
         }
     }
 
     /// A conversation with the key worked: the refusal is over.
     pub fn key_worked(&mut self) {
-        self.refused = false;
+        self.set_refused(false);
     }
 
     /// Asks for a read: at start, after an Allow, after a Save or Remove and when the page
@@ -382,7 +448,7 @@ impl Row {
                 } else {
                     Access::Saved
                 });
-                self.refused = false;
+                self.set_refused(false);
                 self.replacing = false;
                 self.confirming = false;
                 self.retired = self.retired || op != Op::Save;
@@ -416,8 +482,12 @@ impl Row {
 
     fn settle(&mut self, access: Access) {
         self.access = access;
+        // Only a key that is really gone ends the refusal; a hub that can't answer yet leaves
+        // what was remembered alone (#1898).
+        if matches!(access, Access::NoKey | Access::NotAnApiKey) {
+            self.set_refused(false);
+        }
         if !self.has_value() {
-            self.refused = false;
             self.confirming = false;
             self.replacing = false;
         }
