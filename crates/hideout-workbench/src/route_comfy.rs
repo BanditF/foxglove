@@ -1,8 +1,8 @@
 //! The picture and video maker (plan G4, `review\workbench\g4-plan.md`), first slice (G4a): the PIN
 //! as data and the check that the pinned copy is on this PC and intact. Nothing here starts, runs,
 //! downloads or installs anything: the install is On-call's script (`tools\comfyui-install.ps1`),
-//! run only after the user's own yes for each download, and the service, the job client and the
-//! page come in later slices.
+//! run only after the user's own yes for each download; the job client and the page come in later
+//! slices.
 //!
 //! - [`pin`]: `runtimes/comfyui.toml` + the locked Python parts (`runtimes/comfyui-lock.txt`), read
 //!   strictly: an odd key, a bad hash, a path under AppData or a host that is not a plain name
@@ -10,7 +10,10 @@
 //! - [`install`]: the start check of the pinned copy (`install.json` against the files on disk),
 //!   shallow (size, time, the files that run first) or full (every file's hash), through a small
 //!   file-system trait so tests use fakes and scratch folders.
+//! - [`gen`] (G4c): the service through the hub (start, `ours`, idle, gaming and quit stops) and the
+//!   GPU stand-in; effects are traits, so tests use a fake hub and a fake clock.
 
+pub mod gen;
 pub mod install;
 pub mod pin;
 

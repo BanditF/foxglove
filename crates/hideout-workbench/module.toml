@@ -15,7 +15,7 @@ name = "Workbench"
 version = "0.1.0"
 kind = "service"
 family = "hideout"
-hub = "1.16"
+hub = "1.17"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
 # (W3-4a, plan w34-ux-plan.md) `secrets` keeps the user's API key for Claude with your API key, in the
@@ -28,7 +28,7 @@ run = ["hideout-workbench.exe"]
 # Hideout can't check for games. They only choose words: `hub.gaming` alone holds work. Without
 # them (or on an older hub) the lines keep their old words. The hub shows the one-time review of
 # the two new reads when the user installs this version.
-permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "facts.read:hub.gaming.why", "facts.read:hub.gaming.games", "local.service:lm-studio", "secrets", "net.connect:api.anthropic.com:443"]
+permissions = ["files", "facts.read:gpu.reserved", "facts.read:hub.gaming", "facts.read:hub.gaming.why", "facts.read:hub.gaming.games", "local.service:lm-studio", "local.service:comfyui", "secrets", "net.connect:api.anthropic.com:443"]
 
 [activation]
 on = ["open"]
@@ -64,4 +64,40 @@ stop_s = 60
 # if the hub started it (never one it found running). The Workbench's own spindown still asks the
 # hub to stop it after unloading; this only covers a quit before that ran. A hub older than 1.16
 # reads this file as needing a newer Hideout.
+stop_with_app = true
+
+# (G4c, #1859) The picture and video maker (ComfyUI, pinned in runtimes/comfyui.toml): the hub starts
+# it for the Workbench when a picture or video is made and nothing answers, hidden and apart from
+# every job, and ends it at idle, when Gaming mode turns on after a job, and at a quit. It has no
+# stop command and no shutdown route, so `stop = "end"` (contract 1.47, hub 1.17, hence the
+# `hub = "1.17"` above): the hub ends only the process its own record names. A test keeps the
+# program, the port and the health address the same as the pin's, and keeps the start line within
+# the contract's word cap (the program and 15 more). Adding `local.service:comfyui` is a permission
+# change: the update review lists it and asks again (it names the program, and says it is ended
+# at once).
+#
+# THE LOG (decision, #1859, plan A14): ComfyUI writes no file unless given `--verbose INFO <file>`,
+# 3 more words, and this line already uses all 16. The words that could go are `--listen` (the
+# default is this PC only, but a reviewer reads it here), the in-memory database, or
+# `--disable-metadata`: each is a safety or privacy choice, and the log's growth is not measured.
+# So ComfyUI keeps NO log file. What a failed start or a dead service leaves to diagnose from is
+# the hub's own reason and the Workbench's `diag` lines (route_comfy::gen), which name the
+# service and the state, never a path.
+[[local_service]]
+id = "comfyui"
+name = "Picture and video maker"
+start = [['C:\AI\runtimes\hideout\comfyui\ca3c529cfa8a\app\.venv\Scripts\python.exe',
+          "-E",
+          'C:\AI\runtimes\hideout\comfyui\ca3c529cfa8a\app\main.py',
+          "--listen", "127.0.0.1", "--port", "8189",
+          "--base-directory", 'C:\AI\runtimes\hideout\comfyui\work',
+          "--extra-model-paths-config", 'C:\AI\runtimes\hideout\comfyui\ca3c529cfa8a\extra_model_paths.yaml',
+          "--disable-all-custom-nodes", "--disable-api-nodes", "--disable-metadata",
+          "--database-url", "sqlite:///:memory:"]]
+stop = "end"
+health = "http://127.0.0.1:8189/system_stats"
+# A cold start imports torch: more than the contract's default 90, and the contract's longest (300): a start that outlives it is left running unrecorded by the hub.
+start_s = 300
+stop_s = 30
+# The backstop for a quit: the hub ends it if the hub started it, whatever the Workbench got to do.
 stop_with_app = true
