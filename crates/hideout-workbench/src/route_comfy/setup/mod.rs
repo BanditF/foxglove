@@ -151,7 +151,11 @@ pub struct WheelsAsk {
 pub const WHEELS_YES_ID: &str = "wb-setup-wheels-yes";
 
 impl WheelsAsk {
-    fn for_pin(pin: &Pin, lock: &Lock) -> WheelsAsk {
+    /// The question the environment step asks for this pin and lock. Public so the block's tests
+    /// can hold one; a yes still comes only from [`WheelsAsk::on_control`] with the control's own id.
+    /// Production code makes an ask only from a run that needed it and never calls this.
+    #[doc(hidden)]
+    pub fn for_pin(pin: &Pin, lock: &Lock) -> WheelsAsk {
         WheelsAsk {
             parts: lock.parts.len(),
             hosts: pin.wheel_hosts.clone(),

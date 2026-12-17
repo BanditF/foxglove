@@ -32,6 +32,7 @@ use hideout_workbench::generate::files::Opener;
 use hideout_workbench::generate::Generate;
 use hideout_workbench::library::Sizes;
 use hideout_workbench::maker::probe::{self, Disked, Found, Seams};
+use hideout_workbench::maker::run::{Engine as RunEngine, Job};
 use hideout_workbench::maker::words::{self, Cant, Cx, Folder, Land, Problem};
 use hideout_workbench::maker::{Ask, Made, Maker, Phase, Ready, Said, Setting, View};
 use hideout_workbench::route_comfy::gen::GenFailure;
@@ -40,7 +41,9 @@ use hideout_workbench::route_comfy::pin::Pin;
 use hideout_workbench::route_comfy::setup::fetch::Fetched;
 use hideout_workbench::route_comfy::setup::python::{Hive, Registry};
 use hideout_workbench::route_comfy::setup::root::{chain_paths, Chain, Fact, Other, Refusal};
-use hideout_workbench::route_comfy::setup::{unpack, Failure, Program, Step, What, WheelsAsk};
+use hideout_workbench::route_comfy::setup::{
+    unpack, Done, Event, Failure, Program, Step, What, WheelsAsk, WHEELS_YES_ID,
+};
 use hideout_workbench::service::{Engine, Service, PANEL};
 use hideout_workbench::store::Store;
 use serde_json::{json, Value};
@@ -913,6 +916,70 @@ fn cases() -> Vec<(&'static str, Case)> {
     out.push(("g4-eng-cant-tool-python-open", open(&python)));
     out.push(("g4-eng-narrow-cant-above-thispc-open", open(&above)));
     out.push(("g4-eng-narrow-cant-tool-python-open", open(&python)));
+    // ---- #1862 part 2, PR B: what the live run draws ----
+    // Set up pressed while a game runs: nothing started, nothing to press, it starts by itself.
+    let pressed_in_a_game = || {
+        plain(v(Phase::Setting(Setting {
+            paused: Some(Cause::Unnamed),
+            ..Setting::new()
+        })))
+    };
+    out.push(("g4-eng-run-pressed-in-a-game", pressed_in_a_game()));
+    out.push(("g4-eng-narrow-run-pressed-in-a-game", pressed_in_a_game()));
+    // The model's card waits for its yes, after the last step of the maker's own setup.
+    let model_waits = || {
+        plain(v(Phase::Setting(Setting {
+            step: Some((12, 12, Step::Check)),
+            online: false,
+            model: Some((mm.title.clone(), 1, 4)),
+            ask: Ask::card(&model_card(1)),
+            paused: None,
+        })))
+    };
+    out.push(("g4-eng-run-model-card-waiting", model_waits()));
+    out.push(("g4-eng-narrow-run-model-card-waiting", model_waits()));
+    // A download that was stopped half way: the card says what is kept, and its own buttons go on.
+    let partial = {
+        let p = pin();
+        let req = hideout_workbench::route_comfy::setup::archive_request(&p);
+        let dest = Destination::under(Path::new(DATA)).unwrap();
+        let title = req.title.clone();
+        Card::new(
+            "comfyui-archive",
+            &title,
+            vec![Item {
+                req,
+                on_pc: false,
+                have: 21 << 20,
+            }],
+            Some(214 * GB),
+            &dest,
+        )
+        .unwrap()
+    };
+    out.push((
+        "g4-eng-run-card-paused",
+        plain(v(setting(
+            Some((2, 12, Step::Archive)),
+            Ask::card(&partial),
+        ))),
+    ));
+    // The online parts weren't asked for: what was done is kept, and Carry on is the way back.
+    out.push((
+        "g4-eng-run-parts-declined",
+        plain(v(Phase::NotFinished {
+            line: Some(words::PARTS_DECLINED.into()),
+            show: false,
+        })),
+    ));
+    // The video model came with the setup.
+    let mut done = v(Phase::Asleep { model: None });
+    done.said = Some(Said {
+        label: words::SET_UP.into(),
+        text: words::set_up_done_with(&mm.title),
+        tone: "ok",
+    });
+    out.push(("g4-eng-run-done-with-model", plain(done)));
     out.push((
         "g4-eng-narrow-gaming",
         Case {
@@ -2590,4 +2657,630 @@ fn the_pictures_and_videos_section_is_there_whenever_the_maker_is_installed() {
             "{name}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The presses that start a run (G4f part 2, PR B): a fake engine stands in for the install; the
+// network, uv and the disk are never touched, and the page is the app's own.
+
+type Script = dyn Fn(usize, Job<'_>) -> Result<Done, Failure> + Send + Sync;
+
+/// What the fake engine was asked: the model files, and whether the online yes came with it.
+type Asks = Arc<Mutex<Vec<(Vec<String>, bool)>>>;
+
+struct Fake {
+    calls: Arc<AtomicUsize>,
+    asks: Asks,
+    script: Box<Script>,
+}
+
+impl RunEngine for Fake {
+    fn run(&self, job: Job<'_>) -> Result<Done, Failure> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        self.asks
+            .lock()
+            .unwrap()
+            .push((job.asked.models.clone(), job.asked.wheels.is_some()));
+        (self.script)(n, job)
+    }
+}
+
+struct Rig {
+    calls: Arc<AtomicUsize>,
+    asks: Asks,
+}
+
+impl Rig {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+fn with_engine(
+    pc: &Pc,
+    script: impl Fn(usize, Job<'_>) -> Result<Done, Failure> + Send + Sync + 'static,
+) -> (Maker, Rig) {
+    let rig = Rig {
+        calls: Arc::new(AtomicUsize::new(0)),
+        asks: Arc::new(Mutex::new(Vec::new())),
+    };
+    let fake = Fake {
+        calls: rig.calls.clone(),
+        asks: rig.asks.clone(),
+        script: Box::new(script),
+    };
+    let m =
+        Maker::new(pin(), pc.seams(), PathBuf::from(DATA), Ready::all()).with_run(Arc::new(fake));
+    (m, rig)
+}
+
+/// Pumps the app until `ok` holds of its page.
+fn wait_for(app: &mut Service, hub: &mut Hub, what: &str, ok: impl Fn(&Value) -> bool) {
+    for _ in 0..60 {
+        if ok(&app.page_tree()) {
+            return;
+        }
+        assert!(app.pump(Duration::from_secs(30)), "nothing came: {what}");
+        hub.out(app);
+    }
+    panic!("never came: {what}");
+}
+
+fn refused(lines: &[Value]) -> bool {
+    lines.iter().any(|l| l.get("error").is_some())
+}
+
+fn value_of(app: &Service) -> String {
+    prop(&block(&app.page_tree()), "wb-engine-gen-state", "value")
+}
+
+fn step_to(job: &mut Job<'_>, n: usize, step: Step) {
+    (job.emit)(Event::Step { n, of: 12, step });
+}
+
+fn done_set_up() -> Result<Done, Failure> {
+    Ok(Done {
+        set_up: true,
+        models: Vec::new(),
+    })
+}
+
+fn archive_download() -> String {
+    archive_card().control_id(hideout_workbench::download::Button::Download)
+}
+
+#[test]
+fn set_up_starts_one_run_shows_its_card_and_goes_on_only_with_the_users_own_press() {
+    let pc = Pc::fine();
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let gate_rx = Mutex::new(gate_rx);
+    let (m, rig) = with_engine(&pc, move |_, mut job| {
+        step_to(&mut job, 1, Step::Root);
+        step_to(&mut job, 2, Step::Archive);
+        let card = archive_card();
+        let Some(id) = job.press.press(&card) else {
+            return Err(Failure::Fetch {
+                what: What::Archive,
+                why: Fetched::Declined,
+            });
+        };
+        assert_eq!(
+            id,
+            card.control_id(hideout_workbench::download::Button::Download)
+        );
+        step_to(&mut job, 4, Step::Unpack);
+        let _ = gate_rx.lock().unwrap().recv();
+        step_to(&mut job, 12, Step::Check);
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    // Drawn because the pre-check passed.
+    let b = block(&app.page_tree());
+    assert_eq!(buttons(&b), ["Set up\u{2026}"]);
+    assert!(!app.page_tree().to_string().contains("wb-dl-"));
+    assert_eq!(rig.calls(), 0);
+
+    press(&mut app, &mut hub, 10, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the archive's card", |p| {
+        find(p, "wb-dl-comfyui-archive-download").is_some()
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Needs your yes");
+    assert_eq!(prop(&b, "wb-engine-gen-meter", "label"), "Step 2 of 12");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-step", "text"),
+        "Downloading the picture and video maker\u{2026}"
+    );
+    // The card is drawn alone: no Set up beside it.
+    assert!(find(&b, "wb-engine-gen-setup").is_none());
+
+    // One run at a time: a second press of Set up starts nothing, and a control that is not the
+    // card's own is dropped. Nothing downloads without the card's own press.
+    let again = press(&mut app, &mut hub, 11, "wb-engine-gen-setup");
+    assert!(refused(&again), "{again:?}");
+    let other = press(&mut app, &mut hub, 12, "wb-dl-model-minimax-h3-download");
+    assert!(refused(&other), "{other:?}");
+    let parts = press(&mut app, &mut hub, 13, WHEELS_YES_ID);
+    assert!(refused(&parts), "{parts:?}");
+    assert_eq!(rig.calls(), 1);
+    assert!(app
+        .page_tree()
+        .to_string()
+        .contains("wb-dl-comfyui-archive-download"));
+
+    // The user's own press goes to the card, and the run goes on to its next step.
+    let ok = press(&mut app, &mut hub, 14, &archive_download());
+    assert!(!refused(&ok), "{ok:?}");
+    wait_for(&mut app, &mut hub, "the unpack step", |p| {
+        find(p, "wb-engine-gen-meter").is_some_and(|m| m["props"]["label"] == "Step 4 of 12")
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(
+        prop(&b, "wb-engine-gen-state", "value"),
+        "Setting up\u{2026}"
+    );
+    assert_eq!(
+        prop(&b, "wb-engine-gen-step", "text"),
+        "Unpacking the download\u{2026}"
+    );
+    assert!(find(&b, "wb-dl-comfyui-archive-download").is_none());
+    assert!(buttons(&b).is_empty());
+    gate_tx.send(()).unwrap();
+    wait_for(&mut app, &mut hub, "the end", |p| {
+        find(p, "wb-engine-gen-said").is_some()
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Ready, asleep");
+    assert_eq!(prop(&b, "wb-engine-gen-said", "label"), "Set up\u{2026}");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-said", "value"),
+        "Set up. Pictures and videos are made on this PC."
+    );
+    assert!(!app.maker().running());
+    // A card control after the run is a page that is no more.
+    let late = press(&mut app, &mut hub, 15, &archive_download());
+    assert!(refused(&late), "{late:?}");
+    assert_eq!(rig.calls(), 1);
+}
+
+#[test]
+fn on_a_pc_where_the_precheck_refuses_nothing_new_is_drawn_and_no_press_starts_anything() {
+    let pc = Pc::this_pc();
+    let (m, rig) = with_engine(&pc, |_, _| panic!("nothing runs on this PC"));
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    let b = block(&app.page_tree());
+    assert_eq!(
+        prop(&b, "wb-engine-gen-state", "value"),
+        "Can't be set up here yet"
+    );
+    assert_eq!(buttons(&b), ["Check again"]);
+    let mut all = Vec::new();
+    ids(&b, &mut all);
+    assert!(
+        all.iter().all(|i| !i.starts_with("wb-dl-")
+            && !i.starts_with("wb-setup-")
+            && ![
+                "wb-engine-gen-setup",
+                "wb-engine-gen-carry",
+                "wb-engine-gen-get",
+                "wb-engine-gen-meter"
+            ]
+            .contains(&i.as_str())),
+        "{all:?}"
+    );
+    // Presses of what isn't drawn are a page that is no more, and start nothing.
+    for (n, id) in [
+        "wb-engine-gen-setup",
+        "wb-engine-gen-carry",
+        "wb-engine-gen-get",
+        WHEELS_YES_ID,
+        "wb-setup-wheels-no",
+        "wb-dl-comfyui-archive-download",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let got = press(&mut app, &mut hub, 20 + n as u64, id);
+        assert!(refused(&got), "{id}: {got:?}");
+    }
+    assert_eq!(rig.calls(), 0);
+    assert!(!app.maker().running());
+}
+
+#[test]
+fn a_build_with_no_engine_draws_no_press_and_starts_nothing() {
+    let pc = Pc::fine();
+    let mut m = Maker::new(pin(), pc.seams(), PathBuf::from(DATA), Ready::all());
+    assert!(!m.can_run());
+    let mut app = app(Maker::none());
+    let _ = &mut m;
+    let mut hub = hub();
+    let mut a2 = self::app(m);
+    visible(&mut a2, &mut hub);
+    assert_eq!(buttons(&block(&a2.page_tree())), Vec::<String>::new());
+    let got = press(&mut a2, &mut hub, 30, "wb-engine-gen-setup");
+    assert!(refused(&got), "{got:?}");
+    let _ = &mut app;
+}
+
+#[test]
+fn a_run_that_stops_never_leaves_the_block_saying_ready_and_the_next_press_is_the_users() {
+    let pc = Pc::fine();
+    let (m, rig) = with_engine(&pc, |n, mut job| {
+        step_to(&mut job, 1, Step::Root);
+        match n {
+            1 => Err(Failure::Mismatch),
+            2 => Err(Failure::Fetch {
+                what: What::Archive,
+                why: Fetched::Declined,
+            }),
+            3 => Err(Failure::Uv {
+                step: Step::Venv,
+                tail: "gone".into(),
+            }),
+            _ => done_set_up(),
+        }
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    let not_ready = |app: &Service| {
+        let v = value_of(app);
+        assert!(!v.starts_with("Ready"), "{v}");
+    };
+    // A download that isn't the one that was tested: nothing is kept as set up.
+    press(&mut app, &mut hub, 40, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the end of run 1", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Not set up"
+            && find(p, "wb-engine-gen-line").is_some_and(|l| {
+                l["props"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("isn't the version that was tested"))
+            })
+    });
+    not_ready(&app);
+    assert_eq!(buttons(&block(&app.page_tree())), ["Set up\u{2026}"]);
+    // Not now to the archive's card: nothing was downloaded.
+    press(&mut app, &mut hub, 41, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the end of run 2", |p| {
+        find(p, "wb-engine-gen-said").is_some_and(|s| {
+            s["props"]["value"]
+                == "Nothing was downloaded, so it isn't set up. Press Set up when you want it."
+        })
+    });
+    not_ready(&app);
+    // A step that didn't work: what was done is kept, and Carry on is the way on.
+    press(&mut app, &mut hub, 42, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the end of run 3", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Not finished"
+    });
+    not_ready(&app);
+    assert_eq!(buttons(&block(&app.page_tree())), ["Carry on"]);
+    assert_eq!(rig.calls(), 3);
+    // Only the fourth, whole run is Ready, and only because the run itself said so.
+    press(&mut app, &mut hub, 43, "wb-engine-gen-carry");
+    wait_for(&mut app, &mut hub, "the end of run 4", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    assert_eq!(rig.calls(), 4);
+}
+
+#[test]
+fn set_up_asks_for_the_used_models_missing_files_and_each_download_is_one_card_for_one_model() {
+    let pc = Pc::fine();
+    let mm = minimax();
+    let want = mm.missing.clone();
+    assert!(!want.is_empty());
+    let paths = want.clone();
+    let (m, rig) = with_engine(&pc, move |n, mut job| {
+        step_to(&mut job, 12, Step::Check);
+        let mut card = model_card(1);
+        let declined = || Failure::Fetch {
+            what: What::Model(job.asked.models.first().cloned().unwrap_or_default()),
+            why: Fetched::Declined,
+        };
+        let Some(id) = job.press.press(&card) else {
+            return Err(declined());
+        };
+        // The card reads the press as the download core does: Not now is a Dismiss.
+        if matches!(
+            card.on_control(&id, 1_800_000_000_000),
+            hideout_workbench::download::Action::Dismiss
+        ) {
+            return Err(declined());
+        }
+        (job.emit)(Event::Model {
+            n: 1,
+            of: 4,
+            id: job.asked.models[0].clone(),
+        });
+        let _ = n;
+        Ok(Done {
+            set_up: n == 1,
+            models: paths
+                .iter()
+                .map(|i| (i.clone(), PathBuf::from(r"C:\fake\models").join(i)))
+                .collect(),
+        })
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 50, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the model's card", |p| {
+        find(p, "wb-dl-model-minimax-h3-download").is_some()
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Needs your yes");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-step", "text"),
+        words::getting(&mm.title, 1, 4)
+    );
+    // One card for the model, not one per file.
+    let mut all = Vec::new();
+    ids(&b, &mut all);
+    assert!(
+        all.iter()
+            .filter(|i| i.starts_with("wb-dl-"))
+            .all(|i| i.starts_with("wb-dl-model-minimax-h3")),
+        "{all:?}"
+    );
+    assert_eq!(
+        all.iter().filter(|i| i.ends_with("-download")).count(),
+        1,
+        "{all:?}"
+    );
+    // Not now: the maker is set up, the video model isn't, and Get is the way back.
+    press(
+        &mut app,
+        &mut hub,
+        51,
+        &model_card(1).control_id(hideout_workbench::download::Button::NotNow),
+    );
+    wait_for(&mut app, &mut hub, "the declined model", |p| {
+        find(p, "wb-engine-gen-get").is_some()
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Ready, asleep");
+    assert!(prop(&b, "wb-engine-gen-line", "text").contains("wasn't downloaded"));
+    assert_eq!(
+        buttons(&b),
+        [format!("Get {}\u{2026}", mm.title), "Check".to_string()]
+    );
+    // Get asks for the same files, and only them.
+    press(&mut app, &mut hub, 52, "wb-engine-gen-get");
+    wait_for(&mut app, &mut hub, "the second card", |p| {
+        find(p, "wb-dl-model-minimax-h3-download").is_some()
+    });
+    press(
+        &mut app,
+        &mut hub,
+        53,
+        &model_card(1).control_id(hideout_workbench::download::Button::Download),
+    );
+    wait_for(&mut app, &mut hub, "the model is here", |p| {
+        find(p, "wb-engine-gen-said").is_some_and(|s| {
+            s["props"]["value"] == format!("Set up, and {} is on this PC.", mm.title).as_str()
+                || s["props"]["value"] == words::set_up_done_with(&mm.title).as_str()
+        })
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(buttons(&b), ["Check"]);
+    assert!(!prop(&b, "wb-engine-gen-line", "text").contains("No video model"));
+    let asks = rig.asks.lock().unwrap().clone();
+    assert_eq!(asks.len(), 2);
+    assert_eq!(asks[0].0, want);
+    assert_eq!(asks[1].0, want);
+    assert!(
+        asks.iter().all(|a| !a.1),
+        "no yes to the online parts came with them"
+    );
+}
+
+#[test]
+fn the_online_parts_are_asked_once_and_only_the_users_own_yes_starts_the_run_again_with_it() {
+    let pc = Pc::fine();
+    let lock =
+        hideout_workbench::route_comfy::pin::Lock::parse(hideout_workbench::route_comfy::LOCK_TXT)
+            .unwrap();
+    let ask = WheelsAsk::for_pin(&pin(), &lock);
+    let (m, rig) = with_engine(&pc, move |n, mut job| {
+        step_to(&mut job, 9, Step::Requirements);
+        if n == 1 || (n == 2 && job.asked.wheels.is_none()) {
+            return Err(Failure::NeedsWheels(ask.clone()));
+        }
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 60, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the question", |p| {
+        find(p, "wb-setup-wheels-yes").is_some()
+    });
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Needs your yes");
+    assert!(!app.maker().running());
+    // Not now: nothing is downloaded, what was done is kept, Carry on is the way back.
+    press(&mut app, &mut hub, 61, "wb-setup-wheels-no");
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Not finished");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-line", "text"),
+        words::PARTS_DECLINED
+    );
+    assert_eq!(buttons(&b), ["Carry on"]);
+    assert_eq!(rig.calls(), 1);
+    // The question comes again, and its yes is the page's own control.
+    press(&mut app, &mut hub, 62, "wb-engine-gen-carry");
+    wait_for(&mut app, &mut hub, "the question again", |p| {
+        find(p, "wb-setup-wheels-yes").is_some()
+    });
+    let bad = press(&mut app, &mut hub, 63, "wb-setup-wheels-maybe");
+    assert!(refused(&bad), "{bad:?}");
+    assert_eq!(rig.calls(), 2);
+    press(&mut app, &mut hub, 64, WHEELS_YES_ID);
+    wait_for(&mut app, &mut hub, "the end", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    let asks = rig.asks.lock().unwrap().clone();
+    assert_eq!(asks.len(), 3);
+    assert!(!asks[0].1 && !asks[1].1 && asks[2].1, "{asks:?}");
+    assert_eq!(asks[0].0, asks[2].0);
+}
+
+#[test]
+fn gaming_holds_a_press_and_a_run_and_both_carry_on_by_themselves_when_it_ends() {
+    let pc = Pc::fine();
+    let held = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let held2 = held.clone();
+    let (m, rig) = with_engine(&pc, move |n, mut job| {
+        step_to(&mut job, 2, Step::Archive);
+        if n == 2 {
+            // A card paused for a game: the page holds the run until the game ends.
+            let card = archive_card();
+            let got = job.press.held(&card);
+            held2.lock().unwrap().push(got);
+        }
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    // Pressing Set up while a game runs: the press is the user's go, nothing starts now.
+    app.set_gaming(true);
+    press(&mut app, &mut hub, 70, "wb-engine-gen-setup");
+    assert_eq!(rig.calls(), 0);
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Paused");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-line", "text"),
+        "Setting up is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu."
+    );
+    assert!(buttons(&b).is_empty());
+    // The hold ends and it starts, with no press.
+    app.set_gaming(false);
+    wait_for(&mut app, &mut hub, "the run that was waiting", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    assert_eq!(rig.calls(), 1);
+    // A run in its card when a game starts is held there, and carries on when it ends.
+    let pc = Pc::fine();
+    let held3 = held.clone();
+    let (m, rig2) = with_engine(&pc, move |_, mut job| {
+        step_to(&mut job, 2, Step::Archive);
+        let card = archive_card();
+        let got = job.press.held(&card);
+        held3.lock().unwrap().push(got);
+        done_set_up()
+    });
+    let mut app = self::app(m);
+    let mut hub = self::hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 71, "wb-engine-gen-setup");
+    app.set_gaming(true);
+    // Still held: the game hasn't ended.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(app.maker().running());
+    assert!(held.lock().unwrap().is_empty());
+    app.set_gaming(false);
+    wait_for(&mut app, &mut hub, "the held run", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    assert_eq!(*held.lock().unwrap(), [true]);
+    assert_eq!(rig2.calls(), 1);
+}
+
+#[test]
+fn a_run_stopped_by_a_game_between_steps_starts_again_by_itself_with_the_same_ask() {
+    let pc = Pc::fine();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let (m, rig) = with_engine(&pc, move |n, mut job| {
+        step_to(&mut job, 1, Step::Root);
+        if n == 1 {
+            let _ = go_rx.lock().unwrap().recv();
+            return Err(Failure::Gaming(hideout_workbench::gaming::Cause::Unnamed));
+        }
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 80, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "run 1", |_| rig.calls() == 1);
+    app.set_gaming(true);
+    go_tx.send(()).unwrap();
+    wait_for(&mut app, &mut hub, "paused", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Paused" && !app_running(p)
+    });
+    assert_eq!(rig.calls(), 1);
+    app.set_gaming(false);
+    wait_for(&mut app, &mut hub, "run 2", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    let asks = rig.asks.lock().unwrap().clone();
+    assert_eq!(asks.len(), 2);
+    assert_eq!(asks[0], asks[1]);
+}
+
+fn app_running(p: &Value) -> bool {
+    // A paused block shows no card and no meter of a run that is going.
+    find(p, "wb-engine-gen-meter").is_some()
+}
+
+#[test]
+fn a_run_that_panics_ends_unfinished_with_carry_on_and_never_ready() {
+    let pc = Pc::fine();
+    let (m, _) = with_engine(&pc, |_, _| panic!("a bug in the run"));
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 90, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the end", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Not finished"
+    });
+    // Show folder is there too: what the run left is in the install folder.
+    assert_eq!(
+        buttons(&block(&app.page_tree())),
+        ["Show folder", "Carry on"]
+    );
+    assert!(!app.maker().running());
+}
+
+#[test]
+fn a_press_during_a_game_is_no_go_a_check_waits_for_the_run_and_pause_reaches_the_download() {
+    let pc = Pc::fine();
+    let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let seen2 = seen.clone();
+    let (m, _) = with_engine(&pc, move |_, mut job| {
+        step_to(&mut job, 2, Step::Archive);
+        let card = archive_card();
+        let _ = job.press.press(&card);
+        // The page's answer to "may a download start now?" after the user pressed Download.
+        seen2.lock().unwrap().push(job.press.gaming());
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 100, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the card", |p| {
+        find(p, "wb-dl-comfyui-archive-download").is_some()
+    });
+    // A game began while the card waited; a Check meanwhile is a page that is no more.
+    app.set_gaming(true);
+    let c = press(&mut app, &mut hub, 101, "wb-engine-gen-check");
+    assert!(refused(&c), "{c:?}");
+    let c = press(&mut app, &mut hub, 102, "wb-engine-gen-recheck");
+    assert!(refused(&c), "{c:?}");
+    press(&mut app, &mut hub, 103, &archive_download());
+    wait_for(&mut app, &mut hub, "the end", |p| {
+        find(p, "wb-engine-gen-said").is_some()
+    });
+    assert_eq!(*seen.lock().unwrap(), [true]);
 }

@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use foxglove_plugin::hideout::RpcError;
 use serde_json::{json, Value};
 
+use super::install::Verdict;
 use super::pin::Pin;
 use crate::diag::{self, Sink};
 use crate::route_local::warm::{Clock, Server, START, STOP};
@@ -77,6 +78,11 @@ pub enum GenFailure {
     HubRefused { code: i64 },
     /// The hub's answer could not be read.
     Unreadable,
+    /// The install check found no copy of the pinned maker (G4f): nothing was started.
+    NotSetUp,
+    /// The install check found a copy that doesn't match its record (G4f): nothing was started,
+    /// and nothing is written over it.
+    Changed,
 }
 
 /// A call to the hub. The app's loop owns the connection, so the real one queues the call and
@@ -229,7 +235,19 @@ pub struct Gen {
     clock: Clock,
     sink: Sink,
     idle: Duration,
+    /// The start check of the pinned copy (G4f), read before every start; none in a test that
+    /// does not care.
+    check: Option<InstallCheck>,
     inner: Mutex<Inner>,
+}
+
+/// What reads the pinned copy against its record ([`super::install::check`] on the real files).
+pub type InstallCheck = Arc<dyn Fn() -> Verdict + Send + Sync>;
+
+/// The start check on the real or a fake file system: the quick one (sizes, times and the files
+/// that run first), as before every start.
+pub fn install_check(pin: Pin, fs: Arc<dyn super::install::Fs + Send + Sync>) -> InstallCheck {
+    Arc::new(move || super::install::check(&*fs, &pin, false))
 }
 
 impl Gen {
@@ -246,6 +264,7 @@ impl Gen {
             clock,
             sink,
             idle: Duration::from_secs(pin.generator_idle_s),
+            check: None,
             inner: Mutex::new(Inner {
                 ours: false,
                 running: false,
@@ -257,6 +276,14 @@ impl Gen {
                 deadline: None,
             }),
         }
+    }
+
+    /// Reads the pinned copy against its record before every start (G4f): a start of a copy that
+    /// is missing or doesn't match its record is refused before the card is taken or the hub
+    /// asked, and nothing of it is marked ours.
+    pub fn with_install_check(mut self, check: InstallCheck) -> Gen {
+        self.check = Some(check);
+        self
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -330,7 +357,7 @@ impl Gen {
             g.quitting = false;
             g.cold = !g.ours;
         }
-        let result = self.admit_and_start(need);
+        let result = self.install_ok().and_then(|()| self.admit_and_start(need));
         let mut g = self.inner();
         g.starting = false;
         match result {
@@ -388,6 +415,26 @@ impl Gen {
                     self.stop_now(why);
                 }
                 Err(e)
+            }
+        }
+    }
+
+    /// The pinned copy is there and matches its record (no lock of `Gen`'s held while the files
+    /// are read). Only the log hears which way it didn't; the verdict's first-difference text is
+    /// never said.
+    fn install_ok(&self) -> Result<(), GenFailure> {
+        let Some(check) = &self.check else {
+            return Ok(());
+        };
+        match check() {
+            Verdict::Ok => Ok(()),
+            Verdict::NotInstalled => {
+                self.say("job not started: no copy of the maker is set up");
+                Err(GenFailure::NotSetUp)
+            }
+            Verdict::NeedsRepair { .. } => {
+                self.say("job not started: the copy doesn't match its record");
+                Err(GenFailure::Changed)
             }
         }
     }

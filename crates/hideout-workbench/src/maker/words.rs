@@ -435,7 +435,7 @@ pub struct Landing {
 }
 
 impl Landing {
-    fn at(land: Land, line: impl Into<String>) -> Landing {
+    pub fn at(land: Land, line: impl Into<String>) -> Landing {
         Landing {
             land,
             line: Some(line.into()),
@@ -678,6 +678,7 @@ pub fn job_failure(f: &JobFailure, video: bool, job_max_s: u64) -> String {
             }
             GenFailure::Quitting => C::Closed.words(),
             GenFailure::Busy => "Next in line.".into(),
+            GenFailure::NotSetUp | GenFailure::Changed => C::NotSetUp.words(),
             other => cant_start(other, Form::Job).unwrap_or_default(),
         },
         JobFailure::Template(_) => format!(
@@ -696,5 +697,16 @@ pub fn job_failure(f: &JobFailure, video: bool, job_max_s: u64) -> String {
         JobFailure::Failed("the job was interrupted") => "Making it was stopped from outside Hideout. Nothing was saved. Press Retry.".into(),
         JobFailure::Failed("an output was refused") => "It was made, but its file couldn't be taken in safely, so it was removed. Press Retry.".into(),
         JobFailure::Failed(_) => "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick Draft or a shorter length under Change it and make another.".into(),
+    }
+}
+
+/// A download that couldn't start at all (its place can't be used): nothing was downloaded, and the
+/// button that is drawn next (Carry on for the maker, Get for a model) is the way to try again.
+pub fn download_unusable(archive: bool, can_run: bool) -> String {
+    let base = "This download can't start, so nothing was downloaded.";
+    match (archive, can_run) {
+        (true, true) => format!("{base} Press Carry on to try again."),
+        (false, true) => format!("{base} Press Get to try again."),
+        (_, false) => base.to_string(),
     }
 }

@@ -30,6 +30,7 @@ use hideout_workbench::route_comfy::gen::{
     answer, Admit, Gen, GenFailure, GpuGate, Hub, LockGate, Need, Quit, DENIED, HUB_SLACK_S,
     SERVICE, START_S, STOP_S,
 };
+use hideout_workbench::route_comfy::install::Verdict;
 use hideout_workbench::route_comfy::pin::Pin;
 use hideout_workbench::route_local::warm::{Clock, START, STOP};
 use hideout_workbench::route_local::{Held, Machine, Ran};
@@ -1005,4 +1006,65 @@ fn gen_with_the_stand_in_gate_holds_the_card_across_the_job() {
     gen.end_job();
     assert_eq!(card.live.load(Ordering::SeqCst), 0);
     assert_eq!(gen.begin_job(Need::default()), Err(GenFailure::Gaming));
+}
+
+// ---- the start check of the pinned copy (G4f part 2) ----
+
+type Checked = (Gen, Arc<FakeHub>, Arc<FakeGate>, Arc<Mutex<Vec<String>>>);
+
+fn gen_checked(verdict: Verdict) -> Checked {
+    let hub = Arc::new(FakeHub::default());
+    let gate = FakeGate::new(&hub.log.clone());
+    let time = Time::new();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let gen = Gen::new(
+        &Pin::shipped().unwrap(),
+        hub.clone(),
+        gate.clone(),
+        time.clock(),
+        Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_string())),
+    )
+    .with_install_check(Arc::new(move || verdict.clone()));
+    (gen, hub, gate, lines)
+}
+
+#[test]
+fn a_start_reads_the_pinned_copy_first_and_a_missing_or_changed_one_starts_nothing() {
+    for (verdict, want) in [
+        (Verdict::NotInstalled, GenFailure::NotSetUp),
+        (
+            Verdict::NeedsRepair {
+                first: r"C:\secret\main.py".into(),
+            },
+            GenFailure::Changed,
+        ),
+    ] {
+        let (gen, hub, gate, lines) = gen_checked(verdict);
+        hub.start(Ok(answer("running", true)));
+        assert_eq!(gen.begin_job(Need::default()), Err(want));
+        // The card isn't taken, the hub isn't asked, nothing is marked ours, no idle stop is armed.
+        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+        assert_eq!(gate.held.load(Ordering::SeqCst), 0);
+        assert!(!gen.ours() && !gen.running());
+        assert_eq!(gen.deadline(), None);
+        // The log says which way, and never the first difference (it can hold a path).
+        let log = lines.lock().unwrap().join(
+            "
+",
+        );
+        assert!(log.contains("job not started"), "{log}");
+        assert!(!log.contains("secret"), "{log}");
+        // Nothing is left started: the next ask is not Busy.
+        assert_ne!(gen.begin_job(Need::default()), Err(GenFailure::Busy));
+    }
+}
+
+#[test]
+fn a_copy_that_matches_its_record_starts_as_before() {
+    let (gen, hub, _, _) = gen_checked(Verdict::Ok);
+    hub.start(Ok(answer("running", true)));
+    gen.begin_job(Need::default()).expect("starts");
+    assert!(gen.ours() && gen.running());
+    assert_eq!(hub.calls(), [START]);
 }
