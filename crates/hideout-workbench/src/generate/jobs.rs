@@ -345,6 +345,19 @@ impl Generate {
                     return Ok(json!({}));
                 }
                 Err(words) => {
+                    // The model's files went since the page was drawn (V8): the words come back
+                    // in the field, which stays, and the line is drawn on the page itself.
+                    if matches!(
+                        draft::page(&self.world, &e.draft).code,
+                        Code::M1 | Code::M2 | Code::M3
+                    ) && draft::check_text(&text).is_ok()
+                    {
+                        let mut kept = e.draft.clone();
+                        kept.text = Some(draft::clean(&text));
+                        kept.refused = Some(words.clone());
+                        kept.field = kept.field.wrapping_add(1);
+                        self.drafts.insert(id.to_string(), kept);
+                    }
                     self.push(Fx::Set(id.to_string()));
                     return Err(refused(&words));
                 }
@@ -422,6 +435,7 @@ impl Generate {
             style: Some(d.style_id.clone()),
             field: 0,
             text: some(&d.description),
+            refused: None,
         }
     }
 
@@ -436,8 +450,25 @@ impl Generate {
                 taken.insert(l.stem.as_str());
             }
         }
+        // Any file that begins `<stem>.` or `<stem>-` has the name: a still frame or a part of
+        // an earlier run, or the user's own file, is never written over or mixed up with.
+        let names: Vec<String> = std::fs::read_dir(&self.outputs)
+            .map(|rd| {
+                rd.flatten()
+                    .take(50_000)
+                    .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
         let used = |s: &str| {
+            let (dot, dash) = (
+                format!("{}.", s.to_lowercase()),
+                format!("{}-", s.to_lowercase()),
+            );
             taken.contains(s)
+                || names
+                    .iter()
+                    .any(|n| n.starts_with(&dot) || n.starts_with(&dash))
                 || files::RESULTS.iter().any(|e| {
                     files::is_there(&self.outputs, &format!("{s}.{e}"))
                         || files::is_there(&self.outputs, &format!("{s}-1.{e}"))
@@ -554,7 +585,11 @@ impl Generate {
         if self.surface.records {
             self.store.put(job, Some(detail)).map_err(|e| {
                 log::warn!("workbench: couldn't save a new job: {e}");
-                words::SAVE_FAILED.to_string()
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    words::newer_list(words::MAKE_IT)
+                } else {
+                    words::SAVE_FAILED.to_string()
+                }
             })
         } else {
             self.store.put_in_memory(job, detail);
@@ -742,7 +777,10 @@ impl Generate {
                 // Only a file the job's own name begins: nothing else is ever listed as its result,
                 // so Delete never reaches a file the job did not name.
                 let ours = |f: &&String| {
-                    store::file_name_ok(f) && !detail.stem.is_empty() && f.starts_with(&detail.stem)
+                    store::file_name_ok(f)
+                        && !detail.stem.is_empty()
+                        && (f.starts_with(&format!("{}.", detail.stem))
+                            || f.starts_with(&format!("{}-", detail.stem)))
                 };
                 let video = done
                     .files
@@ -883,7 +921,7 @@ impl Generate {
             State::Waiting => {
                 if let (Some(n), Some(_)) = (self.ahead(id), live) {
                     let line = if self.world.gaming {
-                        words::S29.to_string()
+                        self.world.cause.engine()
                     } else if self.world.reserved {
                         words::S30B.to_string()
                     } else {
@@ -1263,7 +1301,12 @@ impl Generate {
         detail.stem.clone_from(&stem);
         if let Err(e) = self.store.set_detail(id, &detail) {
             log::warn!("workbench: couldn't save a job's record: {e}");
-            return self.said_on(id, words::SAVE_FAILED.into(), label);
+            let said = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                words::newer_list(label)
+            } else {
+                words::SAVE_FAILED.to_string()
+            };
+            return self.said_on(id, said, label);
         }
         let (w, h, secs) = (
             o.shape(&picks.shape).map_or(0, |s| s.width),
@@ -1339,12 +1382,12 @@ impl Generate {
         };
         let draft = self.change_of(&job);
         if self.surface.records && !self.store.writable() {
-            return self.said_on(id, words::DELETE_FAILED.into(), words::CHANGE_IT);
+            return self.said_on(id, words::newer_list(words::CHANGE_IT), words::CHANGE_IT);
         }
         if self.store.writable() || !self.surface.records {
             if let Err(e) = self.store.remove(id) {
                 log::warn!("workbench: couldn't take a job off the list: {e}");
-                return self.said_on(id, words::DELETE_FAILED.into(), words::CHANGE_IT);
+                return self.said_on(id, words::CHANGE_FAILED.into(), words::CHANGE_IT);
             }
         }
         files::remove_extras(&self.store.thumbs_dir(), &self.store.record_path(id), id);

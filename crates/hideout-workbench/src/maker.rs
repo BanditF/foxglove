@@ -427,6 +427,16 @@ impl Maker {
     }
 
     /// Whether this maker draws anything.
+    /// Whether this build can make a picture or video at all ([`Ready`]): a maker that is
+    /// installed but can't make one here is still "can't make here", never "damaged".
+    pub fn can_make(&self) -> bool {
+        match (&self.fixed, &self.live) {
+            (Some(_), _) => true,
+            (None, Some(l)) => l.ready.ok(),
+            (None, None) => false,
+        }
+    }
+
     pub fn shown(&self) -> bool {
         self.live.is_some() || self.fixed.is_some()
     }

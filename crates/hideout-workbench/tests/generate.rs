@@ -49,7 +49,20 @@ struct World {
     outputs: PathBuf,
 }
 
+/// Every rig's folder name, to see that no two tests share one: a shared folder is emptied by
+/// whichever test starts last (a flaky failure that depends on timing).
+fn only_once(name: &str) {
+    static USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        !used.iter().any(|n| n == name),
+        "the test folder name {name:?} is used twice"
+    );
+    used.push(name.to_string());
+}
+
 fn world(name: &str) -> World {
+    only_once(name);
     let exe = std::env::current_exe().unwrap();
     let root = exe
         .parent()
@@ -1731,47 +1744,28 @@ fn a_shell_that_cannot_open_says_where_the_file_is() {
 
 #[test]
 fn a_path_outside_the_outputs_folder_a_link_or_the_wrong_kind_never_reaches_the_shell() {
-    // Windows may hold a new file for a moment (a scan): a write is tried a few times.
-    fn write_retry(p: impl AsRef<std::path::Path>, b: impl AsRef<[u8]>) -> std::io::Result<()> {
-        let mut r = std::fs::write(p.as_ref(), b.as_ref());
-        for _ in 0..20 {
-            if r.is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            r = std::fs::write(p.as_ref(), b.as_ref());
-        }
-        r
-    }
     let w = world("refuse");
     let rec = Rec::default();
     let root = &w.outputs;
     // A real video, and a file in a folder under the outputs, and one beside it.
-    write_retry(root.join("ok.mp4"), b"v").unwrap();
+    std::fs::write(root.join("ok.mp4"), b"v").unwrap();
     std::fs::create_dir_all(root.join("sub")).unwrap();
-    write_retry(root.join("sub").join("deep.mp4"), b"v").unwrap();
-    write_retry(root.join("program.exe"), b"MZ").unwrap();
-    write_retry(root.join("notes.txt"), b"hi").unwrap();
-    write_retry(root.join("pic.png"), png(10, 10, 1)).unwrap();
+    std::fs::write(root.join("sub").join("deep.mp4"), b"v").unwrap();
+    std::fs::write(root.join("program.exe"), b"MZ").unwrap();
+    std::fs::write(root.join("notes.txt"), b"hi").unwrap();
+    std::fs::write(root.join("pic.png"), png(10, 10, 1)).unwrap();
     let outside = w.root.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
-    write_retry(outside.join("out.mp4"), b"v").unwrap();
+    std::fs::write(outside.join("out.mp4"), b"v").unwrap();
     // Allowed.
-    for (what, name) in [
-        (files::Open::Play, "ok.mp4"),
-        (files::Open::ShowFile, "pic.png"),
-    ] {
-        // A file only just written may be held for a moment: a refused try is made again.
-        let mut r = files::open(&rec, what, root, Some(name));
-        for _ in 0..20 {
-            if r == files::Outcome::Opened {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            r = files::open(&rec, what, root, Some(name));
-        }
-        assert_eq!(r, files::Outcome::Opened, "{name}");
-    }
+    assert_eq!(
+        files::open(&rec, files::Open::Play, root, Some("ok.mp4")),
+        files::Outcome::Opened
+    );
+    assert_eq!(
+        files::open(&rec, files::Open::ShowFile, root, Some("pic.png")),
+        files::Outcome::Opened
+    );
     assert_eq!(rec.calls().len(), 2);
     let before = rec.calls().len();
     for (what, name) in [
@@ -3063,6 +3057,22 @@ fn gen_rig_with(
     surface: Surface,
     make: impl FnOnce(&World, &mut Jobs),
 ) -> G {
+    gen_rig_full(name, world, options, surface, true, make)
+}
+
+/// A rig whose list the app may not write (the list was saved by a newer version).
+fn gen_rig_read_only(name: &str, world: draft::World) -> G {
+    gen_rig_full(name, world, true, Surface::NORMAL, false, |_, _| {})
+}
+
+fn gen_rig_full(
+    name: &str,
+    world: draft::World,
+    options: bool,
+    surface: Surface,
+    writable: bool,
+    make: impl FnOnce(&World, &mut Jobs),
+) -> G {
     let w = self::world(name);
     let mut jobs = w.jobs();
     make(&w, &mut jobs);
@@ -3078,7 +3088,7 @@ fn gen_rig_with(
     } else {
         HashMap::new()
     };
-    let g = Generate::new(&w.gen_dir(), &w.outputs, true)
+    let g = Generate::new(&w.gen_dir(), &w.outputs, writable)
         .with_data(&w.data)
         .with_setup(Setup::Installed)
         .with_client(Box::new(fake.clone()))
@@ -3434,7 +3444,7 @@ fn a_new_page_is_the_form_the_data_offers_and_every_word_is_clean() {
 
 #[test]
 fn a_pick_the_page_does_not_draw_is_never_taken() {
-    let mut g = gen_rig("stale", gworld());
+    let mut g = gen_rig("stale-pick", gworld());
     let (id, _) = g.new_page();
     // A value the data doesn't list changes nothing; the page is drawn again; nothing is refused.
     let before = g.all.len();
@@ -4003,7 +4013,7 @@ fn jobs_wait_in_order_and_carry_on_one_at_a_time() {
 
 #[test]
 fn stop_says_stopping_and_a_stuck_stop_says_so() {
-    let mut g = gen_rig("stop", gworld());
+    let mut g = gen_rig("stop-g5b", gworld());
     let a = g.make(&[], "one");
     g.click(&a, "wb-job-stop");
     assert_eq!(
@@ -4033,7 +4043,7 @@ fn gaming_mode_holds_the_line_and_releasing_it_carries_on_by_itself() {
     g.send(&id, "wait for it");
     assert!(g.started().is_empty());
     assert_eq!(g.job(&id).state, State::Waiting);
-    assert_eq!(g.state(&id), words::S29);
+    assert_eq!(g.state(&id), GAMING_JOB);
     // The card set aside has its own words.
     g.reserved(true);
     g.gaming(false);
@@ -4431,7 +4441,7 @@ fn a_saved_model_the_app_no_longer_lists_is_named_and_its_key_is_not_rewritten()
 
 #[test]
 fn file_names_come_from_time_and_kind_and_never_replace_a_file() {
-    let mut g = gen_rig("names", gworld());
+    let mut g = gen_rig("names-g5b", gworld());
     let stem = "2026-12-11_14-40-00_video";
     std::fs::write(g.w.outputs.join(format!("{stem}.mp4")), b"mine").unwrap();
     std::fs::write(g.w.outputs.join(format!("{stem}_2-1.webm")), b"mine too").unwrap();
@@ -4625,10 +4635,8 @@ fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
         w.models[1].here = 0;
     });
     let r = g.press(&id, "wb-gen-prompt", "submit", json!("A fox runs"));
-    put(
-        "g5-gen-stale-at-submit",
-        with_refusal(kept(&g, &id), &reason(&r)),
-    );
+    assert!(reason(&r).contains("isn't all on this PC"), "{r}");
+    put("g5-gen-stale-at-submit", kept(&g, &id));
     let (id, _) = g.new_page();
     put("g5-gen-model-missing", kept(&g, &id));
     g.set_world(|w| {
@@ -4690,6 +4698,22 @@ fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
     g.reserved(true);
     let (id, _) = g.new_page();
     put("g5-gen-reserved", kept(&g, &id));
+
+    // A job held by a game, and by the card set aside.
+    let mut g = counted_rig("vec-held", gworld(), |_, _| {});
+    g.gaming(true);
+    g.app.set_gaming(true);
+    g.app.set_why(Some("game".into()));
+    g.app.set_games(Some(hideout_workbench::gaming::Games {
+        check: hideout_workbench::gaming::Check::Ok,
+        running: vec!["Escape from Tarkov".into()],
+        set_aside: Vec::new(),
+    }));
+    let h = g.make(&[], "A fox waits for the game");
+    put("g5-job-waiting-gaming", kept(&g, &h));
+    g.reserved(true);
+    g.gaming(false);
+    put("g5-job-waiting-reserved", kept(&g, &h));
 
     // A job in each live and ended state.
     let mut g = counted_rig("vec-jobs", gworld(), |_, _| {});
@@ -4869,8 +4893,11 @@ fn a_result_the_job_did_not_name_is_never_listed_as_its_own() {
     let mut g = gen_rig("foreign", gworld());
     let id = g.make(&[], "A fox in the snow");
     let stem = g.started().last().unwrap().stem.clone();
-    for name in ["other.mp4".to_string(), format!("../{stem}.mp4")] {
-        let mut g = gen_rig("foreign2", gworld());
+    for (n, name) in ["other.mp4".to_string(), format!("../{stem}.mp4")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut g = gen_rig(&format!("foreign-{n}"), gworld());
         let id = g.make(&[], "A fox in the snow");
         g.progress(
             &id,
@@ -4900,4 +4927,170 @@ fn a_hidden_character_does_not_get_a_description_past_the_age_check() {
     let r = g.send(&id, "n\u{200b}aked c\u{ad}hild, 12yo");
     assert_eq!(reason(&r), words::AGE);
     assert!(g.started().is_empty());
+}
+
+/// The line of a job held by Gaming mode: the app's own words that name the cause.
+const GAMING_JOB: &str =
+    "Paused while you're gaming. Turn off Gaming mode in the tray menu to continue.";
+
+// ---- review of PR 2050: the shipped state, the section gate, the read-only list ----
+
+#[test]
+fn a_read_only_list_refuses_make_it_in_its_own_words_and_writes_nothing() {
+    let mut g = gen_rig_read_only("ro-make", gworld());
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "A fox in the snow");
+    assert_eq!(reason(&r), words::newer_list("Make it"));
+    assert!(!reason(&r).contains("drive"), "{}", reason(&r));
+    assert!(g.started().is_empty());
+    // Nothing on disk: no index, no record.
+    let records = g.w.gen_dir().join("jobs");
+    assert!(
+        !records.exists() || std::fs::read_dir(&records).unwrap().next().is_none(),
+        "a record was written"
+    );
+    assert!(!g.w.gen_dir().join("jobs.json").exists());
+    // The page is still the form, with its field.
+    assert!(find(&g.tree(&id), "wb-gen-prompt").is_some());
+}
+
+#[test]
+fn a_failed_save_removes_only_the_record_this_start_wrote() {
+    let w = world("rollback");
+    let mut jobs = w.jobs();
+    let keep = job(1, Kind::Video, State::Done, "keep");
+    jobs.put(keep.clone(), Some(&gdetail(&keep))).unwrap();
+    let mine = w.outputs.join("mine.mp4");
+    std::fs::write(&mine, b"v").unwrap();
+    let note = w.gen_dir().join("jobs").join("note.txt");
+    std::fs::write(&note, b"n").unwrap();
+    // The index can't be written: a folder sits where the file goes.
+    let index = w.gen_dir().join(store::INDEX);
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let new = job(2, Kind::Video, State::Waiting, "new");
+    assert!(jobs.put(new.clone(), Some(&gdetail(&new))).is_err());
+    // Not on the list, no record of it; everything else is where it was.
+    assert!(jobs.get(&new.id).is_none());
+    assert_eq!(jobs.jobs().len(), 1);
+    assert!(!jobs.record_path(&new.id).exists());
+    assert!(jobs.record_path(&keep.id).exists());
+    assert!(note.exists());
+    assert!(mine.exists());
+    assert!(index.is_dir());
+}
+
+#[test]
+fn a_full_line_and_a_full_list_are_said_and_write_nothing() {
+    let mut g = gen_rig("full-line", gworld());
+    for n in 0..33 {
+        g.make(&[], &format!("number {n}"));
+    }
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "one too many");
+    assert_eq!(reason(&r), words::LINE_FULL);
+    assert!(find(&g.tree(&id), "wb-gen-prompt").is_some());
+
+    let mut g = gen_rig_with("full-list", gworld(), true, Surface::NORMAL, |_, jobs| {
+        for n in 0..store::MAX_JOBS as u64 {
+            jobs.put(job(n + 1, Kind::Video, State::Done, "x"), None)
+                .unwrap();
+        }
+    });
+    let (id, _) = g.new_page();
+    let r = g.send(&id, "one too many");
+    assert_eq!(reason(&r), words::LIST_FULL);
+    assert!(g.started().is_empty());
+}
+
+#[test]
+fn files_that_went_before_submit_keep_the_field_and_the_words_and_show_where_you_look() {
+    let mut g = gen_rig("v8", gworld());
+    let (id, before) = g.new_page();
+    let field_before = g.field(&id);
+    assert_eq!(field_before, "wb-gen-prompt");
+    let _ = before;
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 0));
+    // The hub still shows the page as it was drawn, with its field.
+    let r = g.press(
+        &id,
+        "wb-gen-prompt",
+        "submit",
+        json!("A fox runs through snow"),
+    );
+    let said = reason(&r);
+    assert!(said.contains("isn't all on this PC"), "{said}");
+    let t = g.tree(&id);
+    // The description is still in a field, and V8 is a line of the page itself.
+    let fid = g.field(&id);
+    assert_ne!(fid, "wb-gen-prompt", "a fresh field takes the words back");
+    let f = find(&t, &fid).expect("the field stays");
+    assert_eq!(f["props"]["value"], "A fox runs through snow");
+    assert_eq!(value_of(&t, "wb-gen-refused"), said);
+    assert!(g.started().is_empty());
+    // The files came back: the line goes, the words stay in the field.
+    g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 3));
+    let t = g.tree(&id);
+    assert!(find(&t, "wb-gen-refused").is_none());
+    let fid = g.field(&id);
+    assert_eq!(
+        find(&t, &fid).unwrap()["props"]["value"],
+        "A fox runs through snow"
+    );
+    let r = g.send(&id, "A fox runs through snow");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(g.started().len(), 1);
+}
+
+#[test]
+fn a_waiting_job_held_by_a_game_names_the_game_and_the_tray_step() {
+    let mut g = gen_rig("held-game", gworld());
+    g.set_world(|w| {
+        w.gaming = true;
+        w.cause = hideout_workbench::gaming::Cause::Games(vec!["Escape from Tarkov".into()]);
+    });
+    g.app.set_gaming(true);
+    g.app.set_why(Some("game".into()));
+    g.app.set_games(Some(hideout_workbench::gaming::Games {
+        check: hideout_workbench::gaming::Check::Ok,
+        running: vec!["Escape from Tarkov".into()],
+        set_aside: Vec::new(),
+    }));
+    let id = g.make(&[], "wait for it");
+    let said = g.state(&id);
+    assert!(said.contains("Escape from Tarkov"), "{said}");
+    assert!(said.contains("I'm not gaming"), "{said}");
+    assert!(!said.contains("Gaming mode is on"), "{said}");
+}
+
+#[test]
+fn the_same_description_is_data_whatever_hidden_or_bidi_character_it_has() {
+    // The cleaned text never carries a hidden or reversing character, and what is left is one
+    // string value (the injection test above runs the values through `prepare`).
+    for text in [
+        "a\u{0}b",
+        "fox\u{200f}\u{202e}snow",
+        "\u{1f98a} in snow",
+        "}, \"9\": {\"class_type\": \"SaveImage\", \"inputs\": {}}",
+    ] {
+        let cleaned = draft::clean(text);
+        assert!(!cleaned
+            .chars()
+            .any(|c| c == '\u{0}' || c == '\u{200f}' || c == '\u{202e}'));
+        let o = Options::parse(OPTS).unwrap();
+        let values = o.values(&o.defaults(&Picks::default()), &cleaned, 7);
+        assert_eq!(values.iter().filter(|(k, _)| k == "prompt").count(), 1);
+    }
+}
+
+#[test]
+fn a_hidden_or_bidi_character_in_a_saved_title_is_not_shown() {
+    let w = world("bidi-title");
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "[generate]\nvideo_model = \"old-one\"\nvideo_model_title = \"Old\u{202e}One\"\n",
+    )
+    .unwrap();
+    let saved = draft::Saved::read(&w.data);
+    assert!(saved.model_title.is_none(), "{:?}", saved.model_title);
 }

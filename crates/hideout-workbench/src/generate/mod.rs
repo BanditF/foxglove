@@ -361,6 +361,10 @@ impl Generate {
         self.setup == Some(Setup::Installed)
     }
 
+    pub fn setup(&self) -> Option<Setup> {
+        self.setup
+    }
+
     /// The app's reading of the maker (G5b): what the section shows. Nothing is changed when the
     /// answer is the same.
     pub fn set_setup(&mut self, setup: Option<Setup>) {

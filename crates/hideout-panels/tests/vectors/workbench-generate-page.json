@@ -1364,6 +1364,14 @@
             ]
           },
           {
+            "type": "label",
+            "id": "wb-gen-refused",
+            "props": {
+              "text": "MiniMax H3 isn't all on this PC now, so nothing was started. The line above says what to do.",
+              "tone": "attention"
+            }
+          },
+          {
             "type": "choice",
             "id": "wb-gen-model",
             "props": {
@@ -1433,11 +1441,15 @@
             }
           },
           {
-            "type": "label",
-            "id": "wb-gen-refused",
+            "type": "text_input",
+            "id": "wb-gen-prompt-1",
             "props": {
-              "text": "MiniMax H3 isn't all on this PC now, so nothing was started. The line above says what to do.",
-              "tone": "attention"
+              "label": "Description",
+              "hint": "Describe the picture or video",
+              "multiline": true,
+              "send": "Make it",
+              "home": true,
+              "value": "A fox runs"
             }
           }
         ]
@@ -2569,6 +2581,196 @@
               "send": "Make it",
               "home": true
             }
+          }
+        ]
+      }
+    },
+    "g5-job-waiting-gaming": {
+      "child": "g-0000000000009000",
+      "title": "A fox waits for the game",
+      "tree": {
+        "type": "column",
+        "id": "wb-job",
+        "props": {},
+        "children": [
+          {
+            "type": "markdown",
+            "id": "wb-job-h",
+            "props": {
+              "text": "# A fox waits for the game"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-job-state",
+            "props": {
+              "label": "Video",
+              "value": "Paused while Escape from Tarkov is running. Not playing? Choose \"I'm not gaming\" in the tray menu.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-job-buttons",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-job-cancel",
+                "props": {
+                  "label": "Cancel",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-delete",
+                "props": {
+                  "label": "Delete",
+                  "focus_after": "wb-job-confirm-line"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "wb-job-recap",
+            "props": {},
+            "children": [
+              {
+                "type": "markdown",
+                "id": "wb-job-recap-title",
+                "props": {
+                  "text": "## What you asked for"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-label",
+                "props": {
+                  "text": "Description"
+                }
+              },
+              {
+                "type": "text",
+                "id": "wb-job-recap-text",
+                "props": {
+                  "text": "A fox waits for the game"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-settings",
+                "props": {
+                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
+                  "tone": "off"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-made",
+                "props": {
+                  "text": "Made with MiniMax H3 · Seed 36864 · 2026-12-11 14:40",
+                  "tone": "off"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "g5-job-waiting-reserved": {
+      "child": "g-0000000000009000",
+      "title": "A fox waits for the game",
+      "tree": {
+        "type": "column",
+        "id": "wb-job",
+        "props": {},
+        "children": [
+          {
+            "type": "markdown",
+            "id": "wb-job-h",
+            "props": {
+              "text": "# A fox waits for the game"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-job-state",
+            "props": {
+              "label": "Video",
+              "value": "The graphics card is set aside for a game. It starts when you press Release GPU reservation in the tray menu.",
+              "tone": "attention",
+              "live": true
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-job-buttons",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-job-cancel",
+                "props": {
+                  "label": "Cancel",
+                  "focus_after": "wb-job-state"
+                }
+              },
+              {
+                "type": "button",
+                "id": "wb-job-delete",
+                "props": {
+                  "label": "Delete",
+                  "focus_after": "wb-job-confirm-line"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "wb-job-recap",
+            "props": {},
+            "children": [
+              {
+                "type": "markdown",
+                "id": "wb-job-recap-title",
+                "props": {
+                  "text": "## What you asked for"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-label",
+                "props": {
+                  "text": "Description"
+                }
+              },
+              {
+                "type": "text",
+                "id": "wb-job-recap-text",
+                "props": {
+                  "text": "A fox waits for the game"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-settings",
+                "props": {
+                  "text": "Video · Wide · Short, about 3 seconds · Draft, faster",
+                  "tone": "off"
+                }
+              },
+              {
+                "type": "label",
+                "id": "wb-job-recap-made",
+                "props": {
+                  "text": "Made with MiniMax H3 · Seed 36864 · 2026-12-11 14:40",
+                  "tone": "off"
+                }
+              }
+            ]
           }
         ]
       }
@@ -7733,7 +7935,7 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Another AI task is still using the GPU. Press Retry in a minute.",
+              "value": "Another AI task is still using the graphics card. Press Retry in a minute.",
               "tone": "attention",
               "live": true
             }
@@ -9487,7 +9689,7 @@
             "id": "wb-job-state",
             "props": {
               "label": "Video",
-              "value": "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick Draft or a shorter length under Change it and make another.",
+              "value": "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick a faster quality or a shorter length under Change it and make another.",
               "tone": "attention",
               "live": true
             }

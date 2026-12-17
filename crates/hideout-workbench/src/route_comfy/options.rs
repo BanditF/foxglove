@@ -116,7 +116,9 @@ fn id_ok(s: &str) -> bool {
 fn title_ok(s: &str) -> bool {
     let n = s.chars().count();
     (1..=TITLE_MAX).contains(&n)
-        && !s.chars().any(char::is_control)
+        && !s
+            .chars()
+            .any(|c| c.is_control() || crate::generate::age::invisible(c))
         && s.trim() == s
         && !crate::generate::words::has_banned_word(s)
 }

@@ -870,6 +870,8 @@ impl Service {
     pub fn with_maker(mut self, mut maker: crate::maker::Maker) -> Service {
         maker.attach(self.tx.clone());
         self.maker = maker;
+        // The Pictures and videos section follows the maker's state, not an event.
+        self.sync_generate(false);
         self
     }
 
@@ -4101,8 +4103,10 @@ impl Service {
         let phase = self.maker.phase().map(|(p, _, _)| p);
         if shown {
             // The section is drawn once the engine is installed (and for its repair); never while
-            // it is only being set up or can't be.
+            // it is only being set up or can't be. While it is being read the gate stays as it
+            // was: the section doesn't vanish during every Check.
             let setup = match &phase {
+                Some(P::Checking) => self.generate.setup(),
                 Some(
                     P::NotChecked
                     | P::Asleep { .. }
@@ -4124,17 +4128,12 @@ impl Service {
         let mut w = match &self.gen_world {
             Some(w) => w.clone(),
             None => {
-                let base = match &phase {
-                    Some(P::NotSet { .. } | P::NotFinished { .. } | P::NotKnown) => Base::NotSet,
-                    Some(P::Setting(_) | P::Checking) => Base::Setting,
-                    Some(P::Cant { .. }) => Base::Cant,
-                    Some(P::Repair { .. }) => Base::Repair,
-                    Some(P::NotReadyVersion) | None => Base::NotReadyVersion,
-                    Some(_) => Base::Ready,
-                };
+                let base = Self::base_of(phase.as_ref());
                 World {
                     base,
-                    ready: base == Base::Ready,
+                    // The page can make something only where this build can: an installed maker
+                    // with no way to run a job says "can't make here" (B5), never "damaged".
+                    ready: base == Base::Ready && self.maker.can_make(),
                     // The disk is read only where this is drawn (the Models section's own rule).
                     models: if self.generate.shown() {
                         self.library.views()
@@ -4150,6 +4149,31 @@ impl Service {
         w.cause = self.cause();
         w.reserved = self.reserved;
         self.generate.set_world(w);
+    }
+
+    /// The page's row for the maker's phase (plan 3.1). Not known and Can't start don't block:
+    /// only what is surely not installed, being set up, repair or this version says so.
+    pub fn base_of(phase: Option<&crate::maker::Phase>) -> crate::generate::draft::Base {
+        use crate::generate::draft::Base;
+        use crate::maker::Phase as P;
+        match phase {
+            Some(P::NotSet { .. } | P::NotFinished { .. }) => Base::NotSet,
+            Some(P::Setting(_)) => Base::Setting,
+            Some(P::Cant { .. }) => Base::Cant,
+            Some(P::Repair { .. }) => Base::Repair,
+            Some(P::NotReadyVersion) | None => Base::NotReadyVersion,
+            Some(
+                P::Checking
+                | P::NotKnown
+                | P::NotChecked
+                | P::CantStart(_)
+                | P::Declined { .. }
+                | P::Asleep { .. }
+                | P::Waking
+                | P::Making { .. }
+                | P::Awake,
+            ) => Base::Ready,
+        }
     }
 
     fn generate_effects(&mut self) {

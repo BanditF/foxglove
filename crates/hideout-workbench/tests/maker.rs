@@ -2450,3 +2450,144 @@ fn accounts_are_said_in_plain_words() {
         words::not_set_up_note(None, "", None).starts_with("Free space on this drive not known.")
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The Generate page's reading of the maker (G5b, review of PR 2050).
+
+/// Every state of the block, through the app's own mapping (not a hand-made world).
+#[test]
+fn every_state_of_the_maker_reads_as_the_plans_row_for_the_page() {
+    use hideout_workbench::generate::draft::Base;
+    use hideout_workbench::service::Service;
+    for (name, case) in cases() {
+        let want = match &case.view.phase {
+            Phase::NotSet { .. } | Phase::NotFinished { .. } => Base::NotSet,
+            Phase::Setting(_) => Base::Setting,
+            Phase::Cant { .. } => Base::Cant,
+            Phase::Repair { .. } => Base::Repair,
+            Phase::NotReadyVersion => Base::NotReadyVersion,
+            // Not known, can't start and every installed state don't block (plan 3.1).
+            _ => Base::Ready,
+        };
+        assert_eq!(Service::base_of(Some(&case.view.phase)), want, "{name}");
+    }
+    assert_eq!(Service::base_of(None), Base::NotReadyVersion);
+}
+
+/// An installed maker in a build that can't run a job: every reading says V3, with no field, no
+/// "damaged" and no "being set up".
+#[test]
+fn an_installed_maker_in_this_build_says_it_cant_make_here_in_every_reading() {
+    let pc = Pc::fine();
+    let v3 = hideout_workbench::generate::words::V3;
+    let bad = [
+        hideout_workbench::generate::words::S33,
+        hideout_workbench::generate::words::V4,
+        "isn't set up on this PC",
+    ];
+    let readings: [(&str, Option<Verdict>, Disked); 2] = [
+        ("recorded and checked", Some(Verdict::Ok), Disked::Recorded),
+        ("recorded, not checked", None, Disked::Recorded),
+    ];
+    for (name, verdict, disk) in readings {
+        let mut m = Maker::new(pin(), pc.seams(), PathBuf::from(DATA), Ready::shipped());
+        m.made(Made::Probed {
+            found: Box::new({
+                let mut f = pc.probe();
+                f.disk = disk;
+                f
+            }),
+            verdict,
+            press: None,
+        });
+        let mut a = app(m);
+        let mut h = hub();
+        // The section is there (installed) and New opens the page.
+        let list = serde_json::to_value(a.children()).unwrap();
+        assert!(
+            list["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["id"] == "gen" && g["new"].is_string()),
+            "{name}: {list}"
+        );
+        h.send(
+            &mut a,
+            call(
+                1,
+                "ui.child.open",
+                json!({"panel": PANEL, "new": true, "group": "gen"}),
+            ),
+        );
+        let out = h.out(&mut a);
+        let r = out
+            .iter()
+            .find(|m| m["id"] == 1)
+            .unwrap_or_else(|| panic!("{name}: no answer"));
+        let tree = &r["result"]["tree"];
+        let text = tree.to_string();
+        assert!(text.contains(v3), "{name}: {text}");
+        for b in bad {
+            assert!(!text.contains(b), "{name}: {b}");
+        }
+        assert!(find(tree, "wb-gen-prompt").is_none(), "{name}");
+    }
+    // While it is still being read the page isn't "being set up" either.
+    let m = Maker::new(pin(), pc.seams(), PathBuf::from(DATA), Ready::shipped());
+    let mut a = app(m);
+    let mut h = hub();
+    h.send(
+        &mut a,
+        call(
+            1,
+            "ui.child.open",
+            json!({"panel": PANEL, "new": true, "group": "gen"}),
+        ),
+    );
+    let out = h.out(&mut a);
+    let text = out.iter().find(|m| m["id"] == 1).unwrap()["result"]["tree"].to_string();
+    assert!(
+        !text.contains(hideout_workbench::generate::words::V4),
+        "{text}"
+    );
+    assert!(
+        !text.contains(hideout_workbench::generate::words::S33),
+        "{text}"
+    );
+}
+
+/// The section follows the maker's state, not an event: every installed state has it.
+#[test]
+fn the_pictures_and_videos_section_is_there_whenever_the_maker_is_installed() {
+    let installed = |p: &Phase| {
+        matches!(
+            p,
+            Phase::NotChecked
+                | Phase::Asleep { .. }
+                | Phase::Declined { .. }
+                | Phase::Waking
+                | Phase::Making { .. }
+                | Phase::Awake
+                | Phase::CantStart(_)
+                | Phase::NotReadyVersion
+                | Phase::Repair { .. }
+        )
+    };
+    for (name, case) in cases() {
+        let a = app(Maker::fixed(case.view.clone()));
+        let list = serde_json::to_value(a.children()).unwrap();
+        let there = list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["id"] == "gen");
+        assert_eq!(there, installed(&case.view.phase), "{name}");
+        let page = a.page_tree().to_string();
+        assert_eq!(
+            page.contains("wb-gen"),
+            installed(&case.view.phase),
+            "{name}"
+        );
+    }
+}

@@ -770,6 +770,12 @@ impl Store {
             self.memory.insert(id.to_string(), d.clone());
             return Ok(());
         }
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the list is read-only",
+            ));
+        }
         self.write_detail(id, d)
     }
 

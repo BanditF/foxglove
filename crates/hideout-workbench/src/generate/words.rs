@@ -286,7 +286,7 @@ impl Cause {
             Cause::PortTaken => cant(GenFailure::PortTaken),
             Cause::StartFailed => cant(GenFailure::StartFailed),
             Cause::HubRefused => cant(GenFailure::HubRefused { code: 0 }),
-            Cause::GpuBusy => "Another AI task is still using the GPU. Press Retry in a minute.".into(),
+            Cause::GpuBusy => "Another AI task is still using the graphics card. Press Retry in a minute.".into(),
             Cause::Template { video } => {
                 crate::maker::words::job_failure(&JobFailure::Template(""), *video, 0)
             }
@@ -301,7 +301,7 @@ impl Cause {
             }
             Cause::Interrupted => "Making it was stopped from outside Hideout. Nothing was saved. Press Retry.".into(),
             Cause::RefusedOutput => "It was made, but its file couldn't be taken in safely, so it was removed. Press Retry.".into(),
-            Cause::Other => "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick Draft or a shorter length under Change it and make another.".into(),
+            Cause::Other => "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick a faster quality or a shorter length under Change it and make another.".into(),
             Cause::ClosedWaiting => CLOSED_WAITING.into(),
         }
     }
@@ -375,7 +375,12 @@ pub fn file_line(path: &str) -> String {
 
 /// Words the user never reads in a sentence of ours (plan section 0). A title or a line that has
 /// one is refused by the tests, and an option title that has one is refused by the data reader.
-pub const BANNED: [&str; 27] = [
+pub const BANNED: [&str; 32] = [
+    "cuda",
+    "torch",
+    "pytorch",
+    "venv",
+    "python",
     "module",
     "plugin",
     "hash",
@@ -408,10 +413,14 @@ pub const BANNED: [&str; 27] = [
 /// Whether `text` says one of the [`BANNED`] words (whole words, any case), or "LM Studio".
 pub fn has_banned_word(text: &str) -> bool {
     let lower = text.to_lowercase();
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| BANNED.contains(&w))
-        || lower.contains("lm studio")
+    lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        // A plural says the word too: "jobs", "tokens", "templates", "branches" of "hash".
+        BANNED.contains(&w)
+            || [w.strip_suffix("es"), w.strip_suffix('s')]
+                .into_iter()
+                .flatten()
+                .any(|o| BANNED.contains(&o))
+    }) || lower.contains("lm studio")
 }
 
 // ---- the page (S20 to S33, V1 to V9) ----
@@ -502,11 +511,19 @@ pub fn v9b(model: &str) -> String {
 
 /// Too many new pictures or videos are open.
 pub const TOO_MANY: &str =
-    "Too many new pictures or videos are open. Close one, then press New again.";
+    "Too many new pictures or videos are open. Close one, then press New picture or video again.";
 pub const LIST_FULL: &str =
     "The list is full. Delete some pictures or videos from it, then press Make it.";
 pub const LINE_FULL: &str =
     "Too many are waiting. Wait for one to finish or cancel one, then press Make it.";
+/// The list was saved by a newer version of Hideout: this one only reads it.
+pub fn newer_list(button: &str) -> String {
+    format!(
+        "Nothing was started: this list was saved by a newer version of Hideout. Update Hideout, then press {button}."
+    )
+}
+/// Change it on the time card couldn't take the job off the list.
+pub const CHANGE_FAILED: &str = "Couldn't change it. Press Change it again.";
 /// The line couldn't be saved, so nothing was started.
 pub const SAVE_FAILED: &str = "Nothing was started: the list couldn't be saved. Check that the drive has space, then press Make it.";
 

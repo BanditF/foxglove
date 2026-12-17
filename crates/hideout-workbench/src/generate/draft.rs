@@ -43,6 +43,7 @@ pub const LINE: &str = "wb-gen-line";
 pub const LINE_ROW: &str = "wb-gen-line-row";
 pub const LINE_GO: &str = "wb-gen-line-go";
 pub const NOTE: &str = "wb-gen-note";
+pub const REFUSED: &str = "wb-gen-refused";
 pub const MODEL: &str = "wb-gen-model";
 pub const SHAPE: &str = "wb-gen-shape";
 pub const LENGTH: &str = "wb-gen-length";
@@ -217,7 +218,10 @@ fn plain(s: &str) -> bool {
 }
 
 fn plain_title(s: &str) -> bool {
-    (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control)
+    (1..=80).contains(&s.chars().count())
+        && !s
+            .chars()
+            .any(|c| c.is_control() || super::age::invisible(c))
 }
 
 impl Saved {
@@ -365,8 +369,12 @@ pub struct Draft {
     pub style: Option<String>,
     /// The field's id counter: a fresh id makes the hub take a new `value` (Change it).
     pub field: u32,
-    /// Words to start the field with (Change it and make another).
+    /// Words to start the field with (Change it and make another), or the description a stale
+    /// submit gave back. In memory only: a draft is never stored.
     pub text: Option<String>,
+    /// V8: the model's files went between drawing the page and pressing Make it. The field stays
+    /// (with the text) and the line shows under the page's own line, while the files are missing.
+    pub refused: Option<String>,
 }
 
 /// The code of a page state (the plan's table), for the tests.
@@ -519,7 +527,7 @@ pub fn page(w: &World, d: &Draft) -> Page {
         line,
         button,
         form: true,
-        field: !matches!(code, Code::M1 | Code::M2 | Code::M3),
+        field: !matches!(code, Code::M1 | Code::M2 | Code::M3) || d.refused.is_some(),
         note,
         model: Some(mi),
     }
@@ -752,6 +760,9 @@ pub fn draft_tree(w: &World, d: &Draft) -> Value {
     }
     // The note sits among the choices, after the line.
     kids.extend(line_nodes(&page));
+    if let (Some(said), Code::M1 | Code::M2 | Code::M3) = (&d.refused, page.code) {
+        kids.push(toned(REFUSED, said.clone(), "attention"));
+    }
     kids.extend(form_nodes(&FormView {
         w,
         page: &page,
