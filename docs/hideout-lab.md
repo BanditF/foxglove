@@ -522,6 +522,10 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
   runtime folder, and the file or pin that failed. In a lab hub, `engine_install` goes in
   `<hub>\lab-app-data\hideout.workbench\workbench.toml`, not `<hub>\workbench`; with none, the user's installed
   engine is used read-only (#2015).
+  A Workbench started by a hub older than contract 1.48 (no data root handed) still finds a moved root: when
+  `<hub>\app-data\hideout.workbench` (`lab-app-data` for a lab hub) holds `migrated.json` or an unfinished copy, it opens
+  that root like a handed one, so conversations are not hidden, and shows the "old folder is newer" note when the old
+  `<hub>\workbench` changed after the move. It never writes the old folder (#2007).
 - Read these from an agent session through `\localhost\C$\Users\<user>\AppData\Local\Hideout\
   logs\`: a packaged app's own view of `%LOCALAPPDATA%` can be a virtualized copy that holds
   only what was written from inside it.
