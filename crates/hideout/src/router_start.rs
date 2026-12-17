@@ -2123,25 +2123,32 @@ mod gaming_order_tests {
         assert_eq!(games_check(&r.watch_facts(vec![String::new()])), ["ok"]);
     }
 
-    /// `start` calls it before the snapshot and nowhere after the hub exists.
+    /// What the tray shows from that first snapshot: never the plain "Gaming mode" (which reads as
+    /// off), whatever order the facts come in.
     #[test]
-    fn start_says_it_before_the_first_snapshot() {
-        let src = include_str!("router_start.rs");
-        let call = src
-            .find(&["expect_game_watch(&mut ", "router, "].concat())
-            .unwrap();
-        let snap = src
-            .find(
-                &[
-                    "router.watch_facts(vec![String::new()])",
-                    ";
-    let (events",
-                ]
-                .concat(),
-            )
-            .unwrap();
-        assert!(call < snap);
-        assert!(!src.contains(&["hub.act(|r| r.set_gaming", "_watch_expected"].concat()));
+    fn the_tray_never_reads_off_from_the_first_snapshot() {
+        let mut r = Router::new(Settings::default(), approver(false));
+        expect_game_watch(&mut r, true);
+        let mut facts: Vec<_> = r
+            .watch_facts(vec![String::new()])
+            .into_iter()
+            .filter_map(|o| match o {
+                hideout_router::Out::Fact { key, value } => Some((key, value)),
+                _ => None,
+            })
+            .collect();
+        for _ in 0..2 {
+            let mut m = hideout_shell::marks::Marks::default();
+            for (k, v) in &facts {
+                m.fact(k, v);
+                assert_ne!(m.gaming_item().text, "Gaming mode", "after {k}");
+            }
+            assert_eq!(
+                m.gaming_item().text,
+                "Gaming mode: checking for games\u{2026}"
+            );
+            facts.reverse();
+        }
     }
 }
 
