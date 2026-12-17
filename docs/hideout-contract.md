@@ -1831,10 +1831,15 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   id. It names a page of the app that drew the picture and no other: the hub looks `<id>` up only
   in the list that app sent for this page (for a picture on a child page, for that page's parent),
   never in another app's, and a path, a URL, a panel id or any other form is not an id. If the list has no such row
-  (it is not there yet, or the row is gone) nothing opens and the page shows the line "<App name> no longer lists that
-  page. Open it from the list instead." Only on a `page` panel and only with a `hash`; the picture is drawn, named, focused and ordered as before: the
+  nothing opens and the page shows a line: "<App name> is still sending its list. Try again in a moment." when the
+  app has not sent the list yet, and "<App name> no longer lists that page. Open it from the list instead." when it has and the row is
+  gone. The line goes when a later tile or row opens, and when a list arrives that makes it untrue
+  (any list for "still sending", one with the row for "no longer lists"). An app sets `opens` only for a row it
+  sent: a list holds at most 500 rows (§5.10), so a tile for a job past them carries no `opens` and keeps its picture's larger view.
+  Only on a `page` panel and only with a `hash`; the picture is drawn, named, focused and ordered as before: the
   accessible name is the `label` (or "Picture"), so a screen reader hears the same words
   and the click does what the row with the same title does. With a valid `opens` the picture
+  is clickable and focusable in every state it can be in (coming, shown, or failed, whose words stay its name), and
   does not open larger. **What must hold:** `opens` on an `image` is a string `child:<id>` of the shape above,
   on a `page` panel and not on a streamed image, else `ui.prop` whose text names the fix
   ("opens on an image is child:<id>, with an id of 1 to 64 of a-z, 0-9 and -; write it that way or

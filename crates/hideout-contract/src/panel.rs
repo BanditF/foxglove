@@ -387,16 +387,17 @@ fn check_image_opens(slot: Slot, node: &Node) -> Result<(), String> {
         return Ok(());
     };
     if v.as_str().and_then(child_opens).is_none() {
-        return Err(
-            "opens on an image is child:<id>, with an id of 1 to 64 of a-z, 0-9 and -;              write it that way or leave opens out"
-                .into(),
-        );
+        return Err(concat!(
+            "opens on an image is child:<id>, with an id of 1 to 64 of a-z, 0-9 and -; ",
+            "write it that way or leave opens out"
+        )
+        .into());
     }
     if slot != Slot::Page {
         return Err("opens on an image is for a page panel; leave opens out here".into());
     }
     if node.stream_name().is_some() {
-        return Err("opens is for an image with a hash, not a stream; leave opens out".into());
+        return Err("opens is for a still picture, not a stream; leave opens out".into());
     }
     Ok(())
 }

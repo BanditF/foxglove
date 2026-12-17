@@ -2442,7 +2442,8 @@ impl Hub {
                         self.open_row(&entry, &child, &title);
                     }
                 }
-                _ => {}
+                // `action` and `launch` were queued by the panel's own draw.
+                hideout_panels::Go::Action { .. } | hideout_panels::Go::Launch { .. } => {}
             }
         }
     }

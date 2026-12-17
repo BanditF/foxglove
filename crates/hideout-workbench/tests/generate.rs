@@ -884,7 +884,69 @@ fn every_tile_picture_opens_its_own_job_page() {
             .is_some_and(|l| !l.is_empty()));
         assert!(find(&page, &format!("{tile}-cap")).is_some());
     }
-    // A tile with no thumbnail is its caption alone, and has no picture to open from.
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+/// The list holds the newest 100 jobs. A tile past them, such as an early one when the gallery
+/// is oldest first, has no row to open, so it carries no `opens` (the hub would say the page is
+/// gone, which is false); every tile that has `opens` names a row of the list actually sent.
+#[test]
+fn only_tiles_for_listed_jobs_open_a_page_in_either_order_and_after_show_more() {
+    let mut r = rig("tile-opens-130", Some(Setup::Installed), gallery(130));
+    let out = r.visible();
+    let list = of(&out, "ui.children").last().unwrap()["params"].clone();
+    let rows: Vec<String> = list["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["rows"].as_array().unwrap().iter())
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rows.len(), 100);
+    let mut n = 0;
+    for (order, listed_first) in [("Newest first", true), ("Oldest first", false)] {
+        n += 1;
+        r.page_event(n, "wb-gen-order", "change", json!(order));
+        let mut first: Option<(i32, i32)> = None;
+        let last = loop {
+            let (mut with, mut without) = (0_i32, 0_i32);
+            r.visible();
+            let page = r.page();
+            check_tree("tile-opens-130", &page);
+            for tile in tiles(&page) {
+                let Some(img) = find(&page, &format!("{tile}-img")) else {
+                    continue;
+                };
+                let job = tile.strip_prefix("wb-gen-t-").unwrap();
+                match img["props"].get("opens") {
+                    Some(o) => {
+                        with += 1;
+                        assert_eq!(o, &json!(format!("child:{job}")));
+                        assert!(rows.iter().any(|r| r == job), "{order}: {job} not listed");
+                    }
+                    None => {
+                        without += 1;
+                        assert!(!rows.iter().any(|r| r == job), "{order}: {job} is listed");
+                    }
+                }
+            }
+            first.get_or_insert((with, without));
+            if find(&page, "wb-gen-more").is_none() {
+                break (with, without);
+            }
+            n += 1;
+            r.page_event(n, "wb-gen-more", "click", Value::Null);
+        };
+        // The oldest 30 jobs are past the list: they lead when oldest first, and are last to
+        // come with Show more when newest first. With every tile shown, 100 open a page.
+        assert_eq!(last, (100, 30), "{order}");
+        let (a, b) = first.unwrap();
+        assert_eq!(
+            (a > 0, b > 0),
+            (listed_first, !listed_first),
+            "{order}: first {a}, {b}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 

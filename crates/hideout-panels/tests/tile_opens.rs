@@ -5,7 +5,7 @@
 //! row only in the list of the app that drew the picture. Window-free, mock-only: no app runs,
 //! nothing is read from or written to the user's profile.
 use base64::Engine;
-use hideout_contract::messages::{UiAssetPut, UiChildren, UiPatch};
+use hideout_contract::messages::{ChildOpened, UiAssetPut, UiChildSet, UiChildren, UiPatch};
 use hideout_contract::panel::{register_known, validate, Panel, Register, LIMITS};
 use hideout_panels::{panel_ui, Go, PanelHost, PanelKey};
 use serde_json::{json, Value};
@@ -93,12 +93,17 @@ fn a_refusal_says_the_shape_and_the_next_step() {
         let p: Panel = serde_json::from_value(params(slot, props).panels.remove(0)).unwrap();
         validate(&p, &LIMITS).unwrap_err().to_string()
     };
-    let got = why("page", tile(Some("child:../x")));
-    assert!(got.contains("opens on an image is child:<id>"), "{got}");
-    assert!(got.contains("1 to 64 of a-z, 0-9 and -"), "{got}");
-    assert!(got.contains("or leave opens out"), "{got}");
-    let got = why("tile", tile(Some(&format!("child:{JOB}"))));
-    assert!(got.contains("for a page panel; leave opens out"), "{got}");
+    assert_eq!(
+        why("page", tile(Some("child:../x"))),
+        concat!(
+            "ui.prop: page/pic: opens on an image is child:<id>, with an id of 1 to 64 of a-z, ",
+            "0-9 and -; write it that way or leave opens out"
+        )
+    );
+    assert_eq!(
+        why("tile", tile(Some(&format!("child:{JOB}")))),
+        "ui.prop: page/pic: opens on an image is for a page panel; leave opens out here"
+    );
     let streamed: Register = serde_json::from_value(json!({"instance": "i1", "panels": [
         {"id": "page", "slot": "page", "title": "Page", "icon": "image", "tree":
             {"type": "column", "id": "root", "children": [
@@ -111,7 +116,10 @@ fn a_refusal_says_the_shape_and_the_next_step() {
     )
     .unwrap_err()
     .to_string();
-    assert!(got.contains("not a stream; leave opens out"), "{got}");
+    assert_eq!(
+        got,
+        "ui.prop: page/pic: opens is for a still picture, not a stream; leave opens out"
+    );
 }
 
 /// The rule the older-hub fallback rests on: a prop a hub does not know on a node is not read
@@ -264,6 +272,64 @@ fn a_click_or_enter_asks_for_the_own_child_and_the_picture_does_not_open_larger(
     let mut got = frame(&ctx, &mut host, M, vec![key(egui::Key::Enter, true)]).1;
     got.extend(frame(&ctx, &mut host, M, vec![key(egui::Key::Enter, false)]).1);
     assert_eq!(got, want);
+    // Space is the same.
+    let mut host = self::host(M, tile(Some(&format!("child:{JOB}"))));
+    frame(&ctx, &mut host, M, vec![]);
+    frame(&ctx, &mut host, M, vec![key(egui::Key::Tab, true)]);
+    frame(&ctx, &mut host, M, vec![key(egui::Key::Tab, false)]);
+    let mut got = frame(&ctx, &mut host, M, vec![key(egui::Key::Space, true)]).1;
+    got.extend(frame(&ctx, &mut host, M, vec![key(egui::Key::Space, false)]).1);
+    assert_eq!(got, want);
+}
+
+/// A tile whose picture is still coming, never came or cannot be shown is still a way to the page:
+/// focusable and clickable, named as before.
+#[test]
+fn a_tile_opens_its_page_in_every_state_of_its_picture() {
+    let Some(ctx) = context() else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let want = vec![Go::Child {
+        module: M.into(),
+        panel: "page".into(),
+        child: JOB.into(),
+    }];
+    let opens = format!("child:{JOB}");
+    // Coming: the asset was never put. Bad: bytes that do not decode.
+    for state in ["coming", "bad"] {
+        let mut host = PanelHost::default();
+        let rejected = host.register(M, "An app", None, &params("page", tile(Some(&opens))));
+        assert!(rejected.is_empty(), "{rejected:?}");
+        if state == "bad" {
+            host.assets
+                .put(&UiAssetPut {
+                    hash: HASH.into(),
+                    mime: "image/png".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(b"not a picture"),
+                })
+                .unwrap();
+        }
+        assert_eq!(click(&ctx, &mut host, M), want, "{state}: click");
+        let mut host2 = PanelHost::default();
+        host2.register(M, "An app", None, &params("page", tile(Some(&opens))));
+        if state == "bad" {
+            host2
+                .assets
+                .put(&UiAssetPut {
+                    hash: HASH.into(),
+                    mime: "image/png".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(b"not a picture"),
+                })
+                .unwrap();
+        }
+        frame(&ctx, &mut host2, M, vec![]);
+        frame(&ctx, &mut host2, M, vec![key(egui::Key::Tab, true)]);
+        frame(&ctx, &mut host2, M, vec![key(egui::Key::Tab, false)]);
+        let mut got = frame(&ctx, &mut host2, M, vec![key(egui::Key::Enter, true)]).1;
+        got.extend(frame(&ctx, &mut host2, M, vec![key(egui::Key::Enter, false)]).1);
+        assert_eq!(got, want, "{state}: Enter");
+    }
 }
 
 /// What an older hub does: it does not read `opens`, so the same tree draws and acts as one
@@ -394,4 +460,96 @@ fn the_row_is_found_in_the_apps_own_list_only() {
     for bad in ["", "../page", "other.app", "page.g-1", "G-1", "a b"] {
         assert_eq!(host.tile_child(&from, bad), None, "{bad}");
     }
+}
+
+fn said(host: &PanelHost, key: &PanelKey) -> Option<String> {
+    host.panel(key).unwrap().notice.clone()
+}
+
+/// A list that has not come is not a row that is gone, and a line goes when it stops being true.
+#[test]
+fn the_line_tells_a_list_not_sent_from_a_gone_row_and_goes_when_untrue() {
+    let still = "An app is still sending its list. Try again in a moment.";
+    let gone = "An app no longer lists that page. Open it from the list instead.";
+    let from = page_key(M);
+    let mut host = PanelHost::default();
+    assert!(host
+        .register(M, "An app", None, &params("page", tile(None)))
+        .is_empty());
+    // No list yet.
+    assert_eq!(host.tile_child(&from, JOB), None);
+    assert_eq!(said(&host, &from).as_deref(), Some(still));
+    // Any list that arrives makes it untrue.
+    host.set_children(M, list("page", &["g-ffffffffffffffff"]));
+    assert_eq!(said(&host, &from), None);
+    // A list without the row: gone.
+    assert_eq!(host.tile_child(&from, JOB), None);
+    assert_eq!(said(&host, &from).as_deref(), Some(gone));
+    // Another list still without the row keeps the line; one with it clears it.
+    host.set_children(
+        M,
+        list("page", &["g-ffffffffffffffff", "g-eeeeeeeeeeeeeeee"]),
+    );
+    assert_eq!(said(&host, &from).as_deref(), Some(gone));
+    host.set_children(M, list("page", &[JOB]));
+    assert_eq!(said(&host, &from), None);
+    // A later tile that opens clears the line too.
+    host.set_children(M, list("page", &["g-ffffffffffffffff"]));
+    assert_eq!(host.tile_child(&from, JOB), None);
+    assert!(said(&host, &from).is_some());
+    assert!(host.tile_child(&from, "g-ffffffffffffffff").is_some());
+    assert_eq!(said(&host, &from), None);
+    // So does a row that opens.
+    assert_eq!(host.tile_child(&from, JOB), None);
+    assert!(said(&host, &from).is_some());
+    assert!(host.open_child(&PanelKey::new(M, "page.g-ffffffffffffffff"), "Job"));
+    assert_eq!(said(&host, &from), None);
+    // A line of another kind is not taken away by a list.
+    assert_eq!(host.tile_child(&from, JOB), None);
+    host.new_pressed(&from, None);
+    let other = said(&host, &from).unwrap();
+    assert!(other.contains("can't start a new page"), "{other}");
+    host.set_children(M, list("page", &[JOB]));
+    assert_eq!(said(&host, &from), Some(other));
+}
+
+/// The tree of a child page is checked as a whole: a bad `opens` in `ui.child.set` is refused and
+/// the page keeps its tree.
+#[test]
+fn a_child_pages_tree_is_checked_for_a_bad_opens_too() {
+    let mut host = PanelHost::default();
+    assert!(host
+        .register(M, "An app", None, &params("page", tile(None)))
+        .is_empty());
+    host.set_children(M, list("page", &[JOB]));
+    let child = PanelKey::new(M, format!("page.{JOB}"));
+    assert!(host.open_child(&child, "Job"));
+    let call = host.take_child_calls().pop().unwrap();
+    let pic = |opens: &str| {
+        json!({"type": "column", "id": "root", "children": [
+            {"type": "image", "id": "pic", "props": {"hash": HASH, "opens": opens}}]})
+    };
+    let opened = ChildOpened {
+        child: None,
+        title: "Job".into(),
+        tree: pic("child:g-ffffffffffffffff"),
+    };
+    host.child_result(M, call.seq, Ok(opened));
+    let before = format!("{:?}", host.panel(&child).unwrap().tree);
+    assert!(before.contains("child:g-ffffffffffffffff"), "{before}");
+    let set = |opens: &str| UiChildSet {
+        panel: child.panel.clone(),
+        title: None,
+        tree: pic(opens),
+    };
+    for bad in ["child:../x", "g-1", "child:"] {
+        host.set_child(M, &set(bad));
+        assert_eq!(
+            format!("{:?}", host.panel(&child).unwrap().tree),
+            before,
+            "{bad}"
+        );
+    }
+    host.set_child(M, &set(&format!("child:{JOB}")));
+    assert!(format!("{:?}", host.panel(&child).unwrap().tree).contains(JOB));
 }

@@ -389,7 +389,10 @@ pub(crate) fn gallery(ui: &mut Ui, n: &Node, p: &Map<String, Value>, assets: &As
 fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look, opens: bool) -> bool {
     let (_, rect) = ui.allocate_space(size);
     let ready = matches!(pic, Picture::Ready(..));
+    // With `opens` (v1.49) the tile is a way to a page, so it is clickable and focusable in every
+    // state of its picture; the words of the state stay its name and tooltip.
     let sense = match pic {
+        _ if opens => Sense::click(),
         Picture::Ready(..) => Sense::click(),
         Picture::Missing | Picture::Bad(_) => Sense::focusable_noninteractive(),
         Picture::Waiting => Sense::hover(),
@@ -409,7 +412,7 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look, opens: bool)
         ctx.data_mut(|d| d.remove::<Id>(Id::new(RESTORE)));
         resp.request_focus();
     }
-    if ready {
+    if ready || opens {
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     if let (true, Some(words)) = (short, pic.words()) {
