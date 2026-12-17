@@ -495,6 +495,8 @@ mod local;
 mod long;
 #[path = "workbench_memory_tests.rs"]
 mod memory;
+#[path = "workbench_models_tests.rs"]
+mod models;
 #[path = "workbench_plugins_tests.rs"]
 mod plugins;
 #[path = "workbench_projects_tests.rs"]

@@ -1,0 +1,881 @@
+//! The Models section of the Workbench page (G5c, first part) driven whole through the app,
+//! window-free and mock-only: sizes come from a fake disk (the real files are many GB), the shell
+//! is a recording fake, the data folders are scratch folders next to the test binary (never
+//! %TEMP%, never `C:\AI`). Nothing is downloaded, opened or deleted.
+//!
+//! What must hold:
+//! - Where pictures and videos are not drawn, nothing of this is drawn.
+//! - Every entry is the pin's: in rank order, with its title, licence line, sound words, size and
+//!   files from the data. A size the data doesn't have reads "size not known", never 0.
+//! - "On this PC" needs every file at the pin's place with the pinned size; a file of another
+//!   size, a folder in its place or a link is not there.
+//! - The disk line reads the models drive; an unknown free reading says so.
+//! - The model the videos use is the stored pick when the data lists it, else the lowest rank
+//!   among those all here, else the lowest rank; only one carries the tag.
+//! - Use for videos stores one id in `workbench.toml [generate]`, keeps every other key, and
+//!   says what to do next; a model the data doesn't list is refused as stale.
+//! - Show files asks the shell for the models folder only; a failure says where the files are.
+//! - Every word is in the app's words, every control is named by its visible words.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foxglove_plugin::hideout::Session;
+use hideout_workbench::download::disk::{Disk, Part};
+use hideout_workbench::generate::files::Opener;
+use hideout_workbench::generate::page::Setup;
+use hideout_workbench::generate::Generate;
+use hideout_workbench::library::{Library, Sizes};
+use hideout_workbench::route_comfy::pin::Pin;
+use hideout_workbench::service::{Engine, Service, PANEL};
+use hideout_workbench::store::Store;
+use serde_json::{json, Value};
+
+const MODEL: &str = "qwen/qwen4-35b-a3b";
+const VECTORS: &str = "../hideout-panels/tests/vectors/workbench-models.json";
+const GB: u64 = 1 << 30;
+
+fn scratch(name: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let root = exe
+        .parent()
+        .unwrap()
+        .join(format!("wblib-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fake disk: sizes by file name, and the free space.
+
+#[derive(Clone, Default)]
+struct Fake {
+    /// File name -> size, for the files "on this PC".
+    sizes: Arc<Mutex<HashMap<String, u64>>>,
+    free: Arc<Mutex<Option<u64>>>,
+    /// The folders each file was asked for (the pin's own).
+    asked: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl Sizes for Fake {
+    fn plain_size(&self, path: &Path) -> Option<u64> {
+        self.asked.lock().unwrap().push(path.to_path_buf());
+        let name = path.file_name()?.to_str()?;
+        self.sizes.lock().unwrap().get(name).copied()
+    }
+}
+
+impl Disk for Fake {
+    fn free(&self, _: &Path) -> Option<u64> {
+        *self.free.lock().unwrap()
+    }
+    fn open_part(&self, _: &Path) -> io::Result<Box<dyn Part>> {
+        Err(io::Error::other("a fake disk holds nothing"))
+    }
+}
+
+impl Fake {
+    /// Every file of the models named (by id) is here, at its pinned size.
+    fn have(&self, pin: &Pin, models: &[&str]) {
+        for id in models {
+            for d in pin.video_model(id).unwrap().download_files(pin) {
+                self.sizes.lock().unwrap().insert(d.file.clone(), d.bytes);
+            }
+        }
+    }
+
+    fn free(&self, bytes: Option<u64>) {
+        *self.free.lock().unwrap() = bytes;
+    }
+}
+
+#[derive(Clone, Default)]
+struct Rec {
+    calls: Arc<Mutex<Vec<PathBuf>>>,
+    fail: Arc<Mutex<bool>>,
+}
+
+impl Opener for Rec {
+    fn show_file(&self, _: &Path) -> io::Result<()> {
+        panic!("Show files opens the folder only")
+    }
+    fn open_folder(&self, folder: &Path) -> io::Result<()> {
+        self.calls.lock().unwrap().push(folder.to_path_buf());
+        if *self.fail.lock().unwrap() {
+            Err(io::Error::other("no"))
+        } else {
+            Ok(())
+        }
+    }
+    fn play(&self, _: &Path) -> io::Result<()> {
+        panic!("nothing is played here")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The app and a hub.
+
+struct Hub {
+    s: Session<io::Empty, Vec<u8>>,
+    seen: usize,
+}
+
+impl Hub {
+    fn out(&mut self, app: &mut Service) -> Vec<Value> {
+        app.flush(&mut self.s).unwrap();
+        let text = String::from_utf8(self.s.writer_mut().clone()).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .skip(self.seen)
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        self.seen += lines.len();
+        lines
+    }
+
+    fn send(&mut self, app: &mut Service, msg: Value) {
+        app.hub_line(&mut self.s, &msg.to_string()).unwrap();
+    }
+}
+
+struct Rig {
+    app: Service,
+    hub: Hub,
+    fake: Fake,
+    rec: Rec,
+    pin: Pin,
+    data: PathBuf,
+    root: PathBuf,
+}
+
+/// An app with pictures and videos on (`generate` is shown), the shipped pin with its models
+/// folder in a scratch folder, and the fake disk.
+fn rig_with(name: &str, generate: bool) -> Rig {
+    let root = scratch(name);
+    let data = root.join("data");
+    let models = root.join("image-models");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&models).unwrap();
+    let mut pin = Pin::shipped().unwrap();
+    pin.image_models = models;
+    let fake = Fake::default();
+    fake.free(Some(120 * GB));
+    let rec = Rec::default();
+    let library = Library::new(Some(pin.clone()))
+        .with_sizes(Arc::new(fake.clone()))
+        .with_disk(Arc::new(fake.clone()))
+        .with_opener(Arc::new(rec.clone()));
+    let mut g = Generate::new(&data.join("generate"), &root.join("outputs"), true);
+    if generate {
+        g = g.with_setup(Setup::Installed);
+    }
+    let store = Store::open(&data).0;
+    let app = Service::new(store, Engine::claude_local(MODEL), "i1")
+        .with_generate(g)
+        .with_library(library);
+    Rig {
+        app,
+        hub: Hub {
+            s: Session::new(io::empty(), Vec::new()),
+            seen: 0,
+        },
+        fake,
+        rec,
+        pin,
+        data,
+        root,
+    }
+}
+
+fn rig(name: &str) -> Rig {
+    rig_with(name, true)
+}
+
+fn call(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+fn note(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+impl Rig {
+    fn settle(&mut self) -> Vec<Value> {
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            got.extend(self.hub.out(&mut self.app));
+            if !self.app.library().pending() {
+                break;
+            }
+            assert!(self.app.pump(Duration::from_secs(60)), "nothing came");
+        }
+        got.extend(self.hub.out(&mut self.app));
+        got
+    }
+
+    fn visible(&mut self) -> Vec<Value> {
+        self.hub.send(
+            &mut self.app,
+            note("ui.visibility", json!({"panel": PANEL, "state": "visible"})),
+        );
+        self.settle()
+    }
+
+    fn press(&mut self, n: u64, node: &str) -> Vec<Value> {
+        self.hub.send(
+            &mut self.app,
+            call(
+                n,
+                "ui.event",
+                json!({"panel": PANEL, "node": node, "kind": "click", "value": Value::Null}),
+            ),
+        );
+        self.settle()
+    }
+
+    fn page(&self) -> Value {
+        self.app.page_tree()
+    }
+
+    fn section(&self) -> Option<Value> {
+        find(&self.page(), "wb-models").cloned()
+    }
+
+    fn settings(&self) -> String {
+        std::fs::read_to_string(self.data.join("workbench.toml")).unwrap_or_default()
+    }
+
+    fn done(self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
+    if n["id"] == id {
+        return Some(n);
+    }
+    n["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|c| find(c, id))
+}
+
+fn prop(n: &Value, id: &str, key: &str) -> String {
+    find(n, id).unwrap_or_else(|| panic!("no node {id}"))["props"][key]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn reply(out: &[Value], n: u64) -> Value {
+    out.iter()
+        .find(|m| m["id"] == n && m.get("method").is_none())
+        .cloned()
+        .expect("an answer")
+}
+
+fn ids(n: &Value, out: &mut Vec<String>) {
+    out.push(n["id"].as_str().unwrap().to_string());
+    for c in n["children"].as_array().into_iter().flatten() {
+        ids(c, out);
+    }
+}
+
+fn state(sec: &Value, model: &str) -> String {
+    prop(sec, &format!("wb-model-{model}-state"), "value")
+}
+
+fn said_by(sec: &Value, model: &str) -> Option<String> {
+    find(sec, &format!("wb-model-{model}-said"))
+        .map(|n| n["props"]["value"].as_str().unwrap().to_string())
+}
+
+fn buttons(sec: &Value, model: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(n: &Value, out: &mut Vec<String>) {
+        if n["type"] == "button" {
+            out.push(n["props"]["label"].as_str().unwrap().to_string());
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    walk(find(sec, &format!("wb-model-{model}")).unwrap(), &mut out);
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// The words a user may read.
+
+const BANNED: [&str; 25] = [
+    "module",
+    "plugin",
+    "hash",
+    "grant",
+    "provider",
+    "runner",
+    "vendor",
+    "runtime",
+    "comfyui",
+    "workflow",
+    "template",
+    "node",
+    "queue",
+    "job",
+    "lora",
+    "checkpoint",
+    "vram",
+    "sdk",
+    "acp",
+    "token",
+    "thicket",
+    "session",
+    "hub",
+    "sha",
+    "pin",
+];
+
+fn said(v: &Value, out: &mut Vec<String>) {
+    const WORDS: [&str; 5] = ["label", "text", "value", "title", "ask"];
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                match x {
+                    Value::String(s) if WORDS.contains(&k.as_str()) => out.push(s.clone()),
+                    _ => said(x, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| said(x, out)),
+        _ => {}
+    }
+}
+
+fn clean(what: &str, sec: &Value) {
+    let mut w = Vec::new();
+    said(&without_file_names(sec), &mut w);
+    assert!(!w.is_empty(), "{what}");
+    for text in &w {
+        let lower = text.to_lowercase();
+        for banned in BANNED {
+            assert!(
+                !lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|x| x == banned),
+                "{what}: {text:?} says {banned}"
+            );
+        }
+        assert!(
+            !lower.contains("lm studio") && !lower.contains("licence_note"),
+            "{what}: {text:?}"
+        );
+    }
+    fn controls(what: &str, n: &Value) {
+        match n["type"].as_str().unwrap() {
+            "button" => {
+                assert!(n["props"].get("a11y_label").is_none(), "{what}: {n}");
+                assert!(n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()));
+            }
+            "value" => assert!(
+                n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()),
+                "{what}: {n}"
+            ),
+            _ => {}
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            controls(what, c);
+        }
+    }
+    controls(what, sec);
+}
+
+/// The section with the lines that are file names dropped: a file's own name is the file's, and
+/// is never reworded (it may say what its maker called it).
+fn without_file_names(n: &Value) -> Value {
+    let mut n = n.clone();
+    if let Some(kids) = n["children"].as_array_mut() {
+        kids.retain(|c| !c["id"].as_str().is_some_and(|i| i.contains("-file-")));
+        for c in kids.iter_mut() {
+            *c = without_file_names(c);
+        }
+    }
+    n
+}
+
+fn check_page(what: &str, tree: &Value) {
+    let panel: hideout_contract::panel::Panel = serde_json::from_value(
+        json!({"id": PANEL, "slot": "page", "title": "Workbench", "icon": "chat", "tree": tree}),
+    )
+    .unwrap();
+    hideout_contract::panel::validate(&panel, &hideout_contract::panel::LIMITS)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let mut all = Vec::new();
+    ids(tree, &mut all);
+    let mut sorted = all.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(all.len(), sorted.len(), "{what}: a node id is used twice");
+    clean(
+        what,
+        find(tree, "wb-models").unwrap_or_else(|| panic!("{what}: no section")),
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests.
+
+#[test]
+fn where_pictures_and_videos_are_not_drawn_nothing_of_this_is_drawn() {
+    let mut r = rig_with("hidden", false);
+    r.visible();
+    assert!(r.section().is_none());
+    assert!(
+        r.fake.asked.lock().unwrap().is_empty(),
+        "the disk wasn't read"
+    );
+    r.done();
+}
+
+#[test]
+fn the_entries_are_the_pins_in_rank_order_with_the_datas_words() {
+    let r = rig("entries");
+    let sec = r.section().expect("the section");
+    assert_eq!(
+        prop(&sec, "wb-models-title", "text")
+            .trim_start_matches('#')
+            .trim(),
+        "Models"
+    );
+    let mut all = Vec::new();
+    ids(&sec, &mut all);
+    let order: Vec<&String> = all.iter().filter(|i| i.ends_with("-state")).collect();
+    let mut want: Vec<_> = r.pin.video_models.iter().collect();
+    want.sort_by_key(|m| m.rank);
+    assert_eq!(order.len(), want.len());
+    for (got, m) in order.iter().zip(&want) {
+        assert_eq!(**got, format!("wb-model-{}-state", m.id));
+        let col = format!("wb-model-{}", m.id);
+        assert_eq!(prop(&sec, &format!("{col}-licence"), "text"), m.licence);
+        assert_eq!(
+            prop(&sec, &format!("{col}-use"), "text"),
+            format!(
+                "Used for: videos {} sound",
+                if m.sound { "with" } else { "without" }
+            )
+        );
+        assert_eq!(prop(&sec, &format!("{col}-state"), "label"), m.title);
+        // One line per file, the size from the data.
+        for (i, d) in m.download_files(&r.pin).iter().enumerate() {
+            let line = prop(&sec, &format!("{col}-file-{i}"), "text");
+            assert!(line.starts_with(&format!("{} · ", d.file)), "{line}");
+        }
+        // The files are folded away until asked for.
+        assert_eq!(
+            find(&sec, &format!("{col}-files")).unwrap()["props"]["open"],
+            false
+        );
+    }
+    r.done();
+}
+
+#[test]
+fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
+    let mut r = rig("sizes");
+    let wan = r.pin.video_model("wan-2-1-small").unwrap().clone();
+    // Nothing here: a size to download, rounded up, from the data.
+    r.visible();
+    let sec = r.section().unwrap();
+    assert_eq!(
+        state(&sec, "wan-2-1-small"),
+        "Not on this PC · 9.2 GB to download"
+    );
+    assert_eq!(
+        state(&sec, "minimax-h3"),
+        "Not on this PC · 39.2 GB to download · Used for videos"
+    );
+    // All here: the size on disk, rounded down.
+    r.fake.have(&r.pin, &["wan-2-1-small"]);
+    r.visible();
+    let sec = r.section().unwrap();
+    assert_eq!(
+        state(&sec, "wan-2-1-small"),
+        "On this PC · 9.1 GB · Used for videos"
+    );
+    // One file of another size is not here: the model isn't, and only that file is still to get.
+    let first = wan.download_files(&r.pin)[0].file.clone();
+    r.fake.sizes.lock().unwrap().insert(first.clone(), 1234);
+    r.visible();
+    let sec = r.section().unwrap();
+    assert_eq!(
+        state(&sec, "wan-2-1-small"),
+        "Not on this PC · 2.7 GB to download"
+    );
+    // A file the data gives no size for: size not known, and no number made up.
+    let mut pin = r.pin.clone();
+    pin.downloads
+        .iter_mut()
+        .find(|d| d.file == first)
+        .unwrap()
+        .bytes = 0;
+    let library = Library::new(Some(pin))
+        .with_sizes(Arc::new(Fake::default()))
+        .with_disk(Arc::new(r.fake.clone()));
+    let sec = library.section(&r.data).unwrap();
+    assert_eq!(
+        state(&sec, "wan-2-1-small"),
+        "Not on this PC · size not known"
+    );
+    assert!(prop(&sec, "wb-model-wan-2-1-small-file-0", "text").ends_with("· size not known"));
+    r.done();
+}
+
+#[test]
+fn the_disk_line_reads_the_models_drive_and_an_unknown_reading_says_so() {
+    let mut r = rig("disk");
+    r.visible();
+    let sec = r.section().unwrap();
+    let drive = &prop(&sec, "wb-models-disk", "value");
+    assert!(
+        drive.starts_with("No models on this PC yet. 120 GB free on "),
+        "{drive}"
+    );
+    r.fake.have(&r.pin, &["wan-2-1-small"]);
+    r.fake.free(Some(120 * GB + GB / 2));
+    r.visible();
+    let line = prop(&r.section().unwrap(), "wb-models-disk", "value");
+    assert!(
+        line.starts_with("Models use 9.1 GB. 120.5 GB free on "),
+        "{line}"
+    );
+    assert!(!line.ends_with(':') && line.ends_with('.'), "{line}");
+    r.fake.free(None);
+    r.visible();
+    let line = prop(&r.section().unwrap(), "wb-models-disk", "value");
+    assert!(
+        line.starts_with("Models use 9.1 GB. Free space on "),
+        "{line}"
+    );
+    assert!(line.ends_with(" not known."), "{line}");
+    assert!(
+        !line.contains("free on"),
+        "an unknown reading is never enough: {line}"
+    );
+    r.done();
+}
+
+#[test]
+fn the_used_model_is_the_pick_else_the_lowest_rank_here_else_the_lowest_rank() {
+    let mut r = rig("used");
+    let models = r.pin.video_models.clone();
+    let tagged = |sec: &Value| -> Vec<String> {
+        models
+            .iter()
+            .filter(|m| state(sec, &m.id).ends_with("Used for videos"))
+            .map(|m| m.id.clone())
+            .collect()
+    };
+    // Nothing here: the lowest rank, so the page can name what to get.
+    r.visible();
+    assert_eq!(tagged(&r.section().unwrap()), ["minimax-h3"]);
+    // Only the small one here: it is used, by rank.
+    r.fake.have(&r.pin, &["wan-2-1-small"]);
+    r.visible();
+    assert_eq!(tagged(&r.section().unwrap()), ["wan-2-1-small"]);
+    // Both here: the lowest rank.
+    r.fake.have(&r.pin, &["minimax-h3"]);
+    r.visible();
+    assert_eq!(tagged(&r.section().unwrap()), ["minimax-h3"]);
+    // A stored pick wins, even for one not here.
+    std::fs::write(
+        r.data.join("workbench.toml"),
+        "[generate]\nvideo_model = \"wan-2-2-5b\"\n",
+    )
+    .unwrap();
+    r.visible();
+    assert_eq!(tagged(&r.section().unwrap()), ["wan-2-2-5b"]);
+    // A pick the data doesn't list is as if there were none.
+    std::fs::write(
+        r.data.join("workbench.toml"),
+        "[generate]\nvideo_model = \"gone-model\"\n",
+    )
+    .unwrap();
+    r.visible();
+    assert_eq!(tagged(&r.section().unwrap()), ["minimax-h3"]);
+    r.done();
+}
+
+#[test]
+fn the_buttons_follow_what_is_on_this_pc_and_what_is_used() {
+    let mut r = rig("buttons");
+    r.fake.have(&r.pin, &["minimax-h3"]);
+    r.visible();
+    let sec = r.section().unwrap();
+    // The used one has Show files and no Use for videos; the others have Use for videos, and
+    // Show files only where something is on this PC.
+    assert_eq!(buttons(&sec, "minimax-h3"), ["Show files"]);
+    assert_eq!(buttons(&sec, "wan-2-1-small"), ["Use for videos"]);
+    assert_eq!(buttons(&sec, "wan-2-2-5b"), ["Use for videos"]);
+    // Nothing offers Delete or Download yet.
+    r.done();
+}
+
+#[test]
+fn use_for_videos_stores_one_key_keeps_the_rest_and_says_what_comes_next() {
+    let mut r = rig("use");
+    std::fs::write(
+        r.data.join("workbench.toml"),
+        "engine_install = 'C:\\somewhere'\ncompact_pct = 70\n\n[generate]\nother = 1\n",
+    )
+    .unwrap();
+    r.fake.have(&r.pin, &["wan-2-1-small", "minimax-h3"]);
+    r.visible();
+    // A model that is on this PC.
+    let out = r.press(1, "wb-model-wan-2-1-small-use-for-videos");
+    assert!(reply(&out, 1).get("error").is_none(), "{out:?}");
+    let text = r.settings();
+    let table: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(
+        table["generate"]["video_model"].as_str(),
+        Some("wan-2-1-small")
+    );
+    assert_eq!(table["generate"]["other"].as_integer(), Some(1));
+    assert_eq!(table["engine_install"].as_str(), Some("C:\\somewhere"));
+    assert_eq!(table["compact_pct"].as_integer(), Some(70));
+    let sec = r.section().unwrap();
+    assert_eq!(
+        said_by(&sec, "wan-2-1-small").unwrap(),
+        "Wan 2.1 small is now used for videos."
+    );
+    assert!(state(&sec, "wan-2-1-small").ends_with("Used for videos"));
+    assert!(!state(&sec, "minimax-h3").contains("Used for videos"));
+    assert!(!buttons(&sec, "wan-2-1-small").contains(&"Use for videos".to_string()));
+    // One that is not: picked all the same, and the line says what to do.
+    r.press(2, "wb-model-wan-2-2-5b-use-for-videos");
+    let sec = r.section().unwrap();
+    let line = said_by(&sec, "wan-2-2-5b").unwrap();
+    assert!(
+        line.starts_with("Wan 2.2 5B is picked for videos, but it can't be downloaded from here. Put its files in "),
+        "{line}"
+    );
+    assert!(line.ends_with(", then come back."), "{line}");
+    assert!(
+        said_by(&sec, "wan-2-1-small").is_none(),
+        "one answer at a time"
+    );
+    let table: toml::Table = toml::from_str(&r.settings()).unwrap();
+    assert_eq!(
+        table["generate"]["video_model"].as_str(),
+        Some("wan-2-2-5b")
+    );
+    check_page("use", &r.page());
+    r.done();
+}
+
+#[test]
+fn an_entry_the_data_does_not_list_is_refused_as_stale_and_nothing_is_written() {
+    let mut r = rig("stale");
+    r.visible();
+    for node in [
+        "wb-model-gone-use-for-videos",
+        "wb-model-minimax-h3x-use-for-videos",
+        "wb-model--use-for-videos",
+        "wb-model-minimax-h3-no-such-button",
+    ] {
+        let out = r.press(1, node);
+        let rep = reply(&out, 1);
+        assert!(rep.get("error").is_some(), "{node}: {rep}");
+    }
+    assert!(r.settings().is_empty(), "{}", r.settings());
+    // A click on a line, which is no control, writes nothing either.
+    r.press(2, "wb-model-minimax-h3-licence");
+    assert!(r.settings().is_empty());
+    r.done();
+}
+
+#[test]
+fn show_files_opens_the_models_folder_only_and_a_failure_says_where_it_is() {
+    let mut r = rig("show");
+    r.fake.have(&r.pin, &["minimax-h3"]);
+    r.visible();
+    let out = r.press(1, "wb-model-minimax-h3-show");
+    assert!(reply(&out, 1).get("error").is_none());
+    assert_eq!(*r.rec.calls.lock().unwrap(), [r.pin.image_models.clone()]);
+    assert!(said_by(&r.section().unwrap(), "minimax-h3").is_none());
+    // The shell can't: the line names the folder.
+    *r.rec.fail.lock().unwrap() = true;
+    r.press(2, "wb-model-minimax-h3-show");
+    let line = said_by(&r.section().unwrap(), "minimax-h3").unwrap();
+    assert!(
+        line.starts_with("Couldn't open File Explorer. The files are in "),
+        "{line}"
+    );
+    assert!(line.ends_with('.'), "{line}");
+    // A folder that isn't there is refused before the shell hears of it, and nothing is made.
+    std::fs::remove_dir_all(&r.pin.image_models).unwrap();
+    let before = r.rec.calls.lock().unwrap().len();
+    r.press(3, "wb-model-minimax-h3-show");
+    assert_eq!(r.rec.calls.lock().unwrap().len(), before);
+    assert!(!r.pin.image_models.exists(), "a press made the folder");
+    r.done();
+}
+
+#[test]
+fn the_files_asked_for_are_the_pins_places_and_nowhere_else() {
+    let mut r = rig("places");
+    r.visible();
+    let asked = r.fake.asked.lock().unwrap().clone();
+    assert!(!asked.is_empty());
+    for p in &asked {
+        let rel = p
+            .strip_prefix(&r.pin.image_models)
+            .expect("inside the models folder");
+        let parts: Vec<_> = rel.components().collect();
+        assert_eq!(parts.len(), 2, "{p:?}: a folder and a file, nothing deeper");
+        assert!(r
+            .pin
+            .downloads
+            .iter()
+            .any(|d| Path::new(&d.folder) == Path::new(parts[0].as_os_str())
+                && d.file == parts[1].as_os_str().to_str().unwrap()));
+    }
+    r.done();
+}
+
+#[test]
+fn the_real_disk_counts_a_plain_file_of_the_pinned_size_and_nothing_else() {
+    use hideout_workbench::library::RealSizes;
+    let root = scratch("real");
+    std::fs::write(root.join("plain.bin"), b"12345").unwrap();
+    std::fs::create_dir_all(root.join("folder.bin")).unwrap();
+    assert_eq!(RealSizes.plain_size(&root.join("plain.bin")), Some(5));
+    assert_eq!(
+        RealSizes.plain_size(&root.join("folder.bin")),
+        None,
+        "a folder"
+    );
+    assert_eq!(RealSizes.plain_size(&root.join("nothing.bin")), None);
+    #[cfg(windows)]
+    {
+        // A link needs a privilege some PCs don't give a test; where it can be made it is refused.
+        if std::os::windows::fs::symlink_file(root.join("plain.bin"), root.join("link.bin")).is_ok()
+        {
+            assert_eq!(RealSizes.plain_size(&root.join("link.bin")), None, "a link");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_states_pass_the_contract_in_the_apps_words_and_are_kept() {
+    let mut own = serde_json::Map::new();
+    let mut case = |name: &str, setup: &dyn Fn(&mut Rig)| {
+        let mut r = rig(&format!("vec-{name}"));
+        setup(&mut r);
+        r.visible();
+        let tree = r.page();
+        check_page(name, &tree);
+        // The kept page is the section among the page's own lines; the rest is the Workbench's.
+        own.insert(format!("page_{name}"), tree);
+        r.done();
+    };
+    // g5-models-list: the three video models, two on this PC, the lowest rank used.
+    case("list", &|r| {
+        r.fake
+            .have(&r.pin.clone(), &["minimax-h3", "wan-2-1-small"])
+    });
+    // g5-models-missing: none on this PC, sizes known.
+    case("missing", &|_| {});
+    // g5-models-video-two: the stand-in is the one used.
+    case("video_two", &|r| {
+        r.fake
+            .have(&r.pin.clone(), &["minimax-h3", "wan-2-1-small"]);
+        std::fs::write(
+            r.data.join("workbench.toml"),
+            "[generate]\nvideo_model = \"wan-2-1-small\"\n",
+        )
+        .unwrap();
+    });
+    // g5-models-use-answer: S80, a model on this PC; and one not on it.
+    case("use_answer", &|r| {
+        r.fake.have(&r.pin.clone(), &["wan-2-1-small"]);
+        r.visible();
+        r.press(1, "wb-model-wan-2-1-small-use-for-videos");
+    });
+    case("use_answer_missing", &|r| {
+        r.visible();
+        r.press(1, "wb-model-wan-2-2-5b-use-for-videos");
+    });
+    // g5-models-disk-unknown.
+    case("disk_unknown", &|r| {
+        r.fake.have(&r.pin.clone(), &["wan-2-1-small"]);
+        r.fake.free(None);
+    });
+    // Show files failed.
+    case("show_failed", &|r| {
+        r.fake.have(&r.pin.clone(), &["minimax-h3"]);
+        *r.rec.fail.lock().unwrap() = true;
+        r.visible();
+        r.press(1, "wb-model-minimax-h3-show");
+    });
+    let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": own});
+    // The scratch folders (with this run's process id) as one fixed folder.
+    let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    let text = fix_names(&text);
+    v = serde_json::from_str(&text).unwrap();
+    let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
+    if std::env::var_os("HIDEOUT_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        kept.replace("\r\n", "\n") == text,
+        "{} is not what the states are now; run with HIDEOUT_BLESS=1 and review the diff",
+        path.display()
+    );
+}
+
+/// The run's scratch folders (`...\wblib-<name>-<pid>`) as fixed ones, so that the kept pages
+/// don't change with the machine or the process.
+fn fix_names(text: &str) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let parent = exe.parent().unwrap().display().to_string();
+    let escaped = parent.replace('\\', "\\\\");
+    let text = text.replace(&escaped, "C:\\\\AI\\\\scratch");
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("wblib-") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + "wblib-".len()..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(tail.len());
+        let name = &tail[..end];
+        let name = match name.rsplit_once('-') {
+            Some((n, pid)) if pid.chars().all(|c| c.is_ascii_digit()) => n,
+            _ => name,
+        };
+        out.push_str(name);
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    // The models folder as the shipped data has it.
+    let mut text = String::new();
+    let mut rest = out.as_str();
+    let head = r"C:\\AI\\scratch\\vec-";
+    while let Some(i) = rest.find(head) {
+        text.push_str(&rest[..i]);
+        let tail = &rest[i + head.len()..];
+        let skip = r"\\image-models";
+        let at = tail.find(skip).expect("the models folder");
+        text.push_str(r"C:\\AI\\image-models");
+        rest = &tail[at + skip.len()..];
+    }
+    text.push_str(rest);
+    text
+}
