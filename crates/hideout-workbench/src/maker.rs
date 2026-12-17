@@ -237,6 +237,8 @@ pub struct Around {
     pub reserved: bool,
     /// A job is still being finished while Gaming mode holds: `Some(video)`.
     pub finishing: Option<bool>,
+    /// The Models section is on this page (Go to Models has somewhere to go).
+    pub models: bool,
 }
 
 /// An answer to a press, in the last button's label.
@@ -261,6 +263,8 @@ pub struct View {
     pub show_folder: bool,
     /// A job is still being finished while Gaming mode holds: `Some(video)`.
     pub finishing: Option<bool>,
+    /// Which folders is drawn open (the renders of long paths).
+    pub folders_open: bool,
 }
 
 impl View {
@@ -276,6 +280,7 @@ impl View {
             said: None,
             show_folder,
             finishing: None,
+            folders_open: false,
         }
     }
 }
@@ -599,6 +604,13 @@ impl Maker {
                     Some(Verdict::NotInstalled) => found.disk = Disked::Nothing,
                     None => {}
                 }
+                if said.is_none() && found.cant.is_some() {
+                    said = press.map(|label| Said {
+                        label: label.into(),
+                        text: words::STILL_CANT.into(),
+                        tone: "attention",
+                    });
+                }
                 l.found = Some(found);
                 l.said = said;
                 true
@@ -692,13 +704,14 @@ impl Maker {
             (None, ProbeState::Done) => Phase::NotKnown,
             (None, _) => Phase::Checking,
             (Some(f), _) => {
-                if let Some((why, folders)) = &f.cant {
+                if l.probe == ProbeState::Running {
+                    // A check that is running is said first, whatever was found before.
+                    Phase::Checking
+                } else if let Some((why, folders)) = &f.cant {
                     Phase::Cant {
                         why: why.clone(),
                         folders: folders.clone(),
                     }
-                } else if l.probe == ProbeState::Running {
-                    Phase::Checking
                 } else {
                     match f.disk {
                         Disked::Nothing => Phase::NotSet {
@@ -749,6 +762,7 @@ impl Maker {
             said,
             show_folder: show,
             finishing: self.fixed.as_ref().and_then(|v| v.finishing),
+            folders_open: self.fixed.as_ref().is_some_and(|v| v.folders_open),
         };
         Some(tree(&view, around))
     }
@@ -810,9 +824,15 @@ pub fn tree(view: &View, around: &Around) -> Value {
     let (value, tone_, line, note): (String, &str, Option<(String, &str)>, Option<String>);
     let mut step: Option<(Value, String)> = None;
     let phase = &view.phase;
-    let held = matches!(
+    // Gaming mode and the reservation speak only over a maker that is set up and checked: a
+    // state that isn't ready never reads Paused or "Ready after the game." instead of its own.
+    let held = !matches!(
         phase,
-        Phase::Setting(_) | Phase::Cant { .. } | Phase::Repair { .. } | Phase::NotFinished { .. }
+        Phase::Asleep { .. }
+            | Phase::Declined { .. }
+            | Phase::Waking
+            | Phase::Making { .. }
+            | Phase::Awake
     );
     if around.gaming && !held {
         // The section's own gaming line says why and what to do; the block adds only a job's.
@@ -845,10 +865,14 @@ pub fn tree(view: &View, around: &Around) -> Value {
                     text.push_str(NO_RUN);
                 }
                 line = Some((text, if own.is_some() { "attention" } else { "" }));
+                // The model's step is said only where setting up can run.
                 note = Some(words::not_set_up_note(
                     *free,
                     &cx.drive,
-                    model.as_ref().map(|m| (m.title.as_str(), m.to_get)),
+                    model
+                        .as_ref()
+                        .filter(|_| view.runs)
+                        .map(|m| (m.title.as_str(), m.to_get)),
                 ));
                 if view.runs {
                     buttons.push(button(SETUP, words::SET_UP, true));
@@ -896,7 +920,9 @@ pub fn tree(view: &View, around: &Around) -> Value {
                         } else {
                             line = Some((words::no_video_model_yet(), "attention"));
                         }
-                        buttons.push(models_button());
+                        if around.models {
+                            buttons.push(models_button());
+                        }
                         buttons.push(button(CHECK, words::CHECK, true));
                     }
                 }
@@ -917,7 +943,9 @@ pub fn tree(view: &View, around: &Around) -> Value {
                 if view.runs {
                     buttons.push(button(GET, &words::get(&model.title), true));
                 }
-                buttons.push(models_button());
+                if around.models {
+                    buttons.push(models_button());
+                }
                 buttons.push(button(CHECK, words::CHECK, true));
             }
             Phase::Waking => {
@@ -958,7 +986,7 @@ pub fn tree(view: &View, around: &Around) -> Value {
                 let text = match l.as_ref().filter(|_| view.runs) {
                     Some(t) => t.clone(),
                     None if view.runs => words::NOT_FINISHED_LINE.to_string(),
-                    None => NO_RUN.to_string(),
+                    None => format!("{} {NO_RUN}", words::STOPPED_EARLY),
                 };
                 line = Some((text, "attention"));
                 note = None;
@@ -967,6 +995,8 @@ pub fn tree(view: &View, around: &Around) -> Value {
                 }
                 if view.runs {
                     buttons.push(button(CARRY, words::CARRY_ON, true));
+                } else {
+                    buttons.push(button(RECHECK, words::CHECK_AGAIN, true));
                 }
             }
             Phase::Setting(s) => {
@@ -1079,7 +1109,7 @@ pub fn tree(view: &View, around: &Around) -> Value {
             node(
                 "section",
                 FOLDERS,
-                json!({"title": words::WHICH_FOLDERS, "open": false}),
+                json!({"title": words::WHICH_FOLDERS, "open": view.folders_open}),
             ),
             rows,
         ));
@@ -1103,7 +1133,8 @@ fn models_button() -> Value {
 }
 
 /// Said where a run can't be started yet (this build), in place of a line that names Set up.
-pub const NO_RUN: &str = "Setting up from here isn't ready in this version of Hideout. Update Hideout when a newer version is out.";
+pub const NO_RUN: &str =
+    "This version of Hideout can't set it up yet. Update Hideout when a newer version is out.";
 
 /// The question for the online parts.
 fn parts_question(parts: usize, hosts: &[String], free: Option<u64>, drive: &str) -> Value {

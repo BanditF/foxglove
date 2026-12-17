@@ -49,6 +49,8 @@ const MODEL: &str = "qwen/qwen4-35b-a3b";
 const VECTORS: &str = "../hideout-panels/tests/vectors/workbench-maker.json";
 const GB: u64 = 1 << 30;
 const USERS: &str = r"NT AUTHORITY\Authenticated Users";
+/// How the account reads in Which folders.
+const USERS_SAID: &str = "Authenticated Users (every account that signs in to this PC)";
 /// Not a real folder: nothing in these tests reads or writes under it.
 const DATA: &str = r"C:\Users\you\AppData\Roaming\Hideout\workbench";
 
@@ -890,6 +892,27 @@ fn cases() -> Vec<(&'static str, Case)> {
         "g4-eng-narrow-ready-asleep",
         plain(v(Phase::Asleep { model: None })),
     ));
+    // Which folders open, with this PC's real folders and long program paths: each path is shown
+    // whole (wrapped, never cut), at 100% and 150% and at the narrow width.
+    let open = |view: &View| {
+        let mut view = view.clone();
+        view.folders_open = true;
+        plain(view)
+    };
+    let above = out
+        .iter()
+        .find(|(n, _)| *n == "g4-eng-cant-above-thispc")
+        .map(|(_, c)| c.view.clone())
+        .unwrap();
+    let python = out
+        .iter()
+        .find(|(n, _)| *n == "g4-eng-cant-tool-python")
+        .map(|(_, c)| c.view.clone())
+        .unwrap();
+    out.push(("g4-eng-cant-above-thispc-open", open(&above)));
+    out.push(("g4-eng-cant-tool-python-open", open(&python)));
+    out.push(("g4-eng-narrow-cant-above-thispc-open", open(&above)));
+    out.push(("g4-eng-narrow-cant-tool-python-open", open(&python)));
     out.push((
         "g4-eng-narrow-gaming",
         Case {
@@ -956,11 +979,11 @@ fn on_a_pc_like_this_one_the_block_says_it_cant_be_set_up_before_anything_is_off
     );
     let line = prop(&b, "wb-engine-gen-line", "text");
     assert!(
-        line.starts_with("Other accounts on this PC can rename or delete C:\\AI, the folder the picture and video maker would go in"),
+        line.starts_with("Other accounts on this PC can rename or delete C:\\AI, a folder the picture and video maker would go inside, so a program could be swapped into it. Windows sets up new folders this way, so nothing is wrong with this PC, and nothing was set up or changed."),
         "{line}"
     );
     assert!(
-        line.contains("Nothing was set up or changed.")
+        line.contains("nothing was set up or changed.")
             && line.ends_with("Then press Check again."),
         "{line}"
     );
@@ -977,9 +1000,9 @@ fn on_a_pc_like_this_one_the_block_says_it_cant_be_set_up_before_anything_is_off
     assert_eq!(
         rows,
         [
-            format!(r"C:\AI: {USERS} can rename or delete it"),
-            format!(r"C:\AI\runtimes: {USERS} can rename or delete it"),
-            format!(r"C:\AI\runtimes\hideout: {USERS} can rename or delete it"),
+            format!(r"C:\AI: {USERS_SAID} can rename or delete it"),
+            format!(r"C:\AI\runtimes: {USERS_SAID} can rename or delete it"),
+            format!(r"C:\AI\runtimes\hideout: {USERS_SAID} can rename or delete it"),
         ]
     );
     // The only button is Check again; no card, no Download, no Set up.
@@ -1107,7 +1130,7 @@ fn each_program_that_is_missing_or_refused_says_which_and_what_to_do() {
     assert!(
         folders
             .iter()
-            .all(|f| f.words().ends_with(&format!("{USERS} can change it"))),
+            .all(|f| f.words().ends_with(&format!("{USERS_SAID} can change it"))),
         "{folders:?}"
     );
     assert!(!folders.is_empty());
@@ -1157,7 +1180,7 @@ fn each_program_that_is_missing_or_refused_says_which_and_what_to_do() {
     assert!(line.contains("Hideout never changes who can use a folder."));
     assert_eq!(
         folders[0].words(),
-        format!(r"C:\AI\runtimes\hideout\comfyui: {USERS} can change what's in it")
+        format!(r"C:\AI\runtimes\hideout\comfyui: {USERS_SAID} can change what's in it")
     );
 }
 
@@ -1843,14 +1866,20 @@ fn the_video_model_missing_is_said_with_the_button_to_get_it_and_models() {
         prop(&b, "wb-engine-gen-line", "text"),
         format!("No video model is on this PC yet, so videos can't be made. Press Get {} to download it, or pick another under Models.", mm.title)
     );
+    // This page has no Models section, so Go to Models (which opens it) isn't drawn.
     assert_eq!(
         buttons(&b),
-        [
-            format!("Get {}\u{2026}", mm.title),
-            "Go to Models".to_string(),
-            "Check".to_string()
-        ]
+        [format!("Get {}\u{2026}", mm.title), "Check".to_string()]
     );
+    // Where the Models section is on the page, it is drawn and opens it.
+    let ready = v(Phase::Asleep {
+        model: Some(mm.clone()),
+    });
+    let around = hideout_workbench::maker::Around {
+        models: true,
+        ..Default::default()
+    };
+    let b = Maker::fixed(ready).rows(&around).unwrap();
     let models = find(&b, "wb-engine-gen-models").unwrap();
     assert_eq!(models["props"]["opens"], "page#wb-models");
     // Without a run to start, Get is not drawn and the line doesn't name it.
@@ -1864,7 +1893,7 @@ fn the_video_model_missing_is_said_with_the_button_to_get_it_and_models() {
     });
     let b = block(&app(m).page_tree());
     assert!(!prop(&b, "wb-engine-gen-line", "text").contains("Press Get"));
-    assert_eq!(buttons(&b), ["Go to Models", "Check"]);
+    assert_eq!(buttons(&b), ["Check"]);
 }
 
 #[test]
@@ -2261,4 +2290,163 @@ fn the_precheck_reads_nothing_it_was_not_given_and_never_runs_a_program() {
     assert!(found.cant.is_none());
     assert_eq!(found.cx.drive, "C:");
     assert_eq!(found.cx.python, "3.12");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests: Check again is seen, and the overrides speak only over a maker that is ready.
+
+#[test]
+fn check_again_on_this_pc_says_checking_then_the_answer() {
+    let pc = Pc::this_pc();
+    let mut m = Maker::new(pin(), pc.seams(), PathBuf::from(DATA), Ready::all());
+    // The first reading is in.
+    let mut a = app(Maker::new(
+        pin(),
+        pc.seams(),
+        PathBuf::from(DATA),
+        Ready::all(),
+    ));
+    let mut h = hub();
+    visible(&mut a, &mut h);
+    assert_eq!(
+        prop(&block(&a.page_tree()), "wb-engine-gen-state", "value"),
+        "Can't be set up here yet"
+    );
+    // Press Check again: until the answer arrives the block says Checking, with no buttons.
+    m.made(Made::Probed {
+        found: Box::new(Pc::this_pc().probe()),
+        verdict: None,
+        press: None,
+    });
+    h.send(
+        &mut a,
+        call(
+            7,
+            "ui.event",
+            json!({"panel": PANEL, "node": "wb-engine-gen-recheck", "kind": "click", "value": Value::Null}),
+        ),
+    );
+    let during = block(&a.page_tree());
+    assert_eq!(
+        prop(&during, "wb-engine-gen-state", "value"),
+        "Checking\u{2026}"
+    );
+    assert!(buttons(&during).is_empty());
+    for _ in 0..20 {
+        if !a.maker().pending() {
+            break;
+        }
+        assert!(a.pump(Duration::from_secs(30)));
+    }
+    let after = block(&a.page_tree());
+    assert_eq!(
+        prop(&after, "wb-engine-gen-state", "value"),
+        "Can't be set up here yet"
+    );
+    assert_eq!(prop(&after, "wb-engine-gen-said", "label"), "Check again");
+    assert_eq!(
+        prop(&after, "wb-engine-gen-said", "value"),
+        "Checked again. It still can't be set up here yet."
+    );
+}
+
+#[test]
+fn gaming_and_the_reservation_cover_only_a_maker_that_is_ready() {
+    let mm = minimax();
+    let not_ready = [
+        (
+            "not set up",
+            Phase::NotSet {
+                free: None,
+                model: None,
+                line: None,
+            },
+            "Not set up",
+        ),
+        ("checking", Phase::Checking, "Checking\u{2026}"),
+        ("not known", Phase::NotKnown, "Not known. Press Check."),
+        (
+            "not checked",
+            Phase::NotChecked,
+            "Not checked yet. Press Check.",
+        ),
+        (
+            "not ready version",
+            Phase::NotReadyVersion,
+            "Not ready in this version",
+        ),
+        (
+            "can't start",
+            Phase::CantStart(GenFailure::PortTaken),
+            "Can't start",
+        ),
+        (
+            "can't be set up",
+            Phase::Cant {
+                why: Cant::NoUv,
+                folders: vec![],
+            },
+            "Can't be set up here yet",
+        ),
+    ];
+    for (name, phase, want) in not_ready {
+        for (gaming, reserved) in [(true, false), (false, true)] {
+            let case = Case {
+                view: v(phase.clone()),
+                gaming: gaming.then(|| vec!["Rust".to_string()]),
+                reserved,
+            };
+            let b = block(&page_of(&case));
+            assert_eq!(prop(&b, "wb-engine-gen-state", "value"), want, "{name}");
+        }
+    }
+    let ready = [
+        Phase::Asleep { model: None },
+        Phase::Waking,
+        Phase::Making { video: false },
+        Phase::Awake,
+        Phase::Declined {
+            model: mm,
+            line: "x".into(),
+        },
+    ];
+    for phase in ready {
+        let g = Case {
+            view: v(phase.clone()),
+            gaming: Some(vec!["Rust".into()]),
+            reserved: false,
+        };
+        assert_eq!(
+            prop(&block(&page_of(&g)), "wb-engine-gen-state", "value"),
+            "Paused"
+        );
+        let r = Case {
+            view: v(phase),
+            gaming: None,
+            reserved: true,
+        };
+        assert_eq!(
+            prop(&block(&page_of(&r)), "wb-engine-gen-state", "value"),
+            "Ready after the game."
+        );
+    }
+}
+
+#[test]
+fn accounts_are_said_in_plain_words() {
+    assert_eq!(
+        words::account(r"NT AUTHORITY\Authenticated Users"),
+        "Authenticated Users (every account that signs in to this PC)"
+    );
+    assert_eq!(
+        words::account(r"BUILTIN\Users"),
+        "Users (every account on this PC)"
+    );
+    assert_eq!(words::account(r"FOX\someone"), r"FOX\someone");
+    // A drive that isn't known never reads "drive this drive".
+    assert!(!words::not_set_up("").contains("drive this drive"));
+    assert!(words::not_set_up("").contains("on this drive and"));
+    assert!(
+        words::not_set_up_note(None, "", None).starts_with("Free space on this drive not known.")
+    );
 }

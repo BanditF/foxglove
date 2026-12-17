@@ -1482,6 +1482,7 @@ impl Service {
         if self.generate.shown() {
             kids.extend(self.library.section(self.store.dir()));
         }
+        let models_here = kids.iter().any(|k| k["id"] == "wb-models");
         let mut engines = crate::engines::section_say(
             &self.readiness,
             self.reserved,
@@ -1501,6 +1502,7 @@ impl Service {
                 cause: cause.clone(),
                 reserved: self.reserved,
                 finishing: None,
+                models: models_here,
             };
             rows.extend(self.maker.rows(&around));
         }

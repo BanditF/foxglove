@@ -62,10 +62,18 @@ pub fn get(model: &str) -> String {
 
 /// E1: what setting up is, how much it takes, and that nothing is sent anywhere.
 pub fn not_set_up(drive: &str) -> String {
-    let letter = drive.trim_end_matches(':');
+    let on = on_drive(drive);
     format!(
-        "Pictures and videos are made on this PC by a free picture and video maker. Setting it up takes about {INSTALLED} on drive {letter} and asks you before each download. Nothing is sent anywhere."
+        "Pictures and videos are made on this PC by a free picture and video maker. Setting it up takes about {INSTALLED} on {on} and asks you before each download. Nothing is sent anywhere."
     )
+}
+
+/// "drive C" for `C:`, and "this drive" where the folder isn't on a lettered drive.
+pub fn on_drive(drive: &str) -> String {
+    match drive.strip_suffix(':') {
+        Some(l) if !l.is_empty() => format!("drive {l}"),
+        _ => "this drive".to_string(),
+    }
 }
 
 /// E1's note: the free space, then (when the model used for videos isn't all here) what it asks
@@ -75,10 +83,10 @@ pub fn not_set_up_note(
     drive: &str,
     model: Option<(&str, Option<u64>)>,
 ) -> String {
-    let letter = drive.trim_end_matches(':');
+    let on = on_drive(drive);
     let mut s = match free {
-        Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
-        None => format!("Free space on drive {letter} not known."),
+        Some(f) => format!("{} free on {on}.", bytes_words(f, false)),
+        None => format!("Free space on {on} not known."),
     };
     if let Some((title, to_get)) = model {
         let size = to_get.map_or(String::new(), |b| {
@@ -139,6 +147,13 @@ pub fn needs_repair(folder: &str) -> String {
 }
 
 /// E14.
+/// Said before NO_RUN where a stopped setting up can't be carried on yet.
+pub const STOPPED_EARLY: &str =
+    "Setting up stopped before the end. What was already downloaded is kept.";
+
+/// The answer to Check again when it still can't be set up here.
+pub const STILL_CANT: &str = "Checked again. It still can't be set up here yet.";
+
 pub const NOT_FINISHED_LINE: &str = "Setting up stopped before the end. What was already downloaded is kept. Press Carry on to finish it.";
 
 /// E17.
@@ -248,10 +263,34 @@ pub struct Folder {
     pub why: Problem,
 }
 
+/// An account as the user reads it: Windows' own prefix dropped, and the well-known groups said
+/// in plain words. Any other account is shown as Windows gives it.
+pub fn account(who: &str) -> String {
+    let name = ["NT AUTHORITY\\", "BUILTIN\\"]
+        .iter()
+        .find_map(|p| who.strip_prefix(p))
+        .unwrap_or(who);
+    match name {
+        "Authenticated Users" => {
+            "Authenticated Users (every account that signs in to this PC)".into()
+        }
+        "Users" => "Users (every account on this PC)".into(),
+        "Everyone" => "Everyone (every account, and visitors)".into(),
+        other => other.to_string(),
+    }
+}
+
 impl Folder {
     pub fn words(&self) -> String {
         let p = &self.path;
-        match &self.why {
+        let why = match &self.why {
+            Problem::Owner(w) => Problem::Owner(account(w)),
+            Problem::Rename(w) => Problem::Rename(account(w)),
+            Problem::ChangeIn(w) => Problem::ChangeIn(account(w)),
+            Problem::Change(w) => Problem::Change(account(w)),
+            Problem::Link => Problem::Link,
+        };
+        match &why {
             Problem::Link => format!("{p}: a link to another place"),
             Problem::Owner(who) => format!("{p}: belongs to {who}"),
             Problem::Rename(who) => format!("{p}: {who} can rename or delete it"),
@@ -341,10 +380,13 @@ impl Cant {
         match self {
             Cant::Settings => "The settings that came with Hideout for the picture and video maker were changed, so nothing was set up. Reinstall Hideout, then press Check again.".into(),
             Cant::Hard => format!("A folder on the way to {root} is a link to another place or belongs to another account, so nothing was set up or changed. Have an administrator fix the folders listed under Which folders, then press Check again."),
-            Cant::Above => format!("Other accounts on this PC can rename or delete {top}, the folder the picture and video maker would go in, so a program could be swapped into it. Nothing was set up or changed. Wait for a Hideout update that puts it in a folder only you can change, or have an administrator remove other accounts' rights to rename or delete the folders listed under Which folders. Then press Check again."),
+            Cant::Above => format!("Other accounts on this PC can rename or delete {top}, a folder the picture and video maker would go inside, so a program could be swapped into it. Windows sets up new folders this way, so nothing is wrong with this PC, and nothing was set up or changed. Wait for a Hideout update that puts it in a folder only you can change, or have an administrator remove other accounts' rights to rename or delete the folders listed under Which folders. Then press Check again."),
             Cant::NotLocked => format!("Other accounts on this PC can change what is in {root}, so nothing was set up or changed. Hideout never changes who can use a folder. Have an administrator make {root} changeable only by you, Windows and administrators, then press Check again."),
             Cant::Unreadable => format!("Hideout couldn't read who can change {root}, so nothing was set up. Close programs that may be using it, then press Check again."),
-            Cant::Python => "Setting up runs Python 3.12, which is on this PC, but other accounts can change it where it is installed, so it isn't used. Reinstall Python 3.12 with \"Install for all users\" ticked (it then goes in C:\\Program Files), then press Check again.".into(),
+            Cant::Python => {
+                let v = &cx.python;
+                format!("Setting up runs Python {v}, which is on this PC, but other accounts can change it where it is installed, so it isn't used. Reinstall Python {v} with \"Install for all users\" ticked (it then goes in C:\\Program Files), then press Check again.")
+            }
             Cant::Uv => "Setting up runs uv, which is on this PC, but other accounts can change it where it is, so it isn't used. Put uv in a folder only you and administrators can change, then press Check again.".into(),
             Cant::ProgramUnreadable => "Hideout couldn't read who can change a program that setting up runs, so nothing was set up. Close programs that may be using it, then press Check again.".into(),
             Cant::Inside => format!("Something already in {root} is a link or can be changed by other accounts, so nothing in it was used and nothing was touched. Empty {root} (Show folder opens it), then press Check again."),
@@ -561,11 +603,11 @@ pub fn landing(f: &Failure, cx: &Cx, top: &str) -> Landing {
 }
 
 fn disk(drive: &str) -> Landing {
-    let letter = drive.trim_end_matches(':');
+    let on = on_drive(drive);
     Landing::at(
         Land::NotFinished,
         format!(
-            "The disk wouldn't take the files. Check that drive {letter} has room and isn't failing, then press Carry on."
+            "The disk wouldn't take the files. Check that {on} has room and isn't failing, then press Carry on."
         ),
     )
 }
