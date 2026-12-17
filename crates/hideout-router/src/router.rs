@@ -666,16 +666,19 @@ pub struct Router {
     fact_writers: HashMap<String, String>,
     /// The user's Gaming mode toggle (`[gaming] on`): see [`crate::gaming`].
     gaming_toggle: bool,
-    /// A game from the games list runs (the app watch), and the user turned gaming off while it
-    /// did: ignored until it exits.
-    gaming_game: bool,
-    gaming_ignore_game: bool,
-    /// The exe file name of the running game, for the change log only (never a path).
-    gaming_game_name: Option<String>,
+    /// The game processes from the games list that run (the app watch), in start order.
+    gaming_procs: Vec<crate::gaming::Proc>,
+    /// The processes the user set aside ("I'm not gaming", or an off click while a game held
+    /// gaming): ignored until each exits. Memory only.
+    gaming_aside: std::collections::BTreeSet<(u32, u64)>,
+    /// Whether the app watch has reported yet, and still can.
+    gaming_check: crate::gaming::Check,
     /// What the gaming change log last said: (on, why) and since when; and whether the keyboard
     /// layer counted then. A line goes out only when (on, why) or the layer changes.
     gaming_logged: (bool, Option<crate::gaming::Why>, std::time::Instant),
     gaming_logged_layer: bool,
+    /// The check the log last said.
+    gaming_logged_check: crate::gaming::Check,
     /// Method areas the accepted root-signed catalogs assign, with the module id (§6.3, §13.6):
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
@@ -836,11 +839,12 @@ impl Router {
             held_apps: HashMap::new(),
             fact_writers: HashMap::new(),
             gaming_toggle: false,
-            gaming_game: false,
-            gaming_ignore_game: false,
-            gaming_game_name: None,
+            gaming_procs: Vec::new(),
+            gaming_aside: Default::default(),
+            gaming_check: crate::gaming::Check::default(),
             gaming_logged: (false, None, std::time::Instant::now()),
             gaming_logged_layer: false,
+            gaming_logged_check: crate::gaming::Check::default(),
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
             // made anywhere else never reaches the user's own store.
@@ -860,6 +864,10 @@ impl Router {
         r.facts.insert("hub.safe_mode".into(), json!(safe));
         // Always published, `false` included: a reader that finds no value is on an older hub.
         r.facts.insert(crate::gaming::FACT.into(), json!(false));
+        r.facts.insert(
+            crate::gaming::GAMES_FACT.into(),
+            crate::gaming::Reading::OFF.games_fact(),
+        );
         r
     }
 
@@ -2406,13 +2414,20 @@ impl Router {
     }
 
     /// Where gaming stands now: whether compute is held ([`crate::gaming::holds_compute`]) and the
-    /// reason to show ([`crate::gaming::derive`]), over the inputs the router holds.
+    /// reason to show ([`crate::gaming::derive`]).
     pub fn gaming(&self) -> crate::gaming::View {
-        let inputs = self.gaming_inputs();
+        let r = self.gaming_reading();
         crate::gaming::View {
-            on: crate::gaming::holds_compute(inputs),
-            why: crate::gaming::derive(inputs).1,
+            on: r.on,
+            why: r.why,
         }
+    }
+
+    /// The whole reading: [`Self::gaming`] plus whether the hub can see games and the games' names.
+    pub fn gaming_reading(&self) -> crate::gaming::Reading {
+        let (running, set_aside) =
+            crate::gaming::split_games(&self.gaming_procs, &self.gaming_aside);
+        crate::gaming::Reading::new(self.gaming_inputs(&running, &set_aside), running, set_aside)
     }
 
     /// A module that wrote `keyboard.game_mode` and has no connection left takes its word back:
@@ -2431,7 +2446,7 @@ impl Router {
         self.gaming_toggle
     }
 
-    fn gaming_inputs(&self) -> crate::gaming::Inputs {
+    fn gaming_inputs(&self, running: &[String], set_aside: &[String]) -> crate::gaming::Inputs {
         use crate::gaming::KEYBOARD_FACT;
         crate::gaming::Inputs {
             toggle: self.gaming_toggle,
@@ -2442,25 +2457,89 @@ impl Router {
                 .fact_owners
                 .iter()
                 .any(|r| key_matches(&r.pattern, KEYBOARD_FACT)),
-            game_running: self.gaming_game,
-            ignore_game: self.gaming_ignore_game,
+            game_running: !running.is_empty(),
+            set_aside: running.is_empty() && !set_aside.is_empty(),
+            check: self.gaming_check,
         }
     }
 
+    /// Sets every game that runs now aside until its process exits. The names that were holding
+    /// are returned, for the log.
+    fn gaming_set_aside_all(&mut self) -> Vec<String> {
+        let (holding, _) = crate::gaming::split_games(&self.gaming_procs, &self.gaming_aside);
+        self.gaming_aside
+            .extend(self.gaming_procs.iter().map(crate::gaming::Proc::id));
+        holding
+    }
+
     /// The user's click on **Gaming mode** (or the saved setting at start). On: gaming is on
-    /// until the user turns it off. Off: the toggle goes, and a running game that holds gaming on
-    /// is set aside until it exits, so one click always turns it off (the keyboard layer holds
-    /// nothing, so there is nothing to override there). The caller saves `[gaming] on`.
+    /// until the user turns it off; what was set aside stays set aside. Off: the toggle goes, and
+    /// every game that runs now is set aside until its process exits, so one click always turns
+    /// the hold off (the keyboard layer holds nothing, so there is nothing to override there).
+    /// The caller saves `[gaming] on`.
     pub fn set_gaming_toggle(&mut self, on: bool) -> Vec<Out> {
         self.gaming_toggle = on;
-        self.gaming_ignore_game = !on && self.gaming_game;
+        if !on {
+            self.gaming_set_aside_all();
+        }
         let mut out = Vec::new();
         self.gaming_sync(&mut out);
         out
     }
 
-    /// The app watch says whether a game from the games list runs (v1.42). Turning on joins
-    /// gaming; the exit takes it back, and ends the user's off click for that game.
+    /// The user's **I'm not gaming**: every game that runs now is set aside until its own process
+    /// exits. Nothing is saved, and the toggle is not touched: while it is on, it still holds. A
+    /// game that starts later, or the same game started again, holds again.
+    pub fn set_gaming_not_gaming(&mut self) -> Vec<Out> {
+        let set = self.gaming_set_aside_all();
+        let mut out = Vec::new();
+        if !set.is_empty() {
+            out.push(Out::Log(format!(
+                "Gaming mode: \"I'm not gaming\" from the tray (set aside: {})",
+                set.join(", ")
+            )));
+        }
+        self.gaming_sync(&mut out);
+        out
+    }
+
+    /// The app watch is about to report: until its first scan the check is unknown
+    /// ([`crate::gaming::Check::Checking`]). Called once, where the watch is started; a hub that
+    /// never watches games never calls it and reads `ok`.
+    pub fn set_gaming_watch_expected(&mut self) -> Vec<Out> {
+        self.set_gaming_check(crate::gaming::Check::Checking)
+    }
+
+    /// The app watch's answer (v1.42): the game processes that run now, in start order, with
+    /// their names. The first one ends the check. A process that is gone is no longer set aside;
+    /// a new one (the same game started again, a new id or creation time) holds again.
+    pub fn set_gaming_games(&mut self, procs: Vec<crate::gaming::Proc>) -> Vec<Out> {
+        self.gaming_check = crate::gaming::Check::Ok;
+        self.gaming_procs = procs;
+        self.gaming_aside
+            .retain(|id| self.gaming_procs.iter().any(|p| p.id() == *id));
+        let mut out = Vec::new();
+        self.gaming_sync(&mut out);
+        out
+    }
+
+    /// The app watch ended or could not start: games can't be seen, so none is known to run,
+    /// and nothing set aside is kept. The check reads `unavailable`, not off.
+    pub fn set_gaming_watch_ended(&mut self) -> Vec<Out> {
+        self.gaming_procs.clear();
+        self.gaming_aside.clear();
+        self.set_gaming_check(crate::gaming::Check::Unavailable)
+    }
+
+    fn set_gaming_check(&mut self, check: crate::gaming::Check) -> Vec<Out> {
+        self.gaming_check = check;
+        let mut out = Vec::new();
+        self.gaming_sync(&mut out);
+        out
+    }
+
+    /// A game runs, or none does, with no names: the older one-bool answer, a game being the one
+    /// process. Tests and callers that know no more use it.
     pub fn set_gaming_game(&mut self, running: bool) -> Vec<Out> {
         self.set_gaming_game_named(running, None)
     }
@@ -2468,42 +2547,55 @@ impl Router {
     /// [`Self::set_gaming_game`] with the game's exe file name, for the change log. Any path
     /// part is cut off here too; the name is never shown anywhere else.
     pub fn set_gaming_game_named(&mut self, running: bool, name: Option<String>) -> Vec<Out> {
-        self.gaming_game = running;
-        self.gaming_game_name = name.filter(|_| running).map(|n| {
-            n.rsplit(['\\', '/'])
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(64)
-                .collect()
-        });
-        let mut out = Vec::new();
-        self.gaming_sync(&mut out);
-        out
+        let exe: String = name
+            .as_deref()
+            .and_then(|n| n.rsplit(['\\', '/']).next())
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect();
+        // One process with a fixed identity: it ends when the bool goes false.
+        self.set_gaming_games(if running {
+            vec![crate::gaming::Proc {
+                pid: 1,
+                created: 1,
+                name: if exe.is_empty() {
+                    "a game".into()
+                } else {
+                    exe.clone()
+                },
+                exe,
+            }]
+        } else {
+            Vec::new()
+        })
     }
 
-    /// Publishes `hub.gaming` and `hub.gaming.why` when what [`Self::gaming`] says changed.
+    /// Publishes `hub.gaming`, `hub.gaming.why` and `hub.gaming.games` when what
+    /// [`Self::gaming`] says changed.
     fn gaming_sync(&mut self, out: &mut Vec<Out>) {
-        // The override ends with the game it overrides.
-        if !self.gaming_game {
-            self.gaming_ignore_game = false;
-        }
-        let v = self.gaming();
-        self.gaming_log(v, out);
+        let v = self.gaming_reading();
+        self.gaming_log(&v, out);
         self.set_fact(crate::gaming::FACT, json!(v.on), out);
         let why = v.why.map_or(Value::Null, |w| json!(w.token()));
         self.set_fact(crate::gaming::WHY_FACT, why, out);
+        self.set_fact(crate::gaming::GAMES_FACT, v.games_fact(), out);
     }
 
     /// The gaming change log: one line when (on, why) changed, one when the keyboard layer
-    /// appears as a hint only. Nothing for a recompute that changed neither, and nothing per
-    /// fact read. Why the flag flipped is otherwise lost (#1987).
-    fn gaming_log(&mut self, v: crate::gaming::View, out: &mut Vec<Out>) {
-        let i = self.gaming_inputs();
+    /// appears as a hint only, one when the check changes. Nothing for a recompute that changed
+    /// none, and nothing per fact read. Why the flag flipped is otherwise lost (#1987).
+    fn gaming_log(&mut self, v: &crate::gaming::Reading, out: &mut Vec<Out>) {
+        let i = self.gaming_inputs(&v.running, &v.set_aside);
         let (was_on, was_why, since) = self.gaming_logged;
         if (v.on, v.why) != (was_on, was_why) && (v.on || was_on) {
             let line = if v.on {
-                let game = self.gaming_game_name.as_deref().filter(|n| !n.is_empty());
+                let game = self
+                    .gaming_procs
+                    .iter()
+                    .find(|p| !self.gaming_aside.contains(&p.id()))
+                    .map(|p| p.exe.as_str())
+                    .filter(|n| !n.is_empty());
                 format!(
                     "gaming: on (why={}; game={}; inputs: toggle={} game={} keyboard_layer={} owner_live={})",
                     v.why.map_or("none", |w| w.token()),
@@ -2532,6 +2624,14 @@ impl Router {
             ));
         }
         self.gaming_logged_layer = layer;
+        if v.check != self.gaming_logged_check {
+            out.push(Out::Log(format!(
+                "gaming: the game check is now {} (was {})",
+                v.check.token(),
+                self.gaming_logged_check.token()
+            )));
+            self.gaming_logged_check = v.check;
+        }
     }
 
     /// Whether Hideout starts at sign-in changed (or is first known): the fact

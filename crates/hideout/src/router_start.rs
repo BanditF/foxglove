@@ -452,9 +452,13 @@ pub fn start(
         apps
     } else {
         let h = hub.clone();
+        // Until the first scan the hub says "checking", not "no game" (Windows only: elsewhere
+        // the watch never starts, so nothing would end the check).
+        #[cfg(windows)]
+        hub.act(|r| r.set_gaming_watch_expected());
         apps.with_games(
             hideout_appwatch::GameList::load(home),
-            Box::new(move |on, name| h.act(|r| r.set_gaming_game_named(on, name))),
+            Box::new(move |report| h.act(|r| gaming_report(r, report))),
         )
     };
     // Modules that join or leave later add and drop their names through the same control
@@ -2063,3 +2067,25 @@ mod log_line_tests {
 #[cfg(test)]
 #[path = "router_start_quit_tests.rs"]
 mod quit_tests;
+
+/// What the app watch tells the router about games (contract v1.42, v1.50): the processes that
+/// run, or that the watch ended.
+fn gaming_report(
+    r: &mut hideout_router::Router,
+    report: hideout_appwatch::GameReport,
+) -> Vec<hideout_router::Out> {
+    match report {
+        hideout_appwatch::GameReport::Scanned(procs) => r.set_gaming_games(
+            procs
+                .into_iter()
+                .map(|p| hideout_router::gaming::Proc {
+                    pid: p.pid,
+                    created: p.created,
+                    exe: p.exe,
+                    name: p.name,
+                })
+                .collect(),
+        ),
+        hideout_appwatch::GameReport::Ended => r.set_gaming_watch_ended(),
+    }
+}

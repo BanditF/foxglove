@@ -15,8 +15,11 @@
 //! area make one). With no app to watch, no thread starts.
 //!
 //! A second class, games (v1.42): a process whose exe is in the games list ([`GameList`]) counts
-//! as "a game runs" while it lives, by the same events. It is one bool for the hub
-//! ([`GameSink`]) plus the exe file name for the hub's log, and the list is data (`games.toml`).
+//! as "a game runs" while it lives, by the same events. The hub hears the game processes that
+//! live ([`GameSink`], [`GameReport`]): each with an identity (process id and creation time), the
+//! exe file name for the hub's log and a name (the last folder of the `games.toml` line it
+//! matched). It also hears once that the first scan is done, even with no game, and once that
+//! the watch ended. The list is data (`games.toml`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -45,9 +48,32 @@ pub type Changes = Vec<(String, Value)>;
 /// Where the facts go (the router's `publish`).
 pub type Sink = Box<dyn Fn(Changes) + Send>;
 
-/// Where "a game runs" goes: `true` while any game process lives, called on each change (and
-/// once at the start when a game already runs).
-pub type GameSink = Box<dyn Fn(bool, Option<String>) + Send>;
+/// One running game process, as the hub is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameProc {
+    /// The process id. Windows reuses ids, so it is only an identity together with `created`.
+    pub pid: u32,
+    /// The process's creation time (Windows FILETIME ticks; 0 when it couldn't be read).
+    pub created: u64,
+    /// The exe file name (never a path or a window title), for the hub's log only.
+    pub exe: String,
+    /// The game's name: the last folder of the `games.toml` line the exe matched. Two processes
+    /// of one folder have one name, so they are one game.
+    pub name: String,
+}
+
+/// What the game sink hears.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameReport {
+    /// The game processes that live now, in start order: the first scan's answer (also with
+    /// none), and again on each change.
+    Scanned(Vec<GameProc>),
+    /// The watch ended: it can no longer say whether a game runs. Said once.
+    Ended,
+}
+
+/// Where the game reports go, called on the first scan and on each change after it.
+pub type GameSink = Box<dyn Fn(GameReport) + Send>;
 
 /// The file name of an exe given as a path or already bare: what the hub may log of a game
 /// (never the folder, never a window title).
@@ -66,9 +92,10 @@ pub struct Watch {
     published: BTreeMap<String, Value>,
     /// The games list, when games are watched, and the game processes that live.
     games: Option<GameList>,
-    game_pids: BTreeMap<u32, String>,
-    /// What the game sink was last told.
-    game_told: bool,
+    /// The game processes that live, in start order.
+    game_procs: Vec<GameProc>,
+    /// What the game sink was last told: nothing yet, the processes, or that the watch ended.
+    game_told: Option<GameReport>,
 }
 
 impl Watch {
@@ -104,33 +131,50 @@ impl Watch {
         self.games.as_ref().is_some_and(|g| g.is_game(exe_path))
     }
 
-    /// A game process `pid` runs.
-    pub fn game_started(&mut self, pid: u32, exe_name: &str) {
-        self.game_pids.insert(pid, exe_name.to_string());
+    /// The name of the game `exe_path` (a full path) is, when it is one: the last folder of the
+    /// `games.toml` line it matched.
+    pub fn game_label(&self, exe_path: &str) -> Option<String> {
+        self.games.as_ref().and_then(|g| g.game_name(exe_path))
     }
 
-    /// The exe file name (never a path or a window title) of a running game, the one with the
-    /// lowest process id; none while no game runs. Only for the hub's log.
-    pub fn game_name(&self) -> Option<String> {
-        self.game_pids.values().next().cloned()
+    /// A game process `pid` (created at `created`) runs. An id that is already known is a new
+    /// process: the old one ended unseen.
+    pub fn game_started(&mut self, pid: u32, created: u64, exe_name: &str, name: &str) {
+        self.game_procs.retain(|p| p.pid != pid);
+        self.game_procs.push(GameProc {
+            pid,
+            created,
+            exe: exe_name.to_string(),
+            name: name.to_string(),
+        });
     }
 
     /// Whether any game process lives.
     pub fn game_running(&self) -> bool {
-        !self.game_pids.is_empty()
+        !self.game_procs.is_empty()
     }
 
-    /// The new answer to "does a game run" when it changed since the last call.
-    pub fn game_change(&mut self) -> Option<bool> {
-        let now = self.game_running();
-        (now != std::mem::replace(&mut self.game_told, now)).then_some(now)
+    /// The report for the sink when it changed since the last call: always the first call (the
+    /// first scan is done, with or without a game), then only a different set of processes.
+    /// Nothing after the watch ended.
+    pub fn game_change(&mut self) -> Option<GameReport> {
+        let now = GameReport::Scanned(self.game_procs.clone());
+        if self.game_told.as_ref() == Some(&now) || self.game_told == Some(GameReport::Ended) {
+            return None;
+        }
+        self.game_told = Some(now.clone());
+        Some(now)
     }
 
-    /// The watch ends: no game can be known to run any more. Returns `Some(false)` when the
-    /// sink was last told one runs, so the hub never keeps a stale `true`.
-    pub fn game_stop(&mut self) -> Option<bool> {
-        self.game_pids.clear();
-        self.game_change()
+    /// The watch ends: no game can be known to run any more. Says so once, to a sink that was
+    /// told anything or not (the hub then reads "can't check", never "no game").
+    pub fn game_stop(&mut self) -> Option<GameReport> {
+        self.game_procs.clear();
+        if self.game_told == Some(GameReport::Ended) {
+            return None;
+        }
+        self.game_told = Some(GameReport::Ended);
+        Some(GameReport::Ended)
     }
 
     /// A watched process `pid` runs (`label` from [`Watch::watched`]). Returns whether the app
@@ -143,7 +187,7 @@ impl Watch {
     /// Process `pid` ended.
     pub fn ended(&mut self, pid: u32) {
         self.running.remove(&pid);
-        self.game_pids.remove(&pid);
+        self.game_procs.retain(|p| p.pid != pid);
     }
 
     /// Follows `names` from now on (a module joined or left while the hub runs, #1111).
@@ -165,7 +209,7 @@ impl Watch {
     }
 
     pub fn is_running(&self, pid: u32) -> bool {
-        self.running.contains_key(&pid) || self.game_pids.contains_key(&pid)
+        self.running.contains_key(&pid) || self.game_procs.iter().any(|p| p.pid == pid)
     }
 
     pub fn seen(&self) -> &BTreeSet<String> {
@@ -497,41 +541,104 @@ mod tests {
         assert!(w.changes().is_empty(), "said once");
     }
 
+    const STEAM: &str = r"C:\Program Files (x86)\Steam\steamapps\common";
+
+    fn scanned(w: &mut Watch) -> Vec<(u32, u64, String)> {
+        match w.game_change() {
+            Some(GameReport::Scanned(v)) => {
+                v.into_iter().map(|p| (p.pid, p.created, p.name)).collect()
+            }
+            other => panic!("expected a scan report, got {other:?}"),
+        }
+    }
+
     /// What the games class must hold, on the state alone (no window, no process): a game's
     /// process counts, a helper or a launcher never does, an exit clears it, two games hold it
     /// until both end.
     #[test]
-    fn a_game_process_holds_the_bool_until_it_ends() {
+    fn a_game_process_is_reported_until_it_ends() {
         let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
-        let tarkov = r"C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov";
+        let tarkov = format!(r"{STEAM}\Escape from Tarkov");
         assert!(!w.watches_games() && !w.is_game(&format!(r"{tarkov}\EscapeFromTarkov.exe")));
         w.set_games(GameList::shipped());
-        assert_eq!(
-            w.game_change(),
-            None,
-            "nothing runs: no change from the start"
-        );
+        // The first scan is done with no game: said, once.
+        assert!(scanned(&mut w).is_empty());
+        assert_eq!(w.game_change(), None);
         // The launcher alone, and a helper of the game, are not games.
-        assert!(!w
-            .is_game(r"C:\Program Files (x86)\Steam\steamapps\common\BsgLauncher\BsgLauncher.exe"));
+        assert!(!w.is_game(&format!(r"{STEAM}\BsgLauncher\BsgLauncher.exe")));
         assert!(!w.is_game(&format!(r"{tarkov}\UnityCrashHandler64.exe")));
         assert!(!w.game_running());
-        // The game starts: said once.
+        // The game starts: said once, with its name.
         assert!(w.is_game(&format!(r"{tarkov}\EscapeFromTarkov.exe")));
-        w.game_started(40, "a.exe");
-        assert!(w.is_running(40));
-        assert_eq!(w.game_change(), Some(true));
+        w.game_started(40, 100, "a.exe", "Escape from Tarkov");
+        assert!(w.is_running(40) && w.game_running());
+        assert_eq!(
+            scanned(&mut w),
+            vec![(40, 100, "Escape from Tarkov".into())]
+        );
         assert_eq!(w.game_change(), None);
-        w.game_started(41, "b.exe");
+        w.game_started(41, 101, "b.exe", "Rust");
         w.ended(40);
         assert_eq!(
-            w.game_change(),
-            None,
-            "one of two games ended: still gaming"
+            scanned(&mut w),
+            vec![(41, 101, "Rust".into())],
+            "one of two games ended: the other is still reported"
         );
         w.ended(41);
-        assert_eq!(w.game_change(), Some(false), "the exit clears it");
+        assert!(scanned(&mut w).is_empty(), "the exit clears it");
         assert_eq!(w.game_change(), None);
+    }
+
+    /// The name is the last folder of the line that matched, built-in and user lines alike; two
+    /// processes of one folder have one name.
+    #[test]
+    fn a_game_is_named_by_the_last_folder_of_its_line() {
+        let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
+        let user = GameList::parse("games = ['D:/Games/My Own Game/']").unwrap();
+        w.set_games(GameList::shipped().with(user));
+        let name = |p: &str| w.game_label(p);
+        assert_eq!(
+            name(&format!(
+                r"{STEAM}\Escape from Tarkov\Bin\EscapeFromTarkov.exe"
+            ))
+            .as_deref(),
+            Some("Escape from Tarkov")
+        );
+        assert_eq!(
+            name(&format!(r"{STEAM}\Escape from Tarkov Arena\a.exe")).as_deref(),
+            Some("Escape from Tarkov Arena")
+        );
+        assert_eq!(
+            name(r"d:\games\my own game\x\y.exe").as_deref(),
+            Some("My Own Game")
+        );
+        assert_eq!(name(&format!(r"{STEAM}\BsgLauncher\BsgLauncher.exe")), None);
+        assert_eq!(
+            name(&format!(r"{STEAM}\Rust\UnityCrashHandler64.exe")),
+            None
+        );
+        // Two processes of one folder: one name.
+        w.game_started(5, 1, "a.exe", "Rust");
+        w.game_started(6, 2, "b.exe", "Rust");
+        let v = scanned(&mut w);
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|p| p.2 == "Rust"));
+    }
+
+    /// Windows reuses process ids: the same id with a new creation time is a new process.
+    #[test]
+    fn a_reused_pid_with_a_new_creation_time_is_a_new_process() {
+        let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
+        w.set_games(GameList::shipped());
+        w.game_started(40, 100, "a.exe", "Rust");
+        assert_eq!(scanned(&mut w), vec![(40, 100, "Rust".into())]);
+        w.ended(40);
+        let _ = w.game_change();
+        w.game_started(40, 200, "a.exe", "Rust");
+        assert_eq!(scanned(&mut w), vec![(40, 200, "Rust".into())]);
+        // The exit was missed: the id came again, so the old process is replaced.
+        w.game_started(40, 300, "a.exe", "Rust");
+        assert_eq!(scanned(&mut w), vec![(40, 300, "Rust".into())]);
     }
 
     /// S2: an app a module names that is also a game's exe counts as both, and each ends alone.
@@ -539,33 +646,52 @@ mod tests {
     fn an_app_named_like_a_game_counts_as_both() {
         let mut w = Watch::new(names(&["escapefromtarkov"]), BTreeSet::new());
         w.set_games(GameList::shipped());
-        let exe = r"C:\Program Files (x86)\Steam\steamapps\common\Escape from Tarkov\EscapeFromTarkov.exe";
-        assert_eq!(w.watched(exe).as_deref(), Some("escapefromtarkov"));
-        assert!(w.is_game(exe));
+        let exe = format!(r"{STEAM}\Escape from Tarkov\EscapeFromTarkov.exe");
+        assert_eq!(w.watched(&exe).as_deref(), Some("escapefromtarkov"));
+        assert!(w.is_game(&exe));
+        let _ = w.game_change();
         w.started(9, "escapefromtarkov");
-        w.game_started(9, "a.exe");
-        assert_eq!(w.game_change(), Some(true));
+        w.game_started(9, 1, "a.exe", "Escape from Tarkov");
+        assert_eq!(scanned(&mut w).len(), 1);
         assert!(w
             .changes()
             .contains(&("apps.running.escapefromtarkov".into(), json!(true))));
         w.ended(9);
-        assert_eq!(w.game_change(), Some(false));
+        assert!(scanned(&mut w).is_empty());
     }
 
-    /// S3: a watch that ends while a game runs takes its `true` back.
+    /// A watch that ends says so once, whether or not it had reported: the hub reads "can't
+    /// check", never "no game".
     #[test]
-    fn a_watch_that_ends_takes_the_game_back() {
+    fn a_watch_that_ends_says_so_once() {
         let mut w = Watch::new(BTreeSet::new(), BTreeSet::new());
         w.set_games(GameList::shipped());
-        assert_eq!(
-            w.game_stop(),
-            None,
-            "nothing was told: nothing to take back"
-        );
-        w.game_started(3, "a.exe");
-        assert_eq!(w.game_change(), Some(true));
-        assert_eq!(w.game_stop(), Some(false));
+        let _ = w.game_change();
+        w.game_started(3, 1, "a.exe", "Rust");
+        let _ = w.game_change();
+        assert_eq!(w.game_stop(), Some(GameReport::Ended));
         assert_eq!(w.game_stop(), None);
+        assert_eq!(w.game_change(), None, "nothing is said after the end");
+        assert!(!w.game_running());
+        let mut early = Watch::new(BTreeSet::new(), BTreeSet::new());
+        early.set_games(GameList::shipped());
+        assert_eq!(early.game_stop(), Some(GameReport::Ended));
+    }
+
+    /// Events only: the watch never arms a timer or waits with a time limit.
+    #[test]
+    fn the_watch_is_driven_by_events_only() {
+        for (file, src) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("win.rs", include_str!("win.rs")),
+            ("games.rs", include_str!("games.rs")),
+        ] {
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            for bad in ["SetTimer", "thread::sleep", "recv_timeout", "interval("] {
+                assert!(!code.contains(bad), "{file} uses {bad}");
+            }
+        }
+        assert!(include_str!("win.rs").contains("u32::MAX, QS_ALLINPUT"));
     }
 
     #[test]

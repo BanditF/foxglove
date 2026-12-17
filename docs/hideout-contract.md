@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.49** (v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.50** (v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,43 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.50** (#1987, gaming v2, hub part), hub stays **1.17**: an additive fact, one more reason, one
+  more exit code; no new message, call, manifest key, error id or permission word, so an app has
+  nothing to require, and an app that doesn't know them reads the same `hub.gaming` as before (§8.8,
+  §7.4). What must hold:
+  - the hub publishes **`hub.gaming.games`**, `{"check": "ok" | "checking" | "unavailable",
+    "running": [name, ...], "set_aside": [name, ...]}`. A name is the last folder of the `games.toml`
+    line the game's program matched (`...\common\Escape from Tarkov` is `Escape from Tarkov`), also
+    for the user's own lines, cut to 30 characters with "…". Two processes of one folder are one
+    game. `running` lists only the games that hold compute, in start order; `set_aside` lists the
+    games the user set aside that still run. It is not in the free set (§6.4): an app asks
+    `facts.read:hub.gaming.games`. A hub older than 1.50 has no value, which a reader treats as
+    unknown names, never as no game;
+  - `hub.gaming.why` also reads **`not_gaming`**: nothing is held (`hub.gaming` is false) and a game
+    the user set aside still runs. A reader that doesn't know a token treats it as no reason;
+  - "I'm not gaming" (the tray item, shown only while a game holds) sets every game that runs now
+    aside until **that process** exits. It is never saved and never touches the toggle: the user's
+    own Gaming mode always still holds. A new process (the same game started again, or the same
+    process id with a new creation time), a second game, or a restart of Hideout holds again; the
+    set-aside list lives in memory only. Turning Gaming mode off while a game holds it does the same,
+    so one click always ends the hold;
+  - `check` is `checking` from the start of the hub until the app watch (§4.6) reports its first scan,
+    also with no game running; `ok` while the watch runs; `unavailable` once it ended or could not
+    start, with every set-aside entry cleared. A hub that never watches games (a lab hub) says `ok`.
+    While the check is not `ok`, `hub.gaming` holds only for the user's toggle, and `hideout --gaming`
+    says `unknown`: a missing reading is never off;
+  - `hideout.exe --gaming` has a third answer: `unknown (<what to do>)` and exit **6**, for `checking`
+    or `unavailable` with the toggle off (a caller that may not grant gets the bare `unknown`). It is
+    not exit 4, which stays the pipe being busy. The line names the games: `on (Escape from Tarkov is
+    running)`, `on (Escape from Tarkov and Rust are running)`, `on (Escape from Tarkov and 2 other
+    games are running)`, `on (you turned it on; Escape from Tarkov is running)`, and `off (you said
+    you're not gaming; Escape from Tarkov stays set aside until it closes)` (exit 0). A caller that
+    reads only 0 and 3, as every script in this repository does, reads 6 as "can't tell", and does
+    not hold work for it;
+  - the hub's log says each change of the check (`gaming: the game check is now unavailable (was ok)`)
+    and each "I'm not gaming" with the games it set aside; the earlier lines of #2013 are unchanged.
+  - this supersedes v1.42's "the hub keeps no name of any game": it keeps the game's folder name, for
+    these words only. The exe file name is still only for the hub's log.
 - **1.49** (#1879, contract item C-4: a tile opens its page), hub stays **1.17**: the `image` prop
   `opens` (§5.2), `child:<id>`. Hub-only: no new message, permission, manifest key or error id.
   A hub that has it opens the child page `<id>` of the app's own list when the user clicks the
@@ -3166,10 +3203,13 @@ so an app's `facts.read:hub.gaming` consent line is informational, not a gate. A
 not grant gets only `on` or `off` (the pipe reads at most 16 bytes of its request, within about
 200 ms, so it cannot hold the pipe from a grant). `hideout.exe` prints `off`, or `on (<reason>)` with
 the reason in words (`you turned it on`, `game running`), and exits **0** when gaming is off
-and **3** when it is on. While only the keyboard's game layer is on it prints `off (keyboard game
+and **3** when it is on. (v1.50) While the hub is still checking for games, or can't, and the toggle is
+off, it prints `unknown (<what to do>)` and exits **6**: not off, and nothing is held for it. It names
+a running game (`on (Escape from Tarkov is running)`) and says when the user set one aside. While only the keyboard's game layer is on it prints `off (keyboard game
 layer is on; it pauses nothing)` and exits 0: the layer is no reason to hold work. Any argument
 after `--gaming` (`--help` included) prints a short usage block and exits 2, never 0. **Only 0 means off and only 3 means on; every other code means "can't
-tell"** and MUST NOT be read as off: **5** no hub is running (nothing changed), **2** a usage
+tell"** and MUST NOT be read as off: **6** (v1.50) the hub is still checking for games or can't check,
+**5** no hub is running (nothing changed), **2** a usage
 error or a running hub too old to know the word, **4** the pipe was busy, **1** a foreign pipe or an
 answer that couldn't be read. An older `hideout.exe` (before 1.41) doesn't know `--gaming` and does
 not exit 2: it starts Hideout, or brings up the running Hideout's window. A caller MUST only run
@@ -4255,7 +4295,7 @@ permission only while the holder has it. (v1.28, #1584) Which of a module's even
 passes on at all is §8.5's *Who may send*.
 
 **Facts the hub publishes:** `module.<id>.state`, `module.<id>.reason`, `module.<id>.version`,
-(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.41) `hub.gaming` and `hub.gaming.why`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
+(v1.4) `module.<id>.restart` and `module.<id>.recovery` (§7.8), (v1.6) `module.<id>.revoked` (§7.8), (v1.24 clarification) `module.<id>.held` (§7.8), `hub.safe_mode`, (v1.41) `hub.gaming` and `hub.gaming.why`, (v1.50) `hub.gaming.games`, (v1.12) `mic.state`, `mic.endpoint_id`, `mic.endpoint_name` and `mic.error` (§8.11). Facts about private modules never reach MCP or the tailnet by default (§13.5).
 
 **`hub.gaming` (v1.41).** A bool the hub always publishes, `false` included. It means compute is
 held, and is true while either of these holds: the user's own **Gaming mode** (the tray item, saved as
@@ -4307,15 +4347,24 @@ How it is seen: the app watch (§4.6) already wakes for each new top-level windo
 each process it waits on; a window's process whose program file is a game is then waited on the same
 way, and its end clears it. No timer runs. The hub holds only whether any game runs.
 
-`hub.gaming.why` is a string, `toggle`, `game` or `keyboard`. `toggle` and `game` come with
-`hub.gaming` true; `keyboard` is the hint and comes with `hub.gaming` false (nothing is held). It has no
-value when none applies. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
+`hub.gaming.why` is a string, `toggle`, `game`, `keyboard` or (v1.50) `not_gaming`. `toggle` and `game` come with
+`hub.gaming` true; `keyboard` is the hint and `not_gaming` says a set-aside game still runs, and both come with `hub.gaming` false (nothing is held). It has no
+value when none applies, and none while the game check (below) is unknown. It is for Hideout's own tray and `--gaming`; it is not in the free set (§6.4), so
 an app asks `facts.read:hub.gaming.why` like any fact. The pipe is a different path: any process
 of the user can read `hub.gaming` through `hideout.exe --gaming` (§7.4), so the consent line for
 `facts.read:hub.gaming` is informational. A process that may not grant gets only `on` or `off` there,
 never the reason. An app that only needs to know whether to
 pause reads `hub.gaming` (`facts.read:hub.gaming`, existing grammar; its consent line is "see whether
 you're gaming").
+
+(v1.50) **`hub.gaming.games`** is an object, `{"check": "ok" | "checking" | "unavailable", "running":
+[name, ...], "set_aside": [name, ...]}`, always published on a hub that has it. The names are the last
+folder of the `games.toml` line each game matched, at most 30 characters. `running` lists the games
+that hold, `set_aside` the games the user set aside that still run, never the same game in both. It is
+not in the free set (§6.4): an app asks `facts.read:hub.gaming.games`, and a hub without a value is
+older than 1.50. `check` is `checking` until the app watch's first scan, `unavailable` once the watch
+ended (or could not start), `ok` otherwise. A game is set aside by **I'm not gaming** until its own
+process exits (§7.4); the set-aside list is in memory only and never beats the user's toggle.
 
 **Provider methods** (lighting, screens, art, GPU and the rest) are the providers' own API and
 are listed in their API docs (local-api.md for Foxglove; §8.9 for the GPU).

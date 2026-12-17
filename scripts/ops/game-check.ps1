@@ -17,10 +17,10 @@
 # narrower than before or than the hub; a missing or bad games.toml falls back to the patterns.
 # Read-only, no launches.
 # Hub first (#1832): before any of that, `hideout.exe --gaming` (contract 1.41: exit 3 = Gaming mode on, 0 = off,
-# anything else = can't tell) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
+# anything else = can't tell, exit 6 (1.50) = Hideout is still checking for games or can't: unknown, never a hold and never read as off) is asked, through hub-gaming.ps1: only a file named hideout.exe whose bytes carry
 # "--gaming" is ever run, windowless, with a 3 s limit. On is exit 3. Off and can't-tell (no app, an older app, a
 # timeout, any error) fall back to the rules above, so the check is never narrower than it was. The exe's own line
-# (`on (game running)`, `off (keyboard game layer is on; it pauses nothing)`) is only worded, never decides. Under the test hooks
+# (`on (Escape from Tarkov is running)`, `off (keyboard game layer is on; it pauses nothing)`) is only worded, never decides. Under the test hooks
 # the installed exe is NOT asked, only one named by -HideoutExe / FOXGLOVE_HIDEOUT_EXE (an override is ignored with one line outside test mode and the hooks, and must be a full path).
 #   powershell -File scripts\ops\game-check.ps1 [-Quiet] [-ListFile games.json] [-BuiltInFile games.toml] [-HomeDir extra-dir]
 # Test hooks (window-free tests): FOXGLOVE_OPS_GAME_PATHS = semicolon-separated fake process
@@ -242,13 +242,15 @@ if ($MyInvocation.InvocationName -ne '.') {
     $hubExe = Resolve-HubExePath $HideoutExe $hooked
     $hubReply = Get-HubGamingReply $hubExe 3 $hooked
     if ($hubReply.State -eq 'on') {
-        # `on (you turned it on)`, `on (game running)`, or later `on (PC busy: GPU 62%)`: worded, not decided, here.
+        # `on (you turned it on)`, `on (Escape from Tarkov is running)`, or later `on (PC busy: GPU 62%)`: worded, not decided, here.
         $inner = if ($hubReply.Text -match '^on \((.*)\)\s*$') { $Matches[1] } else { '' }
         $line = if ($inner -match '^PC busy:\s*(.+)$') { "busy: $($Matches[1])" } elseif ($inner) { "held: Gaming mode is on ($inner)" } else { 'held: Gaming mode is on' }
         if ($Reason) { Write-Output $line }
         if (-not $Quiet) { Write-Host "game-check: $line" }
         exit 3
     }
+    # Exit 6: Hideout says it can't tell yet. Nothing is held for it; say so, and let the measured checks decide.
+    if ($hubReply.Said -and -not $Quiet) { Write-Host "game-check: note: Hideout can't say whether a game runs right now ($($hubReply.Text)); the checks below decide." }
     $homes = Get-GamesHomes $HomeDir $hooked
     $hub = Get-HubGameList -Built $BuiltInFile -Homes $homes
     # A list that can't be used: on screen without -Quiet; for -Quiet callers one line in the note

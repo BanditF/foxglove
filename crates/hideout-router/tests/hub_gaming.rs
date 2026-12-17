@@ -508,7 +508,11 @@ fn turning_it_off_while_a_game_runs_ignores_that_game_until_it_exits() {
     // The click on the tray item.
     r.set_gaming_toggle(false);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    assert_eq!(why(&r), None);
+    assert_eq!(
+        why(&r),
+        Some(json!("not_gaming")),
+        "a set-aside game still runs"
+    );
     // The watch says it again (another process of the game, a window): still ignored.
     r.set_gaming_game(true);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
@@ -527,10 +531,11 @@ fn a_game_can_be_set_aside_and_the_layer_stays_a_hint() {
     set(&mut r, fox, "keyboard.game_mode", json!(true), now);
     r.set_gaming_game(true);
     assert_eq!(why(&r), Some(json!("game")));
-    // One click sets the game aside; the layer was never holding anything, and stays a hint.
+    // One click sets the game aside; the layer was never holding anything. While the set-aside
+    // game runs its words come first; when it ends, the hint is there again.
     r.set_gaming_toggle(false);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
-    assert_eq!(why(&r), Some(json!("keyboard")));
+    assert_eq!(why(&r), Some(json!("not_gaming")));
     r.set_gaming_game(false);
     assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
     assert_eq!(why(&r), Some(json!("keyboard")));
@@ -636,4 +641,344 @@ fn two_inputs_changing_in_one_step_log_once_when_the_view_is_the_same() {
 fn the_log_is_not_written_by_reads() {
     let r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
     let _ = (r.gaming(), r.fact("hub.gaming"), r.fact("hub.gaming.why"));
+}
+
+// ---- Gaming v2, hub part (contract v1.50): named games, set aside per process, check state ----
+
+use hideout_router::gaming::{Check, Proc};
+
+const TARKOV: &str = "Escape from Tarkov";
+
+fn proc(pid: u32, created: u64, name: &str) -> Proc {
+    Proc {
+        pid,
+        created,
+        exe: format!("{}.exe", name.replace(' ', "")),
+        name: name.into(),
+    }
+}
+
+fn hub() -> Router {
+    Router::new(Settings::default(), Box::new(|_, a| a.to_vec()))
+}
+
+fn games(r: &Router) -> Value {
+    r.fact("hub.gaming.games").cloned().expect("the games fact")
+}
+
+fn fact_keys(out: &[Out]) -> Vec<String> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Fact { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_games_fact_is_there_at_rest_and_names_the_running_games() {
+    let mut r = hub();
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": [], "set_aside": []})
+    );
+    r.set_gaming_games(vec![
+        proc(10, 1, TARKOV),
+        proc(11, 2, "Rust"),
+        proc(12, 3, TARKOV),
+    ]);
+    // One entry per name, in start order.
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": [TARKOV, "Rust"], "set_aside": []})
+    );
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(
+        r.gaming_reading().line(),
+        "on (Escape from Tarkov and Rust are running)"
+    );
+}
+
+/// The fact goes out with the others, and only when something changed.
+#[test]
+fn the_games_fact_is_published_only_on_change() {
+    let mut r = hub();
+    r.watch_facts(vec![String::new()]);
+    let out = r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    assert!(fact_keys(&out).contains(&"hub.gaming.games".to_string()));
+    // The same report again: nothing at all.
+    assert!(fact_keys(&r.set_gaming_games(vec![proc(10, 1, TARKOV)])).is_empty());
+    // A second process of the same game: the fact's value is the same, so it is not sent.
+    let out = r.set_gaming_games(vec![proc(10, 1, TARKOV), proc(11, 2, TARKOV)]);
+    assert!(
+        !fact_keys(&out).contains(&"hub.gaming.games".to_string()),
+        "{out:?}"
+    );
+    // The toggle on top: hub.gaming stays true, why changes, games does not.
+    let keys = fact_keys(&r.set_gaming_toggle(true));
+    assert_eq!(keys, ["hub.gaming.why"]);
+}
+
+#[test]
+fn before_the_first_scan_the_check_is_checking_and_nothing_holds() {
+    let mut r = hub();
+    let out = r.set_gaming_watch_expected();
+    assert_eq!(
+        logs(&out),
+        ["gaming: the game check is now checking (was ok)"]
+    );
+    assert_eq!(games(&r)["check"], "checking");
+    assert!(!r.gaming_reading().on && r.gaming_reading().unknown());
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), None);
+    // The first scan, with no game: ok, off.
+    r.set_gaming_games(Vec::new());
+    assert_eq!(games(&r)["check"], "ok");
+    assert!(!r.gaming_reading().unknown());
+    assert_eq!(r.gaming_reading().line(), "off");
+}
+
+#[test]
+fn the_toggle_holds_through_checking_and_unavailable() {
+    let mut r = hub();
+    r.set_gaming_watch_expected();
+    r.set_gaming_toggle(true);
+    assert_eq!(r.gaming_reading().line(), "on (you turned it on)");
+    r.set_gaming_watch_ended();
+    assert_eq!(r.gaming_reading().line(), "on (you turned it on)");
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    r.set_gaming_toggle(false);
+    assert!(r.gaming_reading().unknown());
+}
+
+#[test]
+fn an_ended_watch_is_unavailable_clears_the_games_and_the_set_aside() {
+    let mut r = hub();
+    r.set_gaming_watch_expected();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    assert_eq!(games(&r)["set_aside"], json!([TARKOV]));
+    let out = r.set_gaming_watch_ended();
+    assert_eq!(
+        logs(&out),
+        ["gaming: the game check is now unavailable (was ok)"]
+    );
+    assert_eq!(
+        games(&r),
+        json!({"check": "unavailable", "running": [], "set_aside": []})
+    );
+    assert!(r.gaming_reading().unknown() && !r.gaming_reading().on);
+    assert_eq!(why(&r), None);
+    // A watch that reports again is back: and the old set-aside is not remembered.
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    assert_eq!(
+        r.gaming_reading().line(),
+        "on (Escape from Tarkov is running)"
+    );
+}
+
+#[test]
+fn not_gaming_sets_the_running_games_aside_until_their_own_process_exits() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    let out = r.set_gaming_not_gaming();
+    assert_eq!(
+        logs(&out)[0],
+        "Gaming mode: \"I'm not gaming\" from the tray (set aside: Escape from Tarkov)"
+    );
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(why(&r), Some(json!("not_gaming")));
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": [], "set_aside": [TARKOV]})
+    );
+    assert_eq!(
+        r.gaming_reading().line(),
+        "off (you said you're not gaming; Escape from Tarkov stays set aside until it closes)"
+    );
+    // The same process reported again, with a window or a helper: still aside.
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    // Its exit ends the override: plain off, nothing set aside.
+    r.set_gaming_games(Vec::new());
+    assert_eq!(why(&r), None);
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": [], "set_aside": []})
+    );
+    assert_eq!(r.gaming_reading().line(), "off");
+}
+
+#[test]
+fn the_same_game_started_again_is_a_new_process_and_holds_again() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    // Closed and started again: a new id.
+    r.set_gaming_games(Vec::new());
+    r.set_gaming_games(vec![proc(20, 5, TARKOV)]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("game")));
+    // The same pid with a new creation time (Windows reuses ids): also a new process, even if
+    // the exit was never seen.
+    r.set_gaming_not_gaming();
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    r.set_gaming_games(vec![proc(20, 6, TARKOV)]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+}
+
+#[test]
+fn a_second_game_while_the_first_is_set_aside_holds_and_is_named_alone() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV), proc(11, 2, "Rust")]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("game")));
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": ["Rust"], "set_aside": [TARKOV]})
+    );
+    assert_eq!(r.gaming_reading().line(), "on (Rust is running)");
+    // "I'm not gaming" sets it aside too, and the log names only the one that held.
+    let out = r.set_gaming_not_gaming();
+    assert_eq!(
+        logs(&out)[0],
+        "Gaming mode: \"I'm not gaming\" from the tray (set aside: Rust)"
+    );
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(
+        games(&r),
+        json!({"check": "ok", "running": [], "set_aside": [TARKOV, "Rust"]})
+    );
+    // The first game exits: the second stays aside.
+    r.set_gaming_games(vec![proc(11, 2, "Rust")]);
+    assert_eq!(games(&r)["set_aside"], json!(["Rust"]));
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+}
+
+/// Set aside is per process: a game with two processes holds until both are set aside, and a
+/// process that starts later holds.
+#[test]
+fn set_aside_is_per_process_not_per_name() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV), proc(11, 2, TARKOV)]);
+    assert_eq!(
+        r.fact("hub.gaming"),
+        Some(&json!(true)),
+        "the new process holds"
+    );
+    assert_eq!(games(&r)["running"], json!([TARKOV]));
+    assert_eq!(games(&r)["set_aside"], json!([]));
+    r.set_gaming_not_gaming();
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    // Only the old process exits: the game is still set aside (its other process is).
+    r.set_gaming_games(vec![proc(11, 2, TARKOV)]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    assert_eq!(games(&r)["set_aside"], json!([TARKOV]));
+}
+
+#[test]
+fn unchecking_with_the_toggle_and_a_game_sets_the_game_aside_and_one_click_ends_the_hold() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_toggle(true);
+    assert_eq!(
+        r.gaming_reading().line(),
+        "on (you turned it on; Escape from Tarkov is running)"
+    );
+    r.set_gaming_toggle(false);
+    assert_eq!(
+        r.fact("hub.gaming"),
+        Some(&json!(false)),
+        "one click ends the hold"
+    );
+    assert_eq!(games(&r)["set_aside"], json!([TARKOV]));
+    assert_eq!(why(&r), Some(json!("not_gaming")));
+    // The toggle on keeps the set-aside list, and a later off click doesn't bring it back.
+    r.set_gaming_toggle(true);
+    assert_eq!(why(&r), Some(json!("toggle")));
+    assert_eq!(games(&r)["set_aside"], json!([TARKOV]));
+    assert_eq!(r.gaming_reading().line(), "on (you turned it on)");
+    r.set_gaming_toggle(false);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+}
+
+/// The toggle always wins: "I'm not gaming" while it is on changes nothing that holds.
+#[test]
+fn the_toggle_wins_over_not_gaming() {
+    let mut r = hub();
+    r.set_gaming_toggle(true);
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("toggle")));
+    assert_eq!(r.gaming_reading().line(), "on (you turned it on)");
+}
+
+/// A Hideout restart is a new router: nothing is set aside, and a game that runs holds again
+/// after the first scan (checking before it).
+#[test]
+fn a_restart_forgets_the_set_aside_and_the_game_holds_again() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(false)));
+    drop(r);
+    let mut r = hub();
+    r.set_gaming_watch_expected();
+    assert!(r.gaming_reading().unknown());
+    assert_eq!(games(&r)["set_aside"], json!([]));
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    assert_eq!(r.fact("hub.gaming"), Some(&json!(true)));
+    assert_eq!(why(&r), Some(json!("game")));
+}
+
+#[test]
+fn long_names_are_cut_in_the_fact() {
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(1, 1, &"x".repeat(40))]);
+    let name = games(&r)["running"][0].as_str().unwrap().to_string();
+    assert_eq!(name.chars().count(), 30);
+    assert!(name.ends_with('\u{2026}'));
+}
+
+/// Mutation guard for the precedence and the per-process rule: these four facts must differ
+/// between a hub that follows the rules and the two natural mistakes. If someone makes the
+/// set-aside per name, or lets it beat the toggle, this test fails.
+#[test]
+fn the_rules_fail_when_the_set_aside_is_per_name_or_beats_the_toggle() {
+    // Per-name would keep Tarkov quiet after a restart of the game.
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(1, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    r.set_gaming_games(vec![]);
+    r.set_gaming_games(vec![proc(2, 2, TARKOV)]);
+    assert!(r.gaming_reading().on, "the relaunched game holds");
+    // A set-aside that beats the toggle would turn this off.
+    let mut r = hub();
+    r.set_gaming_games(vec![proc(1, 1, TARKOV)]);
+    r.set_gaming_not_gaming();
+    r.set_gaming_toggle(true);
+    assert!(r.gaming_reading().on, "the toggle wins");
+    assert_eq!(r.gaming_reading().check, Check::Ok);
+}
+
+#[test]
+fn the_change_log_still_says_the_exe_name_and_each_flip_once() {
+    let mut r = hub();
+    let out = r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    assert_eq!(
+        logs(&out),
+        ["gaming: on (why=game; game=EscapefromTarkov.exe; inputs: toggle=false game=true keyboard_layer=false owner_live=false)"]
+    );
+    assert!(logs(&r.set_gaming_games(vec![proc(10, 1, TARKOV)])).is_empty());
+    // Setting it aside is the flip to off.
+    let out = r.set_gaming_not_gaming();
+    assert_eq!(logs(&out).len(), 2, "{:?}", logs(&out));
+    assert!(logs(&out)[1].starts_with("gaming: off (was game for"));
+    // The exit while aside: not_gaming to none is no flip of on/off.
+    assert!(logs(&r.set_gaming_games(Vec::new())).is_empty());
 }

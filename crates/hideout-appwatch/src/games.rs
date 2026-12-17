@@ -19,8 +19,21 @@ pub const FILE: &str = "games.toml";
 pub struct GameList {
     /// Normalised: lower case, `\`, no trailing `\`.
     folders: Vec<String>,
+    /// The name of each folder, as the line wrote it: its last part (`Escape from Tarkov`).
+    labels: Vec<String>,
     /// Lower case words.
     not_games: Vec<String>,
+}
+
+/// The last folder of a `games` line, in the case the line wrote it: the game's name.
+fn label(path: &str) -> String {
+    let p = path.trim().replace('/', "\\");
+    p.trim_end_matches('\\')
+        .rsplit('\\')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn norm(path: &str) -> String {
@@ -97,6 +110,7 @@ impl GameList {
             }
         };
         let mut folders = Vec::new();
+        let mut labels = Vec::new();
         for f in strings("games", MAX_GAMES)? {
             let n = norm(&f);
             if too_broad(&n) {
@@ -115,6 +129,7 @@ impl GameList {
                 ));
             }
             folders.push(n);
+            labels.push(label(&f));
         }
         let mut not_games = Vec::new();
         for w in strings("not_games", MAX_WORDS)? {
@@ -128,14 +143,19 @@ impl GameList {
             }
             not_games.push(w);
         }
-        Ok(GameList { folders, not_games })
+        Ok(GameList {
+            folders,
+            labels,
+            not_games,
+        })
     }
 
     /// This list with `more` added.
     pub fn with(mut self, more: GameList) -> GameList {
-        for f in more.folders {
+        for (f, l) in more.folders.into_iter().zip(more.labels) {
             if !self.folders.contains(&f) {
                 self.folders.push(f);
+                self.labels.push(l);
             }
         }
         for w in more.not_games {
@@ -191,14 +211,32 @@ impl GameList {
 
     /// Whether a process with this exe path is a game.
     pub fn is_game(&self, exe_path: &str) -> bool {
+        self.matched(exe_path).is_some()
+    }
+
+    /// The name of the game a process with this exe path is: the last folder of the `games`
+    /// line it matched (the deepest line, when lines nest), as the line wrote it. `None` when
+    /// it is no game.
+    pub fn game_name(&self, exe_path: &str) -> Option<String> {
+        self.matched(exe_path).map(|i| self.labels[i].clone())
+    }
+
+    /// The line `exe_path` matched: the longest folder that holds it, unless a `not_games` word
+    /// is in the file name.
+    fn matched(&self, exe_path: &str) -> Option<usize> {
         let p = norm(exe_path);
         let file = p.rsplit('\\').next().unwrap_or(&p);
         if self.not_games.iter().any(|w| file.contains(w.as_str())) {
-            return false;
+            return None;
         }
-        self.folders.iter().any(|f| {
-            p.len() > f.len() && p.starts_with(f.as_str()) && p.as_bytes()[f.len()] == b'\\'
-        })
+        self.folders
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                p.len() > f.len() && p.starts_with(f.as_str()) && p.as_bytes()[f.len()] == b'\\'
+            })
+            .max_by_key(|(_, f)| f.len())
+            .map(|(i, _)| i)
     }
 }
 

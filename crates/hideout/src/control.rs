@@ -35,6 +35,9 @@ pub const NO_HUB: i32 = 5;
 /// `hideout.exe --gaming`: gaming is on (the hub answers 0 when it is off), like `NEEDS_OK` in
 /// the table above and like `scripts/ops/game-check.ps1`.
 pub const GAMING_ON: i32 = 3;
+/// `hideout.exe --gaming` (contract v1.50): Hideout can't say whether a game runs, because it is
+/// still checking or can't check. Not `BUSY` (4), which is the pipe, and never read as off.
+pub const GAMING_UNKNOWN: i32 = 6;
 
 /// The request line of `hideout.exe --gaming` (contract v1.41, section 7.4): a read of the fact
 /// `hub.gaming`, answered for any process of the user that reaches the pipe: a caller that may
@@ -42,18 +45,24 @@ pub const GAMING_ON: i32 = 3;
 /// reason. No other verb is answered to a caller that may not grant.
 pub const GAMING_VERB: &str = "gaming";
 
-/// What the hub tells a program that asks `gaming`: `off` and 0, or `on (<why>)` and 3.
+/// What the hub tells a program that asks `gaming`: `off` and 0, `on (<why>)` and 3, or
+/// `unknown (<what to do>)` and 6. A caller that may not grant gets the bare word.
 pub fn gaming_reply(hub: &hideout_router::server::Hub, with_reason: bool) -> (i32, String) {
-    let v = hub.read(|r| r.gaming());
+    let v = hub.read(|r| r.gaming_reading());
     let line = if with_reason {
         v.line()
-    } else if v.on {
-        "on".to_string()
     } else {
-        "off".to_string()
+        v.bare_line().to_string()
+    };
+    let code = if v.on {
+        GAMING_ON
+    } else if v.unknown() {
+        GAMING_UNKNOWN
+    } else {
+        DONE
     };
     (
-        if v.on { GAMING_ON } else { DONE },
+        code,
         format!(
             "{line}
 "
@@ -78,7 +87,8 @@ const GAMING_OLD_HUB: &str =
 const GAMING_USAGE: &str = "usage: hideout --gaming
 Says whether Hideout is pausing heavy work, like loading a local AI model, because you're gaming.
   on, exit 3: paused (with the reason, when Hideout gives it). You turned Gaming mode on in the tray menu, or a game is running.
-  off, exit 0: not paused. The keyboard's game layer alone never pauses anything.
+  off, exit 0: not paused. The keyboard's game layer alone never pauses anything, and neither does a game you set aside with \"I'm not gaming\".
+  unknown, exit 6: Hideout is still checking for games, or can't check right now. Don't read it as off.
   Any other exit code: Hideout can't tell. Don't read it as off.
 ";
 
@@ -939,9 +949,9 @@ pub fn request_to(pipe: &str, line: &str, expect: foxglove_plugin::owner::Expect
     }
 }
 
-/// `hideout.exe --gaming`: prints `off` (exit 0) or `on (<why>)` (exit 3), read from the running
-/// hub; exit 5 when none runs, 2 for a usage error or a running hub too old to know it. Any code
-/// other than 0 and 3 means "can't tell". `None` for any other command line.
+/// `hideout.exe --gaming`: prints `off` (exit 0), `on (<why>)` (exit 3) or `unknown (<what to do>)`
+/// (exit 6), read from the running hub; exit 5 when none runs, 2 for a usage error or a running
+/// hub too old to know it. Any code other than 0 and 3 means "can't tell". `None` for any other command line.
 pub fn gaming_client(
     paths: &hideout_shell::paths::HubPaths,
     args: impl Iterator<Item = std::ffi::OsString>,
@@ -1310,6 +1320,131 @@ mod tests {
         ] {
             assert!(!GAMING_USAGE.to_lowercase().contains(bad), "{bad}");
         }
+    }
+
+    /// Exit 6 is "unknown": still checking, or can't check. The hub's own words reach the screen
+    /// (not the pipe-busy line of 4), a caller that may not grant gets a bare `unknown`, and the
+    /// toggle still wins over an unknown check (row 10 of the plan's table).
+    #[test]
+    fn an_unknown_check_exits_6_with_the_hubs_words_and_never_reads_as_off() {
+        assert_eq!(GAMING_UNKNOWN, 6);
+        assert_ne!(GAMING_UNKNOWN, BUSY);
+        let f = fx("gamingunknown", &own());
+        let q = &f.queue;
+        f.hub.act(|r| r.set_gaming_watch_expected());
+        let checking = "unknown (Hideout is still checking for games. Run this again in a moment.)
+";
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (GAMING_UNKNOWN, checking.to_string())
+        );
+        // A caller that may not grant: no reason, still `unknown` and 6.
+        let (c, t) = handle(&f.paths.root, &f.hub, None, false, "gaming", q, false);
+        assert_eq!(
+            (c, t.as_str()),
+            (
+                GAMING_UNKNOWN,
+                "unknown
+"
+            )
+        );
+        // The command line keeps the hub's text; the busy line is only for exit 4.
+        let (c, t) = gaming_answer((GAMING_UNKNOWN, checking.into()));
+        assert_eq!((c, t.as_str()), (GAMING_UNKNOWN, checking));
+        assert_ne!(t, BUSY_LINE);
+        assert_eq!(gaming_answer((BUSY, "x".into())).1, BUSY_LINE);
+        // The first scan ends it: off, 0.
+        f.hub.act(|r| r.set_gaming_games(Vec::new()));
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                DONE,
+                "off
+"
+                .to_string()
+            )
+        );
+        // The watch ended: unknown again, with what to do.
+        f.hub.act(|r| r.set_gaming_watch_ended());
+        let (c, t) = ask(&f.pipe, "gaming");
+        assert_eq!(c, GAMING_UNKNOWN);
+        assert!(
+            t.contains("Turn on Gaming mode in the tray menu while you play."),
+            "{t}"
+        );
+        // The toggle holds through an unknown check: on, 3.
+        f.hub.act(|r| r.set_gaming_toggle(true));
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                GAMING_ON,
+                "on (you turned it on)
+"
+                .to_string()
+            )
+        );
+    }
+
+    /// A game that runs, the tray's "I'm not gaming", and the exit codes.
+    #[test]
+    fn a_game_is_named_and_set_aside_over_the_pipe() {
+        let f = fx("gamingaside", &own());
+        let game = |pid| hideout_router::gaming::Proc {
+            pid,
+            created: 7,
+            exe: "EscapeFromTarkov.exe".into(),
+            name: "Escape from Tarkov".into(),
+        };
+        f.hub.act(|r| r.set_gaming_games(vec![game(10)]));
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                GAMING_ON,
+                "on (Escape from Tarkov is running)
+"
+                .to_string()
+            )
+        );
+        crate::gaming_toggle::not_gaming(&f.hub);
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                DONE,
+                "off (you said you're not gaming; Escape from Tarkov stays set aside until it closes)
+"
+                    .to_string()
+            )
+        );
+        // The game ends, and starts again: it holds again.
+        f.hub.act(|r| r.set_gaming_games(Vec::new()));
+        assert_eq!(
+            ask(&f.pipe, "gaming"),
+            (
+                DONE,
+                "off
+"
+                .to_string()
+            )
+        );
+        f.hub.act(|r| r.set_gaming_games(vec![game(11)]));
+        assert_eq!(ask(&f.pipe, "gaming").0, GAMING_ON);
+        // Nothing was saved: not_gaming leaves the toggle alone.
+        assert!(!f.hub.read(|r| r.gaming_toggle()));
+    }
+
+    /// The usage block bytes, as the plan words them.
+    #[test]
+    fn the_gaming_usage_block_is_exactly_the_plans() {
+        assert_eq!(
+            GAMING_USAGE,
+            "usage: hideout --gaming
+Says whether Hideout is pausing heavy work, like loading a local AI model, because you're gaming.
+  on, exit 3: paused (with the reason, when Hideout gives it). You turned Gaming mode on in the tray menu, or a game is running.
+  off, exit 0: not paused. The keyboard's game layer alone never pauses anything, and neither does a game you set aside with \"I'm not gaming\".
+  unknown, exit 6: Hideout is still checking for games, or can't check right now. Don't read it as off.
+  Any other exit code: Hideout can't tell. Don't read it as off.
+"
+        );
     }
 
     /// A caller inside a module's job (a program an app runs) may read gaming but nothing else.
