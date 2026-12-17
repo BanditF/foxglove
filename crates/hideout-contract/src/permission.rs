@@ -399,8 +399,8 @@ pub const FACT_WORDS: &[(&str, &str, &str)] = &[
     // (v1.50) Why Gaming mode holds, and which games run: for an app that names them.
     (
         "hub.gaming.why",
-        "see why Gaming mode is on",
-        "share why Gaming mode is on",
+        "see why Gaming mode is on or off, and whether your keyboard's game layer is on",
+        "share why Gaming mode is on or off, and whether your keyboard's game layer is on",
     ),
     (
         "hub.gaming.games",

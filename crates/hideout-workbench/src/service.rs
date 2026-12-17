@@ -3661,7 +3661,13 @@ impl Service {
     }
 
     /// Conversation `id`'s words for a turn Gaming mode held, as they are now.
+    /// While Gaming mode holds they follow the cause (today's words when it isn't named). Once
+    /// the hold ends they are kept as they were: they still end in "press Retry", which is the
+    /// right step then, where today's "Turn off Gaming mode" would turn it on.
     fn sync_turn_words(&mut self, id: &str) {
+        if !self.gaming {
+            return;
+        }
         let cause = self.cause();
         let words = (cause != crate::gaming::Cause::Unnamed).then(|| cause.turn());
         if let Some(c) = self.convs.get_mut(id) {

@@ -1246,3 +1246,62 @@ fn the_toggle_with_the_check_unknown_still_holds_and_says_the_toggle() {
         a.shutdown();
     }
 }
+
+#[test]
+fn a_failed_turn_keeps_a_step_that_is_still_right_once_the_hold_ends() {
+    let held = "Paused while Escape from Tarkov is running. Not playing? Choose \"I'm not gaming\" in the tray menu, then press Retry.";
+    let toggle =
+        "Paused because you turned on Gaming mode. Turn it off in the tray menu, then press Retry.";
+    // (name, the cause that held, the facts when the hold ends)
+    for (name, cause_is_toggle, end) in [
+        // The hub's bool goes off first; the reason and games still say the game.
+        (
+            "game-closes",
+            false,
+            ("game", "ok", vec!["Escape from Tarkov"], vec![]),
+        ),
+        (
+            "set-aside",
+            false,
+            ("not_gaming", "ok", vec![], vec!["Escape from Tarkov"]),
+        ),
+        ("toggle-off", true, ("game", "ok", vec![], vec![])),
+    ] {
+        let w = world(&format!("sayend-{name}"));
+        let (mut a, _) = app(&w, &quick(), None, false);
+        if cause_is_toggle {
+            why(&mut a, "toggle");
+            games(&mut a, "ok", &[], &[]);
+        } else {
+            why(&mut a, "game");
+            games(&mut a, "ok", &["Escape from Tarkov"], &[]);
+        }
+        gaming(&mut a, true);
+        let id = send_new(&mut a, &w, "Hello");
+        until(&mut a, "the refusal", |a| ended(a, &id, 0));
+        assert_eq!(
+            turn_line(&a, &id, 0),
+            if cause_is_toggle { toggle } else { held }
+        );
+        // The hold ends: the hub says off, and its reason and games move.
+        gaming(&mut a, false);
+        why(&mut a, end.0);
+        games(&mut a, end.1, &end.2, &end.3);
+        assert!(!a.gaming(), "{name}");
+        assert_eq!(
+            a.cause(),
+            hideout_workbench::gaming::Cause::Unnamed,
+            "{name}"
+        );
+        settle(&mut a);
+        let line = turn_line(&a, &id, 0);
+        assert!(line.ends_with("then press Retry."), "{name}: {line}");
+        assert!(!line.contains("Turn off Gaming mode"), "{name}: {line}");
+        assert_eq!(line, if cause_is_toggle { toggle } else { held }, "{name}");
+        // And Retry works.
+        retry(&mut a, &id, 0);
+        until(&mut a, "the reply", |a| ended(a, &id, 1));
+        assert!(replied(&a, &id, 1), "{name}: {:?}", end_of(&a, &id, 1));
+        a.shutdown();
+    }
+}
