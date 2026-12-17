@@ -99,6 +99,10 @@ impl Handler for Service {
             self.generate_effects();
             return answered;
         }
+        // (G5c) The Models section of the Workbench page.
+        if event.panel == PANEL && event.node.starts_with(crate::library::PREFIX) {
+            return self.library_event(&event.node, &event.kind);
+        }
         if let Some(id) = Generate::job_of(&event.panel, PANEL) {
             let answered = self.generate.job_event(&id, &event.node, &event.kind);
             self.generate_effects();
@@ -197,6 +201,10 @@ impl Handler for Service {
             if panel == PANEL {
                 self.generate.set_in_sight(state);
                 self.generate_effects();
+                // (G5c) The disk is read again each time the page comes into sight.
+                if self.library.set_in_sight(state, self.generate.shown()) {
+                    self.page_changed();
+                }
             } else if let Some(id) = Generate::job_of(panel, PANEL) {
                 self.generate.job_visibility(&id, state);
                 self.generate_effects();

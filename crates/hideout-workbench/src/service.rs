@@ -503,6 +503,8 @@ pub struct Service {
     key_waits: Vec<keyroute::Wait>,
     /// (G5a) Pictures and videos: the jobs, the section and the job pages. Off in shipped data.
     generate: Generate,
+    /// (G5c) The Models section: drawn only where pictures and videos are.
+    library: crate::library::Library,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -748,6 +750,8 @@ impl Service {
         let undo_root = store.dir().join(crate::undo::FOLDER);
         let mut generate = Generate::shipped(store.dir(), store.writable());
         generate.attach(tx.clone());
+        let mut library = crate::library::Library::shipped();
+        library.attach(tx.clone());
         // (#1898) A refused key is remembered in the data folder, beside the other app files.
         let key = if store.writable() {
             crate::key::Row::remembering(store.dir().join(crate::key::FLAG_FILE))
@@ -811,7 +815,20 @@ impl Service {
             key,
             key_waits: Vec::new(),
             generate,
+            library,
         }
+    }
+
+    /// (G5c) The Models section as `library` has it: the tests' and renders' way in.
+    pub fn with_library(mut self, mut library: crate::library::Library) -> Service {
+        library.attach(self.tx.clone());
+        self.library = library;
+        self
+    }
+
+    /// (G5c) The Models section.
+    pub fn library(&self) -> &crate::library::Library {
+        &self.library
     }
 
     /// (G5a) Pictures and videos as `generate` has them: the tests' and renders' way in. The
@@ -819,6 +836,9 @@ impl Service {
     pub fn with_generate(mut self, mut generate: Generate) -> Service {
         generate.attach(self.tx.clone());
         self.generate = generate;
+        // The Models section reads this PC's disk: a test's or render's page has none of it
+        // unless it gives one ([`Service::with_library`]).
+        self.library = crate::library::Library::new(None);
         self
     }
 
@@ -1440,6 +1460,10 @@ impl Service {
         // while there is no runtime and no job, so a PC without them sees nothing.
         let cause = self.cause();
         kids.extend(self.generate.section_say(self.gaming, &cause));
+        // (G5c) Models: beside the pictures, and drawn only where they are.
+        if self.generate.shown() {
+            kids.extend(self.library.section(self.store.dir()));
+        }
         let mut engines = crate::engines::section_say(
             &self.readiness,
             self.reserved,
@@ -3271,6 +3295,11 @@ impl Service {
                 self.generate.made(made);
                 self.generate_effects();
             }
+            Input::Library(made) => {
+                if self.library.made(made) {
+                    self.page_changed();
+                }
+            }
         }
     }
 
@@ -3943,6 +3972,27 @@ impl Service {
 
     /// (G5a) Sends what pictures and videos changed: the Workbench page, the list, a job's page,
     /// a job gone; and starts the next thumbnails.
+    /// (G5c) A press in the Models section. Use for videos stores the pick through the one
+    /// settings write and says what to do next; Show files answers later (`Input::Library`).
+    fn library_event(&mut self, node: &str, kind: &str) -> Result<Value, RpcError> {
+        match self.library.press(node, kind) {
+            crate::library::Press::None => Ok(json!({})),
+            crate::library::Press::Stale => {
+                // A model the data no longer lists: draw the list again and say so.
+                self.page_changed();
+                Err(refused(crate::library::words::STALE))
+            }
+            crate::library::Press::Use(id) => {
+                self.library.picked(&id);
+                let saved = self.save_setting(|t| crate::library::edit(&id, t));
+                if saved.is_err() {
+                    self.library.clear_said();
+                }
+                saved
+            }
+        }
+    }
+
     fn generate_effects(&mut self) {
         self.generate.pump();
         for fx in self.generate.take_fx() {

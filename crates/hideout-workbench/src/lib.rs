@@ -67,6 +67,7 @@ pub mod gaming;
 pub mod generate;
 pub mod key;
 pub mod keyroute;
+pub mod library;
 pub mod live;
 pub mod long;
 pub mod memory;
