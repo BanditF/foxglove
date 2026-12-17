@@ -17,6 +17,7 @@ mod a11y_names;
 mod art_flow;
 mod device_rows;
 mod device_thumbs;
+mod field_states;
 mod keymap_session;
 mod knob_mockup;
 mod lamp_keyboard;

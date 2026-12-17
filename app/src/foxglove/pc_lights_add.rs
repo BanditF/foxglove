@@ -8,6 +8,7 @@
 //! 4. **Review:** the catalog entry as TOML; Save puts it in the user's
 //!    `lighting-catalog.local.toml`, where "Copy entry" can share it later.
 
+use super::theme::ThemedUi;
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::RichText;
@@ -194,7 +195,7 @@ fn setup(ui: &mut egui::Ui, w: &mut Wizard) {
     );
     ui.horizontal(|ui| {
         ui.label("Name");
-        ui.text_edit_singleline(&mut w.name);
+        ui.themed_text_edit(egui::TextEdit::singleline(&mut w.name));
     });
     ui.horizontal(|ui| {
         ui.label("Protocol");
@@ -279,7 +280,9 @@ fn zones(ui: &mut egui::Ui, s: &Snapshot, w: &mut Wizard, out: &mut Vec<Intent>)
         }
         ui.label("What lit up?");
         let answer = w.answers.entry(id).or_default();
-        ui.add(egui::TextEdit::singleline(answer).hint_text("e.g. Logo, or leave empty"));
+        ui.themed_text_edit(
+            egui::TextEdit::singleline(answer).hint_text("e.g. Logo, or leave empty"),
+        );
     });
     let named: Vec<String> = w
         .zones()

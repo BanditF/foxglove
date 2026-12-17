@@ -223,7 +223,7 @@ fn rules(ui: &mut egui::Ui, names: &[String]) {
             changed = true;
         }
         ui.horizontal(|ui| {
-            ui.add(
+            ui.themed_text_edit(
                 egui::TextEdit::singleline(&mut state.new_program)
                     .hint_text("game.exe")
                     .desired_width(140.0),

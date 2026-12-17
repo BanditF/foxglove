@@ -676,10 +676,10 @@ fn openrgb_row(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(theme::caps_label(ui, "Host"));
-        ui.add(egui::TextEdit::singleline(host).desired_width(120.0))
+        ui.themed_text_edit(egui::TextEdit::singleline(host).desired_width(120.0))
             .on_hover_text("OpenRGB's address: an IP address, or localhost");
         ui.label(theme::caps_label(ui, "Port"));
-        ui.add(
+        ui.themed_text_edit(
             egui::TextEdit::singleline(port)
                 .desired_width(56.0)
                 .char_limit(5),
@@ -1457,7 +1457,7 @@ fn hex_box(
         .data_mut(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.clone());
     let r = ui
-        .add(
+        .themed_text_edit(
             egui::TextEdit::singleline(&mut text)
                 .desired_width(72.0)
                 .char_limit(7)

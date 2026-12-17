@@ -1,5 +1,6 @@
 //! Shared key picker controls. Draws candidate keys and modifier selectors using [`crate::key_paint`].
 
+use crate::foxglove::theme::ThemedUi;
 use crate::key_action::KeyAction;
 use crate::key_paint::{self, KeyDisplay, KeyPaintStyle};
 use crate::layout_key::{modifier_symbols, KeycodeKind, Label, LayoutKey};
@@ -382,7 +383,7 @@ pub fn multi_candidate_groups(
 /// Draws a search input with width matching the left pane.
 pub fn search_bar(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
     let width = ui.available_width();
-    let response = ui.add_sized(
+    let response = ui.themed_text_edit_sized(
         egui::vec2(width, ui.spacing().interact_size.y),
         egui::TextEdit::singleline(query).hint_text("Search keys..."),
     );

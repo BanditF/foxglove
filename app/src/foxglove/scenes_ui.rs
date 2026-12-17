@@ -2383,7 +2383,7 @@ fn save_row(ui: &mut egui::Ui, draft: &mut Draft, out: &mut Vec<Intent>) {
                 .hint_text("Name")
                 .char_limit(looks::NAME_MAX)
                 .desired_width(ui.available_width().max(60.0));
-            let r = super::theme::named(ui.add(edit), "Look name");
+            let r = super::theme::named(ui.themed_text_edit(edit), "Look name");
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && problem.is_none()
             {
                 save.set(true);

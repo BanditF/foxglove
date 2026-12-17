@@ -5,6 +5,7 @@ use super::picker::{
     SelectedKey,
 };
 use super::{EditTarget, EditorState};
+use crate::foxglove::theme::ThemedUi;
 use crate::key_action::KeyAction;
 use crate::keyboard::Keyboard;
 use crate::ui_widgets::titled_group;
@@ -383,7 +384,7 @@ impl EditorState {
                 titled_group(ui, "Keycode", |ui| {
                     ui.horizontal(|ui| {
                         ui.label("0x");
-                        let response = ui.add(
+                        let response = ui.themed_text_edit(
                             egui::TextEdit::singleline(&mut self.qmk_draft.hex)
                                 .desired_width(80.0)
                                 .char_limit(4),
