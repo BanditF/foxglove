@@ -35,7 +35,9 @@ fn main() {
                 hideout_workbench::recall::main(&args[1..], &dir)
             }
             None => {
-                eprintln!("{ID}: no data folder to keep the model file in");
+                eprintln!(
+                    "{ID}: no data folder to keep the model file in (or an unfinished copy is in the data root; not writing)"
+                );
                 1
             }
         };
@@ -131,12 +133,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (me, started),
         hideout_workbench::route_local::Machine::boot_secs(&*machine),
     );
-    let shared_route = Arc::new(Mutex::new(
-        LocalRoute::new(route)
-            .with_record(dir.join(hideout_workbench::route_local::record::FILE))
-            .with_gpu(own)
-            .with_models(dir.join(hideout_workbench::route_local::models::FILE)),
-    ));
+    // (#2006) The load record is a file in the folder: only a folder that may be written gets
+    // one (an unfinished copy in the root makes the old folder read-only, and a file there
+    // would make the next start wipe the copy).
+    let mut local = LocalRoute::new(route);
+    if opened.writable() {
+        local = local.with_record(dir.join(hideout_workbench::route_local::record::FILE));
+    }
+    let shared_route =
+        Arc::new(Mutex::new(local.with_gpu(own).with_models(
+            dir.join(hideout_workbench::route_local::models::FILE),
+        )));
     // (A3 S6) `engine_install` in workbench.toml, else the hub's runtime folder for the pin.
     // (#2015) The data folder the app actually opened (`dir`), so a file somewhere else is never
     // read; a lab hub with no engine of its own falls back to the user's, read-only.

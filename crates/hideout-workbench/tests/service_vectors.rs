@@ -79,9 +79,9 @@ fn folder_both() -> Service {
 
 /// (#2006) An unfinished copy sits in the data root: the old folder is open read-only.
 fn folder_torn() -> Service {
-    let dir = scratch("folder-torn");
+    // A folder that is never made (nothing is made by this open): the note names it.
+    let dir = PathBuf::from(r"C:\Users\fox\AppData\Local\Hideout\workbench");
     let (store, _) = Store::open_unfinished(&dir, hideout_workbench::store::replace_file);
-    let _ = std::fs::remove_dir_all(&dir);
     Service::new(store, Engine::claude_local(MODEL), "i1")
         .with_folder_note(Some(hideout_workbench::migrate::Note::Torn))
 }

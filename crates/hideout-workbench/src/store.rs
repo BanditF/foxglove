@@ -282,20 +282,32 @@ pub fn live_data_dir_from(
         return data_dir_from(&var).map(|d| (d, Source::Lab));
     }
     let marked = |r: &Path| exists(&r.join(crate::migrate::MARKER));
+    // (#2006) A root holding an unfinished copy: the app opens the old folder read-only, and
+    // anything written there would make the next start wipe the copy. Nothing is written.
+    let unfinished = |r: &Path| exists(&r.join(crate::migrate::PARTIAL)) && !marked(r);
     let handed = var("HIDEOUT_DATA_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .filter(|p| foxglove_plugin::hideout::check_data_root(p, &|_| false).is_ok());
+    if handed.as_deref().is_some_and(unfinished) {
+        return None;
+    }
     if let Some(h) = handed.filter(|h| marked(h)) {
         return Some((h, Source::Handed));
     }
     let hub = hub_home_from(&var)?;
     let lab = var("HIDEOUT_CONFIG_DIR").is_some_and(|v| !v.is_empty());
     let id = crate::service::ID;
+    if lab && unfinished(&hub.join("lab-app-data").join(id)) {
+        return None;
+    }
     if lab && marked(&hub.join("lab-app-data").join(id)) {
         return Some((hub.join("lab-app-data").join(id), Source::Handed));
     }
     let root = hub.join("app-data").join(id);
+    if unfinished(&root) {
+        return None;
+    }
     if marked(&root) {
         return Some((root, Source::Handed));
     }
@@ -1220,6 +1232,23 @@ pub(crate) mod tests {
         assert_eq!(
             live_data_dir_from(env(handed), no),
             Some((PathBuf::from(r"C:\hub\workbench"), Source::OlderHub))
+        );
+        // (#2006) A root with an unfinished copy and no marker: no folder at all, so nothing
+        // (the recall command) writes into the old folder beside it.
+        let partial = |p: &Path| p.ends_with(crate::migrate::PARTIAL);
+        let handed_torn: &[(&str, &str)] = &[
+            ("HIDEOUT_DATA_ROOT", r"C:\x\root"),
+            ("HIDEOUT_HOME", r"C:\hub"),
+        ];
+        let lab_torn: &[(&str, &str)] = &[("HIDEOUT_CONFIG_DIR", r"C:\scratch\hub")];
+        for vars in [handed_torn, hub, lab_torn] {
+            assert_eq!(live_data_dir_from(env(vars), partial), None, "{vars:?}");
+        }
+        // Finished (the marker is there too) is the root, as before.
+        let both = |p: &Path| p.ends_with(crate::migrate::PARTIAL) || p.ends_with("migrated.json");
+        assert_eq!(
+            live_data_dir_from(env(hub), both).map(|d| d.1),
+            Some(Source::Handed)
         );
         // A bad handed value is ignored, as the SDK ignores it.
         let bad: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"..\x"), ("HIDEOUT_HOME", r"C:\hub")];

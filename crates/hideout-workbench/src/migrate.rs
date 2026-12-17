@@ -1407,9 +1407,9 @@ mod tests {
                 fs::create_dir_all(&root).unwrap();
                 let _held = (row.prep)(&root, &old);
                 let (choice, _) = choose(&root, Some(&old));
-                let opened = match choice {
-                    Choice::Open { dir, .. } => Some(dir),
-                    Choice::Refuse(_) => None,
+                let (opened, torn) = match choice {
+                    Choice::Open { dir, note, .. } => (Some(dir), note == Some(Note::Torn)),
+                    Choice::Refuse(_) => (None, false),
                 };
                 let want = row
                     .live_is_root
@@ -1421,10 +1421,17 @@ mod tests {
                     if !hub_only {
                         vars.insert("HIDEOUT_DATA_ROOT", root.clone().into());
                     }
-                    let (read, _) =
+                    let read =
                         crate::store::live_data_dir_from(|k| vars.get(k).cloned(), |p| p.is_file())
-                            .unwrap();
-                    assert_eq!(read, dir, "reader (hub only: {hub_only}): {}", row.name);
+                            .map(|r| r.0);
+                    // (#2006) An unfinished copy: the old folder is read-only, so no reader
+                    // is given a folder to write in.
+                    let want_read = if torn { None } else { Some(dir) };
+                    assert_eq!(
+                        read, want_read,
+                        "reader (hub only: {hub_only}): {}",
+                        row.name
+                    );
                 }
                 let _ = fs::remove_dir_all(&base);
                 let _ = fs::remove_dir_all(old.with_file_name("elsewhere"));

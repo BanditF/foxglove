@@ -857,41 +857,11 @@
         },
         {
           "type": "label",
-          "id": "wb-store",
-          "props": {
-            "text": "New conversations can't be saved yet, because Hideout found an unfinished copy of your old ones. Restart Hideout, then press Send again.",
-            "tone": "attention"
-          }
-        },
-        {
-          "type": "label",
           "id": "wb-folder",
           "props": {
-            "text": "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted, and new conversations can't be started until then. Don't remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help.",
+            "text": "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. New conversations and setting changes can't be saved until this is fixed. If you moved or deleted the folder C:\\Users\\fox\\AppData\\Local\\Hideout\\workbench, put it back (look in the Recycle Bin), then restart Hideout. Otherwise don't remove any Hideout folders, and ask for help.",
             "tone": "attention"
           }
-        },
-        {
-          "type": "label",
-          "id": "wb-lead",
-          "props": {
-            "text": "Start a conversation with Claude about a folder on this PC."
-          }
-        },
-        {
-          "type": "row",
-          "id": "wb-new-row",
-          "props": {},
-          "children": [
-            {
-              "type": "button",
-              "id": "wb-new",
-              "props": {
-                "label": "New conversation",
-                "new": true
-              }
-            }
-          ]
         },
         {
           "type": "column",

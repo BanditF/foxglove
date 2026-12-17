@@ -316,13 +316,30 @@ fn app(
     lifecycle: Option<Lifecycle>,
     warm: bool,
 ) -> (Service, Option<Warm>) {
+    app_over(w, sc, lifecycle, warm, Store::open(&w.data).0, false)
+}
+
+/// [`app`] over `store`; `wired` also gives the route a load record and the app the search
+/// pause file, both in `w.data`, as the shipped app does when it may write there.
+fn app_over(
+    w: &World,
+    sc: &Scenario,
+    lifecycle: Option<Lifecycle>,
+    warm: bool,
+    store: Store,
+    wired: bool,
+) -> (Service, Option<Warm>) {
     let path = w.root.join("sc.json");
     std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
     let parent: BTreeMap<String, OsString> = ["SYSTEMROOT", "PATH"]
         .into_iter()
         .filter_map(|n| std::env::var_os(n).map(|v| (n.to_string(), v)))
         .collect();
-    let route = Arc::new(Mutex::new(LocalRoute::new(LocalSpec::shipped())));
+    let mut local = LocalRoute::new(LocalSpec::shipped());
+    if wired {
+        local = local.with_record(w.data.join("local-loads.json"));
+    }
+    let route = Arc::new(Mutex::new(local));
     let setup = Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
@@ -336,15 +353,10 @@ fn app(
         },
         route: route.clone(),
         machine: w.machine.clone(),
-        search: None,
+        search: wired.then(|| hideout_workbench::search::Search::new(&w.data, None, None)),
         settings: None,
     };
-    let mut a = Service::live(
-        Store::open(&w.data).0,
-        Engine::claude_local(MODEL),
-        "i1",
-        setup,
-    );
+    let mut a = Service::live(store, Engine::claude_local(MODEL), "i1", setup);
     if let Some(l) = lifecycle {
         a.set_lifecycle(l);
     }
@@ -1303,5 +1315,125 @@ fn a_failed_turn_keeps_a_step_that_is_still_right_once_the_hold_ends() {
         until(&mut a, "the reply", |a| ended(a, &id, 1));
         assert!(replied(&a, &id, 1), "{name}: {:?}", end_of(&a, &id, 1));
         a.shutdown();
+    }
+}
+
+/// Every file and folder under `dir`, with bytes (a missing folder is empty).
+fn tree_of(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    fn go(d: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            if p.is_dir() {
+                out.push((format!("{rel}/"), Vec::new()));
+                go(&p, base, out);
+            } else {
+                out.push((rel, std::fs::read(&p).unwrap_or_default()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn an_unfinished_copy_keeps_every_file_out_of_the_old_folder_whatever_the_user_does() {
+    let w = world("unfinished");
+    // The old folder does not exist; the unfinished copy is a folder beside it.
+    let old = w.root.join("old");
+    let copy = w.root.join("root");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("migrating.partial"), b"x").unwrap();
+    std::fs::write(copy.join("conversations.json"), b"{}").unwrap();
+    let w = World {
+        data: old.clone(),
+        ..w
+    };
+    let before = tree_of(&copy);
+    let (store, _) = Store::open_unfinished(&old, hideout_workbench::store::replace_file);
+    // The route has a load record and the app a search handle here, the way a writable start
+    // wires them: the app itself must keep them from writing.
+    let (mut a, warm) = app_over(&w, &quick(), None, true, store, true);
+    assert!(warm.is_some());
+    let none = |a: &mut Service, what: &str| {
+        assert!(!old.exists(), "{what}: the old folder was made");
+        w.machine.assert_untouched(what);
+        assert_eq!(tree_of(&copy), before, "{what}");
+        let _ = a;
+    };
+    none(&mut a, "start");
+    // The page, coming into sight and the Gaming fact both ways.
+    visible(&mut a);
+    gaming(&mut a, true);
+    gaming(&mut a, false);
+    none(&mut a, "page and gaming");
+    // Typing in the composer, and the warm line's Retry.
+    hub(
+        &mut a,
+        call(
+            "ui.activity",
+            json!({"panel": PANEL, "node": "wb-composer", "kind": "typing"}),
+        ),
+    );
+    hub(
+        &mut a,
+        call(
+            "ui.event",
+            json!({"panel": PANEL, "node": "wb-local-retry", "kind": "click", "value": null}),
+        ),
+    );
+    none(&mut a, "typing and Retry");
+    // New conversation is refused, Send on any id too, with the page's words.
+    let out = hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    assert_eq!(
+        answer(&out)["error"]["data"]["reason"],
+        service::words::UNFINISHED,
+        "{out:?}"
+    );
+    let out = hub(
+        &mut a,
+        event(
+            "c0000000000000000000000000000001",
+            "wb-composer",
+            "submit",
+            json!("Hello"),
+        ),
+    );
+    assert_eq!(
+        answer(&out)["error"]["data"]["reason"],
+        service::words::UNFINISHED,
+        "{out:?}"
+    );
+    none(&mut a, "new conversation and Send");
+    // A setting change has its own words.
+    let out = hub(
+        &mut a,
+        call(
+            "ui.event",
+            json!({"panel": PANEL, "node": "wb-lc-search", "kind": "change", "value": true}),
+        ),
+    );
+    assert_eq!(
+        answer(&out)["error"]["data"]["reason"],
+        service::words::SETTINGS_UNFINISHED,
+        "{out:?}"
+    );
+    none(&mut a, "a setting");
+    a.shutdown();
+    none(&mut a, "shutdown");
+    // Nothing named in the old folder, by any of the names the app writes there.
+    for f in [
+        "local-loads.json",
+        "search",
+        "conversations.lock",
+        "workbench.toml",
+    ] {
+        assert!(!old.join(f).exists(), "{f}");
     }
 }
