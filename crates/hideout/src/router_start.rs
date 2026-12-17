@@ -454,7 +454,7 @@ pub fn start(
         let h = hub.clone();
         apps.with_games(
             hideout_appwatch::GameList::load(home),
-            Box::new(move |on| h.act(|r| r.set_gaming_game(on))),
+            Box::new(move |on, name| h.act(|r| r.set_gaming_game_named(on, name))),
         )
     };
     // Modules that join or leave later add and drop their names through the same control

@@ -16,7 +16,7 @@
 //!
 //! A second class, games (v1.42): a process whose exe is in the games list ([`GameList`]) counts
 //! as "a game runs" while it lives, by the same events. It is one bool for the hub
-//! ([`GameSink`]), never a name, and the list is data (`games.toml`).
+//! ([`GameSink`]) plus the exe file name for the hub's log, and the list is data (`games.toml`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -47,7 +47,13 @@ pub type Sink = Box<dyn Fn(Changes) + Send>;
 
 /// Where "a game runs" goes: `true` while any game process lives, called on each change (and
 /// once at the start when a game already runs).
-pub type GameSink = Box<dyn Fn(bool) + Send>;
+pub type GameSink = Box<dyn Fn(bool, Option<String>) + Send>;
+
+/// The file name of an exe given as a path or already bare: what the hub may log of a game
+/// (never the folder, never a window title).
+pub fn exe_file_name(exe: &str) -> String {
+    exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_string()
+}
 
 /// The app facts' state, without I/O: which watched apps run (by process id) and which were
 /// seen.
@@ -60,7 +66,7 @@ pub struct Watch {
     published: BTreeMap<String, Value>,
     /// The games list, when games are watched, and the game processes that live.
     games: Option<GameList>,
-    game_pids: BTreeSet<u32>,
+    game_pids: BTreeMap<u32, String>,
     /// What the game sink was last told.
     game_told: bool,
 }
@@ -99,8 +105,14 @@ impl Watch {
     }
 
     /// A game process `pid` runs.
-    pub fn game_started(&mut self, pid: u32) {
-        self.game_pids.insert(pid);
+    pub fn game_started(&mut self, pid: u32, exe_name: &str) {
+        self.game_pids.insert(pid, exe_name.to_string());
+    }
+
+    /// The exe file name (never a path or a window title) of a running game, the one with the
+    /// lowest process id; none while no game runs. Only for the hub's log.
+    pub fn game_name(&self) -> Option<String> {
+        self.game_pids.values().next().cloned()
     }
 
     /// Whether any game process lives.
@@ -153,7 +165,7 @@ impl Watch {
     }
 
     pub fn is_running(&self, pid: u32) -> bool {
-        self.running.contains_key(&pid) || self.game_pids.contains(&pid)
+        self.running.contains_key(&pid) || self.game_pids.contains_key(&pid)
     }
 
     pub fn seen(&self) -> &BTreeSet<String> {
@@ -375,6 +387,16 @@ mod tests {
     }
 
     #[test]
+    fn the_logged_game_name_is_the_file_name_only() {
+        assert_eq!(
+            exe_file_name(r"C:\Games\Tarkov\EscapeFromTarkov.exe"),
+            "EscapeFromTarkov.exe"
+        );
+        assert_eq!(exe_file_name("a.exe"), "a.exe");
+        assert_eq!(exe_file_name("/x/y/z.exe"), "z.exe");
+    }
+
+    #[test]
     fn only_watched_apps_match_by_label() {
         let w = Watch::new(names(&["example-app", "tool64"]), BTreeSet::new());
         assert_eq!(
@@ -496,11 +518,11 @@ mod tests {
         assert!(!w.game_running());
         // The game starts: said once.
         assert!(w.is_game(&format!(r"{tarkov}\EscapeFromTarkov.exe")));
-        w.game_started(40);
+        w.game_started(40, "a.exe");
         assert!(w.is_running(40));
         assert_eq!(w.game_change(), Some(true));
         assert_eq!(w.game_change(), None);
-        w.game_started(41);
+        w.game_started(41, "b.exe");
         w.ended(40);
         assert_eq!(
             w.game_change(),
@@ -521,7 +543,7 @@ mod tests {
         assert_eq!(w.watched(exe).as_deref(), Some("escapefromtarkov"));
         assert!(w.is_game(exe));
         w.started(9, "escapefromtarkov");
-        w.game_started(9);
+        w.game_started(9, "a.exe");
         assert_eq!(w.game_change(), Some(true));
         assert!(w
             .changes()
@@ -540,7 +562,7 @@ mod tests {
             None,
             "nothing was told: nothing to take back"
         );
-        w.game_started(3);
+        w.game_started(3, "a.exe");
         assert_eq!(w.game_change(), Some(true));
         assert_eq!(w.game_stop(), Some(false));
         assert_eq!(w.game_stop(), None);
