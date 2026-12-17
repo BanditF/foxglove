@@ -18,6 +18,46 @@ use crate::permission_dialog::{
 };
 use crate::theme::Tokens;
 
+/// Where the dialog keeps whether the list overflowed last frame.
+pub(crate) const LIST_OVERFLOW: &str = "hideout.permission-dialog.overflow";
+
+/// Whether content of `content_h` is cut by a scroll area `view_h` high.
+pub(crate) fn list_overflows(content_h: f32, view_h: f32) -> bool {
+    content_h > view_h + 0.5
+}
+
+/// A solid bar for this list only: always painted, inside the list's right edge, in the muted
+/// text colour (not the accent, which stays on the buttons).
+fn list_bar_style(ui: &mut egui::Ui, t: &Tokens) {
+    let s = &mut ui.spacing_mut().scroll;
+    *s = egui::style::ScrollStyle::solid();
+    s.dormant_background_opacity = 0.35;
+    s.dormant_handle_opacity = 0.9;
+    s.active_background_opacity = 0.5;
+    s.active_handle_opacity = 1.0;
+    s.foreground_color = false;
+    ui.visuals_mut().widgets.inactive.bg_fill = c(t.text_muted);
+    ui.visuals_mut().widgets.noninteractive.bg_fill = c(t.surface);
+}
+
+/// Page Up / Page Down scroll the list by a view, without moving focus (Tab already brings the
+/// focused row into view). The dialog has no text field to type in.
+fn page_keys(ui: &mut egui::Ui) {
+    let page = ui.clip_rect().height().max(40.0);
+    let (up, down) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::PageUp),
+            i.key_pressed(egui::Key::PageDown),
+        )
+    });
+    let dy = match (up, down) {
+        (true, false) => page,
+        (false, true) => -page,
+        _ => return,
+    };
+    ui.scroll_with_delta(egui::vec2(0.0, dy));
+}
+
 fn group_colour(t: &Tokens, g: Group) -> egui::Color32 {
     c(match g {
         Group::Sensitive | Group::CantBeAllowed => t.danger,
@@ -82,13 +122,38 @@ pub(crate) fn perm_dialog_ids(
             head_ui(ui, t, d, &mut ids);
             ui.add_space(6.0);
             // Scrolls inside when the list is taller than the window allows; the buttons stay.
-            let scroll = egui::ScrollArea::vertical()
-                .max_height((screen_h * 0.8 - fixed).max(140.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    list_ui(ui, t, d, &mut ids);
-                });
+            // egui's default bar is invisible until hover, so a cut list looked finished (#2041):
+            // while the list overflows, its own bar is drawn solid. Other scroll areas keep the
+            // theme's bar. The overflow is last frame's, so the first frame has no bar.
+            let overflow_id = egui::Id::new(LIST_OVERFLOW);
+            let overflowed = ctx
+                .data(|m| m.get_temp::<bool>(overflow_id))
+                .unwrap_or(false);
+            let scroll = ui
+                .scope(|ui| {
+                    // The bar's colours are the scope's; the rows inside keep the dialog's own.
+                    let keep = ui.style().clone();
+                    if overflowed {
+                        list_bar_style(ui, t);
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height((screen_h * 0.8 - fixed).max(140.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            *ui.style_mut() = (*keep).clone();
+                            if overflowed {
+                                page_keys(ui);
+                            }
+                            list_ui(ui, t, d, &mut ids);
+                        })
+                })
+                .inner;
             let scroll_h = scroll.inner_rect.height();
+            let now = list_overflows(scroll.content_size.y, scroll_h);
+            if now != overflowed {
+                ctx.data_mut(|m| m.insert_temp(overflow_id, now));
+                ctx.request_repaint();
+            }
             ui.add_space(8.0);
             ui.separator();
             binding_ui(ui, t, d, &mut ids, false);

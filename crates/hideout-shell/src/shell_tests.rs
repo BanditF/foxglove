@@ -8581,3 +8581,189 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
         }
     }
 }
+
+/// The mixed change dialog (current, kept-allowable and kept-never rows), as the #2031 review
+/// draws it, for the short-canvas tests of #2041.
+fn mixed_change_dialog() -> crate::permission_dialog::PermDialog {
+    use crate::permission_dialog::{Group, ListItem, PermDialog, Reason};
+    let it = |raw: &str, line: &str, g, kept: bool, allowable: bool| ListItem {
+        stream: None,
+        raw: raw.into(),
+        line: line.into(),
+        group: g,
+        allowable,
+        sensitive: false,
+        reason: (!allowable).then(|| hideout_registry::permission::REASON_NEVER.into()),
+        checked: false,
+        confirmed: false,
+        new: false,
+        before: false,
+        asked: false,
+        kept,
+    };
+    let mut items = vec![
+        it(
+            "provide:overlay.shown",
+            "Whether the layer overlay is on",
+            Group::AnswerQuestions,
+            false,
+            true,
+        ),
+        it(
+            "provide:tray.set_panel",
+            "Open or close the tray panel",
+            Group::MakeChanges,
+            false,
+            true,
+        ),
+        it(
+            "provide:wallpaper-engine.pause",
+            "Pause your live wallpaper",
+            Group::MakeChanges,
+            true,
+            true,
+        ),
+        it(
+            "apps.list",
+            "See which apps are installed",
+            Group::CantBeAllowed,
+            true,
+            false,
+        ),
+    ];
+    items.sort_by_key(|i| (i.group, i.raw.clone()));
+    let mut d = PermDialog {
+        id: "foxglove".into(),
+        name: "Foxglove".into(),
+        code: "5be0c7d21a9f4e36".into(),
+        path: r"C:\Program Files\Foxglove\foxglove.exe".into(),
+        args: Vec::new(),
+        one_run: None,
+        items,
+        reason: Some(Reason::Kept),
+        keyboard: None,
+        keep: None,
+        removed: Vec::new(),
+        same_place: false,
+        view: Default::default(),
+        reach: crate::permission_dialog::Reach {
+            held: hideout_supervisor::contain::Held::Off,
+            online: false,
+        },
+        error: None,
+    };
+    d.view.everyday_open = true;
+    d
+}
+
+/// #2041: the mixed change dialog on a canvas too short for its list, both themes at 100% and
+/// 150% (`HIDEOUT_REVIEW_DIR`). The list scrolls inside; this is the render the reviewer looks at.
+#[test]
+fn renders_the_overflowing_change_dialog_for_review() {
+    use crate::permission_dialog_ui::perm_dialog_ui;
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        for (ppp, pct) in [(1.0f32, 100u32), (1.5, 150)] {
+            for h in [700u32, 1000] {
+                let t = crate::theme::tokens(dark);
+                let choice = if dark {
+                    ThemeChoice::Dark
+                } else {
+                    ThemeChoice::Light
+                };
+                let mut d = mixed_change_dialog();
+                let w = 760u32;
+                let Some(rgba) = rasterise_scaled(
+                    choice,
+                    ppp,
+                    (scaled(w, ppp), scaled(h, ppp)),
+                    vec![Vec::new(); 6],
+                    |ctx| {
+                        ctx.style_mut(|s| s.animation_time = 0.0);
+                        perm_dialog_ui(ctx, &t, &mut d, true);
+                    },
+                ) else {
+                    eprintln!("no system font; render test skipped");
+                    return;
+                };
+                save_png(
+                    &format!("overflow-{h}-{tag}-{pct}.png"),
+                    scaled(w, ppp),
+                    scaled(h, ppp),
+                    rgba,
+                );
+            }
+        }
+    }
+}
+
+/// Renders the dialog on a `w` x `h` point canvas (dark, 100%) with `events` for the frames; also
+/// returns whether the list reported an overflow after the last frame.
+fn overflow_frame(
+    d: &mut crate::permission_dialog::PermDialog,
+    (w, h): (u32, u32),
+    events: Vec<Vec<Event>>,
+) -> Option<(Vec<u8>, bool)> {
+    let t = crate::theme::tokens(true);
+    let mut over = false;
+    let rgba = rasterise_scaled(ThemeChoice::Dark, 1.0, (w, h), events, |ctx| {
+        ctx.style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        crate::permission_dialog_ui::perm_dialog_ui(ctx, &t, d, true);
+        over = ctx
+            .data(|m| m.get_temp::<bool>(egui::Id::new(crate::permission_dialog_ui::LIST_OVERFLOW)))
+            .unwrap_or(false);
+    })?;
+    Some((rgba, over))
+}
+
+/// The longest run of bright pixels down one column, right of the text: a drawn scroll handle (grey, so not the orange button).
+fn tallest_bright_run(rgba: &[u8], (w, h): (u32, u32), x0: u32) -> u32 {
+    let mut best = 0;
+    for x in x0..w {
+        let mut run = 0;
+        for y in 0..h {
+            let i = ((y * w + x) * 4) as usize;
+            let lum = (rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32) / 3;
+            let grey = rgba[i].abs_diff(rgba[i + 2]) < 30;
+            run = if lum > 110 && grey { run + 1 } else { 0 };
+            best = best.max(run);
+        }
+    }
+    best
+}
+
+/// #2041: a list taller than its cap shows a drawn scroll bar and reports the overflow; a list
+/// that fits shows neither. Page Down scrolls the list.
+#[test]
+fn the_change_dialog_list_shows_a_bar_only_when_it_overflows() {
+    let size = (760u32, 700u32);
+    let mut d = mixed_change_dialog();
+    let Some((full, over)) = overflow_frame(&mut d, size, vec![Vec::new(); 6]) else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    assert!(over, "the mixed list on a 700 pt canvas overflows");
+    // The handle sits inside the dialog's right edge (x 660 and up), tens of points tall.
+    assert!(
+        tallest_bright_run(&full, size, 660) >= 30,
+        "a scroll bar is drawn"
+    );
+    // A short list on a tall canvas fits: no overflow, no bar.
+    let mut d = mixed_change_dialog();
+    d.items.truncate(1);
+    let (fit, over) = overflow_frame(&mut d, (760, 1000), vec![Vec::new(); 6]).unwrap();
+    assert!(!over, "one row fits");
+    assert!(
+        tallest_bright_run(&fit, (760, 1000), 660) < 30,
+        "no bar when it fits"
+    );
+    // Page Down moves the list; the picture changes.
+    let mut d = mixed_change_dialog();
+    let mut ev = vec![Vec::new(); 6];
+    ev.push(vec![key(Key::PageDown, Modifiers::NONE)]);
+    ev.push(Vec::new());
+    let (paged, _) = overflow_frame(&mut d, size, ev).unwrap();
+    assert!(paged != full, "Page Down scrolled the list");
+}
