@@ -227,7 +227,7 @@ process it found running or one that took the recorded pid over (`docs/hideout-c
 
 **Sharing the model server (SD5).** The queue is a guest on the one model server the Workbench also uses
 (`docs/hideout-contract.md` §8.13; the Workbench's models are named `hideout-workbench-{pid}-{n}` and listed
-in `<data>\workbench\local-loads.json`). Per job the queue:
+in `<data>\local-loads.json`: the root the hub handed, else `<hub>\app-data\hideout.workbench` (`lab-app-data` for a lab hub) once its `migrated.json` exists, else the old `<hub>\workbench`; the queue only reads it). Per job the queue:
 1. takes the **same GPU lock** the Workbench takes (`C:\AI\config\arete-gpu.lock`, `-GpuLock` or env
    `FOXGLOVE_GPU_LOCK`; an exclusive lock on byte 0, holder words in `<file>.holder`) for the whole job. One try,
    no wait: if another job holds it the batch holds (exit 0, `held: Paused: another job has the GPU ...`) and

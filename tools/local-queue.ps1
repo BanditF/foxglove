@@ -283,19 +283,39 @@ function Get-HubHome($Env = $null) {
     if (& $e 'HIDEOUT_HOME') { return (& $e 'HIDEOUT_HOME') }
     Join-Path (& $e 'LOCALAPPDATA') 'Hideout'
 }
-# (F6 S5) The Workbench's data folder as the Workbench itself resolves it (store::live_data_dir): the test/lab
-# FOXGLOVE_CONFIG_DIR\workbench, else the hub's app-data\hideout.workbench once its migrated.json exists, else the old
-# <hub>\workbench. HIDEOUT_DATA_ROOT is not read here: only a hub hands it, never this script's caller.
+# (F6 S5) The Workbench's data folder as the Workbench itself resolves it (store::live_data_dir_from), read only: nothing
+# here writes any folder. In order: the test/lab FOXGLOVE_CONFIG_DIR\workbench; the HIDEOUT_DATA_ROOT the hub handed, when it
+# passes the SDK's check (absolute, no "..", no short 8.3 name, a drive path, not a link) and holds migrated.json; the lab hub's
+# lab-app-data\hideout.workbench (HIDEOUT_CONFIG_DIR set) and the hub's app-data\hideout.workbench, each when it holds
+# migrated.json; else the old <hub>\workbench. A root with migrating.partial and no marker is an unfinished copy: the Workbench
+# keeps the old folder then (read-only), so the old folder is returned and the unfinished root is never read. A handed root
+# without the marker is not trusted. The marker and the sentinel must be files (a folder of that name is neither).
+function Test-DataRootOk([string]$Path) {
+    if (-not $Path -or -not [IO.Path]::IsPathRooted($Path)) { return $false }
+    if ($Path -match '^[\\/]{2}' -or $Path -notmatch '^[A-Za-z]:[\\/]') { return $false }   # network/device prefix, or no drive
+    foreach ($seg in ($Path -split '[\\/]')) { if ($seg -eq '..' -or $seg.Contains('~')) { return $false } }
+    try { $i = Get-Item -LiteralPath $Path -Force -ErrorAction Stop; if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false } } catch {}
+    $true
+}
 function Get-WorkbenchDataDir($Env = $null) {
-    $fox = if ($Env) { $Env['FOXGLOVE_CONFIG_DIR'] } else { $env:FOXGLOVE_CONFIG_DIR }
+    $e = { param($k) if ($Env) { $Env[$k] } else { [Environment]::GetEnvironmentVariable($k) } }
+    $fox = & $e 'FOXGLOVE_CONFIG_DIR'
     if ($fox) { return (Join-Path $fox 'workbench') }
     $hub = if ($Env) { Get-HubHome $Env } else { Get-HubHome }
-    $cfg = if ($Env) { $Env['HIDEOUT_CONFIG_DIR'] } else { $env:HIDEOUT_CONFIG_DIR }
-    # A lab hub (HIDEOUT_CONFIG_DIR) keeps its modules' roots in lab-app-data. migrated.json (a file) = the root is live.
-    $roots = @(Join-Path (Join-Path $hub 'app-data') 'hideout.workbench')
-    if ($cfg) { $roots = @(Join-Path (Join-Path $hub 'lab-app-data') 'hideout.workbench') + $roots }
-    foreach ($root in $roots) { if (Test-Path -LiteralPath (Join-Path $root 'migrated.json') -PathType Leaf) { return $root } }
-    Join-Path $hub 'workbench'
+    $old = Join-Path $hub 'workbench'
+    $marked = { param($r) Test-Path -LiteralPath (Join-Path $r 'migrated.json') -PathType Leaf }
+    $unfinished = { param($r) (Test-Path -LiteralPath (Join-Path $r 'migrating.partial') -PathType Leaf) -and -not (& $marked $r) }
+    $roots = New-Object System.Collections.Generic.List[string]
+    $handed = & $e 'HIDEOUT_DATA_ROOT'
+    if ($handed -and (Test-DataRootOk $handed)) { $roots.Add($handed) }
+    # A lab hub (HIDEOUT_CONFIG_DIR) keeps its modules' roots in lab-app-data.
+    if (& $e 'HIDEOUT_CONFIG_DIR') { $roots.Add((Join-Path (Join-Path $hub 'lab-app-data') 'hideout.workbench')) }
+    $roots.Add((Join-Path (Join-Path $hub 'app-data') 'hideout.workbench'))
+    foreach ($root in $roots) {
+        if (& $unfinished $root) { return $old }
+        if (& $marked $root) { return $root }
+    }
+    $old
 }
 function Get-WorkbenchRecordPath {
     if ($WorkbenchRecord) { return $WorkbenchRecord }
