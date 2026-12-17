@@ -144,3 +144,75 @@ fn renders_the_field_and_button_edges_for_review_and_they_reach_three_to_one() {
         }
     }
 }
+
+/// The height of each control in the Workbench rows, in points, as the accessibility tree gives
+/// its bounds (pixels) over the scale: `(row, field, button, field top - button top)`.
+fn row_heights(theme: ThemeChoice, ppp: f32) -> Vec<(&'static str, f64, f64, f64)> {
+    let mut b = shown("heights");
+    set_theme(&b.ctx, theme);
+    b.ctx.set_pixels_per_point(ppp);
+    b.frames();
+    b.frames();
+    let scale = f64::from(ppp);
+    [
+        ("note", "Note for the next chat", "Add"),
+        ("key", "Anthropic API key", "Save"),
+    ]
+    .iter()
+    .map(|(row, field, button)| {
+        // `Save` is drawn disabled until a key is typed; it keeps its size.
+        let f = find(&b, field)
+            .unwrap_or_else(|| panic!("{field} is not drawn"))
+            .1;
+        let k = find(&b, button)
+            .unwrap_or_else(|| panic!("{button} is not drawn"))
+            .1;
+        let (f, k) = (f.bounds().unwrap(), k.bounds().unwrap());
+        (
+            *row,
+            (f.y1 - f.y0) / scale,
+            (k.y1 - k.y0) / scale,
+            (f.y0 - k.y0) / scale,
+        )
+    })
+    .collect()
+}
+
+/// 1819: the field and the button beside it in the Workbench rows are the same height and start
+/// on the same line, at 100% and 150%, in light and dark. Before the fix: field 23, button 32.
+#[test]
+fn a_field_and_its_button_are_the_same_height() {
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for ppp in [1.0_f32, 1.5] {
+            for (row, field, button, top) in row_heights(theme, ppp) {
+                eprintln!("{tag} {ppp}: {row}: field {field} button {button} top step {top}");
+                assert!(
+                    (field - button).abs() < 0.01,
+                    "{tag} {ppp} {row}: field {field} button {button}"
+                );
+                assert!(top.abs() < 0.01, "{tag} {ppp} {row}: tops differ by {top}");
+            }
+        }
+    }
+}
+
+/// 1819 review: the two Workbench rows, for the UX review (`rows-*.png`), 100% and 150%.
+#[test]
+fn renders_the_workbench_rows_for_review() {
+    for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+        for (ppp, percent) in [(1.0_f32, 100), (1.5, 150)] {
+            let mut hub = shown(&format!("rows-{percent}-{tag}"));
+            let (w, h) = (
+                (REVIEW.0 as f32 * ppp).round() as u32,
+                (REVIEW.1 as f32 * ppp).round() as u32,
+            );
+            let Some(rgba) = rasterise_scaled(theme, ppp, (w, h), vec![Vec::new(); 30], |c| {
+                hub.hub.frame(c)
+            }) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(&format!("rows-{percent}-{tag}.png"), w, h, rgba);
+        }
+    }
+}

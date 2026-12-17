@@ -2159,6 +2159,14 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
     ui.ctx().request_repaint();
 }
 
+/// A one-line field as tall as the button beside it (#1819): the kit's control height, with the
+/// text centred in it. Without this the field is its text plus its margin (23 px) next to a
+/// 32 px button.
+fn one_line<'a>(ui: &Ui, edit: egui::TextEdit<'a>) -> egui::TextEdit<'a> {
+    edit.min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
+        .vertical_align(egui::Align::Center)
+}
+
 /// Width of a `secret` field, as the settings form's secret rows draw theirs.
 const SECRET_WIDTH: f32 = 240.0;
 
@@ -2173,7 +2181,7 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
     let named = (!label.is_empty()).then(|| ui.label(label).id);
     let (r, save) = ui
         .horizontal(|ui| {
-            let mut edit = egui::TextEdit::singleline(&mut text)
+            let mut edit = one_line(ui, egui::TextEdit::singleline(&mut text))
                 .id(id)
                 .password(true)
                 .desired_width(SECRET_WIDTH);
@@ -2237,7 +2245,7 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
         let mut edit = if multiline {
             egui::TextEdit::multiline(text)
         } else {
-            egui::TextEdit::singleline(text)
+            one_line(ui, egui::TextEdit::singleline(text))
         };
         if let Some(h) = s(p, "hint") {
             edit = edit.hint_text(h);

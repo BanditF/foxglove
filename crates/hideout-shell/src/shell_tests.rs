@@ -4995,8 +4995,14 @@ fn renders_the_dense_surfaces_for_review() {
             let mut hub = hub_in(&dir, None);
             hub.palette.toggle();
             let over = egui::pos2(300.0, 361.0);
-            let frames = vec![Vec::new(), Vec::new(), vec![Event::PointerMoved(over)]];
-            let Some(rgba) = rasterise_scaled(choice, ppp, (w, h), frames, |c| hub.frame(c)) else {
+            // Settled before the picture is taken (1819): about 20 frames, and no fade-in below.
+            let mut frames = vec![Vec::new(), Vec::new(), vec![Event::PointerMoved(over)]];
+            frames.resize(24, Vec::new());
+            let Some(rgba) = rasterise_scaled(choice, ppp, (w, h), frames, |c| {
+                // No fade-in: the picture is the settled palette, as the dialog's is.
+                c.style_mut(|s| s.animation_time = 0.0);
+                hub.frame(c)
+            }) else {
                 eprintln!("no system font; render test skipped");
                 return;
             };
