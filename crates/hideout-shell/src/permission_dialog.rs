@@ -533,6 +533,8 @@ pub fn update_no_switch_body(n: usize, first: &str) -> String {
 }
 /// The mark on an item checked from the user's earlier answer.
 pub const BEFORE_MARK: &str = "Allowed before";
+/// The small label on a row the installed version no longer lists (#2031). Words, not colour.
+pub const EARLIER_MARK: &str = "From an earlier version";
 /// The mark on an unchecked item a command asked to allow.
 pub const ASKED_MARK: &str = "Asked by a command";
 /// Under the reason lines when a command asked for something that is not checked.
@@ -745,6 +747,10 @@ impl ListItem {
         if self.before {
             s.push_str(", allowed before");
         }
+        if self.kept {
+            s.push_str(", ");
+            s.push_str(&EARLIER_MARK.to_lowercase());
+        }
         if self.asked {
             s.push_str(", ");
             s.push_str(&ASKED_MARK.to_lowercase());
@@ -894,6 +900,9 @@ impl PermDialog {
             1 => format!("{} asks for 1 thing.", self.name),
             _ => format!("{} asks for these {n} things.", self.name),
         };
+        // Items from an earlier version that can't be allowed any more (#2031): counted apart,
+        // with what to do about them (nothing to choose).
+        let earlier_never = self.items.iter().filter(|i| i.kept && !i.allowable).count();
         if n + earlier > 0 {
             let never = n - self.allowable().filter(|i| !i.kept).count();
             if never > 0 {
@@ -914,6 +923,21 @@ impl PermDialog {
                     " {k} more are off from an earlier version; you can still allow them."
                 )),
             }
+        }
+        if earlier_never > 0 {
+            let one = earlier_never == 1;
+            let how_many = match (n + earlier > 0, one) {
+                (true, true) => "1 other".to_string(),
+                (true, false) => format!("{earlier_never} others"),
+                (false, true) => "1 thing".to_string(),
+                (false, false) => format!("{earlier_never} things"),
+            };
+            s.push_str(&format!(
+                " {how_many} from an earlier version can't be allowed. Hideout never allows {} for this app, so there is nothing to choose.",
+                if one { "it" } else { "them" }
+            ));
+        }
+        if n + earlier > 0 {
             let used = n + earlier;
             s.push_str(if used == 1 {
                 " Each app that uses it still needs its own permission."
@@ -3241,6 +3265,39 @@ mod tests {
         assert_eq!(more.capability_line(), None);
     }
 
+    /// #2031: a kept item that can't be allowed is counted, and every kept row says so.
+    #[test]
+    fn a_kept_item_that_cannot_be_allowed_is_counted_and_marked() {
+        let never = |raw: &str| ListItem {
+            stream: None,
+            kept: true,
+            allowable: false,
+            group: Group::CantBeAllowed,
+            ..item(raw, Group::CantBeAllowed, false, false)
+        };
+        let mut d = dialog();
+        d.reach.held = Held::Off;
+        d.items = vec![never("apps.list")];
+        assert_eq!(
+            d.intro(),
+            "Foxglove doesn't ask for anything. 1 thing from an earlier version can't be allowed. Hideout never allows it for this app, so there is nothing to choose."
+        );
+        d.items.push(never("apps.watch"));
+        assert!(d.intro().contains(" 2 things from an earlier version can't be allowed. Hideout never allows them for this app,"));
+        // The row's accessible text carries the same words as the visible label.
+        let said = d.items[0].said();
+        assert!(said.contains(&format!(", {}", EARLIER_MARK.to_lowercase())));
+        assert!(!item("x", Group::ShareStatus, false, false)
+            .said()
+            .contains("earlier"));
+        // No word the user doesn't use.
+        for w in [
+            "module", "plugin", "hash", "grant", "provider", "runner", "vendor", "token",
+        ] {
+            assert!(!d.intro().to_lowercase().contains(w), "{w}");
+        }
+    }
+
     /// #1570: items off from an earlier version are counted apart from what this one lists.
     #[test]
     fn the_intro_counts_items_from_an_earlier_version_apart() {
@@ -3264,14 +3321,15 @@ mod tests {
         d.items.push(kept("facts.read:b.*"));
         let two = " 2 more are off from an earlier version; you can still allow them.";
         assert_eq!(d.intro(), format!("{listed}{two}{each}"));
-        // One that can't be allowed any more is in neither count.
+        // One that can't be allowed any more is counted apart, with its next step (#2031).
         d.items.push(ListItem {
             stream: None,
             allowable: false,
             group: Group::CantBeAllowed,
             ..kept("facts.write:c.*")
         });
-        assert_eq!(d.intro(), format!("{listed}{two}{each}"));
+        let stuck = " 1 other from an earlier version can't be allowed. Hideout never allows it for this app, so there is nothing to choose.";
+        assert_eq!(d.intro(), format!("{listed}{two}{stuck}{each}"));
         // A version that lists nothing.
         d.items.retain(|i| i.kept && i.allowable);
         let none = "Foxglove doesn't ask for anything.";

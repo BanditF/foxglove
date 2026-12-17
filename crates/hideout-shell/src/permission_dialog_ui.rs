@@ -459,6 +459,12 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                         if item.new {
                             ui.label(fine(ui, "New").strong().color(c(t.attention)));
                         }
+                        if item.kept {
+                            ui.label(
+                                fine(ui, crate::permission_dialog::EARLIER_MARK)
+                                    .color(c(t.text_muted)),
+                            );
+                        }
                     });
                     if let Some(r) = &item.reason {
                         ui.label(fine(ui, r.replace("this app", &name)).color(c(t.text_muted)));
@@ -487,6 +493,12 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
                             .inner;
                         if item.new {
                             ui.label(fine(ui, "New").strong().color(c(t.attention)));
+                        }
+                        if item.kept {
+                            ui.label(
+                                fine(ui, crate::permission_dialog::EARLIER_MARK)
+                                    .color(c(t.text_muted)),
+                            );
                         }
                         if item.before {
                             ui.label(
@@ -621,6 +633,11 @@ fn no_switch_ui(ui: &mut egui::Ui, t: &Tokens, d: &PermDialog) {
                 ui.label(egui::RichText::new(&item.line).color(c(t.text)));
                 if item.new {
                     ui.label(fine(ui, "New").strong().color(c(t.attention)));
+                }
+                if item.kept {
+                    ui.label(
+                        fine(ui, crate::permission_dialog::EARLIER_MARK).color(c(t.text_muted)),
+                    );
                 }
             });
             if let Some(why) = held.open(&item.raw) {
