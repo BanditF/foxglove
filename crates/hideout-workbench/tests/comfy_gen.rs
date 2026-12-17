@@ -381,7 +381,7 @@ fn failed_stopped_and_unsettled_starts_are_a_failed_start() {
     );
     assert_eq!(
         *r.hub.limits.lock().unwrap(),
-        [Duration::from_secs(START_S + HUB_SLACK_S)]
+        [Duration::from_secs(START_S + STOP_S + HUB_SLACK_S)]
     );
     assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
 }

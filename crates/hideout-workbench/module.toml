@@ -96,7 +96,7 @@ start = [['C:\AI\runtimes\hideout\comfyui\ca3c529cfa8a\app\.venv\Scripts\python.
           "--database-url", "sqlite:///:memory:"]]
 stop = "end"
 health = "http://127.0.0.1:8189/system_stats"
-# A cold start imports torch: more than the contract's default 90, and the contract's longest (300): a start that outlives it is left running unrecorded by the hub.
+# A cold start imports torch: more than the contract's default 90, and the contract's longest (300): a start that outlives it fails and the hub ends the program it spawned (by its recorded identity, within stop_s), so nothing is left running unrecorded unless that end fails (the hub logs it).
 start_s = 300
 stop_s = 30
 # The backstop for a quit: the hub ends it if the hub started it, whatever the Workbench got to do.
