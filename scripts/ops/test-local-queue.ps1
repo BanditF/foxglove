@@ -138,7 +138,34 @@ switch ($env:LQ_LLM) {
     Check 'record: before the move it is the old folder' ((Get-WorkbenchDataDir $wbEnv) -eq (Join-Path $wbHub 'workbench'))
     Set-Content (Join-Path $wbHub 'app-data\hideout.workbench\migrated.json') '{}'
     Check 'record: after the move it is the hub app-data root' ((Get-WorkbenchDataDir $wbEnv) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
-    Check 'record: HIDEOUT_DATA_ROOT is never read' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = 'C:\elsewhere' }) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
+    Check 'record: an unmarked handed root is not trusted' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = (Join-Path $tmp 'nohanded') }) -eq (Join-Path $wbHub 'app-data\hideout.workbench'))
+    # the stale list in the old folder is never read once the root is live; the new root's list is
+    $wbOldList = Join-Path $wbHub 'workbench\local-loads.json'; $wbNewList = Join-Path $wbHub 'app-data\hideout.workbench\local-loads.json'
+    Set-Content $wbOldList '{"loads":[{"identifier":"stale-old"}]}'; Set-Content $wbNewList '{"loads":[{"identifier":"fresh-new"}]}'
+    $oldStamp = (Get-Item $wbOldList).LastWriteTimeUtc
+    Check 'record: moved, the queue reads the NEW root list, not the stale old one' XX
+    Check 'record: reading never writes the old folder' ((Get-Item $wbOldList).LastWriteTimeUtc -eq $oldStamp -and @(Get-ChildItem (Join-Path $wbHub 'workbench')).Count -eq 1)
+    # never moved: no marker anywhere, the old folder
+    $nmHub = Join-Path $tmp 'nmhub'; New-Item -ItemType Directory -Force (Join-Path $nmHub 'workbench') | Out-Null
+    Check 'record: never moved (no app-data at all) is the old folder' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $nmHub }) -eq (Join-Path $nmHub 'workbench'))
+    # unfinished copy: sentinel and no marker = the old folder stays live, the root is not read
+    $ufHub = Join-Path $tmp 'ufhub'; New-Item -ItemType Directory -Force (Join-Path $ufHub 'app-data\hideout.workbench'), (Join-Path $ufHub 'workbench') | Out-Null
+    Set-Content (Join-Path $ufHub 'app-data\hideout.workbench\migrating.partial') ''
+    Check 'record: an unfinished copy keeps the old folder' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $ufHub }) -eq (Join-Path $ufHub 'workbench'))
+    Set-Content (Join-Path $ufHub 'app-data\hideout.workbench\migrated.json') '{}'
+    Check 'record: sentinel left beside the marker: the marker wins' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $ufHub }) -eq (Join-Path $ufHub 'app-data\hideout.workbench'))
+    # HIDEOUT_DATA_ROOT: the handed folder, once it holds the marker
+    $hdRoot = Join-Path $tmp 'handed-root'; New-Item -ItemType Directory -Force $hdRoot | Out-Null; Set-Content (Join-Path $hdRoot 'migrated.json') '{}'
+    Check 'record: a marked HIDEOUT_DATA_ROOT wins over the hub folder' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = $hdRoot }) -eq $hdRoot)
+    Check 'record: a relative HIDEOUT_DATA_ROOT is ignored' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $nmHub; HIDEOUT_DATA_ROOT = 'handed-root' }) -eq (Join-Path $nmHub 'workbench'))
+    Check 'record: a HIDEOUT_DATA_ROOT with .. is ignored' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $nmHub; HIDEOUT_DATA_ROOT = "$tmp\x\..\handed-root" }) -eq (Join-Path $nmHub 'workbench'))
+    Check 'record: a network HIDEOUT_DATA_ROOT is ignored' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $nmHub; HIDEOUT_DATA_ROOT = '\server\share\root' }) -eq (Join-Path $nmHub 'workbench'))
+    $hdLink = Join-Path $tmp 'handed-link'; New-Item -ItemType Junction -Path $hdLink -Target $hdRoot | Out-Null
+    Check 'record: a junction as HIDEOUT_DATA_ROOT is ignored' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $nmHub; HIDEOUT_DATA_ROOT = $hdLink }) -eq (Join-Path $nmHub 'workbench'))
+    (Get-Item -LiteralPath $hdLink -Force).Delete()
+    $hdPart = Join-Path $tmp 'handed-partial'; New-Item -ItemType Directory -Force $hdPart | Out-Null; Set-Content (Join-Path $hdPart 'migrating.partial') ''
+    Check 'record: an unfinished HIDEOUT_DATA_ROOT keeps the old folder' ((Get-WorkbenchDataDir @{ HIDEOUT_HOME = $wbHub; HIDEOUT_DATA_ROOT = $hdPart }) -eq (Join-Path $wbHub 'workbench'))
+    Check 'record: -WorkbenchRecord still overrides the resolution' ($(& { $WorkbenchRecord = 'C:\x\y.json'; Get-WorkbenchRecordPath }) -eq 'C:\x\y.json')
     $labHub = Join-Path $tmp 'labhub'; New-Item -ItemType Directory -Force (Join-Path $labHub 'lab-app-data\hideout.workbench') | Out-Null
     Set-Content (Join-Path $labHub 'lab-app-data\hideout.workbench\migrated.json') '{}'
     Check 'record: a lab hub keeps the root in lab-app-data' ((Get-WorkbenchDataDir @{ HIDEOUT_CONFIG_DIR = $labHub }) -eq (Join-Path $labHub 'lab-app-data\hideout.workbench'))
