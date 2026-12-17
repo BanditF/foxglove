@@ -8422,3 +8422,162 @@ fn text_inputs_keep_their_fill_where_the_track_is_set() {
         assert_eq!(fill, Some(c(t.bg)));
     }
 }
+
+/// #2031: the change dialog with rows from an earlier version (window-free). Four cases: only
+/// current items; kept and allowable; kept and never; mixed. Prints the intro and each row's
+/// accessible text, and renders both themes at 100% and 150% (`HIDEOUT_REVIEW_DIR`).
+#[test]
+fn renders_the_change_dialog_with_earlier_rows_for_review() {
+    use crate::permission_dialog::{Group, ListItem, PermDialog, Reason};
+    use crate::permission_dialog_ui::perm_dialog_ui;
+    let it = |raw: &str, line: &str, g, kept: bool, allowable: bool| ListItem {
+        stream: None,
+        raw: raw.into(),
+        line: line.into(),
+        group: g,
+        allowable,
+        sensitive: false,
+        reason: (!allowable).then(|| hideout_registry::permission::REASON_NEVER.into()),
+        checked: false,
+        confirmed: false,
+        new: false,
+        before: false,
+        asked: false,
+        kept,
+    };
+    let cur = || {
+        vec![
+            it(
+                "provide:overlay.shown",
+                "Whether the layer overlay is on",
+                Group::AnswerQuestions,
+                false,
+                true,
+            ),
+            it(
+                "provide:tray.set_panel",
+                "Open or close the tray panel",
+                Group::MakeChanges,
+                false,
+                true,
+            ),
+        ]
+    };
+    let kept_ok = || {
+        it(
+            "provide:wallpaper-engine.pause",
+            "Pause your live wallpaper",
+            Group::MakeChanges,
+            true,
+            true,
+        )
+    };
+    let kept_never = || {
+        it(
+            "apps.list",
+            "See which apps are installed",
+            Group::CantBeAllowed,
+            true,
+            false,
+        )
+    };
+    let cases: Vec<(&str, Vec<ListItem>)> = vec![
+        ("current", cur()),
+        ("kept-allowable", {
+            let mut v = cur();
+            v.push(kept_ok());
+            v
+        }),
+        ("kept-never", {
+            let mut v = cur();
+            v.push(kept_never());
+            v
+        }),
+        ("mixed", {
+            let mut v = cur();
+            v.push(kept_ok());
+            v.push(kept_never());
+            v
+        }),
+        ("only-never", vec![kept_never()]),
+        ("kept-overlap", {
+            let mut v = cur();
+            v.push(ListItem {
+                reason: Some(hideout_registry::permission::REASON_OVERLAP.into()),
+                ..it(
+                    "provide:overlay.hidden",
+                    "Whether the overlay is hidden",
+                    Group::CantBeAllowed,
+                    true,
+                    false,
+                )
+            });
+            v
+        }),
+    ];
+    for (case, items) in cases {
+        for (dark, tag) in [(true, "dark"), (false, "light")] {
+            for (ppp, pct, wide, wtag) in [
+                (1.0f32, 100u32, 760u32, ""),
+                (1.5, 150, 760, ""),
+                (1.0, 100, 480, "-narrow"),
+            ] {
+                let t = crate::theme::tokens(dark);
+                let choice = if dark {
+                    ThemeChoice::Dark
+                } else {
+                    ThemeChoice::Light
+                };
+                let mut items = items.clone();
+                items.sort_by_key(|i| (i.group, i.raw.clone()));
+                let mut d = PermDialog {
+                    id: "foxglove".into(),
+                    name: "Foxglove".into(),
+                    code: "5be0c7d21a9f4e36".into(),
+                    path: r"C:\Program Files\Foxglove\foxglove.exe".into(),
+                    args: Vec::new(),
+                    one_run: None,
+                    items,
+                    reason: Some(Reason::Kept),
+                    keyboard: None,
+                    keep: None,
+                    removed: Vec::new(),
+                    same_place: false,
+                    view: Default::default(),
+                    reach: crate::permission_dialog::Reach {
+                        held: hideout_supervisor::contain::Held::Off,
+                        online: false,
+                    },
+                    error: None,
+                };
+                d.view.everyday_open = true;
+                if tag == "dark" && pct == 100 {
+                    eprintln!("CASE {case}: {}", d.intro());
+                    for i in &d.items {
+                        eprintln!("  ROW {}", i.said());
+                    }
+                }
+                let (w, h) = (wide, 1000u32);
+                let Some(rgba) = rasterise_scaled(
+                    choice,
+                    ppp,
+                    (scaled(w, ppp), scaled(h, ppp)),
+                    vec![Vec::new(); 6],
+                    |ctx| {
+                        ctx.style_mut(|s| s.animation_time = 0.0);
+                        perm_dialog_ui(ctx, &t, &mut d, true);
+                    },
+                ) else {
+                    eprintln!("no system font; render test skipped");
+                    return;
+                };
+                save_png(
+                    &format!("change-{case}-{tag}-{pct}{wtag}.png"),
+                    scaled(w, ppp),
+                    scaled(h, ppp),
+                    rgba,
+                );
+            }
+        }
+    }
+}
