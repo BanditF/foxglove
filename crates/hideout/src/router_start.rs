@@ -410,6 +410,23 @@ pub fn start(
     crate::signin_signal::on_inventory(&manifests.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
     // The panel host draws from every fact it may need: module states, `when` facts such as
     // `apps.seen.<name>`, and bindings. Facts that exist already come out first.
+    // Games (v1.42): the list the app watch uses. The user's own list and the built-in one on the
+    // user's hub; on a lab hub only its own `games.toml` (never the built-in list or the user's
+    // folder), so a lab run can start a program of its own folder and see the tray say so. A lab
+    // hub with no such file watches no games. Said to the router before the first snapshot of
+    // facts, so no reader is ever told "ok" before the first scan.
+    let games = if lab {
+        match hideout_appwatch::GameList::user(home) {
+            Ok(list) => list,
+            Err(e) => {
+                log::warn!("appwatch: {e}");
+                None
+            }
+        }
+    } else {
+        Some(hideout_appwatch::GameList::load(home))
+    };
+    expect_game_watch(&mut router, games.is_some());
     let early = router.watch_facts(vec![String::new()]);
     let (events, rx) = mpsc::channel();
     let hub = Hub::new(router, events);
@@ -446,20 +463,16 @@ pub fn start(
             })
         })
     });
-    // Games (v1.42): the same watch also tells the hub whether a game from games.toml runs. Not
-    // on a lab hub: it must not read the user's real games.
-    let apps = if lab {
-        apps
-    } else {
-        let h = hub.clone();
-        // Until the first scan the hub says "checking", not "no game" (Windows only: elsewhere
-        // the watch never starts, so nothing would end the check).
-        #[cfg(windows)]
-        hub.act(|r| r.set_gaming_watch_expected());
-        apps.with_games(
-            hideout_appwatch::GameList::load(home),
-            Box::new(move |report| h.act(|r| gaming_report(r, report))),
-        )
+    // The same watch also tells the hub whether a game from the list runs.
+    let apps = match games {
+        Some(list) => {
+            let h = hub.clone();
+            apps.with_games(
+                list,
+                Box::new(move |report| h.act(|r| gaming_report(r, report))),
+            )
+        }
+        None => apps,
     };
     // Modules that join or leave later add and drop their names through the same control
     // (the inventory watch, #1111).
@@ -2067,6 +2080,77 @@ mod log_line_tests {
 #[cfg(test)]
 #[path = "router_start_quit_tests.rs"]
 mod quit_tests;
+
+/// Until the first scan the hub says "checking", not "no game". Must run before the first
+/// snapshot of facts (`watch_facts`), or the tray is told "ok" first and shows "off" for a moment.
+/// Windows only: elsewhere the watch never starts, so nothing would end the check.
+fn expect_game_watch(router: &mut Router, watching: bool) {
+    #[cfg(windows)]
+    if watching {
+        let _ = router.set_gaming_watch_expected();
+    }
+    #[cfg(not(windows))]
+    let _ = (router, watching);
+}
+
+#[cfg(all(test, windows))]
+mod gaming_order_tests {
+    use super::*;
+
+    fn games_check(out: &[hideout_router::Out]) -> Vec<String> {
+        out.iter()
+            .filter_map(|o| match o {
+                hideout_router::Out::Fact { key, value } if key == "hub.gaming.games" => {
+                    value["check"].as_str().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The first snapshot a reader gets already says "checking" when the hub will watch games, so
+    /// the tray never shows "off" at start; a hub that watches none says "ok".
+    #[test]
+    fn the_first_facts_say_checking_before_any_scan() {
+        let mut r = Router::new(Settings::default(), approver(false));
+        expect_game_watch(&mut r, true);
+        assert_eq!(
+            games_check(&r.watch_facts(vec![String::new()])),
+            ["checking"]
+        );
+        let mut r = Router::new(Settings::default(), approver(false));
+        expect_game_watch(&mut r, false);
+        assert_eq!(games_check(&r.watch_facts(vec![String::new()])), ["ok"]);
+    }
+
+    /// What the tray shows from that first snapshot: never the plain "Gaming mode" (which reads as
+    /// off), whatever order the facts come in.
+    #[test]
+    fn the_tray_never_reads_off_from_the_first_snapshot() {
+        let mut r = Router::new(Settings::default(), approver(false));
+        expect_game_watch(&mut r, true);
+        let mut facts: Vec<_> = r
+            .watch_facts(vec![String::new()])
+            .into_iter()
+            .filter_map(|o| match o {
+                hideout_router::Out::Fact { key, value } => Some((key, value)),
+                _ => None,
+            })
+            .collect();
+        for _ in 0..2 {
+            let mut m = hideout_shell::marks::Marks::default();
+            for (k, v) in &facts {
+                m.fact(k, v);
+                assert_ne!(m.gaming_item().text, "Gaming mode", "after {k}");
+            }
+            assert_eq!(
+                m.gaming_item().text,
+                "Gaming mode: checking for games\u{2026}"
+            );
+            facts.reverse();
+        }
+    }
+}
 
 /// What the app watch tells the router about games (contract v1.42, v1.50): the processes that
 /// run, or that the watch ended.

@@ -79,6 +79,9 @@ mod tray;
 mod wake;
 
 #[cfg(test)]
+mod marks_gaming_tests;
+
+#[cfg(test)]
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 

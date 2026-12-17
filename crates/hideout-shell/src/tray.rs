@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The tray icon and its fixed menu frame (design UX8): a status line, Open Hideout; then the
 //! pinned quick actions (the modules' `action` panels, `crate::quick_actions`, between two
-//! separators, none without any); then Gaming mode (v1.41), Pause Hideout, Quit Hideout (Open log folder lives in
+//! separators, none without any); then Gaming mode (v1.41) with **I'm not gaming** right below it
+//! while a game holds, Pause Hideout, Quit Hideout (Open log folder lives in
 //! Settings, About). The icon has three states (`icon::State`). In safe mode **Start
 //! normally** comes right under the status line (docs/hideout-supervisor-ux.md, column Tr).
 //! While a search for the module that breaks Hideout runs (#1033), **Start round k** (between
@@ -27,6 +28,9 @@ pub enum Command {
     Pause(bool),
     /// **Gaming mode** (contract v1.41): the user's word, the state the click left the item in.
     Gaming(bool),
+    /// **I'm not gaming** (only while a game holds Gaming mode): the games running now are set
+    /// aside until they close.
+    NotGaming,
     Quit,
     /// **Start normally** (safe mode only): safe mode ends and the enabled modules start.
     StartNormally,
@@ -57,6 +61,7 @@ fn quick_number(id: &str) -> Option<u32> {
 const OPEN: &str = "hideout.open";
 const PAUSE: &str = "hideout.pause";
 const GAMING: &str = "hideout.gaming";
+const NOT_GAMING: &str = "hideout.not-gaming";
 const QUIT: &str = "hideout.quit";
 const START_NORMALLY: &str = "hideout.start-normally";
 const START_ROUND: &str = "hideout.start-round";
@@ -74,6 +79,9 @@ struct Tray {
     pause: CheckMenuItem,
     /// **Gaming mode**, right above Pause Hideout.
     gaming: CheckMenuItem,
+    /// **I'm not gaming**, right below Gaming mode, and whether it is in the menu now.
+    not_gaming: MenuItem,
+    not_gaming_shown: bool,
     start_normally: MenuItem,
     /// Whether `start_normally` is in the menu now.
     safe_shown: bool,
@@ -107,6 +115,7 @@ fn command_for(id: &str, checked_now: impl Fn() -> bool) -> Option<Command> {
         OPEN => Command::Open,
         PAUSE => Command::Pause(checked_now()),
         GAMING => Command::Gaming(checked_now()),
+        NOT_GAMING => Command::NotGaming,
         QUIT => Command::Quit,
         START_NORMALLY => Command::StartNormally,
         START_ROUND => Command::StartRound,
@@ -243,12 +252,26 @@ pub fn install(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result<(
     result
 }
 
-/// `on_command` runs for each menu pick and click.
-fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result<(), String> {
+/// The menu's fixed frame and the items that come and go, built the way `install` uses them.
+struct Frame {
+    menu: Menu,
+    status: MenuItem,
+    pause: CheckMenuItem,
+    gaming: CheckMenuItem,
+    not_gaming: MenuItem,
+    start_normally: MenuItem,
+    start_round: MenuItem,
+    stop_finding: MenuItem,
+    resume: MenuItem,
+}
+
+fn menu_frame() -> Result<Frame, String> {
     let status = MenuItem::new(crate::marks::QUIET_LINE, false, None);
     let open = MenuItem::with_id(OPEN, "Open Hideout", true, None);
     let pause = CheckMenuItem::with_id(PAUSE, "Pause Hideout", true, false, None);
-    let gaming = CheckMenuItem::with_id(GAMING, crate::marks::GAMING_LABEL, true, false, None);
+    // Until the hub has said which games run, the item says it is checking (never "off").
+    let gaming = CheckMenuItem::with_id(GAMING, crate::marks::GAMING_CHECKING, true, false, None);
+    let not_gaming = MenuItem::with_id(NOT_GAMING, crate::marks::NOT_GAMING_LABEL, true, None);
     let quit = MenuItem::with_id(QUIT, QUIT_LABEL, true, None);
     let start_normally = MenuItem::with_id(START_NORMALLY, START_NORMALLY_LABEL, true, None);
     let start_round = MenuItem::with_id(START_ROUND, "", true, None);
@@ -269,6 +292,32 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
         &quit,
     ])
     .map_err(|e| e.to_string())?;
+    Ok(Frame {
+        menu,
+        status,
+        pause,
+        gaming,
+        not_gaming,
+        start_normally,
+        start_round,
+        stop_finding,
+        resume,
+    })
+}
+
+/// `on_command` runs for each menu pick and click.
+fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result<(), String> {
+    let Frame {
+        menu,
+        status,
+        pause,
+        gaming,
+        not_gaming,
+        start_normally,
+        start_round,
+        stop_finding,
+        resume,
+    } = menu_frame()?;
     let icon = TrayIconBuilder::new()
         .with_tooltip(crate::product_name())
         .with_menu(Box::new(menu.clone()))
@@ -287,6 +336,8 @@ fn install_inner(on_command: impl Fn(Command) + Send + Sync + 'static) -> Result
             status,
             pause,
             gaming,
+            not_gaming,
+            not_gaming_shown: false,
             start_normally,
             safe_shown: false,
             start_round,
@@ -443,14 +494,51 @@ pub fn set_state(state: State, status_line: &str, tooltip: &str) {
 /// `install`.
 pub fn set_gaming(item: &crate::marks::GamingItem) {
     TRAY.with(|t| {
-        if let Some(t) = t.borrow().as_ref() {
-            if t.gaming.text() != item.text {
-                t.gaming.set_text(&item.text);
+        if let Some(t) = t.borrow_mut().as_mut() {
+            // A game's name is drawn as written: `&` would mark a mnemonic in a menu, so the
+            // visible text and the accessible name stay equal.
+            let text = menu_text(&item.text);
+            if t.gaming.text() != text {
+                t.gaming.set_text(&text);
             }
             t.gaming.set_checked(item.checked);
+            set_not_gaming_shown(t, item.not_gaming);
         }
     });
     refresh_model();
+}
+
+/// An item's words as a native menu draws them (`&` doubled, as for the Resume and
+/// on-its-own items).
+pub(crate) fn menu_text(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+/// Puts **I'm not gaming** right below Gaming mode, or takes it out, in place.
+fn set_not_gaming_shown(t: &mut Tray, on: bool) {
+    place_not_gaming(&t.menu, &t.not_gaming, &mut t.not_gaming_shown, on);
+}
+
+/// The insert/remove of **I'm not gaming**: right below the Gaming mode item wherever that is
+/// (the menu's top grows and shrinks with Start normally, the search and the quick actions).
+fn place_not_gaming(menu: &Menu, item: &MenuItem, shown: &mut bool, on: bool) {
+    if on == *shown {
+        return;
+    }
+    let done = if on {
+        let items = menu.items();
+        let at = items
+            .iter()
+            .position(|k| k.id().0 == GAMING)
+            .map_or(items.len(), |i| i + 1);
+        menu.insert(item, at)
+    } else {
+        menu.remove(item)
+    };
+    match done {
+        Ok(()) => *shown = on,
+        Err(e) => log::warn!("tray: I'm not gaming item: {e}"),
+    }
 }
 
 /// Whether this is the thread that owns the icon (the UI thread, after `install`).
@@ -669,12 +757,99 @@ mod tests {
         assert!(matches!(command_for(QUIT, || false), Some(Command::Quit)));
         assert_eq!(command_for(GAMING, || true), Some(Command::Gaming(true)));
         assert_eq!(command_for(GAMING, || false), Some(Command::Gaming(false)));
+        // A plain item: the check state is never read for it.
+        assert_eq!(
+            command_for(NOT_GAMING, || panic!("plain item")),
+            Some(Command::NotGaming)
+        );
         assert_eq!(
             command_for("hideout.on-its-own.foxglove", || false),
             Some(Command::RunOnItsOwn("foxglove".into()))
         );
         assert!(command_for("hideout.on-its-own.", || false).is_none());
         assert!(command_for("nope", || false).is_none());
+    }
+
+    /// The ids of a menu's items in order (separators left out).
+    fn ids(menu: &Menu) -> Vec<String> {
+        menu.items().iter().map(|k| k.id().0.clone()).collect()
+    }
+
+    /// The real menu frame (`menu_frame`, the one `install` uses), built window-free, with the
+    /// order the plan fixes: Gaming mode, then I'm not gaming (only while a game holds), then
+    /// Pause Hideout and Quit; the other items go in where `install`'s setters put them.
+    #[test]
+    fn i_am_not_gaming_sits_right_below_gaming_mode_and_goes_in_place() {
+        let f = menu_frame().unwrap();
+        let named = |menu: &Menu| -> Vec<String> {
+            ids(menu)
+                .into_iter()
+                .filter(|i| i.starts_with("hideout."))
+                .collect()
+        };
+        // The tray starts on "checking", the words `GamingItem::initial` says.
+        assert_eq!(f.gaming.text(), crate::marks::GamingItem::initial().text);
+        assert_eq!(f.not_gaming.text(), "I'm not gaming");
+        let mut shown = false;
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, false);
+        assert_eq!(named(&f.menu), ["hideout.open", GAMING, PAUSE, QUIT]);
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, true);
+        assert!(shown);
+        assert_eq!(
+            named(&f.menu),
+            ["hideout.open", GAMING, NOT_GAMING, PAUSE, QUIT]
+        );
+        // The same word again: nothing doubles.
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, true);
+        assert_eq!(
+            named(&f.menu).iter().filter(|i| *i == NOT_GAMING).count(),
+            1
+        );
+        // Safe mode's Start normally under the status line, Resume after Open Hideout, and an
+        // "on its own" item right above Quit (each as its setter inserts it): the order holds.
+        f.menu.insert(&f.start_normally, 1).unwrap();
+        f.menu.insert(&f.resume, 3).unwrap();
+        let own = MenuItem::with_id(
+            format!("{ON_ITS_OWN_PREFIX}foxglove"),
+            "Run Foxglove",
+            true,
+            None,
+        );
+        f.menu.insert(&own, f.menu.items().len() - 1).unwrap();
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, false);
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, true);
+        assert_eq!(
+            named(&f.menu),
+            [
+                START_NORMALLY,
+                "hideout.open",
+                RESUME,
+                GAMING,
+                NOT_GAMING,
+                PAUSE,
+                "hideout.on-its-own.foxglove",
+                QUIT
+            ]
+        );
+        place_not_gaming(&f.menu, &f.not_gaming, &mut shown, false);
+        assert!(!shown);
+        assert!(!named(&f.menu).contains(&NOT_GAMING.to_string()));
+        assert!(f.not_gaming.is_enabled());
+    }
+
+    /// A game's name with `&` is drawn as written, so the visible text is the accessible name.
+    #[test]
+    fn an_ampersand_in_a_game_name_is_doubled_for_the_menu() {
+        let words = "Gaming mode: Command & Conquer is running";
+        assert_eq!(
+            menu_text(words),
+            "Gaming mode: Command && Conquer is running"
+        );
+        // Through the real item, as `set_gaming` writes it.
+        let f = menu_frame().unwrap();
+        f.gaming.set_text(menu_text(words));
+        assert_eq!(f.gaming.text(), menu_text(words));
+        assert_eq!(menu_text("Gaming mode"), "Gaming mode");
     }
 
     /// Off the UI thread and before install the model is empty and a pick is refused.
