@@ -220,7 +220,9 @@ pub fn tool_class(cap: &Capability, risk: Option<&str>) -> ToolClass {
             Permission::FactsRead(pat) => {
                 if crate::permission::tool_free_fact(pat) {
                     Free
-                } else if crate::permission::app_fact_pattern(pat) {
+                } else if crate::permission::app_fact_pattern(pat)
+                    || crate::permission::first_party_fact(pat)
+                {
                     // Which other programs run is never a program outside Hideout's to read.
                     Never
                 } else {
@@ -380,6 +382,14 @@ pub fn check_grantable(cap: &Capability, holder: Holder) -> Result<(), Error> {
     // Pausing the user's wallpaper is for the user's own tools and modules, not an agent's (#1120).
     if *cap == Capability::Kept(Permission::WallpaperControl) && holder == Holder::Mcp {
         return never("never over MCP");
+    }
+    // The names of the games that run are never a program outside Hideout's to read (#2022),
+    // as the app facts are not (S1). An app asks for it as for any status and the user's Allow
+    // decides.
+    if matches!(cap, Capability::Kept(Permission::FactsRead(pat)) if crate::permission::first_party_fact(pat))
+        && matches!(holder, Holder::OutsideTool | Holder::Mcp)
+    {
+        return never("a program outside Hideout never sees which games are running");
     }
     if cap.is_key_level() {
         match holder {

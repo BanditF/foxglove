@@ -5322,11 +5322,14 @@ impl Router {
     /// Every road a fact takes to a caller asks here: `facts.get`, `facts.list`,
     /// `facts.subscribe` and each `facts.changed`.
     fn kept_from(&self, conn: ConnId, name: &str) -> bool {
-        hideout_contract::permission::app_fact_pattern(name)
-            && matches!(
-                self.conns.get(&conn).map(|c| &c.who),
-                Some(Who::Tool { .. })
-            )
+        use hideout_contract::permission::{app_fact_pattern, first_party_fact};
+        let who = self.conns.get(&conn).map(|c| &c.who);
+        if app_fact_pattern(name) && matches!(who, Some(Who::Tool { .. })) {
+            return true;
+        }
+        // The names of the running games (#2022): never a program outside Hideout's. An app
+        // (a module) asks for it and the user's Allow decides.
+        first_party_fact(name) && matches!(who, Some(Who::Tool { .. }))
     }
 
     #[allow(clippy::too_many_arguments)]
