@@ -13,6 +13,7 @@
 //! Polling: none. The part reads the device's facts the sessions' thread published; its first
 //! frame of a visit asks for them once more (the exclusive-control setting may have changed).
 
+use super::theme::ThemedUi;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -482,7 +483,7 @@ pub fn part(ui: &mut egui::Ui) {
 /// reads after the name) is the row title plus the second line, as is its tooltip.
 fn toggle(ui: &mut egui::Ui, checked: &mut bool, name: &str, listed: bool) -> egui::Response {
     let words = description(name, listed);
-    let r = ui.checkbox(checked, TOGGLE);
+    let r = ui.themed_checkbox(checked, TOGGLE);
     ui.ctx()
         .accesskit_node_builder(r.id, |node| node.set_description(words.clone()));
     r.on_hover_text(words)

@@ -13,6 +13,7 @@ use super::art_cycle::{Cycle, Follow, Item, Step};
 use super::art_pieces::{self, Filter, Kept, PcPiece};
 use super::art_service::{self, Choice, Retry, Snapshot};
 use super::art_words::{self, Badge, Showing, Tone};
+use super::theme::ThemedUi;
 use super::{art_library, theme};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -192,7 +193,7 @@ fn epaper_switch(ui: &mut egui::Ui, pace: super::art_encode::Pace, acts: &mut Ve
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let c = ui.checkbox(&mut on, EPAPER_SWITCH);
+        let c = ui.themed_checkbox(&mut on, EPAPER_SWITCH);
         if theme::with_info(ui, c, &epaper_tip(pace)).changed() {
             let id = egui::Id::new("foxglove-animate-epaper");
             let frame = ui.ctx().cumulative_frame_nr();
@@ -1018,7 +1019,7 @@ fn playlist(ui: &mut egui::Ui, art: &Art, cycle: &mut Cycle, changed: &mut bool)
         .show(ui, |ui| {
             ui.weak("Steps through more art than the keyboard keeps; each piece is staged ahead, so steps are instant.");
             let mut on = cycle.playlist;
-            if ui.checkbox(&mut on, "Play the playlist").changed() {
+            if ui.themed_checkbox(&mut on, "Play the playlist").changed() {
                 cycle.playlist = on;
                 if on && cycle.places.is_empty() {
                     cycle.places = super::art_playlist::lend(&st, super::art_playlist::MAX_PLACES);
@@ -1973,7 +1974,7 @@ fn polarity_menu(ui: &mut egui::Ui, path: &std::path::Path, acts: &mut Vec<Act>)
                 Polarity::AsIs => "The dark pixels are the drawing.",
                 Polarity::Invert => "The light pixels are the drawing.",
             };
-            if ui.radio(now == p, p.label()).on_hover_text(hint).clicked() {
+            if ui.themed_radio(now == p, p.label()).on_hover_text(hint).clicked() {
                 acts.push(Act::Polarity(path.to_path_buf(), p));
                 ui.close();
             }

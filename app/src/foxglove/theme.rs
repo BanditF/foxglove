@@ -36,8 +36,9 @@ pub struct Palette {
     /// Buttons and other controls.
     pub control: Color32,
     pub control_line: Color32,
-    /// The edge of an unchecked checkbox (and the other controls at rest): 3:1 against the
-    /// ground, a card, a raised row and the control's own fill (WCAG 1.4.11, #1786).
+    /// The edge of an unchecked checkbox or radio at rest: 3:1 against the ground, a card, a
+    /// raised row and the box's own fill (WCAG 1.4.11, #1786). Only [`ThemedUi`] uses it;
+    /// buttons and fields keep `control_line`.
     pub control_edge: Color32,
     pub text: Color32,
     pub text_strong: Color32,
@@ -154,6 +155,55 @@ impl Palette {
             ("warn", self.warn),
             ("danger", self.danger),
         ]
+    }
+}
+
+/// The visuals a checkbox or radio is drawn with: the same theme, with the resting edge of the
+/// box (`widgets.inactive.bg_stroke`, which egui paints the box with) set to `control_edge`.
+/// Hover and keyboard focus or press keep the accent ring.
+fn box_visuals(p: &Palette, mut v: egui::Visuals) -> egui::Visuals {
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
+    v
+}
+
+/// Checkboxes and radios with an edge that reaches 3:1 (#1786). Use these instead of
+/// `Ui::checkbox` and `Ui::radio`; nothing else's edge changes. The style is swapped only while
+/// the one widget is added, so ids and layout are as before.
+pub trait ThemedUi {
+    fn themed_checkbox(
+        &mut self,
+        checked: &mut bool,
+        text: impl Into<egui::WidgetText>,
+    ) -> egui::Response;
+    fn themed_radio(&mut self, selected: bool, text: impl Into<egui::WidgetText>)
+        -> egui::Response;
+}
+
+impl ThemedUi for egui::Ui {
+    fn themed_checkbox(
+        &mut self,
+        checked: &mut bool,
+        text: impl Into<egui::WidgetText>,
+    ) -> egui::Response {
+        let old = self.visuals().clone();
+        let p = palette(self);
+        *self.visuals_mut() = box_visuals(p, old.clone());
+        let r = self.checkbox(checked, text);
+        *self.visuals_mut() = old;
+        r
+    }
+
+    fn themed_radio(
+        &mut self,
+        selected: bool,
+        text: impl Into<egui::WidgetText>,
+    ) -> egui::Response {
+        let old = self.visuals().clone();
+        let p = palette(self);
+        *self.visuals_mut() = box_visuals(p, old.clone());
+        let r = self.radio(selected, text);
+        *self.visuals_mut() = old;
+        r
     }
 }
 
@@ -275,7 +325,7 @@ pub fn visuals(p: &Palette) -> egui::Visuals {
 
     w.inactive.bg_fill = p.control;
     w.inactive.weak_bg_fill = p.control;
-    w.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
+    w.inactive.bg_stroke = Stroke::new(1.0, p.control_line);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = r6;
 
@@ -2106,24 +2156,31 @@ mod tests {
         out
     }
 
-    /// The edge of an unchecked checkbox (egui draws it with the widget state's `bg_stroke` on
-    /// its `bg_fill`) reaches 3:1 (WCAG 1.4.11) against the page, a card, a raised row and its
-    /// own fill, in every theme: at rest, on hover, and pressed or keyboard-focused (#1786).
+    /// The edge of an unchecked checkbox or radio, as [`ThemedUi`] draws it (egui paints the box
+    /// with the widget state's `bg_stroke` on its `bg_fill`), reaches 3:1 (WCAG 1.4.11) against
+    /// the page, a card, a raised row and its own fill, in every theme: at rest, on hover, and
+    /// pressed or keyboard-focused (#1786).
     #[test]
     fn unchecked_checkbox_edge_reaches_3_to_1_in_every_theme() {
+        use egui::widget_style::{Classes, WidgetState};
         let mut low = Vec::new();
         for p in &every_theme() {
-            let v = visuals(p);
-            let w = &v.widgets;
-            for (state, s) in [
-                ("rest", &w.inactive),
-                ("hover", &w.hovered),
-                ("pressed or focused", &w.active),
+            let style = egui::Style {
+                visuals: box_visuals(p, visuals(p)),
+                ..Default::default()
+            };
+            for (label, state) in [
+                ("rest", WidgetState::Inactive),
+                ("hover", WidgetState::Hovered),
+                ("pressed or focused", WidgetState::Active),
             ] {
-                let edge = s.bg_stroke.color;
+                let frame = style
+                    .checkbox_style(&Classes::default(), state)
+                    .checkbox_frame;
+                let edge = frame.stroke.color;
                 // Pressed or focused, the box is filled with the same orange as its ring, so
                 // its own fill is the edge; the ring is measured against what it sits on.
-                let own = (state != "pressed or focused").then_some(("own fill", s.bg_fill));
+                let own = (state != WidgetState::Active).then_some(("own fill", frame.fill));
                 for (name, bg) in [
                     ("ground", p.ground),
                     ("surface", p.surface),
@@ -2134,12 +2191,12 @@ mod tests {
                 {
                     let c = contrast(edge, bg);
                     println!(
-                        "checkbox edge {edge:?} on {name} {bg:?}, {state}, dark {}: {c:.2}",
+                        "checkbox edge {edge:?} on {name} {bg:?}, {label}, dark {}: {c:.2}",
                         p.dark
                     );
                     if c < 3.0 {
                         low.push(format!(
-                            "checkbox edge {state} on {name} (dark {}): {c:.2}",
+                            "checkbox edge {label} on {name} (dark {}): {c:.2}",
                             p.dark
                         ));
                     }
@@ -2147,6 +2204,21 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "below 3:1: {low:#?}");
+    }
+
+    /// Buttons and text fields keep the card-family outline: only checkboxes and radios take
+    /// `control_edge` (#1786 review).
+    #[test]
+    fn global_resting_stroke_is_unchanged() {
+        for p in &every_theme() {
+            let v = visuals(p);
+            assert_eq!(
+                v.widgets.inactive.bg_stroke,
+                Stroke::new(1.0, p.control_line)
+            );
+            let boxed = box_visuals(p, v);
+            assert_eq!(boxed.widgets.inactive.bg_stroke.color, p.control_edge);
+        }
     }
 
     #[test]

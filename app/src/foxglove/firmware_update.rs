@@ -12,6 +12,7 @@
 //! relay to the right coming back, asks HELLO every 2 s; it starts when the left is back and
 //! stops when the relay is up or after a minute.
 
+use super::theme::ThemedUi;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -1056,7 +1057,7 @@ pub fn draw(ui: &mut egui::Ui, v: &View) -> Option<Intent> {
             let mut allow = *allow_downgrade;
             if *downgrade
                 && ui
-                    .checkbox(&mut allow, "Install the older version anyway")
+                    .themed_checkbox(&mut allow, "Install the older version anyway")
                     .changed()
             {
                 out = Some(Intent::AllowDowngrade(allow));

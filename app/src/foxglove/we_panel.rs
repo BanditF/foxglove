@@ -9,6 +9,7 @@
 //! ticket or a token never reaches a node id, a label or the view's words: a row is known to the
 //! panel by its slot in [`View::keys`], a list Foxglove keeps.
 
+use super::theme::ThemedUi;
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -490,7 +491,7 @@ pub fn draw(ui: &mut egui::Ui, v: &View) -> Option<Act> {
         let mut on = r.allowed;
         ui.horizontal(|ui| {
             let name = format!("Let {} use your keyboard", r.title);
-            let c = ui.checkbox(&mut on, &r.title).on_hover_text(&name);
+            let c = ui.themed_checkbox(&mut on, &r.title).on_hover_text(&name);
             // The accessible name is the plan's, and the status and what it sees ride along.
             c.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, r.allowed, &name)

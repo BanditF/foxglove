@@ -11,6 +11,7 @@
 //! - **Machine-wide:** it isn't a profiled section, so a profile switch leaves it as it is, and a
 //!   save is read-modify-write under the store's lock ([`super::store::update`]).
 
+use super::theme::ThemedUi;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -137,7 +138,7 @@ pub fn row(ui: &mut egui::Ui) {
     let mut now = was;
     let changed = ui
         .horizontal(|ui| {
-            let c = ui.checkbox(&mut now, LABEL);
+            let c = ui.themed_checkbox(&mut now, LABEL);
             super::theme::with_info(ui, c, TIP).changed()
         })
         .inner;
@@ -283,7 +284,7 @@ mod tests {
                 ui.label("Opacity");
                 ui.add(egui::Slider::new(&mut 60u8, 0..=100));
                 ui.end_row();
-                enabled = ui.checkbox(&mut true, "Fit long labels").enabled();
+                enabled = ui.themed_checkbox(&mut true, "Fit long labels").enabled();
                 ui.end_row();
             });
         });

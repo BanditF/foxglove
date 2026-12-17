@@ -9,6 +9,7 @@
 //! then follows the keyboard's own D7 8E reports (sent when a half's level or cable changes), plus
 //! a fresh read when the right's battery level changes (its unsolicited HELLO).
 
+use super::theme::ThemedUi;
 use std::sync::{Arc, Mutex, Weak};
 
 use egui::RichText;
@@ -434,7 +435,7 @@ pub fn draw(ui: &mut egui::Ui, s: &DimState, draft: &mut Draft) -> Vec<Intent> {
     let mut on = config.enabled;
     let changed = ui
         .horizontal(|ui| {
-            let c = ui.checkbox(&mut on, SHORT);
+            let c = ui.themed_checkbox(&mut on, SHORT);
             theme::with_info(ui, c, &hover(config.enabled)).changed()
         })
         .inner;

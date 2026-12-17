@@ -6,6 +6,7 @@
 //! [`View`] and returns what was clicked, so the previews and tests draw it with no keyboard.
 //! Nothing here waits or repeats: the state comes from the services' events, and a click acts.
 
+use super::theme::ThemedUi;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -385,7 +386,11 @@ pub fn draw(ui: &mut egui::Ui, v: &View) -> Option<Intent> {
             // #372: a Windows notification below 15% and 5%, once each until it charges.
             let mut on = v.low_battery_notice;
             let (label, hover) = low_battery_words(&v.parts);
-            if ui.checkbox(&mut on, label).on_hover_text(hover).changed() {
+            if ui
+                .themed_checkbox(&mut on, label)
+                .on_hover_text(hover)
+                .changed()
+            {
                 intent = Some(Intent::LowBatteryNotice(on));
             }
         });
@@ -481,7 +486,7 @@ fn devices(ui: &mut egui::Ui, v: &View) -> Option<Intent> {
         ui.add_space(4.0);
         let mut on = v.device_notice;
         if ui
-            .checkbox(&mut on, "Tell me when a device's battery runs low")
+            .themed_checkbox(&mut on, "Tell me when a device's battery runs low")
             .on_hover_text(if v.parts.noun() == "half" {
                 "One notification below 15% and one below 5%, as for the halves."
             } else {
@@ -493,7 +498,7 @@ fn devices(ui: &mut egui::Ui, v: &View) -> Option<Intent> {
         }
         let mut logitech = v.logitech;
         if ui
-            .checkbox(&mut logitech, "Read Logitech batteries")
+            .themed_checkbox(&mut logitech, "Read Logitech batteries")
             .on_hover_text(
                 "Ask Logitech mice, keyboards and headsets (on a receiver, a cable or \
                  Bluetooth) for their battery: when one connects, and at most once a minute \

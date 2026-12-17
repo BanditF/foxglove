@@ -22,6 +22,7 @@
 //! for nothing. The room is built again only when something it comes from changed
 //! (`scene_room::generation`) or the page is shown again.
 
+use super::theme::ThemedUi;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -1292,7 +1293,11 @@ fn triggers_card(ui: &mut egui::Ui, v: &View, out: &mut Vec<Intent>) {
     let t = v.triggers;
     let mut boxed = |ui: &mut egui::Ui, which: Trigger, on: bool, label: &str, hint: &str| {
         let mut now = on;
-        if ui.checkbox(&mut now, label).on_hover_text(hint).changed() {
+        if ui
+            .themed_checkbox(&mut now, label)
+            .on_hover_text(hint)
+            .changed()
+        {
             out.push(Intent::Trigger(which, now));
         }
     };
@@ -1330,7 +1335,7 @@ fn triggers_card(ui: &mut egui::Ui, v: &View, out: &mut Vec<Intent>) {
     ui.add_space(4.0);
     let mut keep = v.keep_on_keyboard;
     if ui
-        .checkbox(&mut keep, "Keep running on the keyboard")
+        .themed_checkbox(&mut keep, "Keep running on the keyboard")
         .on_hover_text("When you quit Foxglove, the keyboard keeps drawing the scene by itself. Needs keyboard firmware that draws effects (scanline, sweep, ripple, breathe). Off: quitting gives the keyboard its own lights back.")
         .changed()
     {
@@ -2403,7 +2408,7 @@ fn presets(ui: &mut egui::Ui, v: &View, out: &mut Vec<Intent>) {
         // Only a board with an art screen has art to show (#560).
         if super::screen_roles::has(super::screen_roles::Role::Art)
             && ui
-                .checkbox(
+                .themed_checkbox(
                     &mut with_art,
                     format!(
                         "{} too",

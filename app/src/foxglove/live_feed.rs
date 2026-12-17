@@ -38,6 +38,7 @@
 //! Later topics (PC stats) are new `t` values in `live_wire`; the gates, the pairing and the hub
 //! stay as they are.
 
+use super::theme::ThemedUi;
 use std::io::Write;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -2225,7 +2226,8 @@ fn set_notify(on: bool) -> Result<(), String> {
 
 /// The notification switch, apart so the review render draws the same row.
 pub fn notify_row(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    ui.checkbox(on, NOTIFY_LABEL).on_hover_text(NOTIFY_HOVER)
+    ui.themed_checkbox(on, NOTIFY_LABEL)
+        .on_hover_text(NOTIFY_HOVER)
 }
 
 /// The last refused change on the card, kept until the next change is made (a refusal that
@@ -2248,7 +2250,7 @@ pub fn group(ui: &mut egui::Ui) {
         // What this frame's change did: `Some(None)` worked, `Some(Some(e))` was refused.
         let mut outcome: Option<Option<String>> = None;
         if ui
-            .checkbox(&mut on, "Live keyboard feed for wallpapers")
+            .themed_checkbox(&mut on, "Live keyboard feed for wallpapers")
             .changed()
         {
             outcome = Some(set_enabled(on).err());

@@ -24,6 +24,7 @@
 //! Raw HID interface to its own link (#754, so it has no row), and VIA stays read-only (#581).
 //! Should Windows ever list one as a device of its own, it is that row and the card drives it.
 
+use super::theme::ThemedUi;
 use std::sync::Mutex;
 
 use egui::{Color32, RichText, Sense, Stroke};
@@ -890,7 +891,7 @@ fn sources(ui: &mut egui::Ui, v: &View, out: &mut Vec<Intent>) {
             let mut accent = v.accent;
             let changed = ui
                 .horizontal(|ui| {
-                    let c = ui.checkbox(&mut accent, ACCENT_SHORT);
+                    let c = ui.themed_checkbox(&mut accent, ACCENT_SHORT);
                     theme::with_info(ui, c, &accent_hover()).changed()
                 })
                 .inner;
@@ -901,7 +902,7 @@ fn sources(ui: &mut egui::Ui, v: &View, out: &mut Vec<Intent>) {
         let mut wallpaper = v.wallpaper;
         let changed = ui
             .horizontal(|ui| {
-                let c = ui.checkbox(&mut wallpaper, WALLPAPER_SHORT);
+                let c = ui.themed_checkbox(&mut wallpaper, WALLPAPER_SHORT);
                 theme::with_info(ui, c, &wallpaper_hover()).changed()
             })
             .inner;
@@ -1347,7 +1348,7 @@ fn follow_row(ui: &mut egui::Ui, v: &View, parts: &super::parts::Parts, out: &mu
         match v.sync {
             RgbSync::Known { on } => {
                 let mut follow = on;
-                let c = ui.checkbox(&mut follow, &short);
+                let c = ui.themed_checkbox(&mut follow, &short);
                 if theme::with_info(ui, c, &follow_hover(parts)).changed() {
                     out.push(Intent::Follow(follow));
                 }
