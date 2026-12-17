@@ -359,9 +359,120 @@ pub struct Lookup {
     pub hub: Option<PathBuf>,
     /// The settings file that was (or would have been) read.
     pub file: PathBuf,
+    /// The user's own hub folder (`%LOCALAPPDATA%\Hideout`), the last place looked in; None when
+    /// the app saw no `LOCALAPPDATA`.
+    pub user_hub: Option<PathBuf>,
+}
+
+/// What one look for the engine's program in a folder found. Read with `metadata`, so "access
+/// denied" is told apart from "not there" (`is_file` says false for both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// The program is there, a file.
+    There,
+    /// The folder itself is not there.
+    NoFolder,
+    /// The folder is there, the program is not.
+    NoProgram,
+    /// Something by the program's name is there, but it is a folder.
+    NotAFile,
+    /// Windows refused access to the program or its folder.
+    Denied,
+    /// Another error from the file system (its OS error code, if any).
+    Unreadable(Option<i32>),
+    /// A network (`\\server\share`) or device path: never looked at, so no look reaches another
+    /// machine (no network sign-in leaves the PC) and none can stall on one.
+    NotLooked,
+}
+
+impl Found {
+    /// The phrase for the log.
+    pub fn phrase(&self) -> String {
+        match self {
+            Found::There => "the program is there".into(),
+            Found::NoFolder => "folder missing".into(),
+            Found::NoProgram => "program missing".into(),
+            Found::NotAFile => "not a file".into(),
+            Found::Denied => "access denied".into(),
+            Found::Unreadable(Some(c)) => format!("can't be read (os error {c})"),
+            Found::Unreadable(None) => "can't be read".into(),
+            Found::NotLooked => "a network or device folder, not looked at".into(),
+        }
+    }
+}
+
+/// Whether `p` is a network or device path (`\\server\share`, `\\?\UNC\...`, `\\.\...`, or any
+/// other `\\` form but a verbatim drive path): Hideout never looks there for the engine.
+pub fn not_local(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(pre)) = p.components().next() {
+            return !matches!(pre.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_));
+        }
+    }
+    let s = p.to_string_lossy();
+    s.starts_with(r"\\") || s.starts_with("//")
+}
+
+/// Looks for `program` in `folder`, read-only (one `metadata` call or two; nothing is opened).
+/// A network or device folder is never looked at ([`Found::NotLooked`], no system call).
+pub fn look(folder: &Path, program: &str) -> Found {
+    if not_local(folder) {
+        return Found::NotLooked;
+    }
+    use std::io::ErrorKind;
+    let kind = |e: &std::io::Error| match e.kind() {
+        ErrorKind::PermissionDenied => Found::Denied,
+        _ => Found::Unreadable(e.raw_os_error()),
+    };
+    match std::fs::metadata(folder.join(program)) {
+        Ok(m) if m.is_file() => Found::There,
+        Ok(_) => Found::NotAFile,
+        Err(e) if e.kind() == ErrorKind::NotFound => match std::fs::metadata(folder) {
+            Ok(m) if m.is_dir() => Found::NoProgram,
+            Ok(_) => Found::NoFolder,
+            Err(e) if e.kind() == ErrorKind::NotFound => Found::NoFolder,
+            Err(e) => kind(&e),
+        },
+        Err(e) => kind(&e),
+    }
 }
 
 impl Lookup {
+    /// Every place the engine's program was looked for and what each look found, for the hub's
+    /// log (one phrase, `; `-separated): the setting, the hub's runtime folder, and the user's
+    /// own runtime folder when that is another folder. Looks again now, read-only.
+    pub fn candidates(&self, spec: &EngineSpec) -> String {
+        let at = |f: &Path| format!("{}: {}", f.display(), look(f, &spec.program).phrase());
+        let mut out = Vec::new();
+        out.push(match &self.via {
+            Via::Setting(file) => format!(
+                "engine_install in {} names {}",
+                file.display(),
+                self.folder
+                    .as_deref()
+                    .map(at)
+                    .unwrap_or_else(|| "no folder".into())
+            ),
+            _ => format!("no engine_install in {}", self.file.display()),
+        });
+        let runtime = runtime_folder(self.hub.as_deref(), spec);
+        out.push(match &runtime {
+            Some(r) => format!("the hub's runtime folder {}", at(r)),
+            None => "no hub folder known".into(),
+        });
+        let user = runtime_folder(self.user_hub.as_deref(), spec);
+        match &user {
+            Some(u) if Some(u) != runtime.as_ref() => {
+                out.push(format!("the user's runtime folder {}", at(u)))
+            }
+            Some(_) => {}
+            None => out.push("the user's runtime folder: LOCALAPPDATA not seen".into()),
+        }
+        out.join("; ")
+    }
+
     /// One phrase for the log: the folder looked in and where it came from.
     pub fn describe(&self) -> String {
         let folder = match &self.folder {
@@ -397,24 +508,25 @@ pub fn engine_lookup(
     spec: &EngineSpec,
 ) -> Lookup {
     let file = data.join(FILE);
+    let user_hub = local_app_data.map(|l| l.join("Hideout"));
     let base = |folder, via| Lookup {
         folder,
         via,
         hub: hub.map(Path::to_path_buf),
         file: file.clone(),
+        user_hub: user_hub.clone(),
     };
     if let Some(f) = engine_install_setting(data) {
         return base(Some(f), Via::Setting(file.clone()));
     }
     let runtime = runtime_folder(hub, spec);
-    let has_program = |f: &Path| f.join(&spec.program).is_file();
+    let has_program = |f: &Path| look(f, &spec.program) == Found::There;
     if let Some(r) = runtime.as_ref().filter(|r| has_program(r)) {
         return base(Some(r.clone()), Via::Runtime);
     }
     // The user's own hub has its runtime folder as the first choice, so this is only reached
     // for a hub other than the user's (a lab hub's scratch home): its runtime folder had no
     // program, the user's has.
-    let user_hub = local_app_data.map(|l| l.join("Hideout"));
     if let Some(u) = runtime_folder(user_hub.as_deref(), spec).filter(|u| has_program(u)) {
         return base(Some(u), Via::UserInstall);
     }

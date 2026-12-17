@@ -103,6 +103,8 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     };
     let no_folder = files(EngineFilesWhy::NoFolder);
     let no_program = files(EngineFilesWhy::NoProgram);
+    let saved_gone = files(EngineFilesWhy::SavedGone);
+    let blocked = files(EngineFilesWhy::Blocked);
     let not_pinned = files(EngineFilesWhy::NotPinned);
     let changed = files(EngineFilesWhy::Changed {
         file: "claude.exe".into(),
@@ -131,6 +133,8 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
         ("engine_stopped", folded(&engine_stopped, None)),
         ("engine_files_no_folder", folded(&no_folder, None)),
         ("engine_files_no_program", folded(&no_program, None)),
+        ("engine_files_saved_gone", folded(&saved_gone, None)),
+        ("engine_files_blocked", folded(&blocked, None)),
         ("engine_files_not_pinned", folded(&not_pinned, None)),
         ("engine_files_changed", folded(&changed, None)),
         ("engine_files_cant_start", folded(&cant_start, None)),
@@ -305,10 +309,12 @@ fn an_engine_start_that_fails_says_what_to_do_next() {
     let pages: std::collections::HashMap<String, Value> = all().into_iter().collect();
     let mut lines = Vec::new();
     for (name, next) in [
-        ("engine_files_no_folder", "reinstall Hideout"),
-        ("engine_files_no_program", "reinstall Hideout"),
+        ("engine_files_no_folder", "ask whoever set up Hideout"),
+        ("engine_files_no_program", "ask whoever set up Hideout"),
+        ("engine_files_saved_gone", "back in that folder"),
+        ("engine_files_blocked", "security software"),
         ("engine_files_not_pinned", "Update or reinstall Hideout"),
-        ("engine_files_changed", "Reinstall Hideout"),
+        ("engine_files_changed", "matching files"),
         ("engine_files_cant_start", "restart Hideout"),
     ] {
         let mut w = Vec::new();
@@ -323,6 +329,15 @@ fn an_engine_start_that_fails_says_what_to_do_next() {
             why.2
         );
         assert!(why.2.contains(next), "{name}: {}", why.2);
+        // Reinstalling Hideout doesn't bring Claude's program: only a cause it can fix (this
+        // build has no pins) sends the user there.
+        if name != "engine_files_not_pinned" {
+            assert!(
+                !why.2.to_lowercase().contains("reinstall"),
+                "{name}: {}",
+                why.2
+            );
+        }
         assert!(why.2.contains("Retry"), "{name}: {}", why.2);
         assert!(
             !why.2.contains("claude.exe") && !why.2.contains('\\'),
@@ -336,9 +351,10 @@ fn an_engine_start_that_fails_says_what_to_do_next() {
     }
     lines.sort();
     lines.dedup();
+    // No folder and no program at the default place are one case for the user: not set up.
     assert_eq!(
         lines.len(),
-        5,
-        "the five different causes are told apart: {lines:?}"
+        6,
+        "the six different causes are told apart: {lines:?}"
     );
 }

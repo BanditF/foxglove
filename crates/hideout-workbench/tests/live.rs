@@ -501,6 +501,8 @@ fn a_send_starts_the_engine_and_every_event_is_written_in_order() {
     assert!(k[2..k.len() - 1].iter().all(|k| k == "update"), "{k:?}");
     let all = l.iter().map(Value::to_string).collect::<String>();
     assert!(!all.contains(CANARY), "the key reached the transcript");
+    // A working setup adds nothing to the hub's log.
+    assert_eq!(hub_logs(&mut a), Vec::<String>::new());
     // The route's model was loaded for it; the Stop is gone.
     assert!(w.machine.runs().iter().any(|r| r[0] == "load"));
     assert!(find(&tree(&a, &id), "wb-stop").is_none());
@@ -1006,7 +1008,7 @@ fn no_folder_to_look_in_is_told_apart_from_a_missing_program() {
 }
 
 #[test]
-fn a_changed_engine_file_names_the_file_and_the_page_says_reinstall() {
+fn a_changed_engine_file_names_the_file_and_the_page_says_put_back_the_matching_one() {
     // The program is there, but its bytes are not the pinned ones: `Engine::start` refuses it.
     let (_, f) = refused_with("changed", |w, s| {
         let other = w.root.join("other");
@@ -1021,7 +1023,10 @@ fn a_changed_engine_file_names_the_file_and_the_page_says_reinstall() {
         Failure::EngineFiles(EngineFilesWhy::Changed { file: FAKE.into() })
     );
     let words = hideout_workbench::page::failure_words(&f, "Claude");
-    assert!(words.contains("Reinstall Hideout"), "{words}");
+    // A reinstall of Hideout doesn't bring the engine's files: the page doesn't send the user
+    // there.
+    assert!(!words.to_lowercase().contains("reinstall"), "{words}");
+    assert!(words.contains("matching files"), "{words}");
     assert!(words.contains("press Retry"), "{words}");
     assert!(!words.contains(FAKE), "no file name on the page: {words}");
 }
@@ -1099,6 +1104,209 @@ fn a_lab_hub_with_no_engine_starts_the_users_installed_one() {
             EngineFilesWhy::Changed { file: FAKE.into() }
         )))
     );
+}
+
+/// The `module.log` lines the app sent the hub after the last flush.
+fn hub_logs(app: &mut Service) -> Vec<String> {
+    let mut s = Session::new(io::empty(), Vec::new());
+    app.flush(&mut s).unwrap();
+    sent(s.writer_mut())
+        .into_iter()
+        .filter(|m| m["method"] == "module.log")
+        .map(|m| m["params"]["line"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The PC's case (17 Dec): the engine is only in a folder of its own that nothing names (and that
+/// is even on PATH), the hub's runtime folder and the user's don't exist. Send refuses as "not
+/// set up", the page doesn't send the user to reinstall Hideout, and the hub's log gets one line
+/// with every place looked in, what each look found, and the variables the app saw.
+#[test]
+fn an_engine_nothing_points_at_is_not_set_up_and_the_hubs_log_says_where_it_looked() {
+    let w = world("realpc");
+    let (hub, local) = (w.root.join("hub"), w.root.join("local"));
+    std::fs::create_dir_all(&hub).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    // The only copy: its own folder, on PATH, which the lookup never reads.
+    let elsewhere = w.root.join("third-party");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::copy(w.install.join(FAKE), elsewhere.join(FAKE)).unwrap();
+    let lookup =
+        hideout_workbench::settings::engine_lookup(&w.data, Some(&hub), Some(&local), &w.spec);
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let env: BTreeMap<String, OsString> = [
+        ("PATH", elsewhere.clone().into_os_string()),
+        ("LOCALAPPDATA", local.clone().into_os_string()),
+        ("HIDEOUT_PIPE", OsString::from(r"\\.\pipe\hideout-fuchs")),
+        ("ANTHROPIC_API_KEY", OsString::from(CANARY)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let mut a = app_with(&w, "a", &sc, None, |s| {
+        s.install = lookup.folder.clone();
+        s.lookup = Some(lookup.clone());
+        s.parent = Some(Arc::new(move |n: &str| env.get(n).cloned()));
+    });
+    let id = send_new(&mut a, &w, "a prompt that must not be logged");
+    until(&mut a, "the turn's end", |a| turn_ended(a, &id, 0));
+    let f = Failure::EngineFiles(EngineFilesWhy::NoProgram);
+    assert_eq!(
+        a.conversation(&id).unwrap().thread.turns[0].end,
+        Some(TurnEnd::Failed(f.clone()))
+    );
+    assert!(w.machine.runs().is_empty(), "nothing loaded");
+    let words = hideout_workbench::page::failure_words(&f, "Claude");
+    assert!(
+        words.contains("helper program isn't installed on this PC"),
+        "{words}"
+    );
+    assert!(!words.to_lowercase().contains("reinstall"), "{words}");
+    assert!(words.ends_with("press Retry."), "{words}");
+    let logs = hub_logs(&mut a);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let line = &logs[0];
+    let runtime = hideout_workbench::settings::runtime_folder(Some(&hub), &w.spec).unwrap();
+    let user =
+        hideout_workbench::settings::runtime_folder(Some(&local.join("Hideout")), &w.spec).unwrap();
+    for want in [
+        format!("engine {} {} ({FAKE})", w.spec.id, w.spec.version),
+        format!(
+            "no engine_install in {}",
+            w.data.join("workbench.toml").display()
+        ),
+        format!(
+            "the hub's runtime folder {}: folder missing",
+            runtime.display()
+        ),
+        format!(
+            "the user's runtime folder {}: folder missing",
+            user.display()
+        ),
+        "PATH entries 1 (not used to find the engine)".to_string(),
+        "LOCALAPPDATA set".into(),
+        "HIDEOUT_CONFIG_DIR unset".into(),
+        "HIDEOUT_PIPE the user's hub".into(),
+    ] {
+        assert!(line.contains(&want), "{want:?} not in {line}");
+    }
+    for never in [CANARY, "a prompt", &*elsewhere.display().to_string()] {
+        assert!(!line.contains(never), "{never:?} in {line}");
+    }
+    assert!(!line.contains('\n') && line.chars().count() <= hideout_workbench::diag::HUB_LINE);
+    a.shutdown();
+}
+
+/// `engine_install` names a folder that no longer holds the program: the page says the saved
+/// folder lost it, not "not set up", and the line names the setting's folder.
+#[test]
+fn a_saved_folder_without_the_program_is_told_apart() {
+    let w = world("savedgone");
+    let gone = w.root.join("moved away");
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("engine_install = '{}'\n", gone.display()),
+    )
+    .unwrap();
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, None, None, &w.spec);
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app_with(&w, "a", &sc, None, |s| {
+        s.install = lookup.folder.clone();
+        s.lookup = Some(lookup.clone());
+    });
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the turn's end", |a| turn_ended(a, &id, 0));
+    let f = Failure::EngineFiles(EngineFilesWhy::SavedGone);
+    assert_eq!(
+        a.conversation(&id).unwrap().thread.turns[0].end,
+        Some(TurnEnd::Failed(f.clone()))
+    );
+    let words = hideout_workbench::page::failure_words(&f, "Claude");
+    assert!(words.contains("The folder set for"), "{words}");
+    let logs = hub_logs(&mut a);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(
+        logs[0].contains(&format!("names {}: folder missing", gone.display())),
+        "{}",
+        logs[0]
+    );
+    assert!(
+        logs[0].contains("the user's runtime folder: LOCALAPPDATA not seen"),
+        "{}",
+        logs[0]
+    );
+    a.shutdown();
+}
+
+/// (Review 2051 M6) An `engine_install` on a network or device path is never looked at: no
+/// look reaches another machine. Send and Test say the set folder can't be used, and the log
+/// says it wasn't looked at.
+#[test]
+fn a_network_engine_folder_is_never_looked_at() {
+    use hideout_workbench::settings::{look, not_local, Found};
+    for p in [
+        r"\\server\share\claude",
+        r"\\?\UNC\server\share\claude",
+        r"\\.\pipe\x",
+        r"\\?\GLOBALROOT\Device\x",
+        "//server/share",
+    ] {
+        assert!(not_local(std::path::Path::new(p)), "{p}");
+        assert_eq!(
+            look(std::path::Path::new(p), "x.exe"),
+            Found::NotLooked,
+            "{p}"
+        );
+    }
+    for p in [r"C:\Hideout", r"\\?\C:\Hideout"] {
+        assert!(!not_local(std::path::Path::new(p)), "{p}");
+    }
+    let w = world("unc");
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        "engine_install = '\\\\server\\share\\claude'\n",
+    )
+    .unwrap();
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, None, None, &w.spec);
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let mut a = app_with(&w, "a", &sc, None, |s| {
+        s.install = lookup.folder.clone();
+        s.lookup = Some(lookup.clone());
+    });
+    let id = send_new(&mut a, &w, "Hi");
+    until(&mut a, "the turn's end", |a| turn_ended(a, &id, 0));
+    assert_eq!(
+        a.conversation(&id).unwrap().thread.turns[0].end,
+        Some(TurnEnd::Failed(Failure::EngineFiles(
+            EngineFilesWhy::SavedGone
+        )))
+    );
+    let logs = hub_logs(&mut a);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].contains("not looked at"), "{}", logs[0]);
+    a.shutdown();
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    s.install = lookup.folder.clone();
+    s.lookup = Some(lookup);
+    let (why, cause) = live::test_check(&s).expect("not usable");
+    assert_eq!(why, EngineFilesWhy::SavedGone);
+    assert!(cause.contains("not looked at"), "{cause}");
+}
+
+/// Test that finds the engine missing tells the hub's log too; one that finds it says nothing.
+#[test]
+fn the_test_button_tells_the_hubs_log_where_it_looked() {
+    let w = world("testhub");
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    assert_eq!(live::test_hub_line(&s), None);
+    let hub = w.root.join("hub");
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, Some(&hub), None, &w.spec);
+    s.install = lookup.folder.clone();
+    s.lookup = Some(lookup);
+    let line = live::test_hub_line(&s).unwrap();
+    assert!(line.contains("can't be used: Test: "), "{line}");
+    assert!(line.contains("the hub's runtime folder"), "{line}");
+    assert!(line.contains("env: PATH entries"), "{line}");
 }
 
 #[test]
@@ -1193,6 +1401,7 @@ fn the_log_line_names_the_folder_the_source_and_the_failed_pin() {
         via: Via::Setting(file.clone()),
         hub: Some(r"C:\hub".into()),
         file,
+        user_hub: None,
     };
     let line = hideout_workbench::live::start_line(
         "engine file differs from its pin: claude.exe",

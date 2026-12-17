@@ -822,8 +822,15 @@ pub enum TurnEnd {
 pub enum EngineFilesWhy {
     /// No folder to look in: no setting, and no runtime folder known.
     NoFolder,
-    /// The folder is there, the program is not.
+    /// The program is not in the folder Hideout looks in by default (the hub's runtime folder):
+    /// Claude's program isn't set up on this PC.
     NoProgram,
+    /// The folder saved in `engine_install` no longer holds the program (moved, deleted, or the
+    /// drive is gone).
+    SavedGone,
+    /// Windows refused access to the program or its folder (access denied), so it can't
+    /// be checked or started.
+    Blocked,
     /// This build has no list of the engine's files to check against.
     NotPinned,
     /// A file is missing or differs from its pin; `file` is its name inside the folder.

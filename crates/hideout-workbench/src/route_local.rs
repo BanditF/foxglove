@@ -1080,8 +1080,10 @@ pub enum Readiness {
         model: String,
         server: String,
     },
-    /// The engine's pinned files aren't there or differ.
-    NotInstalled,
+    /// The engine's pinned files can't be used: `why` is the same case the turn's card shows.
+    NotInstalled {
+        why: hideout_acp::model::EngineFilesWhy,
+    },
 }
 
 /// Why [`LocalRoute::prepare`] didn't get a model ready.
@@ -2670,11 +2672,15 @@ impl LocalRoute {
     }
 
     /// The Engines section's Test (plan A3 §4.2 B): one read of the server's list, a file check
-    /// for its tool, and `engine_installed` (the engine's pinned files). It never loads a
-    /// model and never runs the tool.
-    pub fn test(&self, m: &dyn Machine, engine_installed: bool) -> Readiness {
-        if !engine_installed {
-            return Readiness::NotInstalled;
+    /// for its tool, and `engine` (why the engine's pinned files can't be used; None: they
+    /// can). It never loads a model and never runs the tool.
+    pub fn test(
+        &self,
+        m: &dyn Machine,
+        engine: Option<hideout_acp::model::EngineFilesWhy>,
+    ) -> Readiness {
+        if let Some(why) = engine {
+            return Readiness::NotInstalled { why };
         }
         let server = self.spec.name.clone();
         match m.list(LocalSpec::secs(self.spec.check_s)) {

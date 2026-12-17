@@ -230,23 +230,34 @@ fn notice(c: &Conversation) -> Vec<Value> {
 /// internals: the log has them. Each says what to do next.
 pub fn engine_files_words(why: &EngineFilesWhy, engine: &str) -> String {
     match why {
-        EngineFilesWhy::NoFolder => format!(
-            "Hideout doesn't know where {engine} is on this PC, so your message wasn't sent. \
-             Open Engines and press Test. If it still says {engine} isn't installed, reinstall \
-             Hideout, then press Retry."
+        // Hideout's default place has no program: nothing installed it, and this version of
+        // Hideout can't (nothing in it installs the helper), so neither Test nor a reinstall of
+        // Hideout would change it. Every conversation runs through the helper, the ones on the
+        // model on this PC too, so the line doesn't offer that as a way around.
+        EngineFilesWhy::NoFolder | EngineFilesWhy::NoProgram => format!(
+            "{engine}'s helper program isn't installed on this PC, so your message wasn't sent. \
+             Every conversation needs it, including ones that use the model on this PC. This \
+             version of Hideout can't install it yet: ask whoever set up Hideout on this PC to \
+             install it, then press Retry."
         ),
-        EngineFilesWhy::NoProgram => format!(
-            "Hideout couldn't find {engine}'s program on this PC, so your message wasn't sent. \
-             Open Engines and press Test. If it still says {engine} isn't installed, reinstall \
-             Hideout, then press Retry."
+        EngineFilesWhy::SavedGone => format!(
+            "The folder set for {engine}'s helper program doesn't have it any more, so your \
+             message wasn't sent. Put it back in that folder, then press Retry."
+        ),
+        EngineFilesWhy::Blocked => format!(
+            "Windows didn't let Hideout open {engine}'s helper program, so your message wasn't \
+             sent. Check that your security software allows it, then press Retry."
         ),
         EngineFilesWhy::NotPinned => format!(
             "This version of Hideout can't check {engine}'s files, so your message wasn't sent. \
              Update or reinstall Hideout, then press Retry."
         ),
+        // The files are there but are not the ones this version expects (or one is extra): a
+        // reinstall of Hideout doesn't bring them, so the step is the matching files.
         EngineFilesWhy::Changed { .. } => format!(
-            "{engine}'s files on this PC don't match this version of Hideout, so your message \
-             wasn't sent. Reinstall Hideout, then press Retry."
+            "{engine}'s helper program on this PC isn't the one this version of Hideout expects, \
+             so your message wasn't sent. Ask whoever set up Hideout on this PC to put back the \
+             matching files, then press Retry."
         ),
         EngineFilesWhy::CantStart => format!(
             "{engine} wouldn't start on this PC, so your message wasn't sent. Press Retry. If it \

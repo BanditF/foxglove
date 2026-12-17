@@ -78,6 +78,10 @@ OPEN = {
         "else LOCALAPPDATA, but not when HIDEOUT_PIPE names another hub's folder (a contained start "
         "gets neither variable, review-1768 S4); it moves where the app's own files are read and "
         "written, grants nothing",
+    ('crates/hideout-workbench/src/live.rs', 'var'):
+        "the engine-not-found log line only: says whether PATH, LOCALAPPDATA, HIDEOUT_HOME, "
+        "HIDEOUT_CONFIG_DIR, FOXGLOVE_CONFIG_DIR are set (PATH as a count, HIDEOUT_PIPE as whose "
+        "hub), never a value; reads no switch and changes nothing",
     ('crates/hideout-workbench/src/search.rs', 'local_app_data'):
         "LOCALAPPDATA, only to find the program the Workbench offers as the project search tool "
         "(Thicket's thicket.exe, which must be a file); reads no switch, and the search_command "

@@ -134,8 +134,14 @@ impl StartError {
                 EngineProblem::NotInstalled => EngineFilesWhy::NoProgram,
                 EngineProblem::NotPinned => EngineFilesWhy::NotPinned,
                 EngineProblem::Damaged { path } => EngineFilesWhy::Changed { file: path.clone() },
+                EngineProblem::Denied { .. } => EngineFilesWhy::Blocked,
                 EngineProblem::Spec(_) => EngineFilesWhy::CantStart,
             }),
+            // Windows said no to the program itself (access denied): what to do differs from a
+            // program that ran and failed.
+            StartError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                Failure::EngineFiles(EngineFilesWhy::Blocked)
+            }
             StartError::Io(_) => Failure::EngineFiles(EngineFilesWhy::CantStart),
             StartError::Call(c) => c.failure(),
         }
@@ -992,6 +998,19 @@ mod tests {
         assert_eq!(
             f(StartError::Io(std::io::Error::other("no"))),
             Failure::EngineFiles(CantStart)
+        );
+        assert_eq!(
+            f(StartError::Engine(EngineProblem::Denied {
+                path: "claude.exe".into()
+            })),
+            Failure::EngineFiles(Blocked)
+        );
+        // Access denied is its own refusal: the next step is not "restart Hideout".
+        assert_eq!(
+            f(StartError::Io(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied
+            ))),
+            Failure::EngineFiles(Blocked)
         );
         // Old transcripts hold the plain word; it still reads.
         let old: Failure = serde_json::from_str("\"NotInstalled\"").unwrap();

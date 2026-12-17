@@ -522,6 +522,18 @@ the minutes left holding while the PC sleeps. The counting itself: `docs/scripts
   runtime folder, and the file or pin that failed. In a lab hub, `engine_install` goes in
   `<hub>\lab-app-data\hideout.workbench\workbench.toml`, not `<hub>\workbench`; with none, the user's installed
   engine is used read-only (#2015).
+  The same failure (and an Engines Test that finds the engine missing) also goes to the **hub's** `hideout.log`
+  (contract 1.52 `module.log`), as `WARN ... hideout.workbench: engine claude-agent 0.115.1 (claude-agent-acp.exe) can't
+  be used: <cause>; env: PATH entries N (not used to find the engine), LOCALAPPDATA set|unset, HIDEOUT_HOME ...,
+  HIDEOUT_CONFIG_DIR ..., FOXGLOVE_CONFIG_DIR ..., HIDEOUT_PIPE the user's hub|another hub's|unset; looked for it in:
+  <setting>; the hub's runtime folder <folder>: <folder missing | program missing | not a file | access denied | a
+  network or device folder, not looked at | the program is there>; the user's runtime folder ...`. One line, at most
+  1000 characters, 20 per 10 minutes per app and 60 from all apps; no variable's value, no prompt, no key. A network
+  (`\\server\share`) or device `engine_install` is never looked at. The engine is never looked for on PATH: "Claude's
+  helper program" is the pinned `claude-agent-acp.exe` bundle, which the Hideout installer does not carry yet (#1770);
+  a PC without it gets "Claude's helper program isn't installed on this PC, so your message wasn't sent. Every
+  conversation needs it, including ones that use the model on this PC. This version of Hideout can't install it yet:
+  ask whoever set up Hideout on this PC to install it, then press Retry."
   A Workbench started by a hub older than contract 1.48 (no data root handed) still finds a moved root: when
   `<hub>\app-data\hideout.workbench` (`lab-app-data` for a lab hub) holds `migrated.json` or an unfinished copy, it opens
   that root like a handed one, so conversations are not hidden, and shows the "old folder is newer" note when the old

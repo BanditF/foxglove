@@ -1702,7 +1702,7 @@
               "id": "wb-engine-local",
               "props": {
                 "label": "Claude on this PC",
-                "value": "Claude isn't installed on this PC. Press Test. If it still says this, reinstall Hideout.",
+                "value": "Claude's helper program isn't installed on this PC. Every conversation needs it. This version of Hideout can't install it yet: ask whoever set up Hideout on this PC, then press Test.",
                 "tone": "attention",
                 "live": true
               }

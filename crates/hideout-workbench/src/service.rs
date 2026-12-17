@@ -66,6 +66,7 @@ use foxglove_plugin::hideout::{
 use hideout_acp::lifecycle::Activity;
 use hideout_acp::model::{Answer, Approval, Failure, Item, ToolStatus, TurnEnd, INTERRUPTED};
 use hideout_acp::{visible, EngineEvent, Lifecycle};
+use hideout_contract::messages::MODULE_LOG;
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Phase};
@@ -309,6 +310,8 @@ pub enum Out {
     Children(UiChildren),
     Set(UiChildSet),
     Gone(UiChildGone),
+    /// (contract 1.52) A line for the hub's own log (`module.log`).
+    Log(String),
     /// (A3 S7) The answer to a hub call the app answers later (an earlier conversation's
     /// Delete, once the earlier Workbench has answered).
     Reply(Value, Result<Value, RpcError>),
@@ -3308,6 +3311,7 @@ impl Service {
                 self.readiness = r;
                 self.page_changed();
             }
+            Input::HubLog(line) => self.out.push(Out::Log(line)),
             Input::Forgot { id, result } => self.forgot(&id, result),
             Input::Closed {
                 id,
@@ -3663,12 +3667,15 @@ impl Service {
         self.page_changed();
         let tx = self.tx.clone();
         live::background("workbench-test", move || {
-            let installed = crate::engines::engine_installed(&setup.spec, setup.install.as_deref());
-            if let Some(line) = live::test_line(&setup) {
-                // (#2015) Test says "isn't installed"; the log says which check and where.
-                eprintln!("{line}");
-            }
-            let r = setup.route().test(&*setup.machine, installed);
+            // One check of the engine's files (they are hashed once): the Engines line, the
+            // stderr line (#2015) and the hub's log line all come from it.
+            let why = live::test_check(&setup).map(|(why, cause)| {
+                eprintln!("{}", live::test_line_for(&setup, &cause));
+                // The hub's log too: every place looked in, and the variables the app saw.
+                let _ = tx.send(Input::HubLog(live::hub_line(&cause, &setup)));
+                why
+            });
+            let r = setup.route().test(&*setup.machine, why);
             let _ = tx.send(Input::Tested(r));
         });
         Ok(json!({}))
@@ -3916,6 +3923,9 @@ impl Service {
                 },
                 Out::Gone(g) => session.ui_child_gone(&g)?,
                 Out::Reply(id, outcome) => session.respond(id, outcome)?,
+                // (contract 1.52) One line for hideout.log. A hub older than 1.52 drops it with a
+                // line of its own; the app's stderr has its own line either way.
+                Out::Log(line) => session.notify(MODULE_LOG, json!({ "line": line }))?,
             }
         }
         Ok(())

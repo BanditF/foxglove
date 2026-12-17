@@ -187,6 +187,9 @@ pub enum EngineProblem {
     NotInstalled,
     /// A file is missing or differs from its pin.
     Damaged { path: String },
+    /// Windows refused to open a pinned file (access denied: security software, or the file's
+    /// permissions), so it couldn't be checked.
+    Denied { path: String },
 }
 
 impl fmt::Display for EngineProblem {
@@ -197,6 +200,9 @@ impl fmt::Display for EngineProblem {
             EngineProblem::NotInstalled => f.write_str("engine is not installed"),
             EngineProblem::Damaged { path } => {
                 write!(f, "engine file differs from its pin: {path}")
+            }
+            EngineProblem::Denied { path } => {
+                write!(f, "engine file can't be opened (access denied): {path}")
             }
         }
     }
