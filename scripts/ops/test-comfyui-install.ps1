@@ -102,7 +102,7 @@ exit 1
     Check 'dry run: Q-D3..Q-D7 name file, source, size' ($r.Out -match 'minimax_h3_fl2va_pruned_int8_convrot\.safetensors, from huggingface\.co \(Comfy-Org/MiniMax-H3, version 4b53a35\)\. Size: 20\.97 GB \(20,970,379,616 bytes\)' -and
         $r.Out -match 'Q-D4' -and $r.Out -match 'qwen3vl_32b_minimax_h3_nvfp4_awq\.safetensors' -and $r.Out -match 'Q-D5' -and $r.Out -match 'Q-D6' -and $r.Out -match 'Q-D7' -and $r.Out -match 'lightx2v/Minimax-h3-Turbo, version ff0edf4\)\. Size: 1\.96 GB \(1,956,193,000 bytes\)')
     Check 'dry run: the one MiniMax H3 licence line is part of each of the five H3 questions, and the old territory text is gone' (([regex]::Matches($r.Out, [regex]::Escape('MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.'))).Count -eq 5 -and $r.Out -notmatch 'not licensed for use in the European Union')
-    Check 'dry run: Q-D1, then Q-D3..Q-D12 (Q-D2 is the conditional line) are numbered by position, one each' ((@([regex]::Matches($r.Out, '(?m)^Q-D(\d+)  \(run with') | ForEach-Object { [int]$_.Groups[1].Value }) -join ',') -eq '1,3,4,5,6,7,8,9,10,11,12' -and $r.Out -notmatch 'Q-\s')
+    Check 'dry run: Q-D0 (the folder lock), Q-D1, then Q-D3..Q-D12 (Q-D2 is the conditional line) are numbered by position, one each' ((@([regex]::Matches($r.Out, '(?m)^Q-D(\d+)  \(run with') | ForEach-Object { [int]$_.Groups[1].Value }) -join ',') -eq '0,1,3,4,5,6,7,8,9,10,11,12' -and $r.Out -notmatch 'Q-\s')
     Check 'dry run: Q-D8..Q-D10 are Wan 2.1 small (file, source, size, folder, licence line)' ($r.Out -match 'Q-D8  \(run with: -Yes wan-2-1-t2v-1-3b-model -Apply\)\s+May On-call download Wan 2\.1 small''s video model \(a small placeholder; it makes video without sound\)\? File: wan2\.1_t2v_1\.3B_fp16\.safetensors, from huggingface\.co \(Comfy-Org/Wan-2\.1, version d625832\)\. Size: 2\.84 GB \(2,838,303,560 bytes\)\. Goes to \S*diffusion_models.*Apache-2\.0: open source\.' -and
         $r.Out -match 'Q-D9  \(run with: -Yes wan-text-reader -Apply\)\s+May On-call download Wan 2\.1 small''s text reader\? File: umt5_xxl_fp8_e4m3fn_scaled\.safetensors, .*Size: 6\.74 GB \(6,735,906,897 bytes\)\..*Apache-2\.0: open source\. \(Wan 2\.2 5B uses the same file\.\)' -and
         $r.Out -match 'Q-D10  \(run with: -Yes wan-2-1-picture-decoder -Apply\)\s+May On-call download Wan 2\.1 small''s picture decoder\? File: wan_2\.1_vae\.safetensors, .*Size: 0\.25 GB \(253,815,318 bytes\)')
@@ -353,6 +353,15 @@ exit 1
     Check 'a video model that names a file the pin does not list is refused' ($r.Code -eq 2 -and $r.Out -match 'not a download in the pin')
     $codeText = [IO.File]::ReadAllText($script)
     Check 'script: no video model or model file is named in the code (the pin data is the only place)' ($codeText -notmatch '(?i)wan2|wan-2|wan_2|minimax_h3|\bh3\b|umt5')
+
+    # ---- 8b. the folder lock: a system security change, print only under test ----
+    $r = Invoke-Script @('-Plan')
+    Check 'the plan puts the folder lock first, as a system security change that needs the typed yes' ($r.Code -eq 0 -and $r.Out -match 'Q-D0' -and $r.Out -match 'SYSTEM SECURITY CHANGE' -and $r.Out -match 'typed yes' -and $r.Out -match 'Authenticated Users' -and $r.Out -match '-Yes lock -Apply')
+    $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-lock')
+    Check 'the lock under test prints what it would change and changes nothing' ($r.Code -eq 0 -and $r.Out -match 'lock: this will turn off inheritance' -and $r.Out -match 'Full control to only' -and $r.Out -match 'print only' -and $r.Out -notmatch 'lock: done')
+    $lockText = [IO.File]::ReadAllText($script)
+    Check 'script: no icacls call, and Set-Acl appears once, after the test-mode return in Lock-Root' ($lockText -notmatch '(?i)icacls' -and ([regex]::Matches($lockText, 'Set-Acl')).Count -eq 1 -and $lockText.IndexOf('print only: no access list') -lt $lockText.IndexOf('Set-Acl'))
+    Check 'script: the archive and environment steps refuse until the root is locked' (([regex]::Matches($lockText, 'Assert-RootLocked')).Count -ge 3)
 
     # ---- 9. held while a game runs ----
     $env:FOXGLOVE_OPS_GAME_PATHS = 'C:\Program Files (x86)\Steam\steamapps\common\Game\game.exe'

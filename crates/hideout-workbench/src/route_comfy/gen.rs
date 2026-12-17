@@ -36,7 +36,7 @@ use crate::route_local::{Held, Machine};
 /// The hub's id of the service (the manifest's `[[local_service]]`, the pin's `service`).
 pub const SERVICE: &str = "comfyui";
 /// The manifest's `start_s`: a cold start imports torch. A test keeps the two the same.
-pub const START_S: u64 = 180;
+pub const START_S: u64 = 300;
 /// The manifest's `stop_s`.
 pub const STOP_S: u64 = 30;
 /// Slack on top of the hub's own start limit for its answer and event to arrive.
@@ -52,8 +52,10 @@ pub const DENIED: &str = "local.denied";
 /// Why a job could not begin. Codes only: the words are the job client's (G4d).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenFailure {
-    /// A job runs already.
+    /// A job runs or starts already.
     Busy,
+    /// Hideout was quitting while the start was out: the service was stopped and no job began.
+    Quitting,
     /// Gaming mode is on (`hub.gaming`): nothing starts.
     Gaming,
     /// The card is set aside for a game (the reservation file or `gpu.reserved`).
@@ -108,6 +110,11 @@ pub trait GpuGate: Send + Sync {
     fn admit(&self, need: Need) -> Admit;
     /// The job is over (and the card freed): gives the card back. A call with nothing held is fine.
     fn done(&self);
+    /// Read again after the start settled (a game may have begun meanwhile): `Go`, or what holds.
+    /// Takes nothing and waits for nothing.
+    fn recheck(&self) -> Admit {
+        Admit::Go
+    }
 }
 
 /// The stand-in until G3 lands (plan 4.2): gaming and the reservation read live, then the
@@ -173,6 +180,10 @@ impl GpuGate for LockGate {
     fn done(&self) {
         drop(self.hold().take());
     }
+
+    fn recheck(&self) -> Admit {
+        self.set_aside().unwrap_or(Admit::Go)
+    }
 }
 
 /// What a quit found.
@@ -180,17 +191,24 @@ impl GpuGate for LockGate {
 pub enum Quit {
     /// The service was ours and idle: the hub was asked to stop it.
     Stopped,
-    /// A job runs: the job client interrupts it first; the hub's `stop_with_app` is the backstop.
+    /// A job runs or is starting: the job client interrupts it first; a start that was out is
+    /// stopped when it settles; the hub's `stop_with_app` is the backstop.
     JobRunning,
     /// Nothing of ours is running.
     Nothing,
 }
 
 struct Inner {
-    /// The hub said it started the service (its record): only then is it asked to stop it.
+    /// The hub said it started the service (its record), or a start that did not clearly fail may
+    /// have: only then is it asked to stop it (the hub refuses what it did not start).
     ours: bool,
     /// A job holds the card.
     running: bool,
+    /// A start is out: the card, then the hub. No call below waits with `inner` held, so a gaming
+    /// or quit event never waits on a start.
+    starting: bool,
+    /// Hideout quit while a start was out.
+    quitting: bool,
     /// The `hub.gaming` fact as last told (no fact is false).
     gaming: bool,
     /// When the idle stop is due; None when disarmed.
@@ -224,6 +242,8 @@ impl Gen {
             inner: Mutex::new(Inner {
                 ours: false,
                 running: false,
+                starting: false,
+                quitting: false,
                 gaming: false,
                 deadline: None,
             }),
@@ -238,7 +258,7 @@ impl Gen {
         (self.sink)(&diag::bounded(&format!("{SERVICE}: {text}")));
     }
 
-    /// Whether the hub said it started the service.
+    /// Whether the hub said it started the service (or a start may have).
     pub fn ours(&self) -> bool {
         self.inner().ours
     }
@@ -250,37 +270,107 @@ impl Gen {
 
     /// The `hub.gaming` fact was told (a missing fact is off). On with nothing running, an
     /// idle service of ours is stopped at once. On during a job, nothing is cut: [`Gen::end_job`]
-    /// stops it.
+    /// stops it. On during a start, the start reads it again when it settles.
     pub fn on_gaming(&self, on: bool) {
-        let mut g = self.inner();
-        if g.gaming == on {
-            return;
-        }
-        g.gaming = on;
-        self.say(if on {
-            "gaming mode on"
-        } else {
-            "gaming mode off"
-        });
-        if on && !g.running {
-            g.deadline = None;
-            self.stop(&mut g, "gaming");
+        let stop = {
+            let mut g = self.inner();
+            if g.gaming == on {
+                return;
+            }
+            g.gaming = on;
+            self.say(if on {
+                "gaming mode on"
+            } else {
+                "gaming mode off"
+            });
+            if on && !g.running && !g.starting {
+                g.deadline = None;
+                true
+            } else {
+                false
+            }
+        };
+        if stop {
+            self.stop_now("gaming");
         }
     }
 
     /// A job begins: gaming, the card, then the service through the hub. On an error nothing is
     /// held. The caller then connects, submits and follows (G4d), then calls [`Gen::end_job`].
+    /// Nothing here waits with `Gen`'s own lock held, so [`Gen::on_gaming`] and [`Gen::on_quit`]
+    /// answer at once while the card's lock or the hub is waited for.
     pub fn begin_job(&self, need: Need) -> Result<(), GenFailure> {
+        {
+            let mut g = self.inner();
+            if g.running || g.starting {
+                return Err(GenFailure::Busy);
+            }
+            if g.gaming {
+                self.say("job not started: gaming mode is on");
+                return Err(GenFailure::Gaming);
+            }
+            // A queued job disarms the idle stop.
+            g.deadline = None;
+            g.starting = true;
+            g.quitting = false;
+        }
+        let result = self.admit_and_start(need);
         let mut g = self.inner();
-        if g.running {
-            return Err(GenFailure::Busy);
+        g.starting = false;
+        match result {
+            Ok(()) if g.quitting => {
+                drop(g);
+                self.say("quit during the start: stopping");
+                self.stop_now("quit");
+                self.gate.done();
+                Err(GenFailure::Quitting)
+            }
+            Ok(()) => {
+                // A game may have begun while the card or the hub was waited for: nothing is
+                // submitted mid-game. The service is ours, so it is stopped at once.
+                let held = if g.gaming {
+                    Some(GenFailure::Gaming)
+                } else {
+                    match self.gate.recheck() {
+                        Admit::Go => None,
+                        Admit::Gaming => Some(GenFailure::Gaming),
+                        Admit::Reserved => Some(GenFailure::Reserved),
+                        _ => None,
+                    }
+                };
+                match held {
+                    None => {
+                        g.running = true;
+                        Ok(())
+                    }
+                    Some(why) => {
+                        self.say("job not started: a game began during the start");
+                        drop(g);
+                        self.stop_now("gaming");
+                        self.gate.done();
+                        Err(why)
+                    }
+                }
+            }
+            Err(e) => {
+                self.gate.done();
+                // Nothing runs and nothing holds the card: a service that may be ours still
+                // idles out, and a quit stops it.
+                if g.ours && !g.quitting {
+                    g.deadline = Some((self.clock)() + self.idle);
+                }
+                let quitting = std::mem::take(&mut g.quitting);
+                drop(g);
+                if quitting {
+                    self.stop_now("quit");
+                }
+                Err(e)
+            }
         }
-        if g.gaming {
-            self.say("job not started: gaming mode is on");
-            return Err(GenFailure::Gaming);
-        }
-        // A queued job disarms the idle stop.
-        g.deadline = None;
+    }
+
+    /// The card, then the hub's start, with no lock of `Gen`'s held.
+    fn admit_and_start(&self, need: Need) -> Result<(), GenFailure> {
         match self.gate.admit(need) {
             Admit::Go => {}
             Admit::Gaming => {
@@ -302,24 +392,14 @@ impl Gen {
                 return Err(GenFailure::Room { need_mib, free_mib });
             }
         }
-        match self.start(&mut g) {
-            Ok(()) => {
-                g.running = true;
-                Ok(())
-            }
-            Err(e) => {
-                self.gate.done();
-                // Nothing runs and nothing holds the card: a service that is ours still idles out.
-                if g.ours {
-                    g.deadline = Some((self.clock)() + self.idle);
-                }
-                Err(e)
-            }
-        }
+        self.start()
     }
 
-    /// The hub's start, until it settles.
-    fn start(&self, g: &mut Inner) -> Result<(), GenFailure> {
+    /// The hub's start, until it settles. Sets `ours` for a start that worked, and also for one
+    /// that failed, did not settle or could not be read: the hub may have started it anyway (a
+    /// start that outlives `start_s`), and a recorded service is stopped at a quit. The hub
+    /// refuses a stop of what it did not start.
+    fn start(&self) -> Result<(), GenFailure> {
         self.say("start asked");
         let answer = match self.hub.call(START, SERVICE) {
             Ok(v) => v,
@@ -334,27 +414,34 @@ impl Gen {
                 .and_then(|v| Server::read(&v, SERVICE));
             if read.is_none() {
                 self.say("start did not settle");
+                self.inner().ours = true;
                 return Err(GenFailure::StartFailed);
             }
         }
         match read {
             Some((Server::Running, true)) => {
-                g.ours = true;
+                self.inner().ours = true;
                 self.say("running, started by Hideout");
                 Ok(())
             }
             Some((Server::Running, false)) => {
                 // Not ours: never used, never stopped.
-                g.ours = false;
+                self.inner().ours = false;
                 self.say("running, but not started by Hideout: not used");
                 Err(GenFailure::PortTaken)
             }
             Some((Server::Starting, _)) | None => {
                 self.say("start answer not understood");
+                self.inner().ours = true;
                 Err(GenFailure::Unreadable)
             }
+            Some((Server::Failed, _)) => {
+                self.say("start ended failed");
+                self.inner().ours = true;
+                Err(GenFailure::StartFailed)
+            }
             Some((state, _)) => {
-                g.ours = false;
+                self.inner().ours = false;
                 self.say(&format!("start ended {state:?}").to_lowercase());
                 Err(GenFailure::StartFailed)
             }
@@ -368,6 +455,13 @@ impl Gen {
             .as_ref()
             .and_then(|d| d.get("id"))
             .and_then(Value::as_str)
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 40
+                    && id.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                    })
+            })
             .unwrap_or("-");
         self.say(&format!("{method} refused: code {} id {id}", e.code));
         if id == DENIED {
@@ -381,16 +475,24 @@ impl Gen {
     /// service is stopped at once, otherwise the idle deadline is armed. The card goes back
     /// after the stop, so a chat model can't load while the service still holds memory.
     pub fn end_job(&self) {
-        let mut g = self.inner();
-        if !g.running {
-            return;
-        }
-        g.running = false;
-        if g.gaming {
-            g.deadline = None;
-            self.stop(&mut g, "gaming");
-        } else if g.ours {
-            g.deadline = Some((self.clock)() + self.idle);
+        let stop = {
+            let mut g = self.inner();
+            if !g.running {
+                return;
+            }
+            g.running = false;
+            if g.gaming {
+                g.deadline = None;
+                true
+            } else {
+                if g.ours {
+                    g.deadline = Some((self.clock)() + self.idle);
+                }
+                false
+            }
+        };
+        if stop {
+            self.stop_now("gaming");
         }
         self.gate.done();
     }
@@ -402,51 +504,70 @@ impl Gen {
 
     /// The loop's deadline passed: stops an idle service of ours. True when the hub was asked.
     pub fn on_deadline(&self) -> bool {
-        let mut g = self.inner();
-        match g.deadline {
-            Some(due) if (self.clock)() >= due && !g.running => {
-                g.deadline = None;
-                self.stop(&mut g, "idle")
+        {
+            let mut g = self.inner();
+            match g.deadline {
+                Some(due) if (self.clock)() >= due && !g.running && !g.starting => {
+                    g.deadline = None;
+                }
+                _ => return false,
             }
-            _ => false,
         }
+        self.stop_now("idle")
     }
 
-    /// Hideout quit: an idle service of ours is stopped at once. With a job running it says so.
+    /// Hideout quit: an idle service of ours is stopped at once. With a job running or a start
+    /// out it says so (the start is stopped when it settles).
     pub fn on_quit(&self) -> Quit {
-        let mut g = self.inner();
-        if g.running {
-            return Quit::JobRunning;
+        {
+            let mut g = self.inner();
+            if g.running || g.starting {
+                g.quitting = g.starting;
+                return Quit::JobRunning;
+            }
+            g.deadline = None;
         }
-        g.deadline = None;
-        if self.stop(&mut g, "quit") {
+        if self.stop_now("quit") {
             Quit::Stopped
         } else {
             Quit::Nothing
         }
     }
 
-    /// Asks the hub to stop the service, only when it is ours. True when the call went out.
-    fn stop(&self, g: &mut Inner, why: &str) -> bool {
-        if !g.ours {
-            return false;
+    /// Asks the hub to stop the service, only when it is ours, with no lock held while the hub
+    /// answers. True when the call went out. A stop that did not end it leaves it ours.
+    fn stop_now(&self, why: &str) -> bool {
+        {
+            let mut g = self.inner();
+            if !g.ours {
+                return false;
+            }
+            g.ours = false;
         }
         self.say(&format!("stop asked: {why}"));
-        match self.hub.call(STOP, SERVICE) {
+        let gone = match self.hub.call(STOP, SERVICE) {
             Ok(v) => match Server::read(&v, SERVICE) {
                 Some((Server::Stopped | Server::Failed, _)) => {
-                    g.ours = false;
                     self.say("stopped");
+                    true
                 }
                 Some((state, _)) => {
                     // Still answering: it stays ours and is stopped at the next end or quit.
                     self.say(&format!("stop answered {state:?}").to_lowercase());
+                    false
                 }
-                None => self.say("stop answer not understood"),
+                None => {
+                    self.say("stop answer not understood");
+                    false
+                }
             },
             Err(e) => {
                 let _ = self.refused(&e, STOP);
+                false
             }
+        };
+        if !gone {
+            self.inner().ours = true;
         }
         true
     }

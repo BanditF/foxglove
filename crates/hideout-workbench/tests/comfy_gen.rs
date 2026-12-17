@@ -161,6 +161,8 @@ struct FakeHub {
     /// The calls, and the gate's "gate done", in the order they happened.
     log: Arc<Mutex<Vec<String>>>,
     limits: Mutex<Vec<Duration>>,
+    /// Runs inside a start call, as an event arriving while the start is out.
+    on_start: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 impl FakeHub {
@@ -188,6 +190,11 @@ impl Hub for FakeHub {
     fn call(&self, method: &str, service: &str) -> Result<Value, RpcError> {
         assert_eq!(service, SERVICE);
         self.log.lock().unwrap().push(method.to_string());
+        if method == START {
+            if let Some(f) = self.on_start.lock().unwrap().as_mut() {
+                f();
+            }
+        }
         let q = if method == START {
             &self.starts
         } else {
@@ -219,6 +226,7 @@ fn denied() -> RpcError {
 /// A gate that answers from a script and keeps the order of what happened.
 struct FakeGate {
     next: Mutex<VecDeque<Admit>>,
+    rechecks: Mutex<VecDeque<Admit>>,
     held: AtomicUsize,
     asked: Mutex<Vec<Need>>,
     order: Arc<Mutex<Vec<String>>>,
@@ -228,6 +236,7 @@ impl FakeGate {
     fn new(order: &Arc<Mutex<Vec<String>>>) -> Arc<FakeGate> {
         Arc::new(FakeGate {
             next: Mutex::new(VecDeque::new()),
+            rechecks: Mutex::new(VecDeque::new()),
             held: AtomicUsize::new(0),
             asked: Mutex::new(Vec::new()),
             order: order.clone(),
@@ -244,6 +253,13 @@ impl GpuGate for FakeGate {
         }
         a
     }
+    fn recheck(&self) -> Admit {
+        self.rechecks
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Admit::Go)
+    }
     fn done(&self) {
         self.order.lock().unwrap().push("gate done".into());
         if self.held.load(Ordering::SeqCst) > 0 {
@@ -253,7 +269,7 @@ impl GpuGate for FakeGate {
 }
 
 struct Rig {
-    gen: Gen,
+    gen: Arc<Gen>,
     hub: Arc<FakeHub>,
     gate: Arc<FakeGate>,
     time: Time,
@@ -268,13 +284,13 @@ fn rig() -> Rig {
     let time = Time::new();
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink_lines = lines.clone();
-    let gen = Gen::new(
+    let gen = Arc::new(Gen::new(
         &Pin::shipped().unwrap(),
         hub.clone(),
         gate.clone(),
         time.clock(),
         Arc::new(move |l: &str| sink_lines.lock().unwrap().push(l.to_string())),
-    );
+    ));
     Rig {
         gen,
         hub,
@@ -404,7 +420,7 @@ fn another_refusal_and_an_unreadable_answer_are_codes_too() {
             r.gen.begin_job(Need::default()),
             Err(GenFailure::Unreadable)
         );
-        assert!(!r.gen.ours());
+        assert!(r.gen.ours(), "recorded: a quit asks the hub to stop it");
     }
 }
 
@@ -447,19 +463,21 @@ fn the_idle_stop_is_one_deadline_armed_at_the_end_and_disarmed_by_the_next_job()
 }
 
 #[test]
-fn a_failed_start_of_a_service_that_was_ours_still_idles_out() {
+fn a_start_that_failed_may_still_have_started_it_so_it_is_recorded_and_idles_out() {
     let r = rig();
     up(&r);
     r.gen.end_job();
-    // The hub's answer for a second job says it is gone: nothing is left to stop.
+    // The hub's answer for a second job says failed: the service may be up all the same.
     r.hub.start(Ok(answer("failed", false)));
     assert_eq!(
         r.gen.begin_job(Need::default()),
         Err(GenFailure::StartFailed)
     );
-    assert!(!r.gen.ours());
+    assert!(r.gen.ours());
+    r.hub.stop(Ok(answer("stopped", false)));
     r.time.pass(120);
-    assert!(!r.gen.on_deadline());
+    assert!(r.gen.on_deadline());
+    assert!(!r.gen.ours());
 }
 
 #[test]
@@ -552,6 +570,92 @@ fn the_gate_can_say_gaming_the_card_a_reservation_busy_or_too_little_room() {
         assert!(r.hub.calls().is_empty(), "nothing is asked of the hub");
         assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
         assert_eq!(*r.gate.asked.lock().unwrap(), [Need { mib: Some(20_000) }]);
+    }
+}
+
+#[test]
+fn a_game_that_begins_during_the_start_stops_the_service_and_refuses_the_job() {
+    let r = rig();
+    let g = r.gen.clone();
+    // The event arrives while the hub's start is out: it must not wait for the start.
+    *r.hub.on_start.lock().unwrap() = Some(Box::new(move || g.on_gaming(true)));
+    r.hub.start(Ok(answer("running", true)));
+    r.hub.stop(Ok(answer("stopped", false)));
+    assert_eq!(r.gen.begin_job(Need::default()), Err(GenFailure::Gaming));
+    assert_eq!(r.hub.calls(), [START, STOP]);
+    assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
+    assert!(!r.gen.ours() && !r.gen.running());
+    assert_eq!(*r.order.lock().unwrap(), [START, STOP, "gate done"]);
+}
+
+#[test]
+fn a_game_the_gate_sees_after_the_start_is_refused_the_same_way() {
+    for (admit, failure) in [
+        (Admit::Gaming, GenFailure::Gaming),
+        (Admit::Reserved, GenFailure::Reserved),
+    ] {
+        let r = rig();
+        r.gate.rechecks.lock().unwrap().push_back(admit);
+        r.hub.start(Ok(answer("running", true)));
+        r.hub.stop(Ok(answer("stopped", false)));
+        assert_eq!(r.gen.begin_job(Need::default()), Err(failure));
+        assert_eq!(r.hub.calls(), [START, STOP]);
+        assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
+        assert!(!r.gen.running());
+    }
+}
+
+#[test]
+fn a_quit_during_the_start_does_not_wait_and_stops_it_when_it_settles() {
+    let r = rig();
+    let g = r.gen.clone();
+    let seen = Arc::new(Mutex::new(None));
+    let s2 = seen.clone();
+    *r.hub.on_start.lock().unwrap() = Some(Box::new(move || {
+        *s2.lock().unwrap() = Some(g.on_quit());
+    }));
+    r.hub.start(Ok(answer("running", true)));
+    r.hub.stop(Ok(answer("stopped", false)));
+    assert_eq!(r.gen.begin_job(Need::default()), Err(GenFailure::Quitting));
+    assert_eq!(*seen.lock().unwrap(), Some(Quit::JobRunning));
+    assert_eq!(r.hub.calls(), [START, STOP]);
+    assert!(!r.gen.ours());
+    assert_eq!(r.gate.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn gaming_and_quit_events_never_wait_on_a_start_that_is_out() {
+    let r = rig();
+    let g = r.gen.clone();
+    *r.hub.on_start.lock().unwrap() = Some(Box::new(move || {
+        // All of these take Gen's lock: with it held across the start this would never return.
+        g.on_gaming(true);
+        g.on_gaming(false);
+        assert!(!g.running());
+        let _ = g.ours();
+        let _ = g.deadline();
+        assert!(!g.on_deadline());
+    }));
+    r.hub.start(Ok(answer("running", true)));
+    r.gen.begin_job(Need::default()).unwrap();
+    assert!(r.gen.running());
+}
+
+#[test]
+fn a_start_that_failed_or_never_settled_is_recorded_so_a_quit_stops_it() {
+    for settle in [Some(answer("failed", false)), None] {
+        let r = rig();
+        r.hub.start(Ok(answer("starting", false)));
+        r.hub.settle(settle);
+        assert_eq!(
+            r.gen.begin_job(Need::default()),
+            Err(GenFailure::StartFailed)
+        );
+        assert!(r.gen.ours(), "never left running unrecorded");
+        r.hub.stop(Ok(answer("stopped", false)));
+        assert_eq!(r.gen.on_quit(), Quit::Stopped);
+        assert_eq!(r.hub.calls().last().map(String::as_str), Some(STOP));
+        assert!(!r.gen.ours());
     }
 }
 
@@ -713,8 +817,11 @@ fn the_gate_reads_gaming_and_the_reservation_before_and_under_the_lock() {
         0,
         "no lock is waited for"
     );
+    assert_eq!(g.recheck(), Admit::Gaming);
     card.gaming.store(false, Ordering::SeqCst);
+    assert_eq!(g.recheck(), Admit::Go);
     card.reserved.store(true, Ordering::SeqCst);
+    assert_eq!(g.recheck(), Admit::Reserved);
     assert_eq!(g.admit(Need::default()), Admit::Reserved);
     assert_eq!(card.locks.load(Ordering::SeqCst), 0);
     card.reserved.store(false, Ordering::SeqCst);

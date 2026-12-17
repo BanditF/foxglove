@@ -4,6 +4,7 @@
 #
 #   powershell -File tools\comfyui-install.ps1                      # dry run (same as -Plan): prints the questions, checks what is here, changes nothing
 #   powershell -File tools\comfyui-install.ps1 -Probe -Apply        # offline probe: which locked parts uv's cache lacks (no network; a scratch folder under the root)
+#   powershell -File tools\comfyui-install.ps1 -Yes lock -Apply     # after Q-D0's typed yes from Brandon: lock the install folder's access list (a system security change)
 #   powershell -File tools\comfyui-install.ps1 -Yes archive -Apply  # after Q-D1's yes: fetch the archive, check it, unpack it, set up the environment OFFLINE
 #   powershell -File tools\comfyui-install.ps1 -Yes wheels -Apply   # after Q-D2's yes: the same environment step with the network, for the parts the cache lacks
 #   powershell -File tools\comfyui-install.ps1 -Yes <download id> -Apply   # after Q-D3's yes: one model file (ids: comfyui.toml [[download]]; Q-D3 to Q-D12 are the files in the pin's order)
@@ -31,6 +32,11 @@
 #   extra torch index is safe ONLY with it). Python is found, never downloaded. -Yes wheels is the only run without --offline.
 # - Every child is started with no console window and ends by -ChildTimeoutSec (1800). Below-normal priority; held (exit 3)
 #   while a game runs (scripts\ops\game-check.ps1).
+# - The folder lock (-Yes lock, Q-D0): C:\AI lets other accounts write (Authenticated Users, the Codex sandbox account), and Hideout
+#   starts the programs inside the install root, so before the archive or the environment step the root's access list must allow
+#   only the current user, SYSTEM and Administrators (inheritance off). It changes the access list of ONLY the install root, prints
+#   exactly what it changes first, and runs only with -Yes lock -Apply. On-call runs it only with Brandon's typed yes. The archive
+#   and environment steps refuse until the root is locked. In test mode it prints what it would change and calls nothing.
 # Exit: 0 done or dry run, 2 refused (pin, host, path, version), 3 held (game), 4 checksum mismatch, 5 a step failed.
 [CmdletBinding()]
 param(
@@ -273,9 +279,49 @@ function Get-Free([string]$Path) {
     try { $r = [IO.Path]::GetPathRoot($Path); ([IO.DriveInfo]$r).AvailableFreeSpace } catch { -1 }
 }
 
+# ---- the install root's access list (a system security change: only with Brandon's typed yes, -Yes lock -Apply) ----
+$SidSystem = 'S-1-5-18'; $SidAdmins = 'S-1-5-32-544'
+function Get-LockPlanText {
+    $me = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { 'the current user' }
+    "turn off inheritance on $root (and everything inside it), remove every other account's access to it (today that includes Authenticated Users and the Codex sandbox account), and give Full control to only: $me, SYSTEM and Administrators. Nothing else on this PC changes"
+}
+function Test-RootLocked([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) { return $false }
+    foreach ($r in $acl.Access) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        $sid = try { $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' }
+        if ($sid -notin @($me, $SidSystem, $SidAdmins)) { return $false }
+    }
+    $true
+}
+function Assert-RootLocked {
+    if (Test-NetworkTestMode) { return }   # tests use scratch folders and never touch an access list
+    if (-not (Test-RootLocked $root)) { Refuse "the install folder $root can be written by other accounts. Next step: Brandon's typed yes to Q-D0, then run -Yes lock -Apply; nothing was changed" }
+}
+function Lock-Root {
+    Write-Log ("lock: this will " + (Get-LockPlanText))
+    if (Test-NetworkTestMode) { Write-Log 'lock: test mode, print only: no access list was read or changed'; return }
+    New-Item -ItemType Directory -Force $root | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)   # no inheritance, no copy of the inherited entries
+    $flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $none = [Security.AccessControl.PropagationFlags]::None
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($sid in @($me, (New-Object Security.Principal.SecurityIdentifier($SidSystem)), (New-Object Security.Principal.SecurityIdentifier($SidAdmins)))) {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $flags, $none, 'Allow')))
+    }
+    Set-Acl -LiteralPath $root -AclObject $acl
+    if (-not (Test-RootLocked $root)) { Stop-Script 5 "the access list of $root did not take" }
+    Write-Log "lock: done, $root now allows only the current user, SYSTEM and Administrators"
+}
+
 # ---- the questions put to the user, through the Hub (one yes each) ----
 function Get-Questions {
     $q = @()
+    $q += @{ Id = 'Q-D0'; Yes = 'lock'; Text = "SYSTEM SECURITY CHANGE, needs Brandon's typed yes: may On-call lock the picture and video maker's folder? Other accounts on this PC can write under C:\AI today, and Hideout will start programs from this folder, so the folder's access list must be closed first. Applying it will $(Get-LockPlanText)." }
     $archiveSize = if ($p.archive_bytes -gt 0) { Format-Size $p.archive_bytes } else { 'not known before it starts (GitHub does not say; an archive like this is tens of MB)' }
     $q += @{ Id = 'Q-D1'; Yes = 'archive'; Text = "May On-call download the picture and video maker, ComfyUI version $($p.version) plus 29 later changes (commit $($p.commit.Substring(0, 7)), the exact copy Thicket already runs on this PC)? File: $($p.archive_file), from github.com (it may be passed on to codeload.github.com). Size: $archiveSize. It's checked against the fingerprint Thicket recorded in October before anything is unpacked, and goes to $dl, then $dir. Set up, it takes about 4.3 GB." }
     $n = 3   # Q-D1 is the archive, Q-D2 the wheels: the model files are Q-D3, Q-D4, ... in the pin's order
@@ -323,8 +369,8 @@ New-Item -ItemType Directory -Force $root | Out-Null
 $script:LogFile = Join-Path $root 'comfyui-install.log'
 Write-Log "log: $($script:LogFile)"
 $yesList = @($Yes | ForEach-Object { $_.ToLowerInvariant() })
-$known = @('archive', 'wheels') + @($cfg.Downloads | ForEach-Object { $_.id })
-foreach ($y in $yesList) { if ($known -notcontains $y) { Refuse "-Yes $y is not a question this script asks (archive, wheels, or a download id)" } }
+$known = @('lock', 'archive', 'wheels') + @($cfg.Downloads | ForEach-Object { $_.id })
+foreach ($y in $yesList) { if ($known -notcontains $y) { Refuse "-Yes $y is not a question this script asks (lock, archive, wheels, or a download id)" } }
 
 function Open-Checked([string]$Url, [string[]]$PinHosts, [long]$From) {
     if (Test-NetworkTestMode) { Stop-Script 2 'refused: test mode never opens a connection; tests never reach a real host' }   # second wall: before any request, whatever the root checks say
@@ -387,6 +433,7 @@ function Assert-Space([long]$Need, [string]$Path) {
 # ---- step: the archive ----
 function Install-Archive {
     # returns $true when it unpacked something
+    Assert-RootLocked
     if ($existing -and -not $Reinstall) { Write-Log 'the archive step: already installed at this commit (use -Reinstall to unpack again)'; return $false }
     $kept = Join-Path $dir '_kept'
     if (Test-Path -LiteralPath $kept) { Refuse "$kept exists: an earlier swap did not finish and it holds the maker's own folders (.venv, user, input, output, temp). Next step: move what is in it back into $app by hand (or delete it if you know it is empty), then run this again; nothing was touched" }
@@ -456,6 +503,7 @@ function Expand-Guarded([string]$Zip, [string]$Dest) {
 
 # ---- step: the environment ----
 function Install-Environment([bool]$Online) {
+    Assert-RootLocked
     if (-not $uvExe) { Stop-Script 2 'uv is not on this PC (refusing: nothing is fetched to replace it)' }
     if (-not (Test-Path -LiteralPath (Join-Path $app 'main.py'))) { Stop-Script 2 'there is no unpacked app to set up; run -Yes archive first' }
     $v = Invoke-Uv @('--version')
@@ -580,6 +628,7 @@ function Install-Model($d) {
 if ($Probe) { Write-Probe; Stop-Script 0 'probe done' }
 $ranSomething = $false
 $unpacked = $false
+if ($yesList -contains 'lock') { Lock-Root; $ranSomething = $true }
 if ($yesList -contains 'archive') { $unpacked = [bool](Install-Archive); $ranSomething = $true }
 $needEnv = $unpacked -or ($yesList -contains 'wheels') -or ((Test-Path -LiteralPath (Join-Path $app 'main.py')) -and -not (Test-Path -LiteralPath $recordPath))
 if ($needEnv -and (Test-Path -LiteralPath (Join-Path $app 'main.py'))) {
@@ -589,5 +638,5 @@ if ($needEnv -and (Test-Path -LiteralPath (Join-Path $app 'main.py'))) {
     $ranSomething = $true
 }
 foreach ($d in $cfg.Downloads) { if ($yesList -contains $d.id) { Install-Model $d; $ranSomething = $true } }
-if (-not $ranSomething) { Stop-Script 0 'nothing asked for: give -Yes archive, -Yes wheels or a download id after the user''s yes (see the questions above)' }
+if (-not $ranSomething) { Stop-Script 0 'nothing asked for: give -Yes lock, -Yes archive, -Yes wheels or a download id after the user''s yes (see the questions above)' }
 Stop-Script 0 'done'

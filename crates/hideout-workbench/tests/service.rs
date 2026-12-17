@@ -179,7 +179,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(out[10]["params"]["key"], "hub.gaming.games");
     assert_eq!(out[11]["params"]["name"], "anthropic-api-key");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
-    assert_eq!(out[0]["params"]["hub"], "1.16");
+    assert_eq!(out[0]["params"]["hub"], "1.17");
     let page = &out[2]["params"]["panels"][0];
     assert_eq!(
         (page["id"].as_str(), page["title"].as_str()),
