@@ -17,7 +17,7 @@ use hideout_workbench::route_local::{LocalRoute, LocalSpec};
 use hideout_workbench::search::Search;
 use hideout_workbench::service::{self, Engine, Service, ID};
 use hideout_workbench::settings;
-use hideout_workbench::store::{self, Opened, Store};
+use hideout_workbench::store::{self, Opened};
 
 fn main() {
     // Read once, so no linker drops the mark (a `#[used]` static alone was gone from the
@@ -99,7 +99,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     };
-    let (store, opened) = Store::open_holding(&dir, store::replace_file, root_lock);
+    let (store, opened) =
+        hideout_workbench::migrate::open_store(&dir, root_lock, folder_note, store::replace_file);
     // What the user must know is said on the Workbench page; the log names the case.
     if !matches!(opened, Opened::Fresh | Opened::Read) {
         eprintln!("{ID}: the conversation list opened as {opened:?}");

@@ -190,12 +190,19 @@ pub enum Opened {
     Stuck,
     /// Another Workbench holds the store: it is read, never written.
     InUse,
+    /// An unfinished copy sits in the new data root and this folder is the old one: it is read,
+    /// never written, never locked or made. A file written here would make the next start copy
+    /// over, and wipe, the unfinished copy.
+    Unfinished,
 }
 
 impl Opened {
     /// Whether the store may be written after opening like this.
     pub fn writable(&self) -> bool {
-        !matches!(self, Opened::Newer(_) | Opened::Stuck | Opened::InUse)
+        !matches!(
+            self,
+            Opened::Newer(_) | Opened::Stuck | Opened::InUse | Opened::Unfinished
+        )
     }
 }
 
@@ -456,6 +463,36 @@ impl Store {
         Store::open_holding(dir, replace, None)
     }
 
+    /// Opens the old folder read-only while an unfinished copy sits in the data root
+    /// ([`Opened::Unfinished`]): what reads is listed; nothing is made, locked, moved or written.
+    pub fn open_unfinished(dir: &Path, replace: Replace) -> (Store, Opened) {
+        (
+            Store::read_only(dir, replace, Opened::Unfinished),
+            Opened::Unfinished,
+        )
+    }
+
+    /// The index as it reads, never written: `why` says what is holding the store.
+    fn read_only(dir: &Path, replace: Replace, why: Opened) -> Store {
+        let read = |p: &Path| std::fs::read(p).ok();
+        let bak = dir.join(format!("{INDEX}.bak"));
+        let source = match read(&dir.join(INDEX)).as_deref().map(parse) {
+            Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+            _ => match read(&bak).map(|b| parse(&b)) {
+                Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+                _ => None,
+            },
+        };
+        Store {
+            dir: dir.to_path_buf(),
+            index: source.unwrap_or_default(),
+            last_good: None,
+            opened: why,
+            replace,
+            _lock: None,
+        }
+    }
+
     /// [`Store::open_with`] on a lock the caller already holds (`migrate` takes the folder's lock
     /// before it decides and keeps it up to here, so no other Workbench gets in between).
     pub fn open_holding(dir: &Path, replace: Replace, taken: Option<File>) -> (Store, Opened) {
@@ -476,15 +513,7 @@ impl Store {
         let main_parsed = main_bytes.as_deref().map(parse);
         // Another Workbench writes here: read what reads, move nothing, write nothing.
         if held.is_none() {
-            let source = match main_parsed {
-                Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
-                _ => match read(&bak).map(|b| parse(&b)) {
-                    Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
-                    _ => None,
-                },
-            };
-            store.index = source.unwrap_or_default();
-            store.opened = Opened::InUse;
+            let store = Store::read_only(dir, replace, Opened::InUse);
             return (store, Opened::InUse);
         }
         store._lock = held;
@@ -671,6 +700,12 @@ impl Store {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "not a conversation id",
+            ));
+        }
+        if !self.writable() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this store is read only",
             ));
         }
         let path = self.transcript(id);

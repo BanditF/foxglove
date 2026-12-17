@@ -126,6 +126,8 @@ pub mod words {
         "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.";
     pub const IN_USE: &str =
         "Another Workbench is saving your conversations. Restart Hideout, then press Send again.";
+    /// (#2006) The unfinished copy was refused and nothing may be saved beside it.
+    pub const UNFINISHED: &str = "New conversations can't be saved yet, because Hideout found an unfinished copy of your old ones. Restart Hideout, then press Send again.";
     /// (#1989) Both folders hold conversations; only the older one is shown.
     pub const FOLDER_BOTH: &str = "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.";
     /// (#1990) An older Hideout saved conversations in the older folder after the move.
@@ -133,7 +135,7 @@ pub mod words {
     /// (#1989) The move was skipped; everything is listed.
     pub const FOLDER_KEPT: &str = "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual.";
     /// (#1989) An unfinished copy was refused.
-    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help.";
+    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted, and new conversations can't be started until then. Don't remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help.";
     pub const FOLDER: &str = "Folder";
     pub const NONE_CHOSEN: &str = "None chosen";
     pub const CHOOSE: &str = "Choose folder…";
@@ -844,7 +846,8 @@ impl Service {
         let mut s = Service::new(store, engine, instance);
         // (C5) What an earlier run left in the pause file is not true now: nothing is held
         // until the hub says so.
-        if let Some(search) = &setup.search {
+        // An unfinished copy beside the opened folder: nothing is made in it (#2006).
+        if let (Some(search), true) = (&setup.search, s.store.writable()) {
             search.write_pause(false, false);
         }
         // (W3-3) What the page needs to say which Long sizes are offered, taken once: the route
@@ -1333,6 +1336,7 @@ impl Service {
             Opened::Fresh | Opened::Read => return None,
             Opened::Newer(_) => words::NEWER.into(),
             Opened::InUse => words::IN_USE.into(),
+            Opened::Unfinished => words::UNFINISHED.into(),
             Opened::Stuck => words::stuck(&folder(self.store.dir())),
             Opened::SetAside(a) => words::set_aside(&folder(a.parent().unwrap_or(a))),
             Opened::FromBackup(a) => words::from_backup(&folder(a.parent().unwrap_or(a))),
@@ -1713,6 +1717,10 @@ impl Service {
     /// (C4a, SD3) Saves one edit of the settings file through [`crate::settings::save`], and
     /// draws the page; a refusal carries the page's words (the hub puts the control back).
     fn save_setting(&mut self, edit: impl FnOnce(&mut toml::Table)) -> Result<Value, RpcError> {
+        // A file saved in the old folder would make the next start wipe the unfinished copy.
+        if matches!(self.store.opened(), crate::store::Opened::Unfinished) {
+            return Err(refused(words::UNFINISHED));
+        }
         let dir = self.store.dir().to_path_buf();
         let id = self.engine.id.clone();
         // The next read of the role pick sees the file as this save leaves it.
@@ -3691,7 +3699,10 @@ impl Service {
             self.clear_wake_words();
         }
         // (C5) Project search pauses with either, and says which.
-        if let Some(search) = self.setup.as_ref().and_then(|s| s.search.as_ref()) {
+        if let (Some(search), true) = (
+            self.setup.as_ref().and_then(|s| s.search.as_ref()),
+            self.store.writable(),
+        ) {
             search.write_pause(self.gaming, self.reserved);
         }
         if self.setup.is_some() && held != before {
