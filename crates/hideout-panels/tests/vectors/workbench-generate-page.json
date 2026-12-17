@@ -251,7 +251,7 @@
         {
           "id": "gen",
           "title": "Pictures and videos",
-          "note": "Saved in C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-jobs\\outputs",
+          "note": "Saved in C:\\work\\deps\\wbgen-vec-jobs\\outputs",
           "rows": [
             {
               "id": "g-0000000000009003",
@@ -317,7 +317,7 @@
         {
           "id": "gen",
           "title": "Pictures and videos",
-          "note": "Saved in C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-failed\\outputs",
+          "note": "Saved in C:\\work\\deps\\wbgen-vec-failed\\outputs",
           "rows": [
             {
               "id": "g-0000000000000144",
@@ -4539,7 +4539,7 @@
                 "type": "label",
                 "id": "wb-job-recap-file",
                 "props": {
-                  "text": "File: C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
+                  "text": "File: C:\\work\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
                   "tone": "off"
                 }
               }
@@ -4782,7 +4782,7 @@
                 "type": "label",
                 "id": "wb-job-recap-file",
                 "props": {
-                  "text": "File: C:\\Users\\fuchs\\splitkeeb\\targets\\gb\\debug\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
+                  "text": "File: C:\\work\\deps\\wbgen-vec-jobs2\\outputs\\2026-12-11_14-40-00_video.mp4",
                   "tone": "off"
                 }
               }

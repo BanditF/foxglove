@@ -4854,6 +4854,15 @@ fn slug(c: &Cause) -> String {
 
 /// `wbgen-<name>-<pid>` folder names become `wbgen-<name>`, so that the pages don't change.
 fn fix(text: &str) -> String {
+    // The folder the test binary sits in depends on where cargo builds: a fixed one stands in.
+    let dir = std::env::current_exe().unwrap();
+    let dir = dir
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let text = text.replace(&dir, "C:\\\\work\\\\deps");
+    let text = text.as_str();
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("wbgen-") {
