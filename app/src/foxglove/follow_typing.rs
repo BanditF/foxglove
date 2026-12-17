@@ -30,6 +30,7 @@
 //!   app reads. So typing and IME in Foxglove's windows work the same while this runs, and while
 //!   winit's registration is away. Tests hold the app to that and pin winit to 0.30.
 
+use super::theme::ThemedUi;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -298,7 +299,7 @@ pub fn group(ui: &mut egui::Ui) {
         let mut on = was;
         let changed = ui
             .horizontal(|ui| {
-                let c = ui.checkbox(&mut on, LABEL);
+                let c = ui.themed_checkbox(&mut on, LABEL);
                 super::theme::with_info(ui, c, &hover(was)).changed()
             })
             .inner;

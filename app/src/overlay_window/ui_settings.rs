@@ -1,6 +1,7 @@
 use super::state::AppConnectionState;
 use super::OverlayApp;
 use crate::foxglove::settings_ui::section as titled_group;
+use crate::foxglove::theme::ThemedUi;
 use crate::settings::{LayerMask, LegendMode, Settings, ThemeColor, ThemeSettings, WindowPosition};
 
 impl OverlayApp {
@@ -391,7 +392,7 @@ impl OverlayApp {
                                 ui.end_row();
 
                                 ui.label("Auto-fit long labels");
-                                ui.checkbox(
+                                ui.themed_checkbox(
                                     &mut self.settings.draft.auto_fit_before_ellipsis,
                                     "Fit long labels to available space",
                                 );

@@ -7,6 +7,7 @@
 //! draw the page with no plugins folder. The installed list is read when the page opens and
 //! after every change, not every frame.
 
+use super::theme::ThemedUi;
 use std::cell::RefCell;
 
 use egui::RichText;
@@ -726,7 +727,7 @@ fn setting_fields(ui: &mut egui::Ui, plugin: &Installed, state: &mut UiState) {
             let changed = match decl.kind {
                 SettingKind::Bool => {
                     let mut on = current.as_bool().unwrap_or(false);
-                    ui.checkbox(&mut on, &decl.label)
+                    ui.themed_checkbox(&mut on, &decl.label)
                         .changed()
                         .then(|| Value::from(on))
                 }
@@ -907,7 +908,7 @@ fn approval_card(ui: &mut egui::Ui, staged: &Staged, state: &mut UiState) -> Opt
         );
         if needs_ok {
             ui.colored_label(warn, UNSIGNED_INSTALL);
-            ui.checkbox(&mut state.unsigned_ok, UNSIGNED_CONFIRM);
+            ui.themed_checkbox(&mut state.unsigned_ok, UNSIGNED_CONFIRM);
         } else {
             ui.colored_label(warn, UNSIGNED_ALLOWED_BEFORE);
         }

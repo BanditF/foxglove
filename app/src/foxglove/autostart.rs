@@ -40,6 +40,7 @@
 //! Uninstall removes it only when it starts this exe. In test builds both folders resolve inside
 //! the store's test sandbox (`store::test_sandbox`), and a shortcut write outside it panics.
 
+use super::theme::ThemedUi;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -939,7 +940,7 @@ fn draw_row(ui: &mut egui::Ui, hosted: bool, on: &mut bool, failure: Option<&str
     } else {
         flag::HOVER_PLAIN
     };
-    let changed = ui.checkbox(on, label).on_hover_text(hover).changed();
+    let changed = ui.themed_checkbox(on, label).on_hover_text(hover).changed();
     if let Some(under) = under {
         ui.weak(under);
     }

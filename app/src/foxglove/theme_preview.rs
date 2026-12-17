@@ -6,6 +6,7 @@
 //! `ui-385-<page>.png` per page of the #385 shell, then each redesigned page's own, such as
 //! `ui-386-keyboard.png`).
 
+use super::theme::ThemedUi;
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -408,7 +409,7 @@ fn keypeek_groups(ui: &mut egui::Ui) {
                     },
                 );
                 ui.label("Auto-fit long labels");
-                ui.checkbox(&mut true, "Fit long labels to available space");
+                ui.themed_checkbox(&mut true, "Fit long labels to available space");
                 ui.end_row();
                 ui.label("Legend mode");
                 egui::ComboBox::from_id_salt("legend_mode_combo")
@@ -506,8 +507,8 @@ fn widget_sheet(ctx: &egui::Context, focus: bool) {
                     ui.label("Brightness");
                     ui.add(egui::Slider::new(&mut 80.0, 0.0..=100.0).suffix("%"));
                 });
-                ui.checkbox(&mut true, "Right half's lights follow the left");
-                ui.checkbox(&mut false, "Follow the Windows accent colour");
+                ui.themed_checkbox(&mut true, "Right half's lights follow the left");
+                ui.themed_checkbox(&mut false, "Follow the Windows accent colour");
                 ui.horizontal(|ui| {
                     let r = ui.button("Refresh");
                     if focus {
@@ -565,7 +566,7 @@ fn foxglove_groups(ui: &mut egui::Ui) {
     section(ui, "Lights", crate::foxglove::lights_page::show);
     section(ui, "Other keyboards (VIA)", |ui| {
         ui.weak("QMK keyboards with VIA, like the Keychron K5 Pro, over USB. Foxglove only reads them: the keymap, layers and lights.");
-        ui.checkbox(&mut true, "Use VIA keyboards");
+        ui.themed_checkbox(&mut true, "Use VIA keyboards");
         ui.horizontal(|ui| {
             let _ = ui.button("Add VIA definition (JSON)…");
             let _ = ui.button("Refresh");
@@ -3853,11 +3854,11 @@ fn disclosure_widgets_render() {
                             ui.add_space(10.0);
                             ui.label(theme::caps_label(ui, "Info dot on controls"));
                             ui.horizontal(|ui| {
-                                let c = ui.checkbox(&mut true, "Follow Windows accent");
+                                let c = ui.themed_checkbox(&mut true, "Follow Windows accent");
                                 theme::with_info(ui, c, "Follow the Windows accent colour: the underglow takes the accent colour's hue.");
                             });
                             ui.horizontal(|ui| {
-                                let c = ui.checkbox(&mut true, "Right follows left");
+                                let c = ui.themed_checkbox(&mut true, "Right follows left");
                                 theme::with_info(ui, c, PINNED);
                                 ui.label(egui::RichText::new("← focused, Enter pressed").color(p.muted));
                             });
@@ -4236,7 +4237,7 @@ fn live_wallpaper_notify_row_renders() {
                 .show(ctx, |ui| {
                     ui.set_width(720.0);
                     crate::foxglove::settings_ui::section(ui, "Live wallpaper", |ui| {
-                        ui.checkbox(&mut true, "Live keyboard feed for wallpapers");
+                        ui.themed_checkbox(&mut true, "Live keyboard feed for wallpapers");
                         ui.weak(EXPLAINER);
                         let row = notify_row(ui, &mut true);
                         ui.weak("Listening on 127.0.0.1:8768: 1 wallpaper connected");
@@ -4390,7 +4391,7 @@ fn live_wallpaper_card_allow_list_renders() {
                         .show(ctx, |ui| {
                             ui.set_width(width);
                             crate::foxglove::settings_ui::section(ui, "Live wallpaper", |ui| {
-                                ui.checkbox(&mut true, "Live keyboard feed for wallpapers");
+                                ui.themed_checkbox(&mut true, "Live keyboard feed for wallpapers");
                                 ui.weak(EXPLAINER);
                                 if hub {
                                     ui.weak(IN_HIDEOUT);
@@ -4470,7 +4471,7 @@ fn focus_pins_render() {
                 });
         });
         section(ui, "Live wallpaper", |ui| {
-            ui.checkbox(&mut true, "Live keyboard feed for wallpapers");
+            ui.themed_checkbox(&mut true, "Live keyboard feed for wallpapers");
             ui.weak(EXPLAINER);
             feed_row(ui);
             ui.weak("Listening on 127.0.0.1:8768: 1 wallpaper connected");

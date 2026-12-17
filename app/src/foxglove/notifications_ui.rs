@@ -2,6 +2,7 @@
 //! whose text may show, each ticked on its own. One hint when Windows doesn't give access.
 //! Changes are saved to the store, which the notification service watches.
 
+use super::theme::ThemedUi;
 use std::cell::RefCell;
 
 use super::notifications::{self, NotifySettings, State};
@@ -51,7 +52,7 @@ pub(crate) fn contents(
 ) -> bool {
     let mut changed = false;
     changed |= ui
-        .checkbox(
+        .themed_checkbox(
             &mut settings.enabled,
             format!(
                 "Show Windows notifications on {}",
@@ -83,7 +84,7 @@ pub(crate) fn contents(
     }
     ui.add_enabled_ui(settings.enabled, |ui| {
         changed |= ui
-            .checkbox(
+            .themed_checkbox(
                 &mut settings.light_cue,
                 "Light cue: a short glow on the keyboard",
             )
@@ -103,7 +104,7 @@ pub(crate) fn contents(
         }
         for app in apps {
             let mut on = settings.text_apps.contains(&app);
-            if ui.checkbox(&mut on, app.as_str()).changed() {
+            if ui.themed_checkbox(&mut on, app.as_str()).changed() {
                 if on {
                     settings.text_apps.insert(app);
                 } else {

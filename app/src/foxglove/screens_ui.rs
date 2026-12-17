@@ -7,6 +7,7 @@
 //! needs a channel from the UI. The preview redraws at the panel's own rate only while this
 //! section is on screen.
 
+use super::theme::ThemedUi;
 use std::cell::RefCell;
 
 use super::screens::{self, Frame};
@@ -529,7 +530,7 @@ pub fn group(ui: &mut egui::Ui) {
             let mut changed = false;
 
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut settings.drive_left, "On").changed();
+                changed |= ui.themed_checkbox(&mut settings.drive_left, "On").changed();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let paused = screens::paused();
                     let button = ui.add_enabled(settings.drive_left, egui::Button::new(if paused { "Resume" } else { "Pause" }));

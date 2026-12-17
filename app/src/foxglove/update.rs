@@ -5,6 +5,7 @@
 //! A lab build (`build_mark`) doesn't update itself (#1449): no check, no install, no start
 //! after one, and the last update error is left for the user's own Foxglove.
 use super::build_mark::LAB_BUILD;
+use super::theme::ThemedUi;
 use foxglove_update::{Manifest, Release, Result, Transport};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 #[derive(Clone, Default)]
@@ -289,7 +290,7 @@ pub fn group(ui: &mut egui::Ui) {
         }
         let mut enabled = startup_enabled();
         if ui
-            .checkbox(&mut enabled, "Check for updates at startup")
+            .themed_checkbox(&mut enabled, "Check for updates at startup")
             .changed()
         {
             let result = super::store::section(STORE_OWNER, "updates").save(&UpdateSettings {

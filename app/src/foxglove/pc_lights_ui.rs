@@ -21,6 +21,7 @@
 //! returns [`Intent`]s, so the previews and tests need no hardware. Colours are picked first
 //! and written on Apply: dragging a picker sends nothing.
 
+use super::theme::ThemedUi;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -641,7 +642,7 @@ fn openrgb_row(
     };
     let changed = ui
         .horizontal(|ui| {
-            let c = ui.checkbox(
+            let c = ui.themed_checkbox(
                 &mut on,
                 RichText::new(OPENRGB_SHORT).color(p.text_strong).strong(),
             );
@@ -702,7 +703,7 @@ fn openrgb_row(
     }
     let mut again = s.reconnect;
     if ui
-        .checkbox(&mut again, "Reconnect automatically")
+        .themed_checkbox(&mut again, "Reconnect automatically")
         .on_hover_text("A few tries, a little longer apart each time, then Foxglove stops")
         .changed()
     {
@@ -1367,7 +1368,7 @@ fn actions(
                 return;
             }
             ui.add_enabled_ui(!busy, |ui| {
-                let c = ui.checkbox(&mut matching, MATCH_SHORT);
+                let c = ui.themed_checkbox(&mut matching, MATCH_SHORT);
                 toggled = theme::with_info(ui, c, MATCH_TIP).changed();
             });
         },

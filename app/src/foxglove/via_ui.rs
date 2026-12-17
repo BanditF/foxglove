@@ -1,6 +1,7 @@
 //! Settings for other keyboards over VIA: turn it on, load VIA JSON definitions or find any VIA
 //! or Vial board, see what was found. Read-only: Foxglove never writes to these keyboards.
 
+use super::theme::ThemedUi;
 use std::cell::RefCell;
 
 use super::via_host::{self, Found, ViaSettings};
@@ -39,10 +40,10 @@ fn draw(ui: &mut egui::Ui, found: &[Found]) {
                 }
             }
             ui.weak("QMK keyboards with VIA or Vial, over USB. Foxglove only reads them: the keymap, layers and lights.");
-            changed |= ui.checkbox(&mut s.enabled, "Use VIA keyboards").changed();
+            changed |= ui.themed_checkbox(&mut s.enabled, "Use VIA keyboards").changed();
             ui.add_enabled_ui(s.enabled, |ui| {
                 changed |= ui
-                    .checkbox(&mut s.generic, "Find any VIA or Vial keyboard")
+                    .themed_checkbox(&mut s.generic, "Find any VIA or Vial keyboard")
                     .on_hover_text("Also finds keyboards without a loaded definition. A Vial keyboard gives its own; others get lighting but no keymap. Each is sent a VIA version read when found.")
                     .changed();
                 let mut remove = None;

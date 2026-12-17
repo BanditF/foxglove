@@ -8,6 +8,7 @@
 //! closes it too): events, no timer. At 0% the shown overlay is a faint outline ([`outline`]).
 //! The logic is plain functions, tested without a window.
 
+use super::theme::ThemedUi;
 use std::cell::Cell;
 
 /// Where the slider rests, and how close (in percent) a drag has to come to rest there.
@@ -76,7 +77,7 @@ pub fn rows(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
         "How see-through the key labels are",
         |ui| {
             follow_changed = ui
-                .checkbox(&mut follow, "Follow HUD")
+                .themed_checkbox(&mut follow, "Follow HUD")
                 .on_hover_text("The labels move with Opacity; moving their slider unlinks them")
                 .changed();
         },

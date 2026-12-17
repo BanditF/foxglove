@@ -2,6 +2,7 @@
 //! the program in front (docs/profiles.md, phases 2-3). While a profile is active, changes to
 //! screens, lighting and art are saved into that profile.
 
+use super::theme::ThemedUi;
 use std::cell::RefCell;
 
 use super::store::{self, Rule};
@@ -191,7 +192,7 @@ fn rules(ui: &mut egui::Ui, names: &[String]) {
     UI.with_borrow_mut(|state| {
         let (mut auto, mut rules) = state.rules.get_or_insert_with(store::rules).clone();
         let mut changed = ui
-            .checkbox(
+            .themed_checkbox(
                 &mut auto,
                 "Switch automatically when a listed program comes to the front",
             )
