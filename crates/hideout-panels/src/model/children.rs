@@ -14,8 +14,8 @@ use crate::tree;
 use hideout_contract::children::{self, KEPT_CLOSED, OPEN_PAGES, REASON_BYTES, TITLE_CHARS};
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
-    Badge, ChildOpened, Mark, RowAction, UiChildAction, UiChildGone, UiChildOpen, UiChildSet,
-    UiChildren, UiVisibility, Visibility,
+    Badge, ChildFrom, ChildOpened, Mark, RowAction, UiChildAction, UiChildGone, UiChildOpen,
+    UiChildSet, UiChildren, UiVisibility, Visibility,
 };
 use hideout_contract::module::{clean_line, Slot};
 use hideout_contract::panel::{self, Node, Panel};
@@ -36,6 +36,9 @@ pub const CHILD_ACT_FAILED: &str = "The app didn't do that. Try again.";
 /// The title of a child page whose thing is gone (v1.38): never the old one, which may name what
 /// was deleted. Such a page closes in the frame it is told, so this is only ever a fallback.
 pub const CHILD_GONE_TITLE: &str = "Deleted page";
+/// The line on a page whose `new` button has an id the hub won't pass on as `from` (v1.51). At
+/// most 64 bytes, as an app's own reason is.
+pub const NEW_BAD_NODE: &str = "This button has an unusable id. Tell the app's maker.";
 /// The reason shown when the app's tree breaks the contract.
 pub const CHILD_UNREADABLE: &str = "This page couldn't be shown. Try again.";
 /// The title of a child page nothing has named yet.
@@ -137,6 +140,14 @@ struct TileSaid {
     no_list: bool,
 }
 
+/// A New in flight: the parent page and, for a page `new` button pressed on a child page, that
+/// page (v1.51).
+#[derive(Debug)]
+struct NewAsk {
+    parent: PanelKey,
+    origin: Option<PanelKey>,
+}
+
 /// The host's record of lists, calls in flight and closed pages.
 #[derive(Debug, Default)]
 pub(super) struct Children {
@@ -146,8 +157,9 @@ pub(super) struct Children {
     instances: HashMap<String, String>,
     /// `ui.child.open` for a page, by `seq`.
     opens: HashMap<u64, PanelKey>,
-    /// `ui.child.open {new: true}`, by `seq`: the parent page.
-    news: HashMap<u64, PanelKey>,
+    /// `ui.child.open {new: true}`, by `seq`: the parent page, and (v1.51) the page a `new`
+    /// button was pressed on when that is not the parent, so an app's refusal shows there too.
+    news: HashMap<u64, NewAsk>,
     calls: Vec<ChildCall>,
     /// `ui.child.action` in flight, by `seq`: the child page it is for (v1.38).
     acts: HashMap<u64, PanelKey>,
@@ -169,7 +181,14 @@ pub(super) struct Children {
 }
 
 impl Children {
-    fn call(&mut self, module: &str, panel: &str, new: bool, group: Option<&str>) -> u64 {
+    fn call(
+        &mut self,
+        module: &str,
+        panel: &str,
+        new: bool,
+        group: Option<&str>,
+        from: Option<ChildFrom>,
+    ) -> u64 {
         self.seq += 1;
         self.calls.push(ChildCall {
             seq: self.seq,
@@ -178,6 +197,7 @@ impl Children {
                 panel: panel.to_string(),
                 new: new.then_some(true),
                 group: group.map(str::to_string),
+                from,
             },
         });
         self.seq
@@ -207,7 +227,7 @@ impl Children {
         self.lists.retain(|k, _| k.module != module);
         self.instances.remove(module);
         self.opens.retain(|_, k| k.module != module);
-        self.news.retain(|_, k| k.module != module);
+        self.news.retain(|_, k| k.parent.module != module);
         self.calls.retain(|c| c.module != module);
         self.acts.retain(|_, k| k.module != module);
         self.act_calls.retain(|c| c.module != module);
@@ -485,7 +505,18 @@ impl PanelHost {
 
     /// The user pressed New on the header of the list's group `group` (v1.34).
     pub fn new_child_in(&mut self, parent: &PanelKey, group: Option<&str>) {
-        if self.children.news.values().any(|k| k == parent) {
+        self.send_new(parent, group, None);
+    }
+
+    /// A New for `parent`. `press` is set only by a page `new` button (v1.51): the page and
+    /// button the press came from, which go out as `from`, built here from the hub's own draw.
+    fn send_new(
+        &mut self,
+        parent: &PanelKey,
+        group: Option<&str>,
+        press: Option<(&PanelKey, &str)>,
+    ) {
+        if self.children.news.values().any(|k| &k.parent == parent) {
             return;
         }
         if let Some(words) = self.new_refusal(&parent.module) {
@@ -501,22 +532,37 @@ impl PanelHost {
         if let Some(i) = self.index(parent) {
             self.panels[i].notice = None;
         }
+        let from = press.map(|(page, node)| ChildFrom {
+            panel: page.panel.clone(),
+            node: node.to_string(),
+        });
         let seq = self
             .children
-            .call(&parent.module, &parent.panel, true, group);
-        self.children.news.insert(seq, parent.clone());
+            .call(&parent.module, &parent.panel, true, group, from);
+        let origin = press.map(|(page, _)| page).filter(|p| *p != parent);
+        self.children.news.insert(
+            seq,
+            NewAsk {
+                parent: parent.clone(),
+                origin: origin.cloned(),
+            },
+        );
     }
 
     /// The user pressed a `new` button (v1.40) on the page panel `key`, with its `group`: the hub
     /// does what the list's New does for the app's list, which is the page's own, or for a child
     /// page the one it is under. A press that can't be answered leaves its words on the page
-    /// the button is on, and sends nothing.
-    pub fn new_pressed(&mut self, key: &PanelKey, group: Option<&str>) {
+    /// the button is on, and sends nothing. (v1.51) The call carries `from`: the page `key` and the
+    /// button `node`, both the hub's own, and an app's refusal shows on that page too.
+    pub fn new_pressed(&mut self, key: &PanelKey, node: &str, group: Option<&str>) {
         let parent = children::split(&key.panel)
             .map(|(parent, _)| PanelKey::new(&key.module, parent))
             .unwrap_or_else(|| key.clone());
         let name = self.module_name(&key.module);
         let refusal = self.new_refusal(&key.module).or_else(|| {
+            if !children::from_node_ok(node) {
+                return Some(NEW_BAD_NODE.to_string());
+            }
             let Some(list) = self.children.lists.get(&parent) else {
                 return Some(format!(
                     "{name} hasn't sent its list yet. Wait a moment, then press the button again."
@@ -543,7 +589,7 @@ impl PanelHost {
             self.children.refused.push(parent);
             return;
         }
-        self.new_child_in(&parent, group);
+        self.send_new(&parent, group, Some((key, node)));
     }
 
     /// **Try again** on a child page the app did not open.
@@ -600,13 +646,14 @@ impl PanelHost {
             .children
             .news
             .get(&seq)
+            .map(|n| &n.parent)
             .or_else(|| self.children.opens.get(&seq));
         if asked.is_some_and(|k| k.module != module) {
             log::warn!("{module}: ui.child.open answer ignored: not its call");
             return;
         }
-        if let Some(parent) = self.children.news.remove(&seq) {
-            self.new_result(&parent, result);
+        if let Some(ask) = self.children.news.remove(&seq) {
+            self.new_result(&ask, result);
             return;
         }
         let Some(key) = self.children.opens.remove(&seq) else {
@@ -760,12 +807,24 @@ impl PanelHost {
         }
     }
 
-    fn new_result(&mut self, parent: &PanelKey, result: Result<ChildOpened, ChildError>) {
+    /// An app's refusal of a New: on the parent page and, for a page `new` button pressed on a
+    /// child page (v1.51), on that page too. Both go when the next New goes out.
+    fn new_refused(&mut self, ask: &NewAsk, words: String) {
+        if let Some(origin) = &ask.origin {
+            self.child_notice(origin, words.clone());
+            self.children.refused.push(origin.clone());
+        }
+        self.child_notice(&ask.parent, words);
+        self.children.refused.push(ask.parent.clone());
+    }
+
+    fn new_result(&mut self, ask: &NewAsk, result: Result<ChildOpened, ChildError>) {
+        let parent = &ask.parent;
         let opened = match result {
             Ok(opened) => opened,
             Err(e) => {
                 let words = reason_line(&e.reason).unwrap_or_else(|| CHILD_NO_ANSWER.into());
-                self.child_notice(parent, words);
+                self.new_refused(ask, words);
                 return;
             }
         };
@@ -774,7 +833,7 @@ impl PanelHost {
                 "{}: ui.child.open new answered without a child id",
                 parent.module
             );
-            self.child_notice(parent, CHILD_NO_ANSWER.into());
+            self.new_refused(ask, CHILD_NO_ANSWER.into());
             return;
         };
         let key = PanelKey::new(&parent.module, children::panel_id(&parent.panel, child));
@@ -787,7 +846,7 @@ impl PanelHost {
                     key.module,
                     key.panel
                 );
-                self.child_notice(parent, CHILD_NO_ANSWER.into());
+                self.new_refused(ask, CHILD_NO_ANSWER.into());
                 return;
             }
             Some(i) => i,
@@ -899,7 +958,9 @@ impl PanelHost {
             .retain(|c| c.module != key.module || c.params.panel != key.panel);
         let (phase, call) = match instance {
             Some(instance) => {
-                let seq = self.children.call(&key.module, &key.panel, false, None);
+                let seq = self
+                    .children
+                    .call(&key.module, &key.panel, false, None, None);
                 self.children.opens.insert(seq, key.clone());
                 self.panels[i].instance = instance;
                 (ChildPhase::Opening, seq)
@@ -1147,7 +1208,7 @@ impl PanelHost {
             .insert(module.to_string(), instance.to_string());
         if before.as_deref().is_some_and(|b| b != instance) {
             self.children.unmark(module);
-            self.children.news.retain(|_, k| k.module != module);
+            self.children.news.retain(|_, k| k.parent.module != module);
         }
         // A list goes with a page the app no longer registers.
         let panels = &self.panels;
@@ -1187,7 +1248,7 @@ impl PanelHost {
         self.children.instances.remove(module);
         self.children.unmark(module);
         self.children.opens.retain(|_, k| k.module != module);
-        self.children.news.retain(|_, k| k.module != module);
+        self.children.news.retain(|_, k| k.parent.module != module);
         self.children.calls.retain(|c| c.module != module);
         // An action in flight is not made again: the user asks again if it didn't happen.
         self.children.acts.retain(|_, k| k.module != module);

@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.50** (v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.51** (v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,25 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.51** (#1774, a page's `new` button tells the app where it was pressed), hub **1.18**: one
+  optional field and one hub behaviour, no new message, prop, manifest key, error id or
+  permission. What must hold:
+  - `ui.child.open` (§5.10) gains `from: {panel, node}`, sent only for the press of a page `button`
+    with `new: true` (§5.2), never for the list's New, a group header's New, a row, a tile or
+    **Try again**. `from.panel` is the page the button is drawn on (a child page `<parent>.<child>`
+    or the top-level page) and `from.node` is the button's node id; the hub takes both from its own
+    draw of the pressed node, never from text an app sends at the press, and sends them only to the
+    app that owns the page. They are opaque ids: the hub never carries, reads, stats or opens a
+    path or a folder, and an app that wants a folder for the button looks it up itself, from its
+    own state for that page and button, at the press. The hub sends `from` only when `from.node`
+    is 1 to 128 bytes with no control character; for any other id the press is refused on the page
+    (the hub's own words, "This button has an unusable id. Tell the app's maker.") and nothing is sent.
+  - An app's refusal of such a press (an error answer with `data.reason`, or no words) now shows on
+    the page the button is on as well as on the page that holds the list, and goes when the next
+    New goes out, as the hub's own 1.40 refusals do.
+  - Old apps keep working: unknown fields in messages are ignored (§8.1), so an app built before
+    1.51 drops `from`, and a hub of 1.50 or older, which sends none, is read as a plain New. An app
+    that relies on `from` declares `hub = "1.18"`.
 - **1.50, clarification** (#2022, the games a PC runs are not a program outside Hideout's to
   read), hub-side only: `facts.read:hub.gaming.games` is never-class for a program outside Hideout
   and for an MCP client, as the app facts (`apps.*`) are: it is not asked, not granted, a kept Allow
@@ -1951,6 +1970,8 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   not used on it. A hub of contract 1.39 or older, which can still be hub 1.15, ignores `new`
   and `group` and draws a plain button that sends `ui.event` `click`. An app that must work
   there answers that click, for example with a line saying to press its list's New.
+  (v1.51) The hub adds `from`, the page and the button, to the call; an app's error answer shows
+  on that page as well as on the list's page.
 - A button has at most one of `opens`, `action`, `launch`, (v1.34) `pick` and (v1.40) `new` (two: `ui.prop`);
   with none it sends `ui.event` as before. `tone`, `opens` and `action` are optional props: a hub of contract 1.3 or
   older ignores them (the button then sends `ui.event`), so a module that must run there also
@@ -2375,8 +2396,9 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   characters, cleaned like the others). (v1.40) The button stands right of the group's title when
   both fit whole, and else at the end of the header, on its own line under the group's note.
 - (v1.40) A page `button` with `new: true` and optionally `group` (§5.2) is the same New: the hub
-  asks `ui.child.open {panel, new: true, group?}` and nothing else.
-- **`ui.child.open {panel, new?, group?}`** (H → M, call) asks for a child page's tree: when the
+  asks `ui.child.open {panel, new: true, group?, from?}` and nothing else. (v1.51) `from` is
+  `{panel, node}`, the page the button is on and the button's id, sent for this button only.
+- **`ui.child.open {panel, new?, group?, from?}`** (H → M, call) asks for a child page's tree: when the
   user opens a row, with `{panel: <parent>, new: true}` when the user presses the New button,
   (v1.34) with `group`, the group's id, too when it is a group's, and again for every open child
   page after the module registers as a new instance. The result is
@@ -2386,7 +2408,12 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   again**. With `data.id` `ui.gone` the thing is gone: (v1.38) its tabs close at once and are
   forgotten (see "Gone for good"; up to v1.37 the page showed `data.reason` with the hub's
   **Close tab**), and a patch to it is refused. For `new`, a reason is shown on the parent
-  page and no page opens.
+  page and no page opens; (v1.51) when a page `new` button was pressed on another page, a child
+  page, it is shown there too. (v1.51) `from`, with `new: true` only, is `{panel, node}` and is
+  sent for the press of a page `new` button only (§5.2): `panel` is the page the button is on,
+  `node` its id. Both are the hub's own ids, opaque to the hub: it never carries or reads a path,
+  and the app finds anything else it needs, such as a folder, in its own state at the press. An
+  app that does not know `from` ignores it.
 - **`ui.child.set {panel, title?, tree}`** (M → H, notification) replaces the tree, and the title
   if given, of one open child page. View state stays by node id (§5.6). For a page that is not
   open and answered, or a tree that breaks the contract, it is ignored and logged.
@@ -4249,7 +4276,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `ui.window.open` | H → M | call | `{window}` | `{}` | `ui.window` |
 | `ui.badge` (v1.3) | M → H | notification | `{panel, badge: "none" \| "attention" \| "dirty" \| "count", count?}` (`count` ≥ 1 with `count`) | — | the panel is the module's |
 | `ui.children` (v1.33) | M → H | notification | `{panel, new?, groups: [{id, title, note?, rows: [{id, title, mark?, said?, action?}], new?}], more?}` (§5.10; `new` of a group v1.34; `action {label, ask, confirm}` of a row v1.38) | — | the panel is the module's |
-| `ui.child.open` (v1.33) | H → M | call | `{panel, new?, group?}` (`group` v1.34) | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
+| `ui.child.open` (v1.33) | H → M | call | `{panel, new?, group?, from?}` (`group` v1.34, `from` v1.51) | `{title, tree, child?}`, or an error with `data.reason` and, when the thing is gone, `data.id` `ui.gone` | — |
 | `ui.child.set` (v1.33) | M → H | notification | `{panel, title?, tree}` | — | the panel is the module's |
 | `ui.child.action` (v1.38) | H → M | call | `{panel}`, the child whose row action the user confirmed | `{}` (the thing is gone), or an error with `data.reason` | — |
 | `ui.child.gone` (v1.38) | M → H | notification | `{panel}`, a child whose thing is gone however it went: every tab of it closes and is forgotten | — | the panel is the module's |
@@ -5147,7 +5174,7 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `manifests/invalid/launch-address-not-this-pc.toml`,
 `manifests/invalid/launch-address-low-port.toml`,
 `manifests/invalid/launch-address-without-hosted.toml`,
-`manifests/invalid/launch-hosted-hub-1-13.toml` and rows of `facts/supervisor-facts.json`). The vectors are
+`manifests/invalid/launch-hosted-hub-1-13.toml` and rows of `facts/supervisor-facts.json`; v1.51: `transcripts/ui/child-open-from.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).

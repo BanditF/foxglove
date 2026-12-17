@@ -47,8 +47,8 @@ pub use foxglove_plugin_api::hideout::messages::{ChannelClosed, CHANNEL_CLOSED};
 /// (v1.38) a row's one action and `ui.child.action`, its confirmed press, which arrives at
 /// [`Handler::call`].
 pub use foxglove_plugin_api::hideout::messages::{
-    ChildGroup, ChildOpened, ChildRow, Mark, RowAction, UiChildAction, UiChildGone, UiChildOpen,
-    UiChildSet, UiChildren,
+    ChildFrom, ChildGroup, ChildOpened, ChildRow, Mark, RowAction, UiChildAction, UiChildGone,
+    UiChildOpen, UiChildSet, UiChildren,
 };
 pub use foxglove_plugin_api::hideout::panel::{Node, Panel, Register};
 

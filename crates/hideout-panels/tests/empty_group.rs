@@ -63,7 +63,7 @@ fn the_host_keeps_the_empty_group_and_a_new_press_for_it_opens_a_page() {
     assert_eq!(kept.groups[0].id, "gen");
     assert!(kept.groups[0].rows.is_empty());
     // The page button's `new` with `group: "gen"` is not refused for an empty group.
-    host.new_pressed(&page(), Some("gen"));
+    host.new_pressed(&page(), "go", Some("gen"));
     let call = host
         .take_child_calls()
         .pop()
@@ -76,7 +76,8 @@ fn the_host_keeps_the_empty_group_and_a_new_press_for_it_opens_a_page() {
     host.child_result(M, call.seq, Err(Default::default()));
     host.new_child_in(&page(), Some("gen"));
     let again = host.take_child_calls().pop().unwrap();
-    assert_eq!(again.params, call.params);
+    assert_eq!(again.params.from, None);
+    assert_eq!(again.params.group, call.params.group);
 }
 
 #[test]
@@ -87,7 +88,7 @@ fn a_group_the_list_does_not_hold_is_still_refused() {
         "groups": [{"id": "fox-den", "title": "fox-den", "rows": []}]}))
     .unwrap();
     let mut host = host(Some(without));
-    host.new_pressed(&page(), Some("gen"));
+    host.new_pressed(&page(), "go", Some("gen"));
     assert!(host.take_child_calls().is_empty());
     assert!(host.panel(&page()).unwrap().notice.is_some());
 }

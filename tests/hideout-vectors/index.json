@@ -1,7 +1,7 @@
 {
   "format": "hideout-vectors-index-v1",
   "spec": "docs/hideout-contract.md",
-  "contract": "1.50",
+  "contract": "1.51",
   "reader_hub": "1.3",
   "now": "2026-11-09T12:00:00Z",
   "how_to_read": "Keys are paths relative to this folder. result valid | invalid (id = section 15 id) | table (rows carry their own results). 'normalized' lists fields a reader must produce after defaults. Transcripts are checked by the 'final' assertions plus the step list.",
@@ -574,7 +574,7 @@
       ],
       "result": "invalid",
       "id": "manifest.hub",
-      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9; v1.32: it serves 1.9, so the vector says 1.10; v1.33: it serves 1.10, so the vector says 1.11; v1.37: it serves 1.14, so the vector said 1.15; v1.39: it serves 1.15, so the vector says 1.16; v1.44: it serves 1.16, so the vector says 1.17; v1.47: it serves 1.17, so the vector says 1.18.)"
+      "note": "Written for a newer minor than a v1.0 reader serves. (v1.4: this reader serves 1.1, so the vector said 1.2; v1.10: it serves 1.2, so the vector said 1.3; v1.12: it serves 1.3, so the vector says 1.4; v1.19: it serves 1.4, so the vector says 1.5; v1.20: it serves 1.5, so the vector says 1.6; v1.29: it serves 1.6, so the vector says 1.7; v1.30: it serves 1.7, so the vector says 1.8; v1.31: it serves 1.8, so the vector says 1.9; v1.32: it serves 1.9, so the vector says 1.10; v1.33: it serves 1.10, so the vector says 1.11; v1.37: it serves 1.14, so the vector said 1.15; v1.39: it serves 1.15, so the vector says 1.16; v1.44: it serves 1.16, so the vector says 1.17; v1.47: it serves 1.17, so the vector says 1.18; v1.51: it serves 1.18, so the vector says 1.19.)"
     },
     "manifests/invalid/hub-newer-minor-new-key.toml": {
       "spec": [
@@ -2227,7 +2227,7 @@
         "8.7",
         "8.1"
       ],
-      "note": "A hub minor the hub does not serve (1.18 against the served minor; v1.47 serves 1.17) gets error 7 and the connection closes.",
+      "note": "A hub minor the hub does not serve (1.19 against the served minor; v1.51 serves 1.18) gets error 7 and the connection closes.",
       "result": "valid",
       "final": {
         "state": "refused",
@@ -5893,6 +5893,15 @@
       ],
       "result": "valid",
       "note": "(v1.33) ui.child.open for a row and for New.",
+      "final": {}
+    },
+    "transcripts/ui/child-open-from.json": {
+      "spec": [
+        "5.2",
+        "5.10"
+      ],
+      "result": "valid",
+      "note": "(v1.51) ui.child.open for a page new button carries from {panel, node}; a refusal shows on that page too.",
       "final": {}
     },
     "transcripts/ui/child-open-gone.json": {

@@ -35,6 +35,24 @@ class Models(unittest.TestCase):
         )
 
 
+class ChildOpenFrom(unittest.TestCase):
+    """(v1.51) `from` on `ui.child.open`: optional, and the model is not closed."""
+
+    def test_the_call_decodes_with_and_without_from(self):
+        from hideout_module import models
+
+        call = {"panel": "chat", "new": True, "from": {"panel": "chat.c1", "node": "go", "later": 1}}
+        opened = models.UiChildOpen.from_json(call)
+        self.assertEqual(opened.from_, {"panel": "chat.c1", "node": "go", "later": 1})
+        old = models.UiChildOpen.from_json({"panel": "chat", "new": True})
+        self.assertIsNone(old.from_)
+        self.assertNotIn("from", old.to_json())
+        # An unknown key next to `from` is ignored too (the model is not closed).
+        self.assertEqual(models.UiChildOpen.from_json({**call, "later": 2}).panel, "chat")
+        self.assertFalse(models.UiChildOpen.CLOSED)
+        self.assertEqual(models.ChildFrom.from_json({"panel": "a", "node": "b"}).node, "b")
+
+
 class Transcripts(unittest.TestCase):
     def test_module_side_of_every_transcript(self):
         replayed, failures = replay.replay_all()

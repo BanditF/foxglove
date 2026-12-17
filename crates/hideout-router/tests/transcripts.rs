@@ -614,7 +614,7 @@ fn setup(name: &str) -> Replay {
             r
         }
         "panel-stream-grant" | "notify" | "action-invoke" | "window-open" | "settings-get-set"
-        | "child-open" | "child-open-gone" | "child-open-group" => {
+        | "child-open" | "child-open-gone" | "child-open-group" | "child-open-from" => {
             let mut r = Replay::new(vec![]);
             r.module("module", ART, Some(json!({"methods":["example.art.*"],"facts":[],"channels":["previews"],"apis":{}})));
             r

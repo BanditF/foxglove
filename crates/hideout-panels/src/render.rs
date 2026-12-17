@@ -443,8 +443,8 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
     if let Some((node, title)) = pick {
         host.pick_press(key, &node, title.as_deref());
     }
-    if let Some(group) = new_child {
-        host.new_pressed(key, group.as_deref());
+    if let Some((node, group)) = new_child {
+        host.new_pressed(key, &node, group.as_deref());
     }
     for g in &go {
         match g {
@@ -815,7 +815,7 @@ struct Draw<'a> {
     pick: &'a mut Option<(String, Option<String>)>,
     /// A `new` button the user pressed (v1.40), with its `group`: the hub does what the list's
     /// New does once the panel has drawn.
-    new_child: &'a mut Option<Option<String>>,
+    new_child: &'a mut Option<(String, Option<String>)>,
     /// The `activity` fields that took the focus or whose text changed this draw (v1.46): what
     /// happened, never the text.
     activity: &'a mut Vec<(String, ActivityKind)>,
@@ -1526,7 +1526,7 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     // As with `launch`: only the user's own press on the app's page, and there is
                     // no `click` event. The hub does what the list's New does.
                     if button.clicked() && !off && ui.is_enabled() {
-                        *d.new_child = Some(s(&p, "group").map(String::from));
+                        *d.new_child = Some((n.id.clone(), s(&p, "group").map(String::from)));
                     }
                     return;
                 }

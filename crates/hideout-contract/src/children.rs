@@ -34,6 +34,16 @@ pub const OPEN_PAGES: usize = 32;
 /// The number of closed child pages whose view state (scroll, drafts) the hub keeps.
 pub const KEPT_CLOSED: usize = 20;
 
+/// The longest node id the hub names in `from` on `ui.child.open` (v1.51), the same bound as a
+/// node named by `opens`.
+pub const FROM_NODE_BYTES: usize = 128;
+
+/// Whether the node id of a page `new` button can go out as `from.node` (v1.51): 1 to
+/// [`FROM_NODE_BYTES`] bytes and no control character. It is an opaque id, never read as a path.
+pub fn from_node_ok(node: &str) -> bool {
+    !node.is_empty() && node.len() <= FROM_NODE_BYTES && !node.chars().any(char::is_control)
+}
+
 /// Whether `id` can name a child, a group or a row: `a-z`, `0-9`, `-`, 1 to [`ID_BYTES`].
 pub fn id_ok(id: &str) -> bool {
     id.len() <= ID_BYTES && item_id_ok(id)

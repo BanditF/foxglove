@@ -53,7 +53,7 @@ pub use model::{
     state_words, when_true, ChildActionCall, ChildCall, ChildError, ChildPage, ChildPhase,
     ChildTab, FilePicker, HostedPanel, HubCall, Outgoing, PanelHost, PanelKey, PanelState,
     ACTIVITY_EVERY, CHILD_ACT_FAILED, CHILD_GONE, CHILD_GONE_TITLE, CHILD_NO_ANSWER, CHILD_OPENING,
-    CHILD_STARTING, CHILD_UNREADABLE,
+    CHILD_STARTING, CHILD_UNREADABLE, NEW_BAD_NODE,
 };
 pub use render::{key_chip, page_ui, panel_ui, DrawReport, Glance, Go};
 pub use sections::page_sections_ui;

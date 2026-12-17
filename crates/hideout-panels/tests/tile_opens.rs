@@ -506,7 +506,7 @@ fn the_line_tells_a_list_not_sent_from_a_gone_row_and_goes_when_untrue() {
     assert_eq!(said(&host, &from), None);
     // A line of another kind is not taken away by a list.
     assert_eq!(host.tile_child(&from, JOB), None);
-    host.new_pressed(&from, None);
+    host.new_pressed(&from, "go", None);
     let other = said(&host, &from).unwrap();
     assert!(other.contains("can't start a new page"), "{other}");
     host.set_children(M, list("page", &[JOB]));

@@ -1,0 +1,114 @@
+{
+  "name": "child-open-from",
+  "module": "foxglove.example-art",
+  "spec": [
+    "5.2",
+    "5.10"
+  ],
+  "description": "ui.child.open (v1.51): a page button with new: true asks like the list's New and adds from {panel, node}, the page and the button, both the hub's own ids; the answer names the child. A second press is answered with a reason, which shows on the page.",
+  "steps": [
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "method": "ui.children",
+        "params": {
+          "panel": "art",
+          "new": "New study",
+          "groups": []
+        }
+      }
+    },
+    {
+      "event": "user presses the button go (new: true) on the page art"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art",
+          "new": true,
+          "from": {
+            "panel": "art",
+            "node": "go"
+          }
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "child": "study-6",
+          "title": "New study",
+          "tree": {
+            "type": "column",
+            "id": "root",
+            "children": [
+              {
+                "type": "text",
+                "id": "words",
+                "props": {
+                  "text": "Nothing here yet"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page": "art.study-6"
+      }
+    },
+    {
+      "event": "user presses the button go again, and the app cannot do it"
+    },
+    {
+      "from": "hub",
+      "to": "module",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "method": "ui.child.open",
+        "params": {
+          "panel": "art",
+          "new": true,
+          "from": {
+            "panel": "art",
+            "node": "go"
+          }
+        }
+      }
+    },
+    {
+      "from": "module",
+      "to": "hub",
+      "msg": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "error": {
+          "code": 5,
+          "message": "refused",
+          "data": {
+            "reason": "That folder is gone. Pick another."
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "page_shows": "That folder is gone. Pick another."
+      }
+    }
+  ]
+}
