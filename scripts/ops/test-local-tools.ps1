@@ -116,7 +116,7 @@ try {
     Check 'game-check hub: on (3) is exit 3 with no game process' ((Run-Gc $new $quiet '3') -eq 3 -and (Test-Path (Join-Path $tmp 'hub.log')))
     Check 'game-check hub: off (0) and no game is exit 0' ((Run-Gc $new $quiet '0') -eq 0)
     Check 'game-check hub: off (0) still lets a game process say 3 (never narrower)' ((Run-Gc $new $game '0') -eq 3)
-    foreach ($c in '5', '2', '4', '1') {
+    foreach ($c in '5', '2', '4', '1', '6') {
         Check "game-check hub: can't tell ($c) falls back to the heuristics, no game -> 0" ((Run-Gc $new $quiet $c) -eq 0)
         Check "game-check hub: can't tell ($c) falls back to the heuristics, game -> 3" ((Run-Gc $new $game $c) -eq 3)
     }
@@ -158,6 +158,18 @@ try {
     Check 'hub on (PC busy: ...): exit 3, worded as busy, not as Gaming mode' ($r.Code -eq 3 -and $r.Out -match 'busy: GPU 62%' -and $r.Out -notmatch 'held')
     $r = Run-GcSay 'on' '3'
     Check 'hub bare on: exit 3, held' ($r.Code -eq 3 -and $r.Out -match 'held: Gaming mode is on')
+    $r = Run-GcSay 'on (Escape from Tarkov is running)' '3'
+    Check 'hub on (a named game): exit 3, held in words with the game named' ($r.Code -eq 3 -and $r.Out -match 'held: Gaming mode is on \(Escape from Tarkov is running\)')
+    $unk = "unknown (Hideout is still checking for games. Run this again in a moment.)"
+    $r = Run-GcSay $unk '6'
+    Check 'hub unknown (exit 6): not a hold, says so, the measured checks decide (free here)' ($r.Code -eq 0 -and $r.Out -match "can't say whether a game runs" -and $r.Out -match 'free' -and $r.Out -notmatch 'held:')
+    $r = Run-GcSay $unk '6' $game
+    Check 'hub unknown (exit 6) + a game process: still held by the game, never by the hub' ($r.Code -eq 3 -and $r.Out -match 'held: game running \(game\.exe\)')
+    $env:LQ_HUB_SAY = $unk; $env:LQ_HUB_CODE = '6'
+    $rep = Get-HubGamingReply $sayExe 3 $true
+    Check 'hub-gaming: exit 6 is State unknown with Said, never on and never off' ($rep.State -eq 'unknown' -and $rep.Said -and $rep.Text -match '^unknown \(')
+    $env:LQ_HUB_CODE = '0'; $env:LQ_HUB_SAY = 'off'
+    Check 'hub-gaming: a plain off is not Said' (-not (Get-HubGamingReply $sayExe 3 $true).Said)
     $r = Run-GcSay 'something odd' '2'
     Check 'hub unknown code: falls back to the measured checks (free here)' ($r.Code -eq 0 -and $r.Out -match 'free')
     Remove-Item Env:LQ_HUB_SAY, Env:LQ_ALLOW_ANY_HIDEOUT_EXE, Env:FOXGLOVE_OPS_CPU_UTIL -ErrorAction SilentlyContinue

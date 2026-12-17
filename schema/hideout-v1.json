@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.49",
+  "spec": "1.50",
   "streams": {
     "nodes": [
       "canvas",

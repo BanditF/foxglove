@@ -14,8 +14,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -81,6 +81,21 @@ fn exe_of_err(pid: u32) -> Result<String, u32> {
     }
 }
 
+/// When the process behind `h` was created (FILETIME ticks): with its id, the identity of one
+/// process, since Windows reuses ids. 0 when it can't be read.
+fn created_of(h: HANDLE) -> u64 {
+    let zero = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    let ok = unsafe { GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) };
+    if ok == 0 {
+        return 0;
+    }
+    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+}
+
 /// Every running process as (pid, exe file name).
 fn processes() -> Vec<(u32, String)> {
     let mut out = Vec::new();
@@ -125,8 +140,12 @@ impl Watcher {
             return false;
         }
         let label = self.watch.watched(exe);
-        let game = self.watch.watches_games() && self.is_game_process(pid, exe);
-        if label.is_none() && !game {
+        let game = if self.watch.watches_games() {
+            self.game_process_name(pid, exe)
+        } else {
+            None
+        };
+        if label.is_none() && game.is_none() {
             return false;
         }
         let what = label.clone().unwrap_or_else(|| "a game".to_string());
@@ -134,7 +153,18 @@ impl Watcher {
             log::warn!("appwatch: more than {MAX_PROCESSES} watched processes; {what} ({pid}) not waited on");
             return false;
         }
-        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        // The creation time needs the query right too; a process that refuses it is still waited
+        // on, with creation time 0.
+        let mut h = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if h.is_null() {
+            h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        }
         if h.is_null() {
             let code = unsafe { GetLastError() };
             log::warn!("appwatch: {what} ({pid}) can't be waited on (Windows error {code})");
@@ -147,17 +177,18 @@ impl Watcher {
             }
             log::info!("appwatch: {label} runs ({pid})");
         }
-        if game {
-            self.watch.game_started(pid, &crate::exe_file_name(exe));
+        if let Some(name) = game {
+            self.watch
+                .game_started(pid, created_of(h), &crate::exe_file_name(exe), &name);
             log::info!("appwatch: a game runs ({pid})");
         }
         true
     }
 
-    /// Whether process `pid` is a game. `exe` is a full path (a window's process) or a bare file
+    /// The name of the game process `pid` is, when it is one. `exe` is a full path (a window's process) or a bare file
     /// name (the snapshot), then the path is read. A path that can't be read is said once per
     /// process, with the Windows error and no path: the hub then can't know it is a game.
-    fn is_game_process(&mut self, pid: u32, exe: &str) -> bool {
+    fn game_process_name(&mut self, pid: u32, exe: &str) -> Option<String> {
         let path = if exe.contains(['\\', '/']) {
             exe.to_string()
         } else {
@@ -165,11 +196,11 @@ impl Watcher {
                 Ok(p) => p,
                 Err(code) => {
                     self.warn_unreadable(pid, code);
-                    return false;
+                    return None;
                 }
             }
         };
-        self.watch.is_game(&path)
+        self.watch.game_label(&path)
     }
 
     fn warn_unreadable(&mut self, pid: u32, code: u32) {
@@ -214,8 +245,8 @@ impl Watcher {
         if !changes.is_empty() {
             (self.sink)(changes);
         }
-        if let (Some(on), Some(sink)) = (self.watch.game_change(), &self.game_sink) {
-            sink(on, self.watch.game_name());
+        if let (Some(report), Some(sink)) = (self.watch.game_change(), &self.game_sink) {
+            sink(report);
         }
     }
 
@@ -306,12 +337,13 @@ impl Watcher {
 
 impl Drop for Watcher {
     /// The watch ends (a stop, a failed wait, a panic): it can no longer say a game exits, so
-    /// the hub is told none runs, rather than keeping a stale `true`.
+    /// the hub is told it can't check, rather than keeping a stale "a game runs" or reading it
+    /// as "no game".
     fn drop(&mut self) {
-        if let (Some(on), Some(sink)) = (self.watch.game_stop(), &self.game_sink) {
-            log::warn!("appwatch: the watch ended; telling the hub no game runs");
+        if let (Some(report), Some(sink)) = (self.watch.game_stop(), &self.game_sink) {
+            log::warn!("appwatch: the watch ended; telling the hub it can't check for games");
             // Never a second panic while one unwinds.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(on, None)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(report)));
         }
     }
 }

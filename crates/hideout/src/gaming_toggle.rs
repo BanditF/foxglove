@@ -35,6 +35,16 @@ pub fn click(
     })
 }
 
+/// The user's **I'm not gaming** (contract v1.50): every game that runs now is set aside until
+/// its own process exits. Memory only: nothing is saved, and the toggle is left as it is (while
+/// it is on, it still holds). The tray calls this in-process, like [`click`]; no pipe verb
+/// carries it, so no other program can unpause work.
+// The tray item that calls it is the next slice (gaming v2 PR B); until then only tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn not_gaming(hub: &Hub) {
+    hub.act(|r| r.set_gaming_not_gaming());
+}
+
 /// Writes `[gaming] on` as the router holds it now.
 pub fn save(home: &Path, hub: &Hub) -> Result<(), String> {
     let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());

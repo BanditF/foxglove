@@ -353,6 +353,13 @@ switch ($env:LQ_LLM) {
         Run-Queue
         Check "hub $c + game-check says game: still held by game-check" ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count)
     }
+    # Exit 6 (contract 1.50): the app is still checking for games, or can't. Unknown: not a hold, said in words, game-check still decides.
+    Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '6'
+    Run-Queue
+    Check 'hub 6 (still checking): fails open, job runs, the note says the app cannot say yet' ($code -eq 0 -and $out -match 'posted 1' -and $out -match "can't say yet whether a game is running" -and $out -notmatch 'code \d' -and (Read-Log 'llm.log').Count -eq 1)
+    Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '6'; $env:LQ_GAME_AT = '1'
+    Run-Queue
+    Check 'hub 6 + game-check says game: still held by game-check' ($code -eq 0 -and $out -match 'held: game running' -and -not (Read-Log 'llm.log').Count)
     Reset-State; Set-Issues $oneJob; $env:LQ_HUB_CODE = '3'; $env:LQ_GAME_AT = '1'
     Run-Queue
     Check 'both say gaming: held, reason names both' ($code -eq 0 -and $out -match 'game running' -and $out -match 'Gaming mode in the tray menu' -and -not (Read-Log 'llm.log').Count)

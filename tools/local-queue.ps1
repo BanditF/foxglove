@@ -468,7 +468,7 @@ function Test-ExeKnowsGaming([string]$Path) {
 
 # The hub's gaming fact through `hideout.exe --gaming`: 'on', 'off' or 'unknown' (+ Note, in plain words for the
 # summary line; codes and paths go to -Verbose only). Only 0 is off and only 3 is on; every other code (5 no app
-# running, 2 older hub, 4 busy, 1 foreign or unreadable, killed on the time limit) and any error starting the exe
+# running, 2 older hub, 4 busy, 1 foreign or unreadable, 6 Hideout is still checking for games or can't check, killed on the time limit) and any error starting the exe
 # is unknown.
 function Get-HubGaming {
     $leaf = Split-Path -Leaf ([string]$HideoutExe)
@@ -486,6 +486,10 @@ function Get-HubGaming {
     switch ($r.Code) {
         3 { @{ State = 'on'; Note = $null } }
         0 { @{ State = 'off'; Note = $null } }
+        6 {
+            Write-Verbose 'gaming check: the app says unknown (exit 6): still checking for games, or can''t'
+            @{ State = 'unknown'; Note = "The app can't say yet whether a game is running (it is still checking, or can't check). Only the game check ran." }
+        }
         default {
             Write-Verbose "gaming check could not tell (code $($r.Code), $($r.Err))"
             $why = if ($r.Code -eq -1) { "The app didn't answer in $HubTimeoutSec s." } else { "The app isn't running or didn't answer." }
