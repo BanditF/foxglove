@@ -464,6 +464,7 @@ impl Hub {
                         s.narrowed(conn, &self.sink());
                     }
                 }
+                Out::Log(line) => log::info!("{line}"),
                 other => {
                     let _ = self.0.events.lock().unwrap().send(other);
                 }

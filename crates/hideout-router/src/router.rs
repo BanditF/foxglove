@@ -135,6 +135,9 @@ pub enum Out {
     ModuleFault(String),
     /// `hub.notify` from a module, already permission-checked.
     Notify { module: String, params: Value },
+    /// One line for the hub's log (the router has no logger of its own to call from a test):
+    /// the hub writes it at info level. Only the gaming change log uses it so far.
+    Log(String),
     /// `hub.show` (v1.19) from a verified same-user peer: the shell brings this page to the
     /// front. The id is a module the hub knows, or the hub's Apps page (`HUB_APPS_PAGE`, and no
     /// other hub page).
@@ -667,6 +670,12 @@ pub struct Router {
     /// did: ignored until it exits.
     gaming_game: bool,
     gaming_ignore_game: bool,
+    /// The exe file name of the running game, for the change log only (never a path).
+    gaming_game_name: Option<String>,
+    /// What the gaming change log last said: (on, why) and since when; and whether the keyboard
+    /// layer counted then. A line goes out only when (on, why) or the layer changes.
+    gaming_logged: (bool, Option<crate::gaming::Why>, std::time::Instant),
+    gaming_logged_layer: bool,
     /// Method areas the accepted root-signed catalogs assign, with the module id (§6.3, §13.6):
     /// an adopted module never provides one of another module's, installed or not (#1118).
     root_areas: Vec<(String, String)>,
@@ -829,6 +838,9 @@ impl Router {
             gaming_toggle: false,
             gaming_game: false,
             gaming_ignore_game: false,
+            gaming_game_name: None,
+            gaming_logged: (false, None, std::time::Instant::now()),
+            gaming_logged_layer: false,
             root_areas: Vec::new(),
             // Memory until the hub says otherwise ([`Router::keep_secrets`]): a router
             // made anywhere else never reaches the user's own store.
@@ -2450,7 +2462,21 @@ impl Router {
     /// The app watch says whether a game from the games list runs (v1.42). Turning on joins
     /// gaming; the exit takes it back, and ends the user's off click for that game.
     pub fn set_gaming_game(&mut self, running: bool) -> Vec<Out> {
+        self.set_gaming_game_named(running, None)
+    }
+
+    /// [`Self::set_gaming_game`] with the game's exe file name, for the change log. Any path
+    /// part is cut off here too; the name is never shown anywhere else.
+    pub fn set_gaming_game_named(&mut self, running: bool, name: Option<String>) -> Vec<Out> {
         self.gaming_game = running;
+        self.gaming_game_name = name.filter(|_| running).map(|n| {
+            n.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(64)
+                .collect()
+        });
         let mut out = Vec::new();
         self.gaming_sync(&mut out);
         out
@@ -2463,9 +2489,49 @@ impl Router {
             self.gaming_ignore_game = false;
         }
         let v = self.gaming();
+        self.gaming_log(v, out);
         self.set_fact(crate::gaming::FACT, json!(v.on), out);
         let why = v.why.map_or(Value::Null, |w| json!(w.token()));
         self.set_fact(crate::gaming::WHY_FACT, why, out);
+    }
+
+    /// The gaming change log: one line when (on, why) changed, one when the keyboard layer
+    /// appears as a hint only. Nothing for a recompute that changed neither, and nothing per
+    /// fact read. Why the flag flipped is otherwise lost (#1987).
+    fn gaming_log(&mut self, v: crate::gaming::View, out: &mut Vec<Out>) {
+        let i = self.gaming_inputs();
+        let (was_on, was_why, since) = self.gaming_logged;
+        if (v.on, v.why) != (was_on, was_why) && (v.on || was_on) {
+            let line = if v.on {
+                let game = self.gaming_game_name.as_deref().filter(|n| !n.is_empty());
+                format!(
+                    "gaming: on (why={}; game={}; inputs: toggle={} game={} keyboard_layer={} owner_live={})",
+                    v.why.map_or("none", |w| w.token()),
+                    game.unwrap_or("none"),
+                    i.toggle,
+                    i.game_running,
+                    i.keyboard_game_mode,
+                    i.keyboard_owner_live
+                )
+            } else {
+                format!(
+                    "gaming: off (was {} for {}s)",
+                    was_why.map_or("none", |w| w.token()),
+                    since.elapsed().as_secs()
+                )
+            };
+            out.push(Out::Log(line));
+        }
+        if (v.on, v.why) != (was_on, was_why) {
+            self.gaming_logged = (v.on, v.why, std::time::Instant::now());
+        }
+        let layer = i.keyboard_counts();
+        if layer && !self.gaming_logged_layer && !v.on {
+            out.push(Out::Log(
+                "gaming: keyboard layer GAME seen (hint only, nothing held)".into(),
+            ));
+        }
+        self.gaming_logged_layer = layer;
     }
 
     /// Whether Hideout starts at sign-in changed (or is first known): the fact

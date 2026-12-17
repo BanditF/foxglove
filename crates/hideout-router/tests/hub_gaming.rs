@@ -554,3 +554,86 @@ fn the_hub_watch_hears_a_game_for_the_tray() {
         "{keys:?}"
     );
 }
+
+// The change log (#1987): one line per change of (on, why), never per fact read.
+
+fn logs(out: &[Out]) -> Vec<String> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Log(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn layer(r: &mut Router, c: ConnId, on: bool, now: Instant) -> Vec<String> {
+    let out = call(
+        r,
+        c,
+        9,
+        "facts.set",
+        json!({"key": "keyboard.game_mode", "value": on}),
+        now,
+    );
+    logs(&out)
+}
+
+const ON_TOGGLE: &str = "gaming: on (why=toggle; game=none; inputs: toggle=true game=false keyboard_layer=false owner_live=true)";
+const HINT: &str = "gaming: keyboard layer GAME seen (hint only, nothing held)";
+
+#[test]
+fn the_change_log_says_each_flip_once_with_its_reason() {
+    let now = Instant::now();
+    let (mut r, fox) = rig(now);
+    // Off -> toggle, and the unchanged recompute says nothing.
+    assert_eq!(logs(&r.set_gaming_toggle(true)), [ON_TOGGLE]);
+    assert!(logs(&r.set_gaming_toggle(true)).is_empty());
+    // Toggle -> off.
+    assert_eq!(
+        logs(&r.set_gaming_toggle(false)),
+        ["gaming: off (was toggle for 0s)"]
+    );
+    assert!(logs(&r.set_gaming_toggle(false)).is_empty());
+    // A game starts: the exe file name, never the path; the exit says off.
+    assert_eq!(
+        logs(&r.set_gaming_game_named(true, Some(r"C:\Games\Tarkov\EscapeFromTarkov.exe".into()))),
+        ["gaming: on (why=game; game=EscapeFromTarkov.exe; inputs: toggle=false game=true keyboard_layer=false owner_live=true)"]
+    );
+    assert!(logs(&r.set_gaming_game_named(true, Some("Other.exe".into()))).is_empty());
+    assert_eq!(
+        logs(&r.set_gaming_game(false)),
+        ["gaming: off (was game for 0s)"]
+    );
+    // The layer alone is a hint: one line per change, and the same value again says nothing.
+    assert_eq!(layer(&mut r, fox, true, now), [HINT]);
+    assert!(layer(&mut r, fox, true, now).is_empty());
+    assert!(layer(&mut r, fox, false, now).is_empty());
+    assert_eq!(layer(&mut r, fox, true, now), [HINT]);
+    // The hint never says on/off; the toggle on top of it does, with the layer in the inputs.
+    assert_eq!(
+        logs(&r.set_gaming_toggle(true)),
+        ["gaming: on (why=toggle; game=none; inputs: toggle=true game=false keyboard_layer=true owner_live=true)"]
+    );
+    // The layer moving while gaming is already on is no hint.
+    assert!(layer(&mut r, fox, false, now).is_empty());
+    assert!(layer(&mut r, fox, true, now).is_empty());
+}
+
+#[test]
+fn two_inputs_changing_in_one_step_log_once_when_the_view_is_the_same() {
+    let mut r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    assert_eq!(logs(&r.set_gaming_toggle(true)).len(), 1);
+    // The game starts under the toggle: the view still says toggle, so no second line.
+    assert!(logs(&r.set_gaming_game_named(true, Some("g.exe".into()))).is_empty());
+    // Toggle off with the game running: the off click sets the game aside, so it is off.
+    assert_eq!(
+        logs(&r.set_gaming_toggle(false)),
+        ["gaming: off (was toggle for 0s)"]
+    );
+}
+
+#[test]
+fn the_log_is_not_written_by_reads() {
+    let r = Router::new(Settings::default(), Box::new(|_, a| a.to_vec()));
+    let _ = (r.gaming(), r.fact("hub.gaming"), r.fact("hub.gaming.why"));
+}

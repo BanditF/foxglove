@@ -148,7 +148,7 @@ impl Watcher {
             log::info!("appwatch: {label} runs ({pid})");
         }
         if game {
-            self.watch.game_started(pid);
+            self.watch.game_started(pid, &crate::exe_file_name(exe));
             log::info!("appwatch: a game runs ({pid})");
         }
         true
@@ -215,7 +215,7 @@ impl Watcher {
             (self.sink)(changes);
         }
         if let (Some(on), Some(sink)) = (self.watch.game_change(), &self.game_sink) {
-            sink(on);
+            sink(on, self.watch.game_name());
         }
     }
 
@@ -311,7 +311,7 @@ impl Drop for Watcher {
         if let (Some(on), Some(sink)) = (self.watch.game_stop(), &self.game_sink) {
             log::warn!("appwatch: the watch ended; telling the hub no game runs");
             // Never a second panic while one unwinds.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(on)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(on, None)));
         }
     }
 }
