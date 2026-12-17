@@ -107,6 +107,33 @@ fn check(ui: &mut egui::Ui, on: &mut bool, text: impl Into<egui::WidgetText>) ->
     hideout_panels::render::toggle_box(ui, |ui| ui.checkbox(on, text))
 }
 
+/// Height the dialog's frame and margins take beyond its content, kept clear of the 80% cap.
+const FRAME_SLACK: f32 = 76.0;
+
+/// The dialog frame's own margins and stroke (about 50) plus 16 of window left clear on each
+/// side: what the whole dialog needs beyond its content once the list is at its floor.
+const CHROME: f32 = 82.0;
+
+/// The least the list is squeezed to before the whole body scrolls instead: three rows.
+fn list_floor(ctx: &egui::Context) -> f32 {
+    let s = ctx.style();
+    3.0 * (s.spacing.interact_size.y + s.spacing.item_spacing.y)
+}
+
+/// What the list drew: its whole height, the height it showed, whether it was cut, its offset.
+struct ListOut {
+    content_h: f32,
+    view_h: f32,
+    overflow: bool,
+    offset: Option<f32>,
+}
+
+/// What the scrolling part of the dialog drew (everything above the pinned footer).
+struct BodyOut {
+    body_h: f32,
+    list: ListOut,
+}
+
 /// The dialog. `first`: the first frame, when Not now takes the focus.
 pub fn perm_dialog_ui(
     ctx: &egui::Context,
@@ -131,62 +158,135 @@ pub(crate) fn perm_dialog_ids(
     // The height of everything but the list, as drawn last frame; the first frame guesses.
     let fixed_id = egui::Id::new("hideout.permission-dialog.fixed");
     let fixed: f32 = ctx.data(|m| m.get_temp::<f32>(fixed_id)).unwrap_or(250.0);
+    // The pinned footer's height and the list's whole height, also from last frame.
+    let foot_id = egui::Id::new("hideout.permission-dialog.foot");
+    let foot_h: f32 = ctx.data(|m| m.get_temp::<f32>(foot_id)).unwrap_or(90.0);
+    let full_id = egui::Id::new("hideout.permission-dialog.list-full");
+    let list_full: f32 = ctx.data(|m| m.get_temp::<f32>(full_id)).unwrap_or(f32::MAX);
+    // Which scrolls: the list alone while the window leaves it room for its floor (three rows);
+    // below that the list stops scrolling and the whole body (title to binding lines) scrolls
+    // instead, so only one scroll area is ever live (no nested trap). The footer is outside both.
+    let body_scrolls = fixed - FRAME_SLACK + list_floor(ctx).min(list_full) + CHROME > screen_h;
+    let body_max = (screen_h - CHROME - foot_h).max(60.0);
     let title = d.title();
     let modal = egui::Modal::new(egui::Id::new("hideout.permission-dialog"))
         .frame(crate::kit::dialog_frame(&ctx.style()))
         .show(ctx, |ui| {
             ui.set_width(620.0_f32.min(ctx.content_rect().width() - 92.0));
-            let top = ui.cursor().top();
-            ui.label(egui::RichText::new(&title).heading().color(c(t.text)));
-            ui.add_space(6.0);
-            for (i, line) in d.reason_lines().iter().enumerate() {
-                let rt = egui::RichText::new(line).color(c(t.attention));
-                ui.label(if i == 0 { rt.strong() } else { rt });
-            }
-            if d.reason.is_some() || !d.before_lines().is_empty() {
-                ui.add_space(6.0);
-            }
-            head_ui(ui, t, d, &mut ids);
-            ui.add_space(6.0);
-            // Scrolls inside when the list is taller than the window allows; the buttons stay.
-            // egui's default bar is invisible until hover, so a cut list looked finished (#2041):
-            // while the list overflows, its own bar is drawn solid. Other scroll areas keep the
-            // theme's bar. The overflow is last frame's, so the first frame has no bar.
+            // The bar is drawn solid only while something overflows (last frame's answer), so a
+            // fitting list or body reserves no bar width. Both modes share the flag: only one of
+            // them scrolls at a time.
             let overflow_id = egui::Id::new(LIST_OVERFLOW);
             let overflowed = ctx
                 .data(|m| m.get_temp::<bool>(overflow_id))
                 .unwrap_or(false);
-            let scroll = ui
-                .scope(|ui| {
-                    // The bar's colours are the scope's; the rows inside keep the dialog's own.
-                    let keep = ui.style().clone();
-                    if overflowed {
-                        list_bar_style(ui, t);
+            let mut body = |ui: &mut egui::Ui, whole: bool| -> BodyOut {
+                let top = ui.cursor().top();
+                if whole && overflowed {
+                    page_keys(ui);
+                }
+                ui.label(egui::RichText::new(&title).heading().color(c(t.text)));
+                ui.add_space(6.0);
+                for (i, line) in d.reason_lines().iter().enumerate() {
+                    let rt = egui::RichText::new(line).color(c(t.attention));
+                    ui.label(if i == 0 { rt.strong() } else { rt });
+                }
+                if d.reason.is_some() || !d.before_lines().is_empty() {
+                    ui.add_space(6.0);
+                }
+                head_ui(ui, t, d, &mut ids);
+                ui.add_space(6.0);
+                let list = if whole {
+                    let y0 = ui.cursor().top();
+                    list_ui(ui, t, d, &mut ids);
+                    let h = ui.cursor().top() - y0;
+                    ListOut {
+                        content_h: h,
+                        view_h: h,
+                        overflow: false,
+                        offset: None,
                     }
-                    egui::ScrollArea::vertical()
-                        .max_height((screen_h * 0.8 - fixed).max(140.0))
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            *ui.style_mut() = (*keep).clone();
+                } else {
+                    // Scrolls inside when the list is taller than the window allows; the buttons
+                    // stay. egui's default bar is invisible until hover, so a cut list looked
+                    // finished (#2041): while the list overflows, its own bar is drawn solid.
+                    // Other scroll areas keep the theme's bar. The overflow is last frame's.
+                    let scroll = ui
+                        .scope(|ui| {
+                            // The bar's colours are the scope's; the rows keep the dialog's own.
+                            let keep = ui.style().clone();
                             if overflowed {
-                                page_keys(ui);
+                                list_bar_style(ui, t);
                             }
-                            let from = ids.len();
-                            list_ui(ui, t, d, &mut ids);
-                            scroll_focused_row(ui, &ids, from);
+                            egui::ScrollArea::vertical()
+                                .max_height((screen_h * 0.8 - fixed).max(list_floor(ctx)))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    *ui.style_mut() = (*keep).clone();
+                                    if overflowed {
+                                        page_keys(ui);
+                                    }
+                                    let from = ids.len();
+                                    list_ui(ui, t, d, &mut ids);
+                                    scroll_focused_row(ui, &ids, from);
+                                })
                         })
-                })
-                .inner;
-            let scroll_h = scroll.inner_rect.height();
-            ctx.data_mut(|m| m.insert_temp(egui::Id::new(LIST_OFFSET), scroll.state.offset.y));
-            let now = list_overflows(scroll.content_size.y, scroll_h);
-            if now != overflowed {
-                ctx.data_mut(|m| m.insert_temp(overflow_id, now));
+                        .inner;
+                    let view_h = scroll.inner_rect.height();
+                    ListOut {
+                        content_h: scroll.content_size.y,
+                        view_h,
+                        overflow: list_overflows(scroll.content_size.y, view_h),
+                        offset: Some(scroll.state.offset.y),
+                    }
+                };
+                ui.add_space(8.0);
+                ui.separator();
+                binding_ui(ui, t, d, &mut ids, false);
+                if whole {
+                    // Tab into a row or checkbox below the fold brings it into view.
+                    scroll_focused_row(ui, &ids, 0);
+                }
+                BodyOut {
+                    body_h: ui.cursor().top() - top,
+                    list,
+                }
+            };
+            let out = if body_scrolls {
+                let scroll = ui
+                    .scope(|ui| {
+                        let keep = ui.style().clone();
+                        if overflowed {
+                            list_bar_style(ui, t);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("hideout.permission-dialog.body")
+                            .max_height(body_max)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                *ui.style_mut() = (*keep).clone();
+                                body(ui, true)
+                            })
+                    })
+                    .inner;
+                let mut out = scroll.inner;
+                out.list.overflow =
+                    list_overflows(scroll.content_size.y, scroll.inner_rect.height());
+                out.list.offset = Some(scroll.state.offset.y);
+                out
+            } else {
+                body(ui, false)
+            };
+            if let Some(o) = out.list.offset {
+                ctx.data_mut(|m| m.insert_temp(egui::Id::new(LIST_OFFSET), o));
+            }
+            if out.list.overflow != overflowed {
+                ctx.data_mut(|m| m.insert_temp(overflow_id, out.list.overflow));
                 ctx.request_repaint();
             }
-            ui.add_space(8.0);
-            ui.separator();
-            binding_ui(ui, t, d, &mut ids, false);
+            ctx.data_mut(|m| m.insert_temp(full_id, out.list.content_h));
+            // Pinned: the error line and the buttons stay in view whatever the body does.
+            let foot_top = ui.cursor().top();
             if let Some(e) = &d.error {
                 ui.add_space(4.0);
                 let l = ui.label(egui::RichText::new(e).color(c(t.attention)));
@@ -220,9 +320,14 @@ pub(crate) fn perm_dialog_ids(
                 ids.push(allow.id);
                 ids.push(not_now.id);
             });
-            let total = ui.cursor().top() - top;
-            ui.ctx()
-                .data_mut(|m| m.insert_temp(fixed_id, (total - scroll_h + 76.0).max(120.0)));
+            let foot = ui.cursor().top() - foot_top;
+            ui.ctx().data_mut(|m| {
+                m.insert_temp(foot_id, foot);
+                m.insert_temp(
+                    fixed_id,
+                    (out.body_h + foot - out.list.view_h + FRAME_SLACK).max(120.0),
+                );
+            });
         });
     // Tab wraps inside: out of the dialog it goes to the first widget (the last with Shift).
     let (tab, shift) = ctx.input(|i| (i.key_pressed(egui::Key::Tab), i.modifiers.shift));

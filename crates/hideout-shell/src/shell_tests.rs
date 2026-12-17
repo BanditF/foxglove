@@ -8869,7 +8869,9 @@ fn the_list_bar_keeps_its_contrast_on_hover_and_drag() {
 /// strip's shortcut) the list stays where it is. Tab to a row below the fold scrolls it into view.
 #[test]
 fn the_change_dialog_list_scrolls_by_key_and_follows_the_focus() {
-    let size = (760u32, 700u32);
+    // 800 pt: room for the dialog around a three-row list, so the list scrolls by itself (a
+    // shorter window scrolls the whole body instead, #2046).
+    let size = (760u32, 800u32);
     let run = |events: Vec<Vec<Event>>| {
         let mut d = mixed_change_dialog();
         overflow_run(&mut d, true, 1.0, size, events)
@@ -8940,4 +8942,195 @@ fn renders_the_list_bar_states_for_review() {
             );
         }
     }
+}
+
+/// The three change-dialog cases the #2046 review looks at, built from the mixed list.
+fn short_window_cases() -> Vec<(&'static str, crate::permission_dialog::PermDialog)> {
+    let mixed = mixed_change_dialog();
+    let mut only_never = mixed_change_dialog();
+    only_never.items.retain(|i| i.raw == "apps.list");
+    let mut overlap = mixed_change_dialog();
+    overlap
+        .items
+        .retain(|i| i.raw != "provide:wallpaper-engine.pause");
+    for i in overlap.items.iter_mut().filter(|i| i.raw == "apps.list") {
+        i.raw = "provide:overlay.hidden".into();
+        i.line = "Whether the overlay is hidden".into();
+        i.reason = Some(hideout_registry::permission::REASON_OVERLAP.into());
+    }
+    overlap.items.sort_by_key(|i| (i.group, i.raw.clone()));
+    vec![
+        ("mixed", mixed),
+        ("only-never", only_never),
+        ("kept-overlap", overlap),
+    ]
+}
+
+/// What a short-window run saw after its last frame, in points.
+struct ShortRun {
+    screen: egui::Rect,
+    allow: egui::Rect,
+    not_now: egui::Rect,
+    modal: egui::Rect,
+    offsets: Vec<f32>,
+    /// Whether the list and the body overflowed (the flag both modes share).
+    over: bool,
+    rgba: Vec<u8>,
+    size: (u32, u32),
+}
+
+fn short_run(
+    d: &mut crate::permission_dialog::PermDialog,
+    dark: bool,
+    ppp: f32,
+    (w, h): (u32, u32),
+    events: Vec<Vec<Event>>,
+) -> Option<ShortRun> {
+    let t = crate::theme::tokens(dark);
+    let choice = if dark {
+        ThemeChoice::Dark
+    } else {
+        ThemeChoice::Light
+    };
+    let size = (scaled(w, ppp), scaled(h, ppp));
+    let (mut first, mut offsets) = (true, Vec::new());
+    let mut seen = (
+        egui::Rect::NOTHING,
+        egui::Rect::NOTHING,
+        egui::Rect::NOTHING,
+    );
+    let mut screen = egui::Rect::NOTHING;
+    let mut over = false;
+    let rgba = rasterise_scaled(choice, ppp, size, events, |ctx| {
+        ctx.style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let (_, ids) = crate::permission_dialog_ui::perm_dialog_ids(ctx, &t, d, first);
+        first = false;
+        screen = ctx.content_rect();
+        let rect = |id: egui::Id| {
+            ctx.read_response(id)
+                .map_or(egui::Rect::NOTHING, |r| r.rect)
+        };
+        seen = (
+            rect(ids[ids.len() - 2]),
+            rect(ids[ids.len() - 1]),
+            ctx.memory(|m| m.area_rect(egui::Id::new("hideout.permission-dialog")))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
+        over = ctx
+            .data(|m| m.get_temp::<bool>(egui::Id::new(crate::permission_dialog_ui::LIST_OVERFLOW)))
+            .unwrap_or(false);
+        offsets.push(
+            ctx.data(|m| {
+                m.get_temp::<f32>(egui::Id::new(crate::permission_dialog_ui::LIST_OFFSET))
+            })
+            .unwrap_or(0.0),
+        );
+    })?;
+    Some(ShortRun {
+        screen,
+        allow: seen.0,
+        not_now: seen.1,
+        modal: seen.2,
+        offsets,
+        over,
+        rgba,
+        size,
+    })
+}
+
+/// #2046: the three change-dialog cases on a 760x500 and a 700x400 window and on 1000 pt, both
+/// themes, 100% and 150% (`HIDEOUT_REVIEW_DIR`, files `short-<case>-<h>-<theme>-<pct>.png`).
+#[test]
+fn renders_the_short_window_change_dialog_for_review() {
+    for (case, d0) in short_window_cases() {
+        for (dark, tag) in [(true, "dark"), (false, "light")] {
+            for (ppp, pct) in [(1.0f32, 100u32), (1.5, 150)] {
+                for (w, h) in [(760u32, 500u32), (700, 400), (760, 1000)] {
+                    let mut d = d0.clone();
+                    let Some(run) = short_run(&mut d, dark, ppp, (w, h), vec![Vec::new(); 6])
+                    else {
+                        eprintln!("no system font; render test skipped");
+                        return;
+                    };
+                    save_png(
+                        &format!("short-{case}-{w}x{h}-{tag}-{pct}.png"),
+                        run.size.0,
+                        run.size.1,
+                        run.rgba,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// #2046: on a window too short for the dialog (760x500, 700x400, and 360 pt tall, the smallest
+/// we design for) the whole dialog stays on screen: both footer buttons are inside the window,
+/// the body scrolls (Page Down moves it, the footer does not), and Tab to the last row brings
+/// it into view. Both themes, 100% and 150%. On 1000 pt the list scrolls on its own as before
+/// and the body does not.
+#[test]
+fn the_change_dialog_keeps_its_buttons_on_a_short_window() {
+    let settle = || vec![Vec::new(); 6];
+    for (case, d0) in short_window_cases() {
+        for dark in [true, false] {
+            for ppp in [1.0f32, 1.5] {
+                for (w, h) in [(760u32, 500u32), (700, 400), (700, 360)] {
+                    let mut d = d0.clone();
+                    let Some(run) = short_run(&mut d, dark, ppp, (w, h), settle()) else {
+                        eprintln!("no system font; render test skipped");
+                        return;
+                    };
+                    let inside = |r: egui::Rect| {
+                        run.screen.contains_rect(r) && r.width() > 10.0 && r.height() > 10.0
+                    };
+                    let what = format!("{case} {w}x{h} ppp {ppp} dark={dark}");
+                    assert!(inside(run.allow), "Allow inside the window: {what}");
+                    assert!(inside(run.not_now), "Not now inside the window: {what}");
+                    assert!(
+                        run.screen.contains_rect(run.modal),
+                        "the whole dialog inside the window: {what}: {:?} in {:?}",
+                        run.modal,
+                        run.screen
+                    );
+                    // The keys scroll the body; the footer stays put.
+                    let mut ev = settle();
+                    ev.push(vec![key(Key::PageDown, Modifiers::NONE)]);
+                    ev.push(Vec::new());
+                    let mut d = d0.clone();
+                    let down = short_run(&mut d, dark, ppp, (w, h), ev).unwrap();
+                    if run.over {
+                        assert!(down.offsets.last().unwrap() > &10.0, "body scrolls: {what}");
+                    }
+                    assert_eq!(down.not_now, run.not_now, "footer pinned: {what}");
+                    assert!(inside(down.not_now) && inside(down.allow), "{what}");
+                }
+            }
+        }
+    }
+    // The mixed list on 500 pt really is cut, so the body scroll exists there.
+    let mut d = mixed_change_dialog();
+    let Some(run) = short_run(&mut d, true, 1.0, (760, 500), settle()) else {
+        return;
+    };
+    assert!(run.over, "the whole body overflows a 500 pt window");
+    // Shift+Tab walks from Not now back up through the rows to the first control: the buttons
+    // stay in view and the body follows the focus (it scrolls, then returns to the top).
+    let mut ev = settle();
+    for _ in 0..14 {
+        ev.push(vec![key(Key::Tab, Modifiers::SHIFT)]);
+    }
+    ev.push(Vec::new());
+    let mut d = mixed_change_dialog();
+    let walked = short_run(&mut d, true, 1.0, (760, 500), ev).unwrap();
+    let most = walked.offsets.iter().cloned().fold(0.0, f32::max);
+    assert!(most > 10.0, "Tab brought a hidden row into view: {most}");
+    assert!(walked.screen.contains_rect(walked.not_now));
+    // 1000 pt: the list scrolls by itself, the body never does.
+    let mut d = mixed_change_dialog();
+    let tall = short_run(&mut d, true, 1.0, (760, 1000), settle()).unwrap();
+    assert!(tall.screen.contains_rect(tall.modal) && tall.screen.contains_rect(tall.not_now));
 }
