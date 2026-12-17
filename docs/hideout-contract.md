@@ -43,6 +43,14 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.50, clarification** (#2022, the games a PC runs are Hideout's own apps' to read), hub-side
+  only: `facts.read:hub.gaming.games` is never-class for a program outside Hideout, and not
+  granted to a module that isn't first-party (the `hideout` CLI, `hideout.modules` and a module of
+  the family hideout, foxglove, vulpes or digitalis); a read of it by anyone else, `facts.get`,
+  `facts.list`, `facts.subscribe` or a change sent, is refused or leaves it out, also under a wide
+  grant such as `hub.*` or `*`. The refusal says "Only Hideout's own apps can, so there is nothing
+  to allow." The consent line stays "see which games are running" (§6.4). `hub.gaming` stays free
+  and `hub.gaming.why` is only a token, no name. No new message, field, manifest key or version.
 - **1.50** (#1987, gaming v2, hub part), hub stays **1.17**: an additive fact, one more reason, one
   more exit code; no new message, call, manifest key, error id or permission word, so an app has
   nothing to require, and an app that doesn't know them reads the same `hub.gaming` as before (§8.8,
@@ -2624,7 +2632,7 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   and leaves everything else out. Each permission has a class for a tool: free, ask (the user may allow it in the
   tool dialog below; until then it is refused in words that say what to do next) or never (key-level
   permissions, `secrets`, network, files, `apps.watch:`, the app facts (every `facts.read` pattern
-  inside `apps.*`), wildcard agents and keys-class or unknown-class
+  inside `apps.*`), `facts.read:hub.gaming.games` (#2022), wildcard agents and keys-class or unknown-class
   channels; only an app can hold these). The channel's class comes from the catalog, never from
   the tool. A tool's own name never grants anything: a name that says it is an MCP client only
   narrows what it may get. The name is only text to show, untrusted, cleaned and cut. What the
@@ -4363,8 +4371,11 @@ you're gaming").
 [name, ...], "set_aside": [name, ...]}`, always published on a hub that has it. The names are the last
 folder of the `games.toml` line each game matched, at most 30 characters. `running` lists the games
 that hold, `set_aside` the games the user set aside that still run, never the same game in both. It is
-not in the free set (§6.4): an app asks `facts.read:hub.gaming.games`, and a hub without a value is
-older than 1.50. `check` is `checking` until the app watch's first scan, `unavailable` once the watch
+not in the free set (§6.4) and (#2022) only Hideout's own apps read it: an app of the first-party
+families asks `facts.read:hub.gaming.games` (its consent line, "see which games are running", is
+shown in its review). A program outside Hideout and a module that isn't first-party are never
+granted it; a read is refused with "Only Hideout's own apps can, so there is nothing to allow." and
+a wide read (`hub.*`, `*`) leaves it out. A hub without a value is older than 1.50. `check` is `checking` until the app watch's first scan, `unavailable` once the watch
 ended (or could not start), `ok` otherwise. A game is set aside by **I'm not gaming** until its own
 process exits (§7.4); the set-aside list is in memory only and never beats the user's toggle.
 

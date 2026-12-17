@@ -982,3 +982,140 @@ fn the_change_log_still_says_the_exe_name_and_each_flip_once() {
     // The exit while aside: not_gaming to none is no flip of on/off.
     assert!(logs(&r.set_gaming_games(Vec::new())).is_empty());
 }
+
+/// A module holding `facts.read:hub.gaming.games`, as `holder` (the grant is in the entry: the
+/// hub's own gate is what is tested, not the grant).
+fn reader_of_games(r: &mut Router, id: &str, holder: Holder, now: Instant) -> ConnId {
+    let mut e = entry(id, holder, &["facts.read:hub.*"], None);
+    e.registered_version = Some("0.1.0".into());
+    r.add_module(e);
+    r.apply_manifest(&manifest(id, ""));
+    module(r, id, now)
+}
+
+fn game_check(r: &mut Router, c: ConnId, now: Instant) -> Vec<Value> {
+    let get = reply(
+        &call(
+            r,
+            c,
+            20,
+            "facts.get",
+            json!({"key": "hub.gaming.games"}),
+            now,
+        ),
+        c,
+    );
+    let list = reply(
+        &call(r, c, 21, "facts.list", json!({"pattern": "hub.*"}), now),
+        c,
+    );
+    vec![get, list]
+}
+
+/// #2022: the names of the running games are for Hideout's own apps. A program outside Hideout
+/// is never granted the read, is refused it with a plain next step, and a wide read leaves the
+/// key out.
+#[test]
+fn an_outside_tool_never_reads_the_games_even_when_the_hub_would_grant_all() {
+    let mut r = hub();
+    let now = Instant::now();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    let (c, result) = tool(&mut r, &["facts.read:hub.gaming.games", "facts.read:hub.*"]);
+    let granted = result["granted"].to_string();
+    assert!(!granted.contains("hub.gaming.games"), "{granted}");
+    let got = game_check(&mut r, c, now);
+    assert_eq!(code(&got[0]), 5, "{}", got[0]);
+    let why = got[0]["error"]["data"]["reason"].to_string() + &got[0].to_string();
+    assert!(why.contains("Only Hideout's own apps can"), "{why}");
+    assert!(!got[0].to_string().contains(TARKOV));
+    // Whatever a wide read lists, the games are not in it.
+    if let Some(list) = got[1]["result"]["facts"].as_array() {
+        assert!(
+            list.iter().all(|f| f["key"] != "hub.gaming.games"),
+            "{list:?}"
+        );
+    }
+    assert!(!got[1].to_string().contains(TARKOV), "{}", got[1]);
+    // A subscriber to the wide pattern hears the other facts and never the games.
+    let s = reply(
+        &call(
+            &mut r,
+            c,
+            22,
+            "facts.subscribe",
+            json!({"pattern": "hub.*"}),
+            now,
+        ),
+        c,
+    );
+    if s.get("result").is_some() {
+        let out = r.set_gaming_games(vec![proc(10, 1, TARKOV), proc(11, 2, "Rust")]);
+        for v in sends(&out, c) {
+            assert_ne!(v["params"]["key"], json!("hub.gaming.games"), "{v}");
+            assert!(!v.to_string().contains("Rust"), "{v}");
+        }
+    }
+}
+
+/// A module that is not first-party is refused the key and its wide reads leave it out, even
+/// when its grant carries a pattern that covers it; a first-party module, as Hideout's own
+/// Workbench, reads it.
+#[test]
+fn only_a_first_party_module_reads_the_games() {
+    let mut r = hub();
+    let now = Instant::now();
+    r.set_gaming_games(vec![proc(10, 1, TARKOV)]);
+    let outside = reader_of_games(
+        &mut r,
+        "example.outside",
+        Holder::ThirdParty(Source::Sideload),
+        now,
+    );
+    let got = game_check(&mut r, outside, now);
+    assert_eq!(code(&got[0]), 5, "{}", got[0]);
+    assert!(
+        got[0].to_string().contains("Only Hideout's own apps can"),
+        "{}",
+        got[0]
+    );
+    assert!(!got[1].to_string().contains(TARKOV), "{}", got[1]);
+    assert!(got[1].to_string().contains("hub.gaming"), "{}", got[1]);
+    let own = reader_of_games(&mut r, FOX, Holder::FirstParty, now);
+    let got = game_check(&mut r, own, now);
+    assert_eq!(
+        got[0]["result"]["value"]["running"],
+        json!([TARKOV]),
+        "{}",
+        got[0]
+    );
+    assert!(got[1].to_string().contains(TARKOV), "{}", got[1]);
+}
+
+/// The permission itself: not grantable to anyone outside Hideout, and the gate's two sides
+/// are the class and the grant.
+#[test]
+fn the_games_permission_is_not_grantable_outside_hideout() {
+    use hideout_contract::capability::{check_grantable, Capability};
+    let cap = Capability::parse("facts.read:hub.gaming.games").unwrap();
+    assert_eq!(tool_class(&cap, None), ToolClass::Never);
+    for h in [
+        Holder::OutsideTool,
+        Holder::Mcp,
+        Holder::ThirdParty(Source::Sideload),
+        Holder::Private(Source::UserKey),
+    ] {
+        assert!(check_grantable(&cap, h).is_err());
+    }
+    for h in [
+        Holder::FirstParty,
+        Holder::ModulesModule,
+        Holder::HideoutCli,
+    ] {
+        assert!(check_grantable(&cap, h).is_ok());
+    }
+    // The consent line is still plain.
+    assert_eq!(
+        hideout_contract::permission::fact_words(true, "hub.gaming.games"),
+        "see which games are running"
+    );
+}

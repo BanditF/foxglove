@@ -385,6 +385,17 @@ pub fn app_fact_pattern(pattern: &str) -> bool {
     pattern.starts_with("apps.")
 }
 
+/// The facts only Hideout's own apps (first-party modules, the `hideout` CLI) read (#2022): they
+/// name what the user runs. A program outside Hideout and a module that is not first-party are
+/// refused them, and no Allow changes that: the permission is not granted and a read stays
+/// refused. Exact keys only. The consent line in [`FACT_WORDS`] stays plain for the review.
+pub const FIRST_PARTY_FACTS: &[&str] = &["hub.gaming.games"];
+
+/// Whether the fact key or pattern `pattern` is one of [`FIRST_PARTY_FACTS`].
+pub fn first_party_fact(pattern: &str) -> bool {
+    FIRST_PARTY_FACTS.contains(&pattern)
+}
+
 /// Plain words for a fact pattern in a consent line: (pattern, what reading it is, what
 /// publishing it is). Display only: a grant is always for the exact pattern string, whatever
 /// these words say, and a lookup is an exact, case-sensitive match of the whole pattern, so a
