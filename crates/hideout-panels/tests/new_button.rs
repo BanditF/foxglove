@@ -492,27 +492,42 @@ fn a_second_press_while_the_first_is_asked_sends_one_call_only() {
 }
 
 #[test]
-fn a_hostile_node_id_is_never_passed_on_as_from_and_the_press_says_so() {
+fn a_node_id_that_is_not_an_id_to_send_makes_a_plain_new_without_from() {
     // The node id is the app's own text; `from.node` is an opaque id, but one that is empty, over
-    // 128 bytes or holds a control character is not sent: nothing goes out and the page says so.
+    // 128 bytes or holds a control, bidi or zero-width character is not sent: the hub sends the
+    // plain New a hub of 1.17 sends, with no `from`, and no line on the page.
     let hostile = [
         "x".repeat(129),
         "x".repeat(300_000),
         "go\u{7}".to_string(),
         "go\nx".to_string(),
         "\u{0085}".to_string(),
+        "go\u{202e}".to_string(),
+        "go\u{200b}".to_string(),
+        "go\u{2066}".to_string(),
         String::new(),
     ];
     for id in hostile {
         let mut host = host(button(), Some(list(true)));
-        host.new_pressed(&page(), &id, None);
-        assert!(host.take_child_calls().is_empty(), "{:?}", id.len());
+        host.new_pressed(&page(), &id, Some("fox-den"));
+        let call = host.take_child_calls().pop().expect("a plain New goes out");
+        assert_eq!(call.params.from, None, "{:?}", id.len());
         assert_eq!(
-            say(&host, &page()).as_deref(),
-            Some(hideout_panels::NEW_BAD_NODE)
+            serde_json::to_value(&call.params).unwrap(),
+            json!({"panel": "chat", "new": true, "group": "fox-den"})
         );
+        assert_eq!(say(&host, &page()), None);
     }
-    assert!(hideout_panels::NEW_BAD_NODE.len() <= 64);
+    // From a child page the answer's refusal still shows on both pages.
+    let mut h = host(button(), Some(list(true)));
+    let on_child = child_open(&mut h);
+    h.new_pressed(&on_child, "go\u{7}", None);
+    let call = h.take_child_calls().pop().unwrap();
+    assert_eq!(call.params.from, None);
+    h.child_result(M, call.seq, Err(Default::default()));
+    for key in [child(), page()] {
+        assert!(say(&h, &key).is_some());
+    }
     // Odd but plain text is only an id: it goes out as it is and nothing reads it as a path.
     for id in [r"\\?\C:\x", r"C:\Windows", "a/../b", &"x".repeat(128)] {
         let mut host = host(button(), Some(list(true)));
@@ -546,7 +561,18 @@ fn the_hub_code_for_a_new_press_touches_no_path_or_file() {
         "/src/model/children.rs"
     ))
     .unwrap();
-    for needle in ["std::fs", "std::path", "Path", "canonicalize", "metadata("] {
+    for needle in [
+        "std::fs",
+        "fs::",
+        "std::path",
+        "Path",
+        "File",
+        "OpenOptions",
+        "Command",
+        "std::process",
+        "canonicalize",
+        "metadata(",
+    ] {
         assert!(!src.contains(needle), "children.rs names {needle}");
     }
 }

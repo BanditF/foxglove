@@ -1067,7 +1067,16 @@ mod tests {
         }
         use crate::children::from_node_ok;
         assert!(from_node_ok("go") && from_node_ok(&"x".repeat(128)));
-        for bad in ["", "a\u{7}", "a\nb", "\u{85}", &"x".repeat(129)] {
+        for bad in [
+            "",
+            "a\u{7}",
+            "a\nb",
+            "\u{85}",
+            "a\u{202e}b",
+            "a\u{200b}",
+            "a\u{2066}",
+            &"x".repeat(129),
+        ] {
             assert!(!from_node_ok(bad), "{bad:?}");
         }
         // Odd printable text is an id and nothing more: no path is read from it.

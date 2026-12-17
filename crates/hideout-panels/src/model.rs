@@ -24,7 +24,6 @@ mod children;
 pub use children::{
     ChildActionCall, ChildCall, ChildError, ChildPage, ChildPhase, ChildTab, CHILD_ACT_FAILED,
     CHILD_GONE, CHILD_GONE_TITLE, CHILD_NO_ANSWER, CHILD_OPENING, CHILD_STARTING, CHILD_UNREADABLE,
-    NEW_BAD_NODE,
 };
 
 /// Patches applied per panel at most this often (~20 a second, §5.3); the rest are coalesced.

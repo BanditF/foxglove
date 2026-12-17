@@ -36,9 +36,6 @@ pub const CHILD_ACT_FAILED: &str = "The app didn't do that. Try again.";
 /// The title of a child page whose thing is gone (v1.38): never the old one, which may name what
 /// was deleted. Such a page closes in the frame it is told, so this is only ever a fallback.
 pub const CHILD_GONE_TITLE: &str = "Deleted page";
-/// The line on a page whose `new` button has an id the hub won't pass on as `from` (v1.51). At
-/// most 64 bytes, as an app's own reason is.
-pub const NEW_BAD_NODE: &str = "This button has an unusable id. Tell the app's maker.";
 /// The reason shown when the app's tree breaks the contract.
 pub const CHILD_UNREADABLE: &str = "This page couldn't be shown. Try again.";
 /// The title of a child page nothing has named yet.
@@ -532,10 +529,21 @@ impl PanelHost {
         if let Some(i) = self.index(parent) {
             self.panels[i].notice = None;
         }
-        let from = press.map(|(page, node)| ChildFrom {
-            panel: page.panel.clone(),
-            node: node.to_string(),
-        });
+        // A button id that is not an id to send (empty, over 128 bytes, hidden characters) makes
+        // a plain New, as a hub of 1.17 sends: no `from`. The id text is never logged.
+        if let Some((_, node)) = press.filter(|(_, n)| !children::from_node_ok(n)) {
+            log::warn!(
+                "{}: page new button id not sent as from ({} bytes)",
+                self.module_name(&parent.module),
+                node.len()
+            );
+        }
+        let from = press
+            .filter(|(_, node)| children::from_node_ok(node))
+            .map(|(page, node)| ChildFrom {
+                panel: page.panel.clone(),
+                node: node.to_string(),
+            });
         let seq = self
             .children
             .call(&parent.module, &parent.panel, true, group, from);
@@ -560,9 +568,6 @@ impl PanelHost {
             .unwrap_or_else(|| key.clone());
         let name = self.module_name(&key.module);
         let refusal = self.new_refusal(&key.module).or_else(|| {
-            if !children::from_node_ok(node) {
-                return Some(NEW_BAD_NODE.to_string());
-            }
             let Some(list) = self.children.lists.get(&parent) else {
                 return Some(format!(
                     "{name} hasn't sent its list yet. Wait a moment, then press the button again."
@@ -812,10 +817,14 @@ impl PanelHost {
     fn new_refused(&mut self, ask: &NewAsk, words: String) {
         if let Some(origin) = &ask.origin {
             self.child_notice(origin, words.clone());
-            self.children.refused.push(origin.clone());
+            if !self.children.refused.contains(origin) {
+                self.children.refused.push(origin.clone());
+            }
         }
         self.child_notice(&ask.parent, words);
-        self.children.refused.push(ask.parent.clone());
+        if !self.children.refused.contains(&ask.parent) {
+            self.children.refused.push(ask.parent.clone());
+        }
     }
 
     fn new_result(&mut self, ask: &NewAsk, result: Result<ChildOpened, ChildError>) {

@@ -54,8 +54,9 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     app that owns the page. They are opaque ids: the hub never carries, reads, stats or opens a
     path or a folder, and an app that wants a folder for the button looks it up itself, from its
     own state for that page and button, at the press. The hub sends `from` only when `from.node`
-    is 1 to 128 bytes with no control character; for any other id the press is refused on the page
-    (the hub's own words, "This button has an unusable id. Tell the app's maker.") and nothing is sent.
+    is 1 to 128 bytes with none of the characters a drawn name hides (controls, bidi, zero-width);
+    for any other id it sends the plain New a hub of 1.17 sends, without `from`, and logs the id's
+    length (never the text).
   - An app's refusal of such a press (an error answer with `data.reason`, or no words) now shows on
     the page the button is on as well as on the page that holds the list, and goes when the next
     New goes out, as the hub's own 1.40 refusals do.
