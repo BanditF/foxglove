@@ -6,6 +6,7 @@
 //! thread; the UI thread applies a change once (`take_change`), so a restart never wakes it.
 
 use crate::icon::State;
+use hideout_router::gaming::Reading;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -16,20 +17,60 @@ pub const NONE_RUNNING: &str = "No app is running";
 /// The menu's status line while Hideout is paused.
 pub const PAUSED_LINE: &str = "Paused";
 
-/// The tray's **Gaming mode** item (contract v1.41): checked while `hub.gaming` is on, whatever
-/// the reason. The words name the reason only for a running game; the keyboard's game layer
-/// alone leaves the item plain and unchecked (it pauses nothing).
+/// The tray's **Gaming mode** item (contract v1.41): checked exactly while `hub.gaming` is on.
+/// Its words name the reason (docs: ux-plan-gaming-tray.md): the game that runs, "turned on by
+/// you", "off, you said you're not gaming", or that Hideout is checking or can't check. The
+/// keyboard's game layer alone leaves the item plain and unchecked (it pauses nothing).
 pub const GAMING_LABEL: &str = "Gaming mode";
+/// The plain item that sets the games running now aside (shown only while a game holds).
+pub const NOT_GAMING_LABEL: &str = "I'm not gaming";
+/// The item until the hub has said which games run (and never "off" before that).
+pub const GAMING_CHECKING: &str = "Gaming mode: checking for games\u{2026}";
+/// The item (and the strip) while the hub can't see games.
+pub const GAMING_CANT_CHECK: &str = "Gaming mode: can't check for games";
+/// The item while the user said they're not gaming and the set-aside game still runs.
+pub const GAMING_SET_ASIDE: &str = "Gaming mode: off, you said you're not gaming";
 
-/// What the tray's Gaming mode item shows.
+/// What the tray's Gaming mode item shows, and whether **I'm not gaming** is in the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GamingItem {
     pub checked: bool,
     pub text: String,
+    /// **I'm not gaming** is in the menu: only while a game is what holds compute.
+    pub not_gaming: bool,
+}
+
+impl GamingItem {
+    /// What the tray starts with, before any fact: checking, not off.
+    pub fn initial() -> GamingItem {
+        GamingItem {
+            checked: false,
+            text: GAMING_CHECKING.into(),
+            not_gaming: false,
+        }
+    }
+}
+
+/// What `hub.gaming.games` said (contract v1.50).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Games {
+    check: hideout_router::gaming::Check,
+    running: Vec<String>,
+    set_aside: Vec<String>,
+}
+
+/// "A is running", "A and B are running", "A and 2 other games are running".
+fn games_said(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => format!("{a} is running"),
+        [a, b] => format!("{a} and {b} are running"),
+        [a, rest @ ..] => format!("{a} and {} other games are running", rest.len()),
+    }
 }
 
 /// The longest tray tooltip Windows shows (127 characters and the end mark).
-const TIP_MAX: usize = 127;
+pub(crate) const TIP_MAX: usize = 127;
 
 /// The longest module name a tray line shows whole.
 const NAME_MAX: usize = 30;
@@ -98,6 +139,34 @@ enum Need {
     Withdrawn,
 }
 
+/// The games fact: none for a value that isn't one (the check is then still `checking`). A check
+/// word this tray doesn't know reads "can't check", never "ok".
+fn parse_games(v: &serde_json::Value) -> Option<Games> {
+    use hideout_router::gaming::{short_name, Check};
+    let o = v.as_object()?;
+    let check = match o.get("check")?.as_str()? {
+        "ok" => Check::Ok,
+        "checking" => Check::Checking,
+        _ => Check::Unavailable,
+    };
+    let names = |k: &str| -> Vec<String> {
+        o.get(k)
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str())
+                    .map(short_name)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(Games {
+        check,
+        running: names("running"),
+        set_aside: names("set_aside"),
+    })
+}
+
 /// The tray's view of the modules.
 #[derive(Debug, Default)]
 pub struct Marks {
@@ -132,9 +201,11 @@ pub struct Marks {
     shown_on_its_own: Vec<(String, String)>,
     /// This hub runs on a folder of its own: "Hideout (lab)".
     lab: bool,
-    /// `hub.gaming` and `hub.gaming.why` as the hub published them (contract v1.41).
+    /// `hub.gaming`, `hub.gaming.why` and `hub.gaming.games` as the hub published them
+    /// (contract v1.41, v1.50). Without the games fact the check is still `checking`.
     gaming: bool,
     gaming_why: Option<hideout_router::gaming::Why>,
+    games: Option<Games>,
     /// What the menu's Gaming mode item shows now (the last `take_gaming_change`).
     shown_gaming: Option<GamingItem>,
 }
@@ -253,6 +324,10 @@ impl Marks {
             self.gaming = value.as_bool() == Some(true);
             return;
         }
+        if key == hideout_router::gaming::GAMES_FACT {
+            self.games = parse_games(value);
+            return;
+        }
         if key == hideout_router::gaming::WHY_FACT {
             self.gaming_why = value
                 .as_str()
@@ -349,38 +424,92 @@ impl Marks {
         self.gaming
     }
 
-    /// The Gaming mode item: checked while gaming is on, and "game running" in its words while
-    /// a game holds it. The keyboard game layer alone is no reason: the item stays plain and
-    /// unchecked.
-    pub fn gaming_item(&self) -> GamingItem {
+    /// Where gaming stands, as `hideout --gaming` reads it: what holds, why, whether the hub can
+    /// see games, and the games by name. Without the games fact the check is `checking`.
+    pub fn gaming_reading(&self) -> Reading {
+        use hideout_router::gaming::{Check, Why};
+        let (check, running, set_aside) = match &self.games {
+            Some(g) => (g.check, g.running.clone(), g.set_aside.clone()),
+            None => (Check::Checking, Vec::new(), Vec::new()),
+        };
+        Reading {
+            on: self.gaming,
+            why: self.gaming_why,
+            check,
+            toggle: self.gaming && self.gaming_why == Some(Why::Toggle),
+            keyboard: self.gaming_why == Some(Why::Keyboard),
+            running,
+            set_aside,
+        }
+    }
+
+    /// What names the reason in the item and the tooltip while gaming is on: "turned on by you",
+    /// "Escape from Tarkov is running" (a game that holds), none for a reason this tray doesn't know.
+    fn gaming_reason(&self, r: &Reading) -> Option<String> {
         use hideout_router::gaming::Why;
-        let text = match (self.gaming, self.gaming_why) {
-            (true, Some(Why::Game)) => format!("{GAMING_LABEL}: {}", Why::Game.words()),
-            _ => GAMING_LABEL.to_string(),
+        match r.why? {
+            Why::Toggle => Some("turned on by you".into()),
+            Why::Game => Some(
+                Some(games_said(&r.running))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| Why::Game.words().into()),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The Gaming mode item (the 11 rows of the plan's truth table): checked exactly while
+    /// compute is held. Unknown (checking, can't check) is said and never checked, so it never
+    /// poses as off or as on. **I'm not gaming** is in the menu only while a game holds.
+    pub fn gaming_item(&self) -> GamingItem {
+        use hideout_router::gaming::{Check, Why};
+        let r = self.gaming_reading();
+        if r.on {
+            let text = match self.gaming_reason(&r) {
+                Some(why) => format!("{GAMING_LABEL}: {why}"),
+                None => GAMING_LABEL.to_string(),
+            };
+            return GamingItem {
+                checked: true,
+                text,
+                not_gaming: r.why == Some(Why::Game),
+            };
+        }
+        let text = match r.check {
+            Check::Checking => GAMING_CHECKING,
+            Check::Unavailable => GAMING_CANT_CHECK,
+            Check::Ok if r.why == Some(Why::NotGaming) => GAMING_SET_ASIDE,
+            Check::Ok => GAMING_LABEL,
         };
         GamingItem {
-            checked: self.gaming,
-            text,
+            checked: false,
+            text: text.into(),
+            not_gaming: false,
         }
     }
 
-    /// The status strip's Gaming mode text: exactly the tray item's words while it is checked,
-    /// none otherwise (one source for both).
+    /// The status strip's Gaming mode text: exactly the tray item's words while it is checked and
+    /// while the hub can't check (that lasts, and says what to do); none otherwise (one source
+    /// for both). While it is still checking there is no strip item (it lasts a moment).
     pub fn gaming_strip_text(&self) -> Option<String> {
+        use hideout_router::gaming::Check;
         let item = self.gaming_item();
-        item.checked.then_some(item.text)
+        (item.checked || self.gaming_reading().check == Check::Unavailable && !self.gaming)
+            .then_some(item.text)
     }
 
-    /// The tray tooltip's suffix while gaming is on: " · Gaming mode is on", with a running game
-    /// said in brackets. None while it is off (and while only the keyboard layer is on).
-    fn gaming_tip_suffix(&self) -> Option<String> {
-        use hideout_router::gaming::Why;
-        if !self.gaming {
-            return None;
+    /// The tray tooltip's suffix: " \u{b7} Gaming mode is on (Escape from Tarkov is running)" while
+    /// compute is held, " \u{b7} Gaming mode: can't check for games" while games can't be seen. None
+    /// otherwise (off, only the keyboard layer, set aside, still checking).
+    pub(crate) fn gaming_tip_suffix(&self) -> Option<String> {
+        use hideout_router::gaming::Check;
+        let r = self.gaming_reading();
+        if !r.on {
+            return (r.check == Check::Unavailable).then(|| format!(" \u{b7} {GAMING_CANT_CHECK}"));
         }
-        Some(match self.gaming_why {
-            Some(Why::Game) => format!(" \u{b7} {GAMING_LABEL} is on ({})", Why::Game.words()),
-            _ => format!(" \u{b7} {GAMING_LABEL} is on"),
+        Some(match self.gaming_reason(&r) {
+            Some(why) => format!(" \u{b7} {GAMING_LABEL} is on ({why})"),
+            None => format!(" \u{b7} {GAMING_LABEL} is on"),
         })
     }
 
@@ -599,11 +728,8 @@ impl Marks {
             || self.shown_search.clone().unwrap_or(None) != self.search
             || self.shown_resume.clone().unwrap_or(None) != self.resume_item()
             || self.shown_on_its_own != self.on_its_own_items()
-            || self.shown_gaming.clone().unwrap_or_else(|| GamingItem {
-                // The tray starts with the item unchecked and plain.
-                checked: false,
-                text: GAMING_LABEL.into(),
-            }) != self.gaming_item()
+            // The tray starts with the item as `GamingItem::initial` says.
+            || self.shown_gaming.clone().unwrap_or_else(GamingItem::initial) != self.gaming_item()
     }
 }
 
@@ -619,6 +745,10 @@ pub type Resumer = Box<dyn Fn(&str, &str) + Send>;
 pub type GamingSetter = Box<dyn Fn(bool) + Send + Sync>;
 static GAMING_SETTER: Mutex<Option<SharedGamingSetter>> = Mutex::new(None);
 type SharedGamingSetter = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+
+/// Sets every game that runs now aside (the hub's `hideout::gaming_toggle::not_gaming`).
+pub type NotGamingSetter = Box<dyn Fn() + Send + Sync>;
+static NOT_GAMING_SETTER: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Marks) -> R) -> R {
     let mut g = MARKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -721,9 +851,40 @@ pub(crate) fn gaming_click(on: bool) {
                 m.shown_gaming = Some(GamingItem {
                     checked: !on,
                     text: String::new(),
+                    not_gaming: false,
                 })
             });
             wake_if_changed();
+        }
+    }
+}
+
+/// How the tray's **I'm not gaming** reaches the hub (in-process, like the Gaming mode click).
+pub fn set_not_gaming_setter(f: NotGamingSetter) {
+    *NOT_GAMING_SETTER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::from(f));
+}
+
+/// Said when a choice of I'm not gaming finds no hub to tell (never in a shipped Hideout).
+pub const NO_HUB_NOT_GAMING: &str = "\"I'm not gaming\" didn't work, because Hideout isn't ready. Start Hideout, then choose it again.";
+
+/// The user's choice of **I'm not gaming**. The hub logs what it set aside; the item goes by
+/// itself when `hub.gaming` and `hub.gaming.games` change.
+pub(crate) fn not_gaming_click() {
+    let f = NOT_GAMING_SETTER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match f {
+        Some(f) => f(),
+        None => {
+            log::warn!("Gaming mode: \"I'm not gaming\" from the tray: no hub in this Hideout");
+            crate::notify::toast(
+                "Gaming mode".into(),
+                NO_HUB_NOT_GAMING.into(),
+                Vec::new(),
+                String::new(),
+                std::sync::Arc::new(|_: &str| {}),
+            );
         }
     }
 }
@@ -1345,164 +1506,6 @@ mod tests {
         );
     }
 
-    /// The tray's Gaming mode item (v1.41): the words of the item are its accessible name, the
-    /// check follows `hub.gaming`, and "game running" is said when a game holds it.
-    #[test]
-    fn the_gaming_item_follows_the_fact_and_names_a_running_game() {
-        let mut m = Marks::default();
-        let off = GamingItem {
-            checked: false,
-            text: "Gaming mode".into(),
-        };
-        // Before the hub says anything (or an older hub never does): unchecked.
-        assert_eq!(m.take_gaming_change(), Some(off.clone()));
-        assert_eq!(m.take_gaming_change(), None);
-        m.fact("hub.gaming", &json!(true));
-        m.fact("hub.gaming.why", &json!("toggle"));
-        assert!(m.changed() && m.gaming_on());
-        assert_eq!(
-            m.take_gaming_change(),
-            Some(GamingItem {
-                checked: true,
-                text: "Gaming mode".into()
-            })
-        );
-        assert_eq!(m.gaming_strip_text().as_deref(), Some("Gaming mode"));
-        assert!(m.look().2.ends_with(" \u{b7} Gaming mode is on"));
-        m.fact("hub.gaming.why", &json!("game"));
-        assert_eq!(
-            m.take_gaming_change(),
-            Some(GamingItem {
-                checked: true,
-                text: "Gaming mode: game running".into()
-            })
-        );
-        // The strip says what the tray item says: one source.
-        assert_eq!(
-            m.gaming_strip_text().as_deref(),
-            Some("Gaming mode: game running")
-        );
-        let normal = m.look().2;
-        assert!(
-            normal.ends_with(" \u{b7} Gaming mode is on (game running)"),
-            "{normal}"
-        );
-        // A reason this build doesn't know is checked, with the plain words.
-        m.fact("hub.gaming.why", &json!("something new"));
-        assert_eq!(m.gaming_item().text, "Gaming mode");
-        assert!(m.gaming_item().checked);
-        assert!(m.look().2.ends_with(" \u{b7} Gaming mode is on"));
-        // Paused keeps its own tooltip.
-        m.set_paused(true);
-        assert!(!m.look().2.contains("Gaming"));
-        m.set_paused(false);
-        // Off: the reason goes with it, and the strip has nothing.
-        m.fact("hub.gaming", &json!(false));
-        m.fact("hub.gaming.why", &serde_json::Value::Null);
-        assert_eq!(m.take_gaming_change(), Some(off));
-        assert!(!m.gaming_on());
-        assert_eq!(m.gaming_strip_text(), None);
-    }
-
-    /// Only the keyboard's game layer is on (`hub.gaming` false, why `keyboard`): the item is
-    /// plain and unchecked, there is no tooltip suffix and no strip text. It pauses nothing.
-    #[test]
-    fn the_keyboard_layer_alone_shows_nothing_in_the_tray_or_the_strip() {
-        let mut m = Marks::default();
-        m.fact("hub.gaming", &json!(false));
-        m.fact("hub.gaming.why", &json!("keyboard"));
-        assert_eq!(
-            m.gaming_item(),
-            GamingItem {
-                checked: false,
-                text: "Gaming mode".into()
-            }
-        );
-        assert!(!m.gaming_on());
-        assert_eq!(m.gaming_strip_text(), None);
-        assert!(!m.look().2.contains("Gaming"), "{}", m.look().2);
-    }
-
-    /// A long status line is shortened so the gaming words survive the 127-character tooltip.
-    #[test]
-    fn a_long_line_is_cut_before_the_gaming_words_in_the_tooltip() {
-        let mut m = Marks::default();
-        m.name("a.art", &"A very long app name ".repeat(8));
-        m.fact("module.a.art.state", &json!("starting"));
-        m.fact("hub.gaming", &json!(true));
-        m.fact("hub.gaming.why", &json!("game"));
-        let tip = m.look().2;
-        assert!(tip.chars().count() <= TIP_MAX, "{tip}");
-        assert!(
-            tip.ends_with(" \u{b7} Gaming mode is on (game running)"),
-            "{tip}"
-        );
-        assert!(tip.contains('\u{2026}'), "{tip}");
-    }
-
-    /// No word the owner shouldn't meet is in any gaming string.
-    #[test]
-    fn the_gaming_words_use_none_of_the_internal_words() {
-        let mut m = Marks::default();
-        use hideout_router::gaming::{View, Why};
-        let mut all = vec![GAMING_LABEL.to_string()];
-        for why in ["toggle", "game", "keyboard", "something new"] {
-            for on in [true, false] {
-                m.fact("hub.gaming", &json!(on));
-                m.fact("hub.gaming.why", &json!(why));
-                all.push(m.gaming_item().text);
-                all.extend(m.gaming_strip_text());
-                all.push(m.look().2);
-            }
-        }
-        for why in [Why::Toggle, Why::Game, Why::Keyboard] {
-            all.push(
-                View {
-                    on: false,
-                    why: Some(why),
-                }
-                .line(),
-            );
-            all.push(
-                View {
-                    on: true,
-                    why: Some(why),
-                }
-                .line(),
-            );
-        }
-        for s in &all {
-            let s = s.to_lowercase();
-            for bad in [
-                "module",
-                "plugin",
-                "hash",
-                "grant",
-                "provider",
-                "runner",
-                "vendor",
-                "token",
-                "sdk",
-                "acp",
-                "lm studio",
-                "vram",
-            ] {
-                assert!(!s.contains(bad), "{bad} in {s}");
-            }
-        }
-    }
-
-    /// Turned off while a game runs: the hub says false, the item is plain and unchecked.
-    #[test]
-    fn turned_off_while_a_game_runs_the_item_is_plain_and_unchecked() {
-        let mut m = Marks::default();
-        m.fact("hub.gaming", &json!(false));
-        m.fact("hub.gaming.why", &json!("game"));
-        assert_eq!(m.gaming_item().text, "Gaming mode");
-        assert!(!m.gaming_item().checked);
-        assert_eq!(m.gaming_strip_text(), None);
-    }
-
     /// The click reaches the setter the hub registered with the state the click left the item
     /// in; with none registered it only logs and puts the item back (nothing to apply).
     #[test]
@@ -1524,15 +1527,24 @@ mod tests {
     fn review_states_of_the_gaming_item() {
         let mut m = Marks::default();
         let mut states = Vec::new();
+        let off = json!({"check": "ok", "running": [], "set_aside": []});
+        m.fact("hub.gaming.games", &off);
         states.push(("A", m.gaming_item()));
         m.fact("hub.gaming", &json!(true));
         m.fact("hub.gaming.why", &json!("toggle"));
         states.push(("B", m.gaming_item()));
         m.fact("hub.gaming.why", &json!("game"));
+        m.fact(
+            "hub.gaming.games",
+            &json!({"check": "ok", "running": ["Escape from Tarkov"], "set_aside": []}),
+        );
         states.push(("C", m.gaming_item()));
         assert_eq!(states[0].1.text, "Gaming mode");
         assert!(!states[0].1.checked && states[1].1.checked && states[2].1.checked);
-        assert_eq!(states[2].1.text, "Gaming mode: game running");
+        assert_eq!(
+            states[2].1.text,
+            "Gaming mode: Escape from Tarkov is running"
+        );
         let Some(dir) = std::env::var_os("HIDEOUT_REVIEW_DIR") else {
             return;
         };

@@ -39,8 +39,6 @@ pub fn click(
 /// its own process exits. Memory only: nothing is saved, and the toggle is left as it is (while
 /// it is on, it still holds). The tray calls this in-process, like [`click`]; no pipe verb
 /// carries it, so no other program can unpause work.
-// The tray item that calls it is the next slice (gaming v2 PR B); until then only tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn not_gaming(hub: &Hub) {
     hub.act(|r| r.set_gaming_not_gaming());
 }

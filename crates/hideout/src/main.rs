@@ -447,6 +447,10 @@ fn main() {
     // `hideout.toml`; only the hub that holds the router has one.
     if let Some(hub) = started._router.clone() {
         let home = paths.root.clone();
+        let hub_not_gaming = hub.clone();
+        hideout_shell::marks::set_not_gaming_setter(Box::new(move || {
+            gaming_toggle::not_gaming(&hub_not_gaming)
+        }));
         hideout_shell::marks::set_gaming_setter(Box::new(move |on| {
             gaming_toggle::click(&home, &hub, on, |words| {
                 hideout_shell::notify::toast(

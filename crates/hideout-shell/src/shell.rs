@@ -690,6 +690,8 @@ fn on_tray(cmd: tray::Command, shared: &Shared, ctx: &egui::Context) {
         // The user's word (contract v1.41): the hub applies it and saves it; the item then
         // follows `hub.gaming`.
         tray::Command::Gaming(on) => crate::marks::gaming_click(on),
+        // Sets the games running now aside; the hub's facts then change the item.
+        tray::Command::NotGaming => crate::marks::not_gaming_click(),
         tray::Command::Quit => shared.ask_quit(ctx),
         tray::Command::StartNormally => match &shared.start_normally {
             Some(f) => {
@@ -2594,7 +2596,7 @@ impl Hub {
         if self.shared.paused.load(Ordering::Acquire) {
             items.push(Item::new("hub.paused", "Paused"));
         }
-        // Gaming mode, in the tray item's own words (they say "game running" while a game holds it).
+        // Gaming mode, in the tray item's own words (they name the game that holds it, or say it can't check).
         if let Some(text) = crate::marks::gaming_strip_text() {
             items.push(Item::new("hub.gaming", text));
         }
