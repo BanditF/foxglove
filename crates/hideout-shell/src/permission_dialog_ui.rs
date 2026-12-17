@@ -21,41 +21,68 @@ use crate::theme::Tokens;
 /// Where the dialog keeps whether the list overflowed last frame.
 pub(crate) const LIST_OVERFLOW: &str = "hideout.permission-dialog.overflow";
 
+/// Where it keeps how far the list is scrolled (points), for the tests.
+pub(crate) const LIST_OFFSET: &str = "hideout.permission-dialog.offset";
+
 /// Whether content of `content_h` is cut by a scroll area `view_h` high.
 pub(crate) fn list_overflows(content_h: f32, view_h: f32) -> bool {
     content_h > view_h + 0.5
 }
 
-/// A solid bar for this list only: always painted, inside the list's right edge, in the muted
-/// text colour (not the accent, which stays on the buttons).
+/// A solid bar for this list only, drawn in the text colour at rest, on hover and while dragged
+/// (3:1 or better on the surface in both themes), on a visible track. The accent stays on the
+/// buttons. The track is the scope's `extreme_bg_color`.
 fn list_bar_style(ui: &mut egui::Ui, t: &Tokens) {
-    let s = &mut ui.spacing_mut().scroll;
-    *s = egui::style::ScrollStyle::solid();
-    s.dormant_background_opacity = 0.35;
-    s.dormant_handle_opacity = 0.9;
-    s.active_background_opacity = 0.5;
-    s.active_handle_opacity = 1.0;
-    s.foreground_color = false;
-    ui.visuals_mut().widgets.inactive.bg_fill = c(t.text_muted);
-    ui.visuals_mut().widgets.noninteractive.bg_fill = c(t.surface);
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+    let v = ui.visuals_mut();
+    v.widgets.inactive.bg_fill = c(t.text_muted);
+    v.widgets.hovered.bg_fill = c(t.text);
+    v.widgets.active.bg_fill = c(t.text);
+    v.extreme_bg_color = c(crate::theme::meter_track(t, t.surface));
 }
 
-/// Page Up / Page Down scroll the list by a view, without moving focus (Tab already brings the
-/// focused row into view). The dialog has no text field to type in.
+/// Page Up / Page Down (no modifier: Ctrl+Page is the tab strip's) scroll the list by nine
+/// tenths of a view, without moving focus. The dialog has no text field to type in.
 fn page_keys(ui: &mut egui::Ui) {
-    let page = ui.clip_rect().height().max(40.0);
-    let (up, down) = ui.input(|i| {
-        (
-            i.key_pressed(egui::Key::PageUp),
-            i.key_pressed(egui::Key::PageDown),
-        )
-    });
+    let page = ui.clip_rect().height().max(40.0) * 0.9;
+    // The key event's own modifiers: a Page key with Ctrl, Shift or Alt is someone else's.
+    let bare = |key: egui::Key| {
+        ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+                    if *k == key && modifiers.is_none())
+            })
+        })
+    };
+    let (up, down) = (bare(egui::Key::PageUp), bare(egui::Key::PageDown));
     let dy = match (up, down) {
         (true, false) => page,
         (false, true) => -page,
         _ => return,
     };
     ui.scroll_with_delta(egui::vec2(0.0, dy));
+}
+
+/// Where the dialog remembers which row had the focus last frame.
+const LIST_FOCUS: &str = "hideout.permission-dialog.focus";
+
+/// Brings a row that just got the keyboard focus (Tab) into the list's view: egui does not do it
+/// on its own. `from` is how many ids were pushed before the list was drawn.
+fn scroll_focused_row(ui: &egui::Ui, ids: &[egui::Id], from: usize) {
+    let ctx = ui.ctx();
+    let focus_id = egui::Id::new(LIST_FOCUS);
+    let now = ctx
+        .memory(|m| m.focused())
+        .filter(|f| ids[from..].contains(f));
+    let before = ctx
+        .data(|m| m.get_temp::<Option<egui::Id>>(focus_id))
+        .flatten();
+    if now != before {
+        ctx.data_mut(|m| m.insert_temp(focus_id, now));
+        if let Some(r) = now.and_then(|f| ctx.read_response(f)) {
+            r.scroll_to_me(None);
+        }
+    }
 }
 
 fn group_colour(t: &Tokens, g: Group) -> egui::Color32 {
@@ -144,11 +171,14 @@ pub(crate) fn perm_dialog_ids(
                             if overflowed {
                                 page_keys(ui);
                             }
+                            let from = ids.len();
                             list_ui(ui, t, d, &mut ids);
+                            scroll_focused_row(ui, &ids, from);
                         })
                 })
                 .inner;
             let scroll_h = scroll.inner_rect.height();
+            ctx.data_mut(|m| m.insert_temp(egui::Id::new(LIST_OFFSET), scroll.state.offset.y));
             let now = list_overflows(scroll.content_size.y, scroll_h);
             if now != overflowed {
                 ctx.data_mut(|m| m.insert_temp(overflow_id, now));
