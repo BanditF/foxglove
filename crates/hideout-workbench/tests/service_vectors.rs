@@ -69,6 +69,14 @@ fn newer() -> Service {
     s
 }
 
+/// (#1989) Both data folders hold conversations: the older one is shown and the page says so.
+fn folder_both() -> Service {
+    let dir = scratch("folder-both");
+    let s = Service::new(Store::open(&dir).0, Engine::claude_local(MODEL), "i1");
+    let _ = std::fs::remove_dir_all(&dir);
+    s.with_folder_note(Some(hideout_workbench::migrate::Note::Both))
+}
+
 /// Three folders, six conversations, one working and one waiting.
 fn some() -> Service {
     let dir = scratch("some");
@@ -100,7 +108,7 @@ fn panel(tree: &Value) -> hideout_contract::panel::Panel {
 fn the_s1_states_pass_the_contract_and_are_kept() {
     let (none, some) = (empty(), some());
     let own = json!({"page_empty": none.page_tree(), "page_with": some.page_tree(),
-        "page_newer": newer().page_tree()});
+        "page_newer": newer().page_tree(), "page_folder_both": folder_both().page_tree()});
     let lists = json!({
         "list_empty": serde_json::to_value(none.children()).unwrap(),
         "list_groups_marks": serde_json::to_value(some.children()).unwrap(),

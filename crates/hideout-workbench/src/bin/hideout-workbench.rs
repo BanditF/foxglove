@@ -74,6 +74,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "no data folder: none of FOXGLOVE_CONFIG_DIR, HIDEOUT_DATA_ROOT, HIDEOUT_CONFIG_DIR, HIDEOUT_HOME and LOCALAPPDATA is set, or another hub than the user's started the app without its folder",
     )?;
     let mut root_lock = None;
+    let mut folder_note = None;
     let dir = match source {
         store::Source::Lab => dir,
         store::Source::OlderHub => {
@@ -89,8 +90,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("{ID}: {line}");
             }
             match choice {
-                hideout_workbench::migrate::Choice::Open { dir, lock } => {
+                hideout_workbench::migrate::Choice::Open { dir, lock, note } => {
                     root_lock = lock;
+                    folder_note = note;
                     dir
                 }
                 hideout_workbench::migrate::Choice::Refuse(why) => return Err(why.into()),
@@ -157,7 +159,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "HIDEOUT_PIPE, HIDEOUT_TOKEN and HIDEOUT_INSTANCE are not set: the hub starts modules",
     )?;
     let (read, write) = connect_pipe(&launch.pipe)?;
-    let app = Service::live(store, Engine::claude_local(&model), &launch.instance, setup);
+    let app = Service::live(store, Engine::claude_local(&model), &launch.instance, setup)
+        .with_folder_note(folder_note);
     // (A3 S2b) The warm-up's news wakes the app's one loop through its channel.
     let tx = app.sender();
     let wake = Arc::new(move || {

@@ -115,6 +115,7 @@ fn the_app_page_and_its_list_are_taken() {
         ("page_empty", "list_empty"),
         ("page_with", "list_groups_marks"),
         ("page_newer", "list_empty"),
+        ("page_folder_both", "list_empty"),
     ] {
         let b = shown(&format!("own-{own}"), own, list, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{own}: {:?}", b.said());

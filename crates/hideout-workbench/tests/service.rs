@@ -693,3 +693,134 @@ fn the_manifest_is_a_valid_hideout_app() {
     assert_eq!(m.panels[0].icon, "chat");
     assert_eq!(m.version, env!("CARGO_PKG_VERSION"));
 }
+
+/// The page's children ids, in order.
+fn page_ids(tree: &Value) -> Vec<String> {
+    tree["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_folder_note_says_its_exact_words_on_every_page_state_and_never_refuses_send() {
+    use hideout_workbench::migrate::Note;
+    let cases = [
+        (Note::Both, words::FOLDER_BOTH, true),
+        (Note::OldNewer, words::FOLDER_OLD_NEWER, true),
+        (Note::Kept, words::FOLDER_KEPT, false),
+        (Note::Torn, words::FOLDER_TORN, true),
+    ];
+    // The exact words (the plan's table), as users read them.
+    assert_eq!(
+        words::FOLDER_BOTH,
+        "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder."
+    );
+    assert_eq!(
+        words::FOLDER_OLD_NEWER,
+        "An older version of Hideout saved conversations or messages in the older folder after the move, and they aren't shown here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder."
+    );
+    assert_eq!(
+        words::FOLDER_KEPT,
+        "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual."
+    );
+    assert_eq!(
+        words::FOLDER_TORN,
+        "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help."
+    );
+    for (note, text, attention) in cases {
+        for with_list in [false, true] {
+            let root = scratch(&format!("folder-{note:?}-{with_list}"));
+            let data = root.join("data");
+            let den = root.join("den");
+            std::fs::create_dir_all(&den).unwrap();
+            if with_list {
+                let mut s = Store::open(&data).0;
+                s.put(entry(1, r"C:\Dev", "One", 1)).unwrap();
+                drop(s);
+            }
+            let mut a = app(&data).with_folder_note(Some(note));
+            let out = handshake(&mut a);
+            let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+            check_tree(tree);
+            let label = find(tree, "wb-folder").unwrap();
+            assert_eq!(label["type"], "label");
+            // Accessible name = visible text: the label's text alone, no other name prop.
+            assert_eq!(label["props"]["text"], text, "{note:?}");
+            let props = label["props"].as_object().unwrap();
+            if attention {
+                assert_eq!(props.len(), 2, "{props:?}");
+                assert_eq!(props["tone"], "attention");
+            } else {
+                assert_eq!(props.len(), 1, "{props:?}");
+            }
+            let ids = page_ids(tree);
+            assert_eq!(ids[0], "wb-heading", "{ids:?}");
+            assert_eq!(ids[1], "wb-folder", "{ids:?}");
+            // Send still works: the store is writable and the note never refuses.
+            let out = hub(
+                &mut a,
+                call(1, "ui.child.open", json!({"panel": PANEL, "new": true})),
+            );
+            let child = out[0]["result"]["child"].as_str().unwrap().to_string();
+            let panel = format!("{PANEL}.{child}");
+            hub(
+                &mut a,
+                call(
+                    2,
+                    "ui.event",
+                    json!({"panel": panel, "node": "wb-pick", "kind": "picked",
+                    "value": den.display().to_string()}),
+                ),
+            );
+            let out = hub(
+                &mut a,
+                call(
+                    3,
+                    "ui.event",
+                    json!({"panel": panel, "node": "wb-composer", "kind": "submit", "value": "Hi"}),
+                ),
+            );
+            assert!(out[0].get("error").is_none(), "{note:?}: {out:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
+#[test]
+fn the_folder_note_comes_after_the_store_line_and_is_absent_without_a_note() {
+    use hideout_workbench::migrate::Note;
+    let root = scratch("folder-order");
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("conversations.json"), b"{\"version\":9}").unwrap();
+    let mut a = app(&data).with_folder_note(Some(Note::OldNewer));
+    let out = handshake(&mut a);
+    let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+    let ids = page_ids(tree);
+    assert_eq!(
+        &ids[..3],
+        ["wb-heading", "wb-store", "wb-folder"],
+        "{ids:?}"
+    );
+    // No note: no label, in either page state.
+    let mut b = app(&data);
+    let out = handshake(&mut b);
+    let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+    assert!(find(tree, "wb-folder").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("folder-none");
+    let data = root.join("data");
+    let mut s = Store::open(&data).0;
+    s.put(entry(1, r"C:\Dev", "One", 1)).unwrap();
+    drop(s);
+    for note in [None, Some(Note::Kept)] {
+        let mut c = app(&data).with_folder_note(note);
+        let out = handshake(&mut c);
+        let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+        assert_eq!(find(tree, "wb-folder").is_some(), note.is_some());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
