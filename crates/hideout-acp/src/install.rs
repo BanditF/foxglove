@@ -144,7 +144,16 @@ impl EngineSpec {
             let damaged = || EngineProblem::Damaged {
                 path: f.path.clone(),
             };
-            let mut file = open_held(&inside(install, &f.path)?).map_err(|_| damaged())?;
+            // Access denied is not a changed file: the page's next step differs.
+            let mut file = open_held(&inside(install, &f.path)?).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    EngineProblem::Denied {
+                        path: f.path.clone(),
+                    }
+                } else {
+                    damaged()
+                }
+            })?;
             match sha256_of(&mut file) {
                 Ok(d) if d == f.sha256 => held.push(file),
                 _ => return Err(damaged()),

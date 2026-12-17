@@ -40,11 +40,25 @@ pub const START_LINE: usize = 480;
 
 /// [`bounded`] with its own limit `max`.
 pub fn bounded_to(text: &str, max: usize) -> String {
-    let one: String = text
+    one_line(&format!("{PREFIX}{text}"), max)
+}
+
+/// The longest line the app hands the hub for `hideout.log` (`module.log`, contract 1.52): it
+/// names up to three folders, the settings file and the variables seen. The hub cuts at the
+/// same length.
+pub const HUB_LINE: usize = 1000;
+
+/// `text` as one line for the hub's log: no prefix (the hub names the app), control characters
+/// as spaces, at most [`HUB_LINE`] characters.
+pub fn hub_bounded(text: &str) -> String {
+    one_line(text, HUB_LINE)
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    let line: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let line = format!("{PREFIX}{one}");
     if line.chars().count() <= max {
         return line;
     }

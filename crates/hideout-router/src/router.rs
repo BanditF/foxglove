@@ -66,6 +66,7 @@ mod events;
 mod facts;
 mod hub_queue;
 mod leases;
+mod module_log;
 pub use hub_queue::{MAX_HUB_QUEUED, NOT_STARTED};
 mod services;
 pub use services::{all_methods as host_methods, NetLost, ServiceCall, ServiceError};
@@ -555,6 +556,10 @@ pub struct Router {
     provider_load: HashMap<ConnId, usize>,
     /// The latest clock the router was given, for the remaining deadline a forward carries.
     last_now: Instant,
+    /// (v1.52) Each module's `module.log` lines in the current window.
+    module_logs: HashMap<String, module_log::Budget>,
+    /// (v1.52) All modules' `module.log` lines in the current window.
+    module_logs_all: module_log::Budget,
     /// When `hub.show` last brought a page forward (v1.19): one every [`SHOW_GAP`], hub-wide.
     last_show: Option<Instant>,
     next_call: i64,
@@ -812,6 +817,8 @@ impl Router {
             slots: HashMap::new(),
             provider_load: HashMap::new(),
             last_now: Instant::now(),
+            module_logs: HashMap::new(),
+            module_logs_all: module_log::Budget::default(),
             last_show: None,
             next_call: 1,
             queue: VecDeque::new(),
@@ -4896,6 +4903,9 @@ impl Router {
             "ui.children" => out.push(Out::Children { module, params }),
             "ui.child.set" => out.push(Out::ChildSet { module, params }),
             "ui.child.gone" => out.push(Out::ChildGone { module, params }),
+            // (v1.52) A line for the hub's own log, named by the module's id; before the hub-owned
+            // rule, which covers `module.*`.
+            hideout_contract::messages::MODULE_LOG => self.module_log(&module, &params),
             // A hub-owned name (§8.3: `net.*`, `audio.inputs.*`, `facts.*`, `channel.*` …) is the
             // hub's to send, never a module's: a module can't forge another stream's
             // `net.data`, nor a `facts.changed` for `mic.*` (v1.12, #1107 review).

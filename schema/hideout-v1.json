@@ -60,7 +60,7 @@
     "smooth",
     "pixel"
   ],
-  "spec": "1.51",
+  "spec": "1.52",
   "streams": {
     "nodes": [
       "canvas",
@@ -1111,6 +1111,20 @@
         "id"
       ],
       "title": "ModuleIdParams",
+      "type": "object"
+    },
+    "messages.ModuleLog": {
+      "additionalProperties": false,
+      "description": "`module.log` (M → H, notification, v1.52, §7.5): one line for the hub's own log\n(`hideout.log`), for a problem the user sees whose cause the module knows (an engine it\ncouldn't start, and where it looked). The hub writes it as a warning named by the sending\nmodule's id (never a name the module gives), cleaned to one line (`module::clean_line`), cut to\n[`MODULE_LOG_CHARS`] and at most [`MODULE_LOG_LINES`] per [`MODULE_LOG_WINDOW_S`]. It shows\nnothing to the user. A module MUST NOT put a prompt, chat text, a key or a token in it. A hub\nolder than 1.52 drops it (with a line of its own: a hub-owned name).",
+      "properties": {
+        "line": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "title": "ModuleLog",
       "type": "object"
     },
     "messages.ModuleReady": {

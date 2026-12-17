@@ -177,7 +177,12 @@ fn engine_states() -> Vec<(&'static str, Value)> {
         ),
         (
             "engines_not_installed",
-            engines_page(Readiness::NotInstalled, false),
+            engines_page(
+                Readiness::NotInstalled {
+                    why: hideout_acp::model::EngineFilesWhy::NoProgram,
+                },
+                false,
+            ),
         ),
         ("engines_reserved", engines_page(Readiness::Ready, true)),
         (

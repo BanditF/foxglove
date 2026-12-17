@@ -11,7 +11,7 @@ from typing import Any, ClassVar, Literal, Optional, Union
 from ._model import Model
 
 HUB = '1.18'
-SPEC = '1.51'
+SPEC = '1.52'
 # The published icon names (unknown draws the generic 'module' icon) and tone words.
 ICONS = ('module', 'battery', 'bell', 'bluetooth', 'book', 'brush', 'calendar', 'camera', 'chart', 'chat', 'cloud', 'folder', 'gamepad', 'gear', 'headphones', 'image', 'info', 'key', 'keyboard', 'lights', 'link', 'lock', 'mic', 'music', 'palette', 'play', 'screen', 'sparkle', 'speaker', 'terminal', 'timer', 'video', 'wifi')
 TONES = ('neutral', 'active', 'live', 'ok', 'attention', 'off')
@@ -613,6 +613,24 @@ class ModuleIdParams(Model):
     FIELDS: ClassVar[dict] = {
         'id': ('id', 'str'),
     }
+
+
+@dataclass(kw_only=True)
+class ModuleLog(Model):
+    """`module.log` (M → H, notification, v1.52, §7.5): one line for the hub's own log
+(`hideout.log`), for a problem the user sees whose cause the module knows (an engine it
+couldn't start, and where it looked). The hub writes it as a warning named by the sending
+module's id (never a name the module gives), cleaned to one line (`module::clean_line`), cut to
+[`MODULE_LOG_CHARS`] and at most [`MODULE_LOG_LINES`] per [`MODULE_LOG_WINDOW_S`]. It shows
+nothing to the user. A module MUST NOT put a prompt, chat text, a key or a token in it. A hub
+older than 1.52 drops it (with a line of its own: a hub-owned name)."""
+
+    line: str
+
+    FIELDS: ClassVar[dict] = {
+        'line': ('line', 'str'),
+    }
+    CLOSED: ClassVar[bool] = True
 
 
 @dataclass(kw_only=True)
@@ -1446,6 +1464,7 @@ TYPES = {
     'messages.ModuleDrain': ModuleDrain,
     'messages.ModuleGrants': ModuleGrants,
     'messages.ModuleIdParams': ModuleIdParams,
+    'messages.ModuleLog': ModuleLog,
     'messages.ModuleReady': ModuleReady,
     'messages.ModuleRegister': ModuleRegister,
     'messages.Recovery': Recovery,

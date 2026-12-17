@@ -82,6 +82,10 @@ pub enum Input {
     },
     /// The Engines section's Test answered.
     Tested(Readiness),
+    /// A line for the hub's own log (`module.log`, contract 1.52): why the engine couldn't be
+    /// used, where it was looked for and which variables the app saw. Already one bounded line,
+    /// no prompt, no key.
+    HubLog(String),
     /// (A3 S2b) The local route's warm-up has news: the loop sends its hub calls, draws its
     /// status line and takes its idle deadline again.
     Wake,
@@ -475,17 +479,105 @@ pub fn engine_line(lookup: &crate::settings::Lookup) -> String {
     )
 }
 
+/// Test's one check of the engine's files ([`crate::engines::engine_check`]): the card's case
+/// and the cause for the log lines ("Test: ..."), or None when the engine matches its pins.
+pub fn test_check(setup: &Setup) -> Option<(EngineFilesWhy, String)> {
+    let saved = setup
+        .lookup
+        .as_ref()
+        .is_some_and(|l| matches!(l.via, crate::settings::Via::Setting(_)));
+    crate::engines::engine_check(&setup.spec, setup.install.as_deref(), saved)
+        .map(|(why, cause)| (why, format!("Test: {cause}")))
+}
+
+/// (#2015) Test's stderr line for a failed check's `cause` (from [`test_check`]).
+pub fn test_line_for(setup: &Setup, cause: &str) -> String {
+    start_line(cause, setup.lookup.as_ref())
+}
+
 /// (#2015) The line Test logs when the engine isn't installed (None: it is).
 pub fn test_line(setup: &Setup) -> Option<String> {
-    let why = crate::engines::engine_problem(&setup.spec, setup.install.as_deref())?;
-    Some(start_line(&format!("Test: {why}"), setup.lookup.as_ref()))
+    test_check(setup).map(|(_, cause)| test_line_for(setup, &cause))
+}
+
+/// The line Test hands the hub's log when the engine isn't installed (None: it is): the
+/// failed check, every place looked in and the variables seen ([`hub_line`]).
+pub fn test_hub_line(setup: &Setup) -> Option<String> {
+    test_check(setup).map(|(_, cause)| hub_line(&cause, setup))
+}
+
+/// The variables the engine lookup reads, as the app saw them: set or unset, never a value. PATH
+/// only as its number of entries (it is not used to find the engine; the count shows whether
+/// the app got a full environment). `HIDEOUT_PIPE` only as whose hub it names.
+pub fn env_summary(var: &dyn Fn(&str) -> Option<OsString>) -> String {
+    let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+    let path = var("PATH")
+        .map(|p| {
+            std::env::split_paths(&p)
+                .filter(|e| !e.as_os_str().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    let mut parts = vec![format!("PATH entries {path} (not used to find the engine)")];
+    for k in [
+        "LOCALAPPDATA",
+        "HIDEOUT_HOME",
+        "HIDEOUT_CONFIG_DIR",
+        "FOXGLOVE_CONFIG_DIR",
+    ] {
+        parts.push(format!("{k} {}", if set(k) { "set" } else { "unset" }));
+    }
+    let pipe = match var("HIDEOUT_PIPE").map(|p| p.to_string_lossy().into_owned()) {
+        Some(p) if p.is_empty() => "unset",
+        Some(p) if crate::store::names_another_hub(&p) => "another hub's",
+        Some(_) => "the user's hub",
+        None => "unset",
+    };
+    parts.push(format!("HIDEOUT_PIPE {pipe}"));
+    parts.join(", ")
+}
+
+impl Setup {
+    /// The variables this setup's engines are built from: the test's map, else the process's.
+    fn var(&self, k: &str) -> Option<OsString> {
+        match &self.parent {
+            Some(p) => p(k),
+            None => std::env::var_os(k),
+        }
+    }
+}
+
+/// The line for `hideout.log` when the engine can't be used: the engine, the cause, every place
+/// looked in with what each look found, and the variables seen ([`env_summary`]). One bounded
+/// line ([`crate::diag::HUB_LINE`]); folder names, no prompt, no key, no variable's value. The
+/// variables come before the places, so a cut at the end never drops them.
+pub fn hub_line(cause: &str, setup: &Setup) -> String {
+    let spec = &setup.spec;
+    let places = match &setup.lookup {
+        Some(l) => l.candidates(spec),
+        None => match &setup.install {
+            Some(f) => format!(
+                "{}: {} (how it was chosen is not known)",
+                f.display(),
+                crate::settings::look(f, &spec.program).phrase()
+            ),
+            None => "no folder".into(),
+        },
+    };
+    let env = env_summary(&|k| setup.var(k));
+    crate::diag::hub_bounded(&format!(
+        "engine {} {} ({}) can't be used: {cause}; env: {env}; looked for it in: {places}",
+        spec.id, spec.version, spec.program
+    ))
 }
 
 /// (#2015) The install folder, after the quick look at it. A refusal keeps its cause: the log
-/// line names the folder and its source, and the failure says which check failed.
-fn quick_look(setup: &Setup) -> Result<PathBuf, NotStarted> {
+/// line names the folder and its source, the hub's log gets [`hub_line`], and the failure says
+/// which check failed (not set up, the saved folder gone, or access denied).
+fn quick_look(setup: &Setup, tx: &Sender<Input>) -> Result<PathBuf, NotStarted> {
     let no = |why: EngineFilesWhy, cause: String| {
         eprintln!("{}", start_line(&cause, setup.lookup.as_ref()));
+        let _ = tx.send(Input::HubLog(hub_line(&cause, setup)));
         NotStarted::Refused(Failure::EngineFiles(why))
     };
     let Some(install) = setup.install.clone() else {
@@ -500,11 +592,27 @@ fn quick_look(setup: &Setup) -> Result<PathBuf, NotStarted> {
             "this build has no list of the engine's files".into(),
         ));
     }
-    let program = install.join(&setup.spec.program);
-    if !program.is_file() {
+    let found = crate::settings::look(&install, &setup.spec.program);
+    if found != crate::settings::Found::There {
+        // The folder saved in `engine_install` is the user's (or On-call's) choice: it moved or
+        // went. Any other folder is Hideout's default place, where nothing was set up.
+        let saved = setup
+            .lookup
+            .as_ref()
+            .is_some_and(|l| matches!(l.via, crate::settings::Via::Setting(_)));
+        let why = match found {
+            crate::settings::Found::Denied => EngineFilesWhy::Blocked,
+            _ if saved => EngineFilesWhy::SavedGone,
+            _ => EngineFilesWhy::NoProgram,
+        };
         return Err(no(
-            EngineFilesWhy::NoProgram,
-            format!("the program {} is not there", setup.spec.program),
+            why,
+            format!(
+                "the program {} at {}: {}",
+                setup.spec.program,
+                install.display(),
+                found.phrase()
+            ),
         ));
     }
     Ok(install)
@@ -516,7 +624,7 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
     // A quick look before the route loads a model for minutes: an engine with no pins, or no
     // program where the setting points, can't start (review 1764 S2). The full check of every
     // pinned file still runs in `Engine::start`.
-    let install = quick_look(setup)?;
+    let install = quick_look(setup, tx)?;
     stopped(&job.stop)?;
     let (prepared, route_spec, _idle_s) = if let Some(warm) = &job.warm {
         // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
@@ -604,7 +712,7 @@ fn run_key(
     tx: &Sender<Input>,
 ) -> Result<Started, NotStarted> {
     let refused = NotStarted::Refused;
-    let install = quick_look(setup)?;
+    let install = quick_look(setup, tx)?;
     stopped(&job.stop)?;
     let env = setup.key_env(key).map_err(refused)?;
     // A Stop pressed while the block was built: nothing starts, and the block is dropped.
@@ -645,6 +753,11 @@ fn open(
     )
     .map_err(|e| {
         eprintln!("{}", start_line(&e.to_string(), setup.lookup.as_ref()));
+        // Only a refusal on the engine's files or its start goes to the hub's log, never an
+        // engine's answer (which could carry text).
+        if !matches!(e, hideout_acp::StartError::Call(_)) {
+            let _ = tx.send(Input::HubLog(hub_line(&e.to_string(), setup)));
+        }
         refused(e.failure())
     })?;
     let engine = Arc::new(engine);

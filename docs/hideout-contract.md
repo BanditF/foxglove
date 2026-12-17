@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.51** (v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.52** (v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,14 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.52** (Workbench: why Claude's program wasn't found reaches `hideout.log`), hub stays **1.18**:
+  one new module-to-hub notification, `module.log` `{line}` (§7.5, §8.8). The hub writes `line` to
+  its own log as a warning named by the sending module's id, hidden characters removed, cut to
+  1000 characters, at most 20 lines per module and 60 from all modules in 600 s (then one "more
+  lines dropped" line). It is never forwarded, never shown to the user, and carries no prompt,
+  chat text, key or token. A hub
+  older than 1.52 drops it as a hub-owned `module.*` name (and logs that it did), so a module needs
+  nothing newer to send it.
 - **1.51** (#1774, a page's `new` button tells the app where it was pressed), hub **1.18**: one
   optional field and one hub behaviour, no new message, prop, manifest key, error id or
   permission. What must hold:
@@ -3293,6 +3301,26 @@ LSP-style: capabilities and versions are exchanged once.
 
 A module that doesn't send `module.ready` within 30 s of start is treated as crashed.
 
+**A line for the hub's log (v1.52).** A running module may send `module.log {line}` (a notification) when
+the user sees a problem whose cause the module knows (for the Workbench: why Claude's helper program
+couldn't be used, and every place it looked). The rules:
+
+- Only a registered module's connection is heard. The hub names the line by **that connection's
+  module id**, never by anything in the message, and writes it to its own log (`hideout.log`) as a
+  warning. A `module.log` from an outside tool, an MCP client or a connection not yet registered is
+  ignored.
+- The hub keeps one line: control characters, bidirectional controls and marks, zero-width and other
+  hidden characters, and line or paragraph separators are removed (the same cleaning as every other
+  text a program hands the hub to log); runs of white space become one space; the line is cut to
+  **1000 characters** with "…". An empty line is dropped.
+- At most **20 lines per module id in 600 s**, and **60 from all modules together** (the window is read from the clock each message brings;
+  no timer). The 21st writes one line saying more were dropped; the rest of that window is dropped
+  without a line. A restart of the module does not reset its window.
+- It is never forwarded, broadcast, answered or shown to the user, and it changes nothing.
+- A module **MUST NOT** put a prompt, chat text, file contents, a key, a token or a variable's value in it,
+  and **MUST NOT** depend on it: its own stderr line and its page say the same thing to the user.
+- A hub older than 1.52 drops it as a hub-owned `module.*` name, with a warning of its own.
+
 ### 7.6 Hot swap
 
 An upgrade, a rollback, a reload or a dev rebuild. Four steps (design §4.5):
@@ -3876,8 +3904,8 @@ Rules:
   −32601. `mic.*` facts are the hub's: `facts.set` on one is refused (error 5). A module's
   notification whose name is hub-owned (`net.*`, `audio.inputs.*`, (v1.13) `apps.*` and
   `app.window.*`, (v1.14) `lease.closed`, `facts.*`, `channel.*`,
-  `ui.*` beyond `ui.patch` and `ui.badge`, `module.*` beyond `module.ready` and
-  `module.idle` …) is dropped, never forwarded to a lease holder (§8.5) or broadcast: a module
+  `ui.*` beyond `ui.patch` and `ui.badge`, `module.*` beyond `module.ready`,
+  `module.idle` and (v1.52) `module.log` …) is dropped, never forwarded to a lease holder (§8.5) or broadcast: a module
   can't forge another stream's `net.data` or a `mic.*` change.
 
 ### 8.4 Direct channels (data plane)
@@ -4160,8 +4188,8 @@ Rules:
   module's route covers the name. Anything else is dropped without an answer. For an `adopted`
   module (no catalog entry, §6.3) an event therefore passes only if its name is under a
   `method:` line of its manifest's `provides`: a manifest that lists only exact call names
-  sends no event under any other name. `module.ready`, `module.idle`, `ui.patch` and
-  `ui.badge` are messages to the hub, with their own rules.
+  sends no event under any other name. `module.ready`, `module.idle`, (v1.52) `module.log`,
+  `ui.patch` and `ui.badge` are messages to the hub, with their own rules.
 
 ### 8.6 Discovery
 
@@ -4258,6 +4286,7 @@ Every message named in this spec. "M" = module, "H" = hub, "T" = outside tool, "
 | `module.ready` | M → H | notification | `{instance}` | — | — |
 | `module.drain` | H → M | call | `{reason: "update" \| "rollback" \| "reload" \| "disable" \| "remove"}` | `{state: "done"}` or `{state: "busy", reason}` | — |
 | `module.idle` | M → H | notification | `{}` | — | — (after a `busy` drain) |
+| `module.log` (v1.52) | M → H | notification | `{line}` (one line for the hub's log: no prompt, chat text, key or token) | — | — (cut to 1000 characters, 20 lines per 600 s per module, 60 from all modules) |
 | `state.export` | H → M | call | `{}` | `{blob}` (≤ 256 KiB, base64) or `null` | — |
 | `state.import` | H → M | call | `{blob, from_version}` | `{}` | — |
 | `module.exit` | H → M | notification | `{reason}` | — (exit 0 within 5 s, or the Job ends it) | — |

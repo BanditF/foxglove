@@ -1388,7 +1388,7 @@
               "type": "label",
               "id": "t0-why",
               "props": {
-                "text": "Hideout doesn't know where Claude is on this PC, so your message wasn't sent. Open Engines and press Test. If it still says Claude isn't installed, reinstall Hideout, then press Retry.",
+                "text": "Claude's helper program isn't installed on this PC, so your message wasn't sent. Every conversation needs it, including ones that use the model on this PC. This version of Hideout can't install it yet: ask whoever set up Hideout on this PC to install it, then press Retry.",
                 "tone": "attention"
               }
             },
@@ -1485,7 +1485,201 @@
               "type": "label",
               "id": "t0-why",
               "props": {
-                "text": "Hideout couldn't find Claude's program on this PC, so your message wasn't sent. Open Engines and press Test. If it still says Claude isn't installed, reinstall Hideout, then press Retry.",
+                "text": "Claude's helper program isn't installed on this PC, so your message wasn't sent. Every conversation needs it, including ones that use the model on this PC. This version of Hideout can't install it yet: ask whoever set up Hideout on this PC to install it, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "engine_files_saved_gone": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "The folder set for Claude's helper program doesn't have it any more, so your message wasn't sent. Put it back in that folder, then press Retry.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "row",
+              "id": "t0-failed-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "t0-retry",
+                  "props": {
+                    "label": "Retry",
+                    "focus_after": "wb-state"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "engine_files_blocked": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-failed",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-why",
+              "props": {
+                "text": "Windows didn't let Hideout open Claude's helper program, so your message wasn't sent. Check that your security software allows it, then press Retry.",
                 "tone": "attention"
               }
             },
@@ -1679,7 +1873,7 @@
               "type": "label",
               "id": "t0-why",
               "props": {
-                "text": "Claude's files on this PC don't match this version of Hideout, so your message wasn't sent. Reinstall Hideout, then press Retry.",
+                "text": "Claude's helper program on this PC isn't the one this version of Hideout expects, so your message wasn't sent. Ask whoever set up Hideout on this PC to put back the matching files, then press Retry.",
                 "tone": "attention"
               }
             },

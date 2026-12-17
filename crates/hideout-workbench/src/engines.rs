@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use hideout_acp::model::EngineFilesWhy;
 use hideout_acp::EngineSpec;
 use serde_json::{json, Value};
 
@@ -85,13 +86,7 @@ pub fn readiness_words(r: &Readiness, engine: &str) -> (String, &'static str) {
             ),
             "attention",
         ),
-        Readiness::NotInstalled => (
-            format!(
-                "{engine} isn't installed on this PC. Press Test. If it still says this, \
-                 reinstall Hideout."
-            ),
-            "attention",
-        ),
+        Readiness::NotInstalled { why } => (engine_files_words(why, engine), "attention"),
     }
 }
 
@@ -215,14 +210,80 @@ pub fn section_say(
 /// Whether the engine's install at `install` matches its pins (Test's engine check). An
 /// install not known yet is not installed.
 pub fn engine_installed(spec: &EngineSpec, install: Option<&Path>) -> bool {
-    install.is_some_and(|dir| spec.verify(dir).is_ok())
+    engine_check(spec, install, false).is_none()
 }
 
 /// (#2015) Why the engine at `install` isn't installed, as one phrase for the log (None: it
 /// is). The same check as [`engine_installed`].
 pub fn engine_problem(spec: &EngineSpec, install: Option<&Path>) -> Option<String> {
-    match install {
-        None => Some("no folder to look for the engine in".into()),
-        Some(dir) => spec.verify(dir).err().map(|e| e.to_string()),
+    engine_check(spec, install, false).map(|(_, why)| why)
+}
+
+/// The Engines check, once: which of the card's cases it is and one phrase for the log, or None
+/// when the engine matches its pins. `saved`: the folder came from `engine_install`, so a
+/// missing program there is the saved folder gone. Hashes the engine's files at most once, and
+/// never looks at a network or device folder.
+pub fn engine_check(
+    spec: &EngineSpec,
+    install: Option<&Path>,
+    saved: bool,
+) -> Option<(EngineFilesWhy, String)> {
+    use hideout_acp::EngineProblem as P;
+    let Some(dir) = install else {
+        return Some((
+            EngineFilesWhy::NoFolder,
+            "no folder to look for the engine in".into(),
+        ));
+    };
+    if crate::settings::not_local(dir) {
+        let why = if saved {
+            EngineFilesWhy::SavedGone
+        } else {
+            EngineFilesWhy::NoProgram
+        };
+        return Some((why, crate::settings::Found::NotLooked.phrase()));
+    }
+    let e = spec.verify(dir).err()?;
+    let why = match &e {
+        P::NotInstalled if saved => EngineFilesWhy::SavedGone,
+        P::NotInstalled => EngineFilesWhy::NoProgram,
+        P::NotPinned => EngineFilesWhy::NotPinned,
+        P::Damaged { path } => EngineFilesWhy::Changed { file: path.clone() },
+        P::Denied { .. } => EngineFilesWhy::Blocked,
+        P::Spec(_) => EngineFilesWhy::CantStart,
+    };
+    Some((why, e.to_string()))
+}
+
+/// The Engines value for an engine whose check failed: the same case the card would show, in
+/// Test's words (no message was sent).
+pub fn engine_files_words(why: &EngineFilesWhy, engine: &str) -> String {
+    match why {
+        EngineFilesWhy::NoFolder | EngineFilesWhy::NoProgram => format!(
+            "{engine}'s helper program isn't installed on this PC. Every conversation needs it. \
+             This version of Hideout can't install it yet: ask whoever set up Hideout on this \
+             PC, then press Test."
+        ),
+        EngineFilesWhy::SavedGone => format!(
+            "The folder set for {engine}'s helper program doesn't have it any more. Put it back \
+             in that folder, then press Test."
+        ),
+        EngineFilesWhy::Blocked => format!(
+            "Windows didn't let Hideout open {engine}'s helper program. Check that your \
+             security software allows it, then press Test."
+        ),
+        EngineFilesWhy::NotPinned => format!(
+            "This version of Hideout can't check {engine}'s files. Update or reinstall \
+             Hideout, then press Test."
+        ),
+        EngineFilesWhy::Changed { .. } => format!(
+            "{engine}'s helper program on this PC isn't the one this version of Hideout \
+             expects. Ask whoever set up Hideout on this PC to put back the matching files, \
+             then press Test."
+        ),
+        EngineFilesWhy::CantStart => format!(
+            "{engine} wouldn't start on this PC. Press Test. If it fails again, restart Hideout, \
+             then press Test."
+        ),
     }
 }

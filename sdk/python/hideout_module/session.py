@@ -250,6 +250,11 @@ class Session:
         """`module.idle` (§7.6): the work a busy drain waited for has ended."""
         self.notify("module.idle", {})
 
+    def module_log(self, line: str):
+        """`module.log` (§7.5): one line for the hub's own log. Never a prompt, chat text, a key,
+        a token or a variable's value."""
+        self.notify("module.log", {"line": line})
+
     def set_fact(self, params):
         return self.request("facts.set", params)
 

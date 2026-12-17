@@ -18,6 +18,7 @@
 //!   usual), gaming and the reservation win at every step, and another app's model and an
 //!   unload that didn't happen are never forgotten or touched.
 
+use hideout_acp::model::EngineFilesWhy;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -351,10 +352,10 @@ fn the_tool_never_runs_for_a_read() {
     // Test with the server up, then down; prepare with the model already loaded.
     let m = Fake::new();
     let r = route();
-    assert_eq!(r.test(&m, true), Readiness::Ready);
+    assert_eq!(r.test(&m, None), Readiness::Ready);
     m.up.set(false);
     assert_eq!(
-        r.test(&m, true),
+        r.test(&m, None),
         Readiness::ServerStopped {
             server: "LM Studio".into()
         }
@@ -737,14 +738,14 @@ fn a_missing_tool_with_the_server_up_says_to_reinstall() {
         "LM Studio's command-line tool isn't on this PC. Reinstall LM Studio, then press Retry."
     );
     assert_eq!(
-        r.test(&m, true),
+        r.test(&m, None),
         Readiness::ToolMissing {
             server: "LM Studio".into()
         }
     );
     // A model already loaded needs no tool.
     m.set_loaded(QWEN4, None);
-    assert_eq!(r.test(&m, true), Readiness::Ready);
+    assert_eq!(r.test(&m, None), Readiness::Ready);
     assert!(prepare(&mut r, &m).0.is_ok());
 }
 
@@ -796,10 +797,15 @@ fn a_reply_cut_by_the_reservation_says_so() {
 fn test_says_what_is_missing() {
     let r = route();
     let m = Fake::new();
-    assert_eq!(r.test(&m, false), Readiness::NotInstalled);
+    assert_eq!(
+        r.test(&m, Some(EngineFilesWhy::NoProgram)),
+        Readiness::NotInstalled {
+            why: EngineFilesWhy::NoProgram
+        }
+    );
     m.models.borrow_mut().clear();
     assert_eq!(
-        r.test(&m, true),
+        r.test(&m, None),
         Readiness::NeedsModel {
             model: QWEN4.into(),
             server: "LM Studio".into()
@@ -811,7 +817,7 @@ fn test_says_what_is_missing() {
     };
     m.up.set(false);
     assert_eq!(
-        r.test(&m, true),
+        r.test(&m, None),
         Readiness::NeedsServer {
             server: "LM Studio".into()
         }

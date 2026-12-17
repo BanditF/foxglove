@@ -404,6 +404,38 @@ pub struct HubNotify {
     pub level: NotifyLevel,
 }
 
+/// The method name of [`ModuleLog`] (v1.52).
+pub const MODULE_LOG: &str = "module.log";
+
+/// The longest `line` of a [`ModuleLog`] the hub keeps, in characters (v1.52): a longer one is
+/// cut with an ellipsis.
+pub const MODULE_LOG_CHARS: usize = 1000;
+
+/// The most `module.log` lines the hub keeps from one module in [`MODULE_LOG_WINDOW_S`]
+/// seconds (v1.52); past it, one line says that more were dropped.
+pub const MODULE_LOG_LINES: usize = 20;
+
+/// The most `module.log` lines the hub keeps from all modules together in
+/// [`MODULE_LOG_WINDOW_S`] seconds (v1.52), so one noisy app can't turn `hideout.log` over and
+/// push the hub's own lines out; past it, one line says that more were dropped.
+pub const MODULE_LOG_HUB_LINES: usize = 60;
+
+/// The window of [`MODULE_LOG_LINES`] and [`MODULE_LOG_HUB_LINES`], in seconds.
+pub const MODULE_LOG_WINDOW_S: u64 = 600;
+
+/// `module.log` (M → H, notification, v1.52, §7.5): one line for the hub's own log
+/// (`hideout.log`), for a problem the user sees whose cause the module knows (an engine it
+/// couldn't start, and where it looked). The hub writes it as a warning named by the sending
+/// module's id (never a name the module gives), cleaned to one line (`module::clean_line`), cut to
+/// [`MODULE_LOG_CHARS`] and at most [`MODULE_LOG_LINES`] per [`MODULE_LOG_WINDOW_S`]. It shows
+/// nothing to the user. A module MUST NOT put a prompt, chat text, a key or a token in it. A hub
+/// older than 1.52 drops it (with a line of its own: a hub-owned name).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleLog {
+    pub line: String,
+}
+
 /// The method name of [`HubShow`] (v1.19).
 pub const HUB_SHOW: &str = "hub.show";
 
@@ -822,6 +854,7 @@ pub fn check_params(method: &str, params: &serde_json::Value) -> Result<(), Stri
         "action.invoke" => typed::<ActionInvoke>(params),
         "settings.set" => typed::<SettingsSet>(params),
         "hub.notify" => typed::<HubNotify>(params),
+        MODULE_LOG => typed::<ModuleLog>(params),
         "channel.open" => typed::<ChannelOpen>(params),
         "channel.create" => typed::<ChannelCreate>(params),
         // A consumer lost a channel it was handed (section 8.4, v1.24).
@@ -1081,5 +1114,17 @@ mod tests {
         }
         // Odd printable text is an id and nothing more: no path is read from it.
         assert!(from_node_ok(r"\?\C:\x"));
+    }
+
+    #[test]
+    fn module_log_params() {
+        assert!(check_params(MODULE_LOG, &json!({"line": "engine: x"})).is_ok());
+        for bad in [
+            json!({}),
+            json!({"line": 3}),
+            json!({"line": "x", "level": "error"}),
+        ] {
+            assert!(check_params(MODULE_LOG, &bad).is_err(), "{bad}");
+        }
     }
 }

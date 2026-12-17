@@ -115,7 +115,7 @@ fn the_real_machine_reads_tests_and_uses_a_loaded_model() {
     let m = RealMachine::new(&s);
     assert!(!m.tool_present());
     let mut r = LocalRoute::new(s);
-    assert_eq!(r.test(&m, true), Readiness::Ready);
+    assert_eq!(r.test(&m, None), Readiness::Ready);
     let p = r
         .prepare(&m, false, &AtomicBool::new(false), &mut |_| {
             panic!("no step")
@@ -141,7 +141,7 @@ fn the_real_machine_with_nothing_there_needs_the_server_and_honours_the_reservat
     let m = RealMachine::new(&s);
     let mut r = LocalRoute::new(s);
     assert_eq!(
-        r.test(&m, true),
+        r.test(&m, None),
         Readiness::NeedsServer {
             server: "LM Studio".into()
         }
