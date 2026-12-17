@@ -23,10 +23,10 @@ pub mod install;
 pub mod job;
 pub mod outputs;
 pub mod pin;
+pub mod setup;
 pub mod socket;
 pub mod template;
 pub mod times;
-pub mod setup;
 
 /// The shipped pin: the version, the archive and its SHA-256, the hosts, the model files.
 pub const PIN_TOML: &str = include_str!("../runtimes/comfyui.toml");
