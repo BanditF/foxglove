@@ -27,7 +27,7 @@
 //!   says what to do. Files still in use keep a line with **Try again** on the Workbench page.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -48,7 +48,7 @@ pub const FORGET: &str = "vulpes.conversations.forget";
 /// The group's id in the list (folder groups are `f-…`).
 pub const GROUP: &str = "earlier";
 /// The id of a page's New button (a hub of contract 1.40 never sends a click for it).
-const NEW_NODE: &str = "wb-new";
+pub const NEW_NODE: &str = "wb-new";
 /// A row's id: `e-` and Thicket's 32 hex digits (the app's own are 32 hex digits alone).
 pub const ROW: &str = "e-";
 /// Rows listed at most: the rest of the list's 500 stay the app's own.
@@ -100,13 +100,17 @@ pub mod words {
     pub const DELETE_FOREVER: &str = "Delete forever";
     pub const FROM: &str = "This conversation is from Thicket and can only be read here. To go \
                             on, start a new conversation in the same folder.";
-    /// The folder has no group in the list, so no button keeps it: the way on is the list's New
-    /// and the draft's own folder button.
-    pub const FROM_NO_GROUP: &str = "This conversation is from Thicket and can only be read here. \
+    /// The folder is shown but can't be used as it stands (cut, a network or odd form, gone or
+    /// not openable), so no button keeps it: the way on is the list's New and the draft's own
+    /// folder button.
+    pub const FROM_PICK: &str = "This conversation is from Thicket and can only be read here. \
         To go on, press New conversation at the top of the list, then use Choose folder… \
         to pick the folder below.";
+    /// Thicket recorded no folder, so there is no "same folder" to go on in.
+    pub const FROM_NONE: &str = "This conversation is from Thicket and can only be read here. \
+        To go on, press New conversation at the top of the list.";
     pub const FOLDER: &str = "Folder";
-    /// The page button under the folder when the folder has a group in the list.
+    /// The page button under the folder when the folder can be used.
     pub const NEW_HERE: &str = "New conversation here";
     /// The answer to a plain press (an older hub draws the button without the new-page
     /// behaviour): this button can't work there, and where the working one is.
@@ -477,14 +481,98 @@ struct Page {
     /// A plain press of the page's New button reached the app: the line says where the
     /// working one is.
     hint: bool,
-    /// The folder's group in the app's list, when it has one: the button carries it.
-    group: Option<String>,
+    /// The folder could be used as drawn last (a usable path that is a folder now): the page
+    /// has the New conversation here button. The press checks again.
+    usable: bool,
 }
 
-/// The folder's group id, when the app's list has that group.
-fn group_of(groups: &HashSet<String>, path: Option<&str>) -> Option<String> {
-    let id = crate::service::group_id(path?);
-    groups.contains(&id).then_some(id)
+/// What [`here_folder`] found for the folder of an earlier conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Here {
+    /// A folder that exists, written the way it will be used.
+    Usable(String),
+    /// Not a plain folder on a drive of this PC; the disk was not asked.
+    NotAPath,
+    /// Not there (or not a folder) now.
+    Gone,
+    /// There may be one, but the disk won't say (not allowed, not ready).
+    CantOpen,
+}
+
+/// Names Windows keeps for devices; with or without an extension they are not folders.
+const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+/// Whether `name` (one path component) is a device name: `CON`, `nul.txt`, `COM1`, `LPT9`,
+/// `COM\u{b9}`, in any case.
+fn device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_uppercase();
+    if DEVICES.contains(&stem.as_str()) {
+        return true;
+    }
+    let mut it = stem.chars();
+    let head: String = it.by_ref().take(3).collect();
+    matches!(head.as_str(), "COM" | "LPT")
+        && matches!(it.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+        && it.next().is_none()
+}
+
+/// Whether `path` is a plain absolute folder path on a drive letter, judged from its text alone:
+/// no disk, network or system call. The shape rules (#1774): written whole (`path_of`'s
+/// rules), `X:\` or `X:/` first, no `..` or `.`, no `~` short name, no `:` after the drive
+/// letter (a data stream), no component that ends in a dot or a space or holds a character
+/// Windows doesn't allow in names, no device name, and no empty component but a last one.
+/// `\\server\share`, `\\?\C:\` and `\\.\` forms, `C:proj` and `\proj` all fail the first rule.
+fn plain_path(path: &str) -> bool {
+    let whole = !path.trim().is_empty()
+        && path.len() <= 1000
+        && path.chars().all(|c| !c.is_control())
+        && visible::visible(path, true) == path;
+    if !whole {
+        return false;
+    }
+    let b = path.as_bytes();
+    if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+    {
+        return false;
+    }
+    // The std rules too: no `..`, no `~`, only a plain drive (also true of every other prefix).
+    if foxglove_plugin::hideout::odd_path(Path::new(path)) {
+        return false;
+    }
+    let rest = &path[3..];
+    let rest = rest.strip_suffix(['\\', '/']).unwrap_or(rest);
+    if rest.is_empty() {
+        return true;
+    }
+    rest.split(['\\', '/']).all(|c| {
+        !c.is_empty()
+            && c != "."
+            && c != ".."
+            && !c.ends_with(['.', ' '])
+            && !c.contains(['~', ':', '<', '>', '"', '|', '?', '*'])
+            && !device_name(c)
+    })
+}
+
+/// Whether the folder `path` can start a conversation, as it is now: the shape first (text
+/// only, so a hostile folder can't make the app reach a network share or a device), then one
+/// `metadata` call. A junction or link to a folder is followed, the same as for a folder
+/// picked with Choose folder.
+pub fn here_folder(path: &str) -> Here {
+    here_with(path, |p| std::fs::metadata(p).map(|m| m.is_dir()))
+}
+
+/// [`here_folder`] with the disk call given, so a test can see that it is not made.
+pub(crate) fn here_with(path: &str, is_dir: impl FnOnce(&Path) -> std::io::Result<bool>) -> Here {
+    if !plain_path(path) {
+        return Here::NotAPath;
+    }
+    match is_dir(Path::new(path)) {
+        Ok(true) => Here::Usable(path.to_string()),
+        Ok(false) => Here::Gone,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Here::Gone,
+        Err(_) => Here::CantOpen,
+    }
 }
 
 /// A thumbnail to make.
@@ -600,8 +688,6 @@ pub struct Earlier {
     /// Hashes sent, oldest first, with their sizes ([`SENT_BYTES`] in all at most).
     sent: VecDeque<(String, usize)>,
     effects: Vec<Effect>,
-    /// The ids of the groups the app's list has now.
-    groups: HashSet<String>,
 }
 
 impl Default for Earlier {
@@ -632,29 +718,15 @@ impl Earlier {
             assets: Vec::new(),
             sent: VecDeque::new(),
             effects: Vec::new(),
-            groups: HashSet::new(),
         }
     }
 
-    /// The app's list now has these groups: a page whose folder has one carries it on its New
-    /// button; the others are drawn again when that changes.
-    pub fn set_groups(&mut self, ids: HashSet<String>) {
-        if ids == self.groups {
-            return;
-        }
-        self.groups = ids;
-        let mut changed = Vec::new();
-        for (id, p) in &mut self.pages {
-            let group = group_of(&self.groups, p.path.as_deref());
-            if group != p.group {
-                p.group = group;
-                changed.push(id.clone());
-            }
-        }
-        changed.sort();
-        for id in changed {
-            self.set(&id);
-        }
+    /// The folder Thicket recorded for the open page `id`, as sent whole: `None` when the app
+    /// has no such page (not read yet, or closed), `Some(None)` when it recorded none. The
+    /// press of that page's New conversation here button looks the folder up here, never in
+    /// what the hub sends.
+    pub fn page_path(&self, id: &str) -> Option<Option<&str>> {
+        self.pages.get(id).map(|p| p.path.as_deref())
     }
 
     /// The rows as last heard.
@@ -870,10 +942,10 @@ impl Earlier {
             status: Status::Reading,
             note: None,
             hint: false,
-            group: None,
+            usable: false,
         };
         let mut page = page;
-        page.group = group_of(&self.groups, page.path.as_deref());
+        page.usable = is_usable(page.path.as_deref());
         self.asks.push(Ask::Read {
             id: id.into(),
             from: 0,
@@ -900,6 +972,10 @@ impl Earlier {
     }
 
     fn set(&mut self, id: &str) {
+        // Looked at again at every redraw (an event), never on a timer.
+        if let Some(p) = self.pages.get_mut(id) {
+            p.usable = is_usable(p.path.as_deref());
+        }
         if let Some(p) = self.pages.get(id) {
             self.effects.push(Effect::Set {
                 id: id.into(),
@@ -923,7 +999,6 @@ impl Earlier {
                     if let Some(f) = folder_of(&v["folder"]) {
                         p.folder = Some(f);
                         p.path = path_of(&v["folder"]);
-                        p.group = group_of(&self.groups, p.path.as_deref());
                     }
                     p.running = v["running"] == true;
                     let fresh: Vec<Message> = v["messages"]
@@ -1602,14 +1677,21 @@ fn message_nodes(m: &Message, states: &[PicState]) -> Vec<Value> {
     out
 }
 
+/// Whether the New conversation here button is drawn for a page with this folder.
+fn is_usable(path: Option<&str>) -> bool {
+    path.is_some_and(|f| matches!(here_folder(f), Here::Usable(_)))
+}
+
 /// The page's lines above the messages.
 fn head(p: &Page) -> Vec<Value> {
-    // With a path but no group there is no button that keeps the folder (a plain one would
-    // start in another folder): the line gives the way on instead.
-    let from = if p.path.is_some() && p.group.is_none() {
-        words::FROM_NO_GROUP
-    } else {
+    // The button starts a conversation in the folder shown, for any folder that can be used.
+    // Otherwise there is no button (never a disabled one) and the line gives the way on.
+    let from = if p.usable {
         words::FROM
+    } else if p.folder.is_some() {
+        words::FROM_PICK
+    } else {
+        words::FROM_NONE
     };
     let mut out = vec![node("label", "wb-from", json!({"text": from}))];
     if let Some(f) = &p.folder {
@@ -1619,8 +1701,8 @@ fn head(p: &Page) -> Vec<Value> {
             json!({"label": words::FOLDER, "value": f}),
         ));
     }
-    if let (Some(_), Some(g)) = (&p.path, &p.group) {
-        let button = json!({"label": words::NEW_HERE, "new": true, "group": g});
+    if p.usable {
+        let button = json!({"label": words::NEW_HERE, "new": true});
         out.push(with_children(
             node("row", "wb-new-row", json!({})),
             vec![node("button", NEW_NODE, button)],
@@ -1774,6 +1856,164 @@ mod tests {
         ] {
             assert!(w.chars().count() <= 120, "{w:?}");
         }
+    }
+
+    /// Asked of the disk: the test fails if it is.
+    fn no_disk(p: &Path) -> std::io::Result<bool> {
+        panic!(
+            "the disk was asked about {:?}, not a plain path",
+            p.display()
+                .to_string()
+                .chars()
+                .map(|c| c as u32)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_folder_that_isnt_a_plain_path_is_refused_before_the_disk_is_asked() {
+        let long = format!("C:\\{}", "a".repeat(1000));
+        let odd = [
+            r"\\server\share\proj",
+            r"\\server\share",
+            r"//server/share/proj",
+            r"\\?\C:\proj",
+            r"\\?\UNC\server\share",
+            r"\\.\C:\proj",
+            r"\\.\pipe\x",
+            r"\\?\GLOBALROOT\Device\x",
+            r"C:proj",
+            r"C:",
+            r"\proj",
+            r"/proj",
+            r"proj",
+            r"..\proj",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+            r"C:\a\..",
+            r"C:\PROGRA~1\x",
+            r"C:\a\b:stream",
+            r"C:\a\b::$DATA",
+            r"C:\a\CON",
+            r"C:\a\con",
+            r"C:\a\nul.txt",
+            r"C:\a\Aux.tar.gz",
+            r"C:\a\COM1",
+            r"C:\a\lpt9.txt",
+            "C:\\a\\COM\u{b9}",
+            r"C:\a\CONIN$",
+            r"C:\a\b.",
+            r"C:\a\b ",
+            r"C:\a\b. ",
+            r"C:\a\\b",
+            r"C:\a\b?",
+            r"C:\a\b*",
+            r"C:\a\b|c",
+            "C:\\a\\b\u{202E}gpj",
+            "C:\\a\\b\u{200B}",
+            "C:\\a\\b\u{0007}",
+            "C:\\a\\b\nc",
+            "C:\\a\\b\u{0}",
+            "",
+            "   ",
+            "\t",
+            long.as_str(),
+        ];
+        for p in odd {
+            assert_eq!(here_with(p, no_disk), Here::NotAPath, "{p:?}");
+            assert_eq!(here_folder(p), Here::NotAPath, "{p:?}");
+        }
+        // 1000 bytes is the longest; one more is cut.
+        let edge = format!("C:\\{}", "a".repeat(997));
+        assert_eq!(edge.len(), 1000);
+        assert_eq!(here_with(&edge, |_| Ok(true)), Here::Usable(edge.clone()));
+        assert_eq!(here_with(&format!("{edge}a"), no_disk), Here::NotAPath);
+    }
+
+    #[test]
+    fn a_plain_folder_is_judged_by_the_disk() {
+        for p in [
+            r"C:\Users\x\proj",
+            r"D:\work\a b c",
+            r"C:\a\b\",
+            "c:/work/proj",
+            r"C:\",
+            r"E:\a.b\c-d_e (1)",
+            r"C:\a\console",
+            r"C:\a\COM10",
+            r"C:\a\comx",
+        ] {
+            let mut asked = 0;
+            let ok = here_with(p, |_| {
+                asked += 1;
+                Ok(true)
+            });
+            assert_eq!(ok, Here::Usable(p.to_string()), "{p:?}");
+            assert_eq!(asked, 1, "{p:?}: one disk call");
+        }
+        let p = r"C:\Users\x\proj";
+        let kind = |k: std::io::ErrorKind| here_with(p, |_| Err(k.into()));
+        assert_eq!(
+            here_with(p, |_| Ok(false)),
+            Here::Gone,
+            "a file is not a folder"
+        );
+        assert_eq!(kind(std::io::ErrorKind::NotFound), Here::Gone);
+        assert_eq!(kind(std::io::ErrorKind::PermissionDenied), Here::CantOpen);
+        assert_eq!(kind(std::io::ErrorKind::TimedOut), Here::CantOpen);
+        assert_eq!(kind(std::io::ErrorKind::Other), Here::CantOpen);
+    }
+
+    #[test]
+    fn here_folder_asks_the_real_disk() {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("hideout-workbench-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = dir.display().to_string();
+        assert_eq!(here_folder(&text), Here::Usable(text.clone()));
+        assert_eq!(
+            here_folder(&format!("{text}\\")),
+            Here::Usable(format!("{text}\\"))
+        );
+        // A file is not a folder; a folder that isn't there is gone.
+        let file = dir.join("a file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(here_folder(&file.display().to_string()), Here::Gone);
+        assert_eq!(
+            here_folder(&dir.join("nope").display().to_string()),
+            Here::Gone
+        );
+        // A link to a folder is followed, as for a folder picked with Choose folder (a directory
+        // link needs a right some accounts lack: then the case is skipped, and says so).
+        #[cfg(windows)]
+        {
+            let link = dir.join("link");
+            if std::os::windows::fs::symlink_dir(&dir, &link).is_ok() {
+                let l = link.display().to_string();
+                assert_eq!(here_folder(&l), Here::Usable(l.clone()));
+                let _ = std::fs::remove_dir(&link);
+            } else {
+                eprintln!("no directory link could be made here; the link case was skipped");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_page_words_are_the_plans_and_name_no_parts() {
+        assert_eq!(words::NEW_HERE, "New conversation here");
+        assert_eq!(
+            words::FROM_NONE,
+            "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list."
+        );
+        assert_eq!(
+            words::FROM,
+            "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+        );
     }
 
     #[test]

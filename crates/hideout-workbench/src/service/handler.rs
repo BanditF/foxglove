@@ -16,6 +16,18 @@ impl Handler for Service {
                 self.generate_effects();
                 return opened;
             }
+            // (#1774) The earlier conversation page's own button: a plain New in the folder that
+            // page shows. A press from any other page or button, or with no `from` (a hub of
+            // contract 1.50 or older), is the plain New it always was.
+            if let Some(id) = open
+                .from
+                .as_ref()
+                .filter(|f| f.node == earlier::NEW_NODE)
+                .and_then(|f| Self::earlier_of(&f.panel))
+                .map(str::to_string)
+            {
+                return self.new_draft_here(&id);
+            }
             return self.new_draft(open.group.as_deref());
         }
         // (G5a) A job's page: its state now, its picture as it is made.
