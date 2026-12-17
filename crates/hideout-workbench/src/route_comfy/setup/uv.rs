@@ -4,16 +4,19 @@
 //! What must hold:
 //! - **argv, never a shell.** [`Call`] is a list of arguments built here from the pin and from
 //!   paths this install made; nothing from the network or the archive is an argument, except the
-//!   one interpreter path `uv python find` printed, which [`python_path`] checks first.
+//!   interpreter path the registry names (read, never run), which [`python_path`] checks and the
+//!   judgement accepts first.
 //! - **Pinned arguments.** Every `pip install` carries `--require-hashes` and `--only-binary :all:`
 //!   (no build step runs, so no unhashed build requirement is fetched; the lock's hashes judge every
 //!   part). `--index-strategy unsafe-best-match` with the extra torch index is safe only with them.
-//!   Python is found, never downloaded (`--no-python-downloads`). The first install is `--offline`.
+//!   Python is never downloaded (`--no-python-downloads`, `UV_PYTHON_PREFERENCE=only-system`, an empty
+//!   `UV_PYTHON_INSTALL_DIR` under the install folder). The first install is `--offline`.
 //! - **Nothing outside the judged folders is run or trusted.** uv runs Python interpreters (to read
 //!   their version) and installs what its cache holds, so: its `PATH` is only the Windows folders
-//!   (never the user's, which holds folders other accounts can write), `python find` is `--system`
-//!   (no `.venv` in the folder or any parent folder, none of the user's environments), the
-//!   interpreter it names and uv itself are judged first ([`super::root::judge_tool`]), and its
+//!   (never the user's, which holds folders other accounts can write), it is never asked to search
+//!   for a Python (`uv python find` runs every candidate it meets), the interpreter is chosen from
+//!   the registry without running it and, like uv itself, judged first ([`super::root::judge_tool`])
+//!   and again before every start, and its
 //!   cache and temporary folders are under the install folder (`UV_CACHE_DIR`, `TEMP`, `TMP`), so
 //!   what `--offline` finds was put there by this install.
 //! - **The child's own world.** [`ProcRunner`] starts it hidden, below normal priority, in its own
@@ -62,6 +65,9 @@ pub struct Call {
     pub cwd: PathBuf,
     /// uv's cache folder, under the install folder (`UV_CACHE_DIR`); its `tmp` inside is `TEMP`.
     pub cache: PathBuf,
+    /// uv's own Python folder (`UV_PYTHON_INSTALL_DIR`): empty, under the install folder, so no
+    /// interpreter is ever found in a folder of the user's profile.
+    pub pythons: PathBuf,
 }
 
 /// Starts uv. The real one is [`ProcRunner`]; tests supply a fake.
@@ -72,18 +78,6 @@ pub trait Runner {
 /// `uv --version`.
 pub fn args_version() -> Vec<String> {
     vec!["--version".into()]
-}
-
-/// `uv python find --system <python> --no-python-downloads` (`--system`: no environment in the folder
-/// or a parent folder, no user environment).
-pub fn args_python_find(pin: &Pin) -> Vec<String> {
-    vec![
-        "python".into(),
-        "find".into(),
-        "--system".into(),
-        pin.python.clone(),
-        "--no-python-downloads".into(),
-    ]
 }
 
 /// `uv venv --python <found> --no-python-downloads --quiet <venv>`.
@@ -199,6 +193,7 @@ pub fn find(
 pub fn child_env(
     parent: &dyn Fn(&str) -> Option<OsString>,
     cache: &Path,
+    pythons: &Path,
 ) -> Vec<(String, OsString)> {
     let mut v: Vec<(String, OsString)> = Vec::new();
     let root = parent("SYSTEMROOT")
@@ -221,10 +216,12 @@ pub fn child_env(
         ("TEMP", tmp.clone().into_os_string()),
         ("TMP", tmp.into_os_string()),
         ("UV_CACHE_DIR", cache.as_os_str().to_owned()),
+        ("UV_PYTHON_INSTALL_DIR", pythons.as_os_str().to_owned()),
     ] {
         v.push((k.to_string(), val));
     }
     for (k, val) in [
+        ("UV_PYTHON_PREFERENCE", "only-system"),
         ("UV_NO_CONFIG", "1"),
         ("UV_PYTHON_DOWNLOADS", "never"),
         ("UV_NO_PROGRESS", "1"),
@@ -280,6 +277,7 @@ impl Runner for ProcRunner {
         use std::process::{Command, Stdio};
         // The cache and its temporary folder are the install's own, made before uv starts.
         std::fs::create_dir_all(call.cache.join("tmp")).map_err(|_| RunError::NotStarted)?;
+        std::fs::create_dir_all(&call.pythons).map_err(|_| RunError::NotStarted)?;
         let job = hideout_acp::job::EngineJob::create(JOB_MIB).map_err(|_| RunError::NotStarted)?;
         let mut cmd = Command::new(uv);
         cmd.args(&call.args)
@@ -288,7 +286,7 @@ impl Runner for ProcRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
-        for (k, v) in child_env(&|n| std::env::var_os(n), &call.cache) {
+        for (k, v) in child_env(&|n| std::env::var_os(n), &call.cache, &call.pythons) {
             cmd.env(k, v);
         }
         let mut child = job.spawn(cmd).map_err(|_| RunError::NotStarted)?;

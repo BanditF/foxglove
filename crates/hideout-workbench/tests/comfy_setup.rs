@@ -34,6 +34,7 @@ use hideout_workbench::gaming::Cause;
 use hideout_workbench::route_comfy::install::{self, hex, RealFs, Verdict};
 use hideout_workbench::route_comfy::pin::{Download, Pin};
 use hideout_workbench::route_comfy::setup::fetch::{CardFetch, Fetched, Press};
+use hideout_workbench::route_comfy::setup::python::{self, Hive, Registry};
 use hideout_workbench::route_comfy::setup::root::{
     self, chain_paths, judge, plain_dir, problems, Chain, Fact, Other, Refusal, Roots, HAZARD_MASK,
 };
@@ -117,17 +118,8 @@ fn the_uv_words_are_the_scripts() {
         assert_eq!(a[i + 1], "--only-binary");
         assert_eq!(a[i + 2], ":all:");
     }
-    assert_eq!(
-        uv::args_python_find(&pin),
-        [
-            "python",
-            "find",
-            "--system",
-            &pin.python,
-            "--no-python-downloads"
-        ]
-    );
-    assert!(SCRIPT.contains("@('python', 'find', '--system', $p.python, '--no-python-downloads')"));
+    // Python is not searched for by uv (`uv python find` runs every candidate): there is no such call.
+    assert!(!uv::PIP_FIXED.contains(&"find"));
     let v = uv::args_venv(Path::new(r"C:\py\python.exe"), Path::new(r"C:\x\.venv")).unwrap();
     assert_eq!(&v[..1], ["venv"]);
     assert_eq!(&v[3..5], ["--no-python-downloads", "--quiet"]);
@@ -136,6 +128,7 @@ fn the_uv_words_are_the_scripts() {
     let env = uv::child_env(
         &|n| (n == "PATH").then(|| OsString::from("p")),
         Path::new(r"C:/x/_uv-cache"),
+        Path::new(r"C:/x/_uv-python"),
     );
     assert!(env.iter().any(|(k, v)| k == "UV_NO_CONFIG" && v == "1"));
     assert!(env
@@ -170,6 +163,7 @@ fn the_child_gets_no_secret_and_no_setting_of_the_apps() {
                 .map(|(_, v)| v.clone())
         },
         Path::new(r"C:/x/_uv-cache"),
+        Path::new(r"C:/x/_uv-python"),
     );
     let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
     for banned in [
@@ -912,7 +906,6 @@ impl Disk for Roomy {
 #[derive(Default)]
 struct UvScript {
     version: Option<String>,
-    no_python: bool,
     venv_fails: bool,
     /// The offline `pip install` lacks parts.
     offline_fails: bool,
@@ -962,7 +955,6 @@ impl Runner for FakeUv {
                     .unwrap_or("uv 0.12.15 (abc 2026-12-01)"),
                 "",
             ),
-            "find" if s.no_python => ran(2, "", "No interpreter found"),
             "find" => ran(0, &format!("{}\n", self.base_python.display()), ""),
             "venv" if s.venv_fails => ran(1, "", "venv exploded at C:\\secret\\path"),
             "venv" => {
@@ -998,6 +990,8 @@ struct FakeChain(
     Mutex<Option<Vec<Fact>>>,
     Mutex<Vec<String>>,
     Mutex<Option<Vec<Fact>>>,
+    /// What is inside the interpreter's folder (a path with `python312` in it).
+    Mutex<Option<Vec<Fact>>>,
 );
 
 impl Chain for FakeChain {
@@ -1025,9 +1019,14 @@ impl Chain for FakeChain {
         self.0.lock().unwrap().clone()
     }
 
-    fn subtree(&self, _root: &Path) -> Option<Vec<Fact>> {
-        // Unset: nothing is inside. (`Some(None)` is not a case: an unreadable folder is `Unreadable` in the real reading.)
-        Some(self.2.lock().unwrap().clone().unwrap_or_default())
+    fn subtree(&self, path: &Path) -> Option<Vec<Fact>> {
+        // Unset: nothing is inside.
+        let which = if path.display().to_string().contains("python312") {
+            &self.3
+        } else {
+            &self.2
+        };
+        Some(which.lock().unwrap().clone().unwrap_or_default())
     }
 }
 
@@ -1053,6 +1052,26 @@ impl Press for Presser {
     }
 }
 
+/// The registry: PEP 514 entries for `3.12`, machine-wide and for this user.
+struct FakeRegistry {
+    machine: Mutex<Option<String>>,
+    user: Mutex<Option<String>>,
+}
+
+impl Registry for FakeRegistry {
+    fn string(&self, hive: Hive, subkey: &str, value: Option<&str>) -> Option<String> {
+        assert_eq!(subkey, r"Software\Python\PythonCore\3.12\InstallPath");
+        if value != Some("ExecutablePath") {
+            return None;
+        }
+        match hive {
+            Hive::Machine => self.machine.lock().unwrap().clone(),
+            Hive::User => self.user.lock().unwrap().clone(),
+            Hive::MachineWow => None,
+        }
+    }
+}
+
 struct World {
     pin: Pin,
     data: PathBuf,
@@ -1062,6 +1081,7 @@ struct World {
     disk: Roomy,
     uv: FakeUv,
     chain: FakeChain,
+    registry: FakeRegistry,
     gaming: AtomicBool,
     /// Gaming turns on after this many reads (None: never by count).
     gaming_after: Mutex<Option<usize>>,
@@ -1070,6 +1090,8 @@ struct World {
     serve_bad_archive: Arc<AtomicBool>,
     /// The lock file on disk is changed at the first look after it is written (once).
     tamper_lock: AtomicBool,
+    /// uv.exe turns writable by others at the first look after the lock is written (once).
+    uv_turns_bad: AtomicBool,
 }
 
 const COMMIT_TOP: &str = "ComfyUI-ca3c529cfa8ae81da014258fe34287a02d5279c1";
@@ -1198,13 +1220,19 @@ impl World {
                 Mutex::new(Some(safe_chain(&roots_root))),
                 Mutex::new(Vec::new()),
                 Mutex::new(None),
+                Mutex::new(None),
             ),
+            registry: FakeRegistry {
+                machine: Mutex::new(None),
+                user: Mutex::new(Some(py.join("python.exe").display().to_string())),
+            },
             gaming: AtomicBool::new(false),
             gaming_after: Mutex::new(None),
             reads: AtomicUsize::new(0),
             decline: AtomicBool::new(false),
             serve_bad_archive: bad,
             tamper_lock: AtomicBool::new(false),
+            uv_turns_bad: AtomicBool::new(false),
             pin,
         }
     }
@@ -1261,6 +1289,10 @@ evil==9.9.9 --hash=sha256:00
                 );
                 std::fs::write(&lock_file, t).unwrap();
             }
+            if self.uv_turns_bad.load(Ordering::SeqCst) && lock_file.is_file() {
+                self.uv_turns_bad.store(false, Ordering::SeqCst);
+                self.chain.1.lock().unwrap().push("uv.exe".into());
+            }
             if self.gaming.load(Ordering::SeqCst) {
                 return Some(Cause::Toggle);
             }
@@ -1281,6 +1313,7 @@ evil==9.9.9 --hash=sha256:00
             fs: &RealFs,
             disk: &self.disk,
             env: &env,
+            registry: &self.registry,
             gaming: &gaming,
             limits: Default::default(),
             now: &|| "2026-12-17T10:00:00".to_string(),
@@ -1370,13 +1403,13 @@ fn a_fresh_install_runs_every_step_and_the_check_passes() {
     assert!(!zip.exists() && !PathBuf::from(format!("{}.part", zip.display())).exists());
     // One download, the archive, from the pin's own address; nothing else was asked of the network.
     assert_eq!(w.net_calls(), vec![w.pin.archive.clone()]);
-    // uv was asked: version, find, venv, pip (offline). In argv form, with the pinned words.
+    // uv was asked: version, venv, pip (offline); never to find a Python. In argv form, with the pinned words.
     let calls = w.uv_calls();
     assert_eq!(
         calls.iter().map(|c| c[0].as_str()).collect::<Vec<_>>(),
-        ["--version", "python", "venv", "pip"]
+        ["--version", "venv", "pip"]
     );
-    let pip = &calls[3];
+    let pip = &calls[2];
     assert!(
         pip.contains(&"--offline".to_string()) && pip.contains(&"--require-hashes".to_string())
     );
@@ -1852,7 +1885,8 @@ fn uv_problems_each_stop_the_environment_with_nothing_else_changed() {
     ));
     // No Python, and none is downloaded.
     let w = World::new("nopython");
-    w.uv_script().no_python = true;
+    *w.registry.machine.lock().unwrap() = None;
+    *w.registry.user.lock().unwrap() = None;
     assert_eq!(w.run(Asked::default()).0, Err(Failure::NoPython));
     assert!(w
         .uv_calls()
@@ -1916,6 +1950,7 @@ fn the_lock_handed_in_must_be_the_pins() {
         fs: &RealFs,
         disk: &w.disk,
         env: &env,
+        registry: &w.registry,
         gaming: &|| None,
         limits: Default::default(),
         now: &|| String::new(),
@@ -2030,6 +2065,7 @@ fn the_childs_path_is_the_windows_folders_only_and_its_cache_is_the_installs() {
         ("UV_CACHE_DIR", r"C:\other"),
     ];
     let cache = PathBuf::from(r"C:\AI\runtimes\hideout\comfyui\_uv-cache");
+    let pythons = PathBuf::from(r"C:\AI\runtimes\hideout\comfyui\_uv-python");
     let env = uv::child_env(
         &|n| {
             parent
@@ -2038,6 +2074,7 @@ fn the_childs_path_is_the_windows_folders_only_and_its_cache_is_the_installs() {
                 .map(|(_, v)| OsString::from(v))
         },
         &cache,
+        &pythons,
     );
     let get = |k: &str| {
         env.iter()
@@ -2058,11 +2095,12 @@ fn the_childs_path_is_the_windows_folders_only_and_its_cache_is_the_installs() {
     let n = names.len();
     names.dedup();
     assert_eq!(n, names.len(), "{names:?}");
-    // The interpreter is looked for among the system's own, never in an environment.
+    // uv's own Python folder is empty and the install's; only a system Python is preferred.
     assert_eq!(
-        uv::args_python_find(&Pin::shipped().unwrap())[2],
-        "--system"
+        get("UV_PYTHON_INSTALL_DIR").unwrap(),
+        pythons.display().to_string()
     );
+    assert_eq!(get("UV_PYTHON_PREFERENCE").unwrap(), "only-system");
 }
 
 #[test]
@@ -2070,7 +2108,7 @@ fn uv_gets_its_cache_under_the_checked_folder_for_every_call() {
     let w = World::new("cache_place");
     assert!(w.run(Asked::default()).0.is_ok());
     let caches = w.uv.caches.lock().unwrap().clone();
-    assert!(caches.len() >= 4);
+    assert!(caches.len() >= 3);
     for c in caches {
         assert_eq!(c, w.root_dir.join("_uv-cache"));
     }
@@ -2091,6 +2129,8 @@ fn an_interpreter_another_account_can_write_is_refused_before_uv_makes_anything(
         w.uv_calls()
     );
     assert!(!w.app().join(".venv").exists());
+    // Nothing but the version was ever asked of uv: it never ran a Python it had not been told to.
+    assert_eq!(w.uv_calls(), vec![vec!["--version".to_string()]]);
     // The words for the user say what to do.
     let Err(Failure::Folder(f)) = r else {
         unreachable!()
@@ -2240,7 +2280,7 @@ fn an_environment_this_run_did_not_make_is_never_used() {
         b"launcher-bytes"
     );
     let kinds: Vec<String> = w.uv_calls().iter().map(|c| c[0].clone()).collect();
-    assert_eq!(kinds, ["--version", "python", "venv", "pip"]);
+    assert_eq!(kinds, ["--version", "venv", "pip"]);
     assert_eq!(install::check(&RealFs, &w.pin, true), Verdict::Ok);
 }
 
@@ -2268,4 +2308,165 @@ fn the_record_holds_the_interpreters_bytes_and_a_change_of_them_is_a_repair() {
         w.run(Asked::default()).0,
         Err(Failure::CheckFailed { .. }) | Err(Failure::NeedsRepair(_))
     ));
+}
+
+#[test]
+fn the_registry_names_the_pythons_and_nothing_is_run_to_find_them() {
+    struct Reg(Vec<(Hive, Option<&'static str>, &'static str)>);
+    impl Registry for Reg {
+        fn string(&self, hive: Hive, sub: &str, value: Option<&str>) -> Option<String> {
+            assert!(
+                sub.starts_with(r"Software\Python\PythonCore\3.12\"),
+                "{sub}"
+            );
+            self.0
+                .iter()
+                .find(|(h, v, _)| *h == hive && *v == value)
+                .map(|(_, _, t)| (*t).to_string())
+        }
+    }
+    let reg = Reg(vec![
+        (
+            Hive::Machine,
+            Some("ExecutablePath"),
+            r"C:\Program Files\Python312\python.exe",
+        ),
+        (
+            Hive::User,
+            None,
+            r"C:\Users\u\AppData\Local\Programs\Python\Python312\",
+        ),
+        (
+            Hive::User,
+            Some("ExecutablePath"),
+            r"C:\Program Files\Python312\python.exe",
+        ),
+    ]);
+    // Machine-wide first, no duplicates; a key with only the install folder gets `python.exe`.
+    assert_eq!(
+        python::candidates(&reg, "3.12"),
+        [r"C:\Program Files\Python312\python.exe"]
+    );
+    let only_user = Reg(vec![(Hive::User, None, r"C:\Users\u\Python312\")]);
+    assert_eq!(
+        python::candidates(&only_user, "3.12"),
+        [r"C:\Users\u\Python312\python.exe"]
+    );
+    // A request that is not `digits.digits` reads nothing at all.
+    for bad in ["", "3", "3.12.4", "3.x", r"3.12\..", "..\\x.1"] {
+        assert!(python::candidates(&reg, bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn the_first_python_that_passes_is_used_and_a_refused_one_is_never_asked_about() {
+    let w = World::new("py_second");
+    // The machine-wide entry is a folder others can write; the user's entry is the good one.
+    let bad =
+        w.uv.base_python
+            .parent()
+            .unwrap()
+            .with_file_name("python312_bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("python.exe"), b"planted").unwrap();
+    std::fs::write(bad.join("python312.dll"), b"planted").unwrap();
+    *w.registry.machine.lock().unwrap() = Some(bad.join("python.exe").display().to_string());
+    w.chain.1.lock().unwrap().push("python312_bad".into());
+    let (r, _) = w.run(Asked::default());
+    assert!(r.is_ok(), "{r:?}");
+    let venv_call = w.uv_calls().into_iter().find(|c| c[0] == "venv").unwrap();
+    assert_eq!(venv_call[2], w.uv.base_python.display().to_string());
+    assert!(w
+        .uv_calls()
+        .iter()
+        .all(|c| !c.iter().any(|a| a.contains("python312_bad"))));
+}
+
+#[test]
+fn the_whole_interpreter_folder_is_judged_not_only_python_exe() {
+    let w = World::new("py_home");
+    let mut stdlib = fact(r"C:\Python312\Lib\site.py");
+    stdlib.others.push(Other {
+        name: r"BUILTIN\Users".into(),
+        mask: 0x2,
+    });
+    *w.chain.3.lock().unwrap() = Some(vec![stdlib]);
+    let (r, _) = w.run(Asked::default());
+    assert!(
+        matches!(&r, Err(Failure::Folder(Refusal::Inside(_)))),
+        "{r:?}"
+    );
+    assert_eq!(w.uv_calls(), vec![vec!["--version".to_string()]]);
+}
+
+#[test]
+fn uv_and_python_are_judged_again_before_each_start() {
+    let w = World::new("rejudge");
+    w.uv_turns_bad.store(true, Ordering::SeqCst);
+    let (r, _) = w.run(Asked::default());
+    assert!(
+        matches!(&r, Err(Failure::Folder(Refusal::Tool(_)))),
+        "{r:?}"
+    );
+    assert!(
+        !w.uv_calls().iter().any(|c| c[0] == "pip"),
+        "uv was not started for the install: {:?}",
+        w.uv_calls()
+    );
+}
+
+#[test]
+fn an_environment_whose_home_is_not_the_judged_interpreter_is_not_recorded() {
+    let w = World::new("home_differs");
+    // The registry names (and the judgement passes) another folder than the one `uv venv` records.
+    let other =
+        w.uv.base_python
+            .parent()
+            .unwrap()
+            .with_file_name("python312_other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("python.exe"), b"another interpreter").unwrap();
+    std::fs::write(other.join("python312.dll"), b"another library").unwrap();
+    *w.registry.user.lock().unwrap() = Some(other.join("python.exe").display().to_string());
+    let (r, _) = w.run(Asked::default());
+    assert!(matches!(&r, Err(Failure::Odd(_))), "{r:?}");
+    assert!(!w.pin.dir().join("install.json").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_real_walk_of_the_install_folder_flags_a_junction_and_never_enters_it() {
+    let base = scratch::temp_dir().join("real_walk");
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, outside) = (base.join("root"), base.join("outside"));
+    std::fs::create_dir_all(root.join("folder")).unwrap();
+    std::fs::write(root.join("file.txt"), b"x").unwrap();
+    std::fs::write(root.join("folder").join("inner.txt"), b"x").unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"x").unwrap();
+    // Without a junction: every entry is read, none is a link, and a user's own files are fine.
+    let facts = root::RealChain
+        .subtree(&root)
+        .expect("a folder this user made can be read");
+    assert_eq!(facts.len(), 3, "{facts:?}");
+    assert!(facts.iter().all(|f| !f.reparse && f.owner_trusted));
+    assert_eq!(root::judge_inside(Some(&facts)), Ok(()));
+    junction(&root.join("link"), &outside);
+    let facts = root::RealChain.subtree(&root).expect("read");
+    let link = facts
+        .iter()
+        .find(|f| f.path.ends_with("link"))
+        .expect("the junction is a fact");
+    assert!(link.reparse, "the junction is flagged");
+    assert!(
+        facts.iter().all(|f| !f.path.contains("secret.txt")),
+        "never entered: {facts:?}"
+    );
+    let r = root::judge_inside(Some(&facts));
+    assert!(
+        matches!(&r, Err(Refusal::Inside(v)) if v.iter().any(|m| m.contains("junction"))),
+        "{r:?}"
+    );
+    let _ = std::fs::remove_dir(root.join("link"));
+    assert!(outside.join("secret.txt").is_file());
 }

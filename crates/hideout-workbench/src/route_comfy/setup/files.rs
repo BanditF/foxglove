@@ -194,7 +194,12 @@ pub fn pyvenv(text: &str) -> Option<(String, String)> {
 
 /// Writes `install.json` for the pin's folder: the file the start check reads. `uv_version` is
 /// the tool's version text (`0.12.15`); `installed` the time as text.
-pub fn write_record(pin: &Pin, uv_version: &str, installed: &str) -> Result<(), Odd> {
+pub fn write_record(
+    pin: &Pin,
+    uv_version: &str,
+    installed: &str,
+    judged: Option<&Path>,
+) -> Result<(), Odd> {
     let dir = pin.dir();
     let mut rels = walk(&dir, pin)?;
     for s in &pin.start_files {
@@ -221,6 +226,15 @@ pub fn write_record(pin: &Pin, uv_version: &str, installed: &str) -> Result<(), 
     }
     let cfg = fs::read_to_string(dir.join("app").join(".venv").join("pyvenv.cfg"))?;
     let (home, pyver) = pyvenv(&cfg).ok_or(Odd::NoInterpreter)?;
+    // The environment's `home` must be the folder of the interpreter this run judged.
+    let same = judged.and_then(Path::parent).is_some_and(|j| {
+        j.to_string_lossy()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(home.trim_end_matches('\\'))
+    });
+    if !same {
+        return Err(Odd::NoInterpreter);
+    }
     let base = Path::new(&home).join("python.exe");
     let base_size = fs_real.stat(&base).ok_or(Odd::NoInterpreter)?.size;
     let (base_sha, _) = sha256_of(&base)?;

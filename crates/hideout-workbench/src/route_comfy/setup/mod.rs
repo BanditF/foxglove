@@ -29,6 +29,7 @@
 
 pub mod fetch;
 pub mod files;
+pub mod python;
 pub mod root;
 pub mod unpack;
 pub mod uv;
@@ -291,6 +292,8 @@ pub struct Setup<'a> {
     pub disk: &'a dyn Disk,
     /// The environment (for uv's place).
     pub env: &'a dyn Fn(&str) -> Option<OsString>,
+    /// Where Python is installed, read from the registry (nothing is run to find it).
+    pub registry: &'a dyn python::Registry,
     /// `hub.gaming`: the cause while it holds.
     pub gaming: &'a dyn Fn() -> Option<Cause>,
     pub limits: unpack::Limits,
@@ -305,6 +308,8 @@ const LOCK_DIR: &str = "_lock";
 /// uv's cache, inside the judged install folder (`UV_CACHE_DIR`): what `--offline` finds there was
 /// put there by this install, not by another account.
 pub const CACHE_DIR: &str = "_uv-cache";
+/// uv's own Python folder (`UV_PYTHON_INSTALL_DIR`), always empty: no interpreter comes from it.
+pub const PYTHON_DIR: &str = "_uv-python";
 /// Room the archive step wants on the install folder's drive (the script's `Assert-Space 6GB`) and
 /// the margin beyond it.
 pub const ARCHIVE_ROOM: u64 = 6 << 30;
@@ -453,7 +458,8 @@ impl Setup<'_> {
                 let v = env
                     .version
                     .map_or_else(|| "unknown".to_string(), |(a, b, c)| format!("{a}.{b}.{c}"));
-                files::write_record(self.pin, &v, &(self.now)()).map_err(Failure::from)
+                files::write_record(self.pin, &v, &(self.now)(), env.found.as_deref())
+                    .map_err(Failure::from)
             }
             Step::Check => match install::check(self.fs, self.pin, false) {
                 Verdict::Ok => Ok(()),
@@ -603,10 +609,19 @@ impl Setup<'_> {
 
     fn call(&self, env: &mut EnvState, step: Step, args: Vec<String>) -> Result<uv::Ran, Failure> {
         let exe = self.find_uv(env)?;
+        // Judged again before every start, so the guarantee is local to the start itself.
+        self.judge_program(&exe)?;
+        if let Some(py) = env.found.clone() {
+            self.judge_program(&py)?;
+            if let Some(dll) = self.dll_of(&py) {
+                self.judge_program(&dll)?;
+            }
+        }
         let call = Call {
             args,
             cwd: self.roots.root().to_path_buf(),
             cache: self.cache_dir(),
+            pythons: self.roots.root().join(PYTHON_DIR),
         };
         let ran = self
             .uv
@@ -635,24 +650,38 @@ impl Setup<'_> {
             return Err(Failure::UvOld { found });
         }
         env.version = Some(found);
-        let f = self.call(env, Step::Python, uv::args_python_find(self.pin))?;
-        if f.code != Some(0) {
-            return Err(Failure::NoPython);
+        // The interpreter is chosen from the registry's entries, none of them run, and each is
+        // judged (file, library, whole folder, every folder above) before uv is told its path.
+        let mut refused = None;
+        for text in python::candidates(self.registry, &self.pin.python) {
+            let Some(py) = uv::python_path(&text) else {
+                continue;
+            };
+            match self.judge_interpreter(&py) {
+                Ok(()) => {
+                    env.found = Some(py);
+                    return Ok(());
+                }
+                Err(e) => refused = Some(e),
+            }
         }
-        let py = uv::python_path(&f.out).ok_or(Failure::NoPython)?;
-        // uv will run it, and the environment will load its library: it and its folder are judged
-        // like the install folder is, and so is the library beside it.
-        self.judge_program(&py)?;
-        let ver = format!(
-            "{}{}",
-            found_py_major_minor(&self.pin.python).0,
-            found_py_major_minor(&self.pin.python).1
-        );
-        if let Some(dir) = py.parent() {
-            self.judge_program(&dir.join(format!("python{ver}.dll")))?;
-        }
-        env.found = Some(py);
-        Ok(())
+        Err(refused.unwrap_or(Failure::NoPython))
+    }
+
+    /// `python3xx.dll` beside the interpreter, for the pinned `3.xx`.
+    fn dll_of(&self, py: &Path) -> Option<PathBuf> {
+        let (a, b) = found_py_major_minor(&self.pin.python);
+        py.parent().map(|d| d.join(format!("python{a}{b}.dll")))
+    }
+
+    /// An interpreter: the file, its library, and everything in its folder (the standard library
+    /// loads at every start), judged like the install folder is.
+    fn judge_interpreter(&self, py: &Path) -> Result<(), Failure> {
+        self.judge_program(py)?;
+        let dll = self.dll_of(py).ok_or(Failure::NoPython)?;
+        self.judge_program(&dll)?;
+        let dir = py.parent().ok_or(Failure::NoPython)?;
+        root::judge_inside(self.chain.subtree(dir).as_deref()).map_err(Failure::Folder)
     }
 
     fn venv(&mut self, env: &mut EnvState) -> Result<(), Failure> {

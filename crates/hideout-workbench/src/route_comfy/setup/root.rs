@@ -518,6 +518,16 @@ mod win {
                     }
                     // SAFETY: an ACE starts with its header; the Allow type has the mask and SID after.
                     let a = unsafe { &*(ace as *const AllowedAce) };
+                    // An allow entry of another kind (object, callback, compound, callback-object)
+                    // is read as a foreign entry with every right: refused, never skipped.
+                    if matches!(a.ace_type, 4 | 5 | 9 | 11) {
+                        v.push((
+                            "a conditional allow entry".to_string(),
+                            GENERIC_ALL,
+                            a.flags & INHERIT_ONLY_ACE != 0,
+                        ));
+                        continue;
+                    }
                     if a.ace_type != ACCESS_ALLOWED_ACE_TYPE {
                         continue;
                     }
@@ -553,7 +563,7 @@ mod win {
                 let p = e.ok()?.path();
                 let m = std::fs::symlink_metadata(&p).ok()?;
                 let link = crate::download::disk::is_reparse(&m);
-                let fact = one_fact(&p, link, &trusted, false)?;
+                let fact = one_fact(&p, link, &trusted, false, true)?;
                 out.push(fact);
                 if out.len() > SUBTREE_MAX {
                     return None;
@@ -567,7 +577,15 @@ mod win {
     }
 
     /// The fact for one existing path.
-    fn one_fact(p: &Path, reparse: bool, trusted: &[&str], locked_wanted: bool) -> Option<Fact> {
+    /// `inherit_only_counts`: an entry that only children inherit is still a right for whatever is
+    /// made there later (inside the install folder it counts; on the path above it does not).
+    fn one_fact(
+        p: &Path,
+        reparse: bool,
+        trusted: &[&str],
+        locked_wanted: bool,
+        inherit_only_counts: bool,
+    ) -> Option<Fact> {
         let r = read(p)?;
         let mut others = Vec::new();
         let mut closed = true;
@@ -587,7 +605,7 @@ mod win {
                     }
                     // Any other account on the install folder opens it, whether or not it is inherit-only.
                     closed = false;
-                    if !inherit_only {
+                    if !inherit_only || inherit_only_counts {
                         others.push(Other {
                             name: sid.clone(),
                             mask: *mask,
@@ -635,6 +653,7 @@ mod win {
                 crate::download::disk::is_reparse(&m),
                 &trusted,
                 i == last,
+                false,
             )?);
         }
         Some(out)
