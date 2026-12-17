@@ -161,6 +161,20 @@ struct PythonRec {
     path: String,
     size: u64,
     version: String,
+    /// SHA-256 of the base interpreter (G4f's install writes it; an older record has none).
+    #[serde(default)]
+    sha256: Option<String>,
+    /// The interpreter's own library (`python312.dll`, beside it).
+    #[serde(default)]
+    dll: Option<DllRec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DllRec {
+    name: String,
+    size: u64,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -231,6 +245,20 @@ impl Install {
         }
         if record.python.path.is_empty() || record.python.version.is_empty() {
             return repair("record has no interpreter");
+        }
+        let hex64 = |h: &str| {
+            h.len() == 64
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if record.python.sha256.as_deref().is_some_and(|h| !hex64(h))
+            || record
+                .python
+                .dll
+                .as_ref()
+                .is_some_and(|d| !hex64(&d.sha256))
+        {
+            return repair("record has an odd interpreter hash");
         }
         Ok(Install {
             dir,
@@ -314,10 +342,35 @@ impl Install {
         }
         let py = Path::new(&self.record.python.path);
         match fs.stat(py) {
-            Some(s) if s.size == self.record.python.size => Ok(()),
-            Some(_) => repair("the base interpreter changed"),
-            None => repair("the base interpreter is gone"),
+            Some(s) if s.size == self.record.python.size => {}
+            Some(_) => return repair("the base interpreter changed"),
+            None => return repair("the base interpreter is gone"),
         }
+        // The interpreter and its library are small and run first: their bytes are read every time.
+        if let Some(want) = &self.record.python.sha256 {
+            match fs.sha256(py) {
+                Ok(h) if &h == want => {}
+                _ => return repair("the base interpreter's bytes changed"),
+            }
+        }
+        if let Some(dll) = &self.record.python.dll {
+            let Some(dir) = py
+                .parent()
+                .filter(|_| rel_path(&dll.name) && !dll.name.contains('/'))
+            else {
+                return repair("the record names an odd library");
+            };
+            let at = dir.join(&dll.name);
+            match fs.stat(&at) {
+                Some(s) if s.size == dll.size => {}
+                _ => return repair("the interpreter's library changed or is gone"),
+            }
+            match fs.sha256(&at) {
+                Ok(h) if h == dll.sha256 => {}
+                _ => return repair("the interpreter's library's bytes changed"),
+            }
+        }
+        Ok(())
     }
 }
 

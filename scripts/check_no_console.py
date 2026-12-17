@@ -41,6 +41,8 @@ ALLOW = {
     (SUP + 'src/win.rs', 'let mut cmd = Command::new("ping");'): JOB,
     (SUP + 'tests/activation_caps.rs', 'Command::new(ping)'): JOB,
     (SUP + 'tests/appcontainer.rs', 'Command::new(&exe)'): JOB,
+    ('crates/hideout-workbench/src/route_comfy/setup/uv.rs', 'let mut cmd = Command::new(uv);'):
+        'started through EngineJob::spawn (hideout-acp job.rs), which sets CREATE_SUSPENDED, CREATE_NO_WINDOW and below normal priority',
     ('crates/hideout-shell/src/shell.rs', 'Command::new("explorer.exe")'):
         'opens a folder in Explorer for the user: a window on purpose',
     ('crates/hostpanel/src/main.rs', 'Command::new("notepad")'): 'opens the config in Notepad for the user: a window on purpose',
