@@ -175,6 +175,13 @@ pub const SYSTEM_FOLDER: &str = "the program is in Windows' own folder";
 /// Why a program is refused: its real path, links resolved, can't be read.
 pub const UNRESOLVED: &str = "the program's real path can't be read";
 
+/// A program a start spawned: its identity when spawned, and the program it runs read then.
+#[derive(Clone, Debug)]
+struct Root {
+    owner: Owner,
+    image: Option<String>,
+}
+
 /// How a start's commands ran.
 #[derive(Debug, PartialEq, Eq)]
 enum StartRan {
@@ -554,7 +561,7 @@ impl LocalServices {
         }
         answer(state(&s.id, LocalServiceStatus::Starting, true, None));
         let deadline = r.now() + Duration::from_secs(u64::from(s.start_s));
-        let mut roots: Vec<Owner> = Vec::new();
+        let mut roots: Vec<Root> = Vec::new();
         let ran = self.run_start(s, &address, &programs, deadline, &mut roots);
         let up = ran == StartRan::Up;
         // What answers now is what the hub started (nothing answered before it began).
@@ -564,7 +571,7 @@ impl LocalServices {
         // virtual environment's launcher starts the interpreter that listens). Anything else
         // is not recorded, so nothing is ended for it later.
         if let (true, Some(o)) = (s.stop.ends_process(), owner) {
-            if !roots.iter().any(|root| r.descends_from(o.pid, root)) {
+            if !roots.iter().any(|root| r.descends_from(o.pid, &root.owner)) {
                 log::warn!(
                     "local services: {}: what answers (pid {}) is not a program Hideout started or \
                      one that program started; it is not recorded",
@@ -578,8 +585,13 @@ impl LocalServices {
         // even the first command started, nothing of the hub's runs and nothing is stopped.
         let started_any = !matches!(ran, StartRan::NotStarted { any: false, .. });
         if !up && started_any {
-            // No process is recorded yet, so a `stop = "end"` has nothing it may end here.
-            let _ = self.run_stop(s, None);
+            if s.stop.ends_process() {
+                // (#2035) No process answers, so none is recorded; but the programs this start
+                // spawned are known by their own identity, read when each was spawned.
+                self.end_roots(s, &roots);
+            } else {
+                let _ = self.run_stop(s, None);
+            }
         }
         let mut st = self.0.state.lock().unwrap();
         let conns = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
@@ -631,7 +643,8 @@ impl LocalServices {
 
     /// Stops the service within `stop_s`: its stop commands in order, or (`stop = "end"`) the one
     /// process the claim names. `claim` is None where no process was recorded (a start that never
-    /// answered): a `stop = "end"` then ends nothing.
+    /// answered): a `stop = "end"` then ends nothing here; a failed start ends what it spawned by
+    /// [`Self::end_roots`] instead.
     fn run_stop(&self, s: &LocalService, claim: Option<&Claim>) -> bool {
         self.run_stop_within(s, Duration::from_secs(u64::from(s.stop_s)), claim)
     }
@@ -690,7 +703,7 @@ impl LocalServices {
         address: &LaunchAddress,
         programs: &[(PathBuf, Vec<String>)],
         deadline: Instant,
-        roots: &mut Vec<Owner>,
+        roots: &mut Vec<Root>,
     ) -> StartRan {
         let r = &self.0.runner;
         let left = || deadline.saturating_duration_since(r.now());
@@ -705,7 +718,13 @@ impl LocalServices {
                     return StartRan::NotStarted { why, any: n > 0 };
                 }
             };
-            roots.extend(child.identity());
+            if let Some(owner) = child.identity() {
+                // The program is read right now, with the identity, so the two belong together.
+                roots.push(Root {
+                    owner,
+                    image: r.image_of(owner.pid),
+                });
+            }
             loop {
                 if left().is_zero() {
                     return answered(r.healthy(address, HEALTH_READ));
@@ -890,6 +909,57 @@ impl LocalServices {
         Ok(claim)
     }
 
+    /// (#2035) A start with `stop = "end"` that failed or ran out of `start_s`: ends each program
+    /// this start spawned (`roots`), by the identity read when it was spawned, within `stop_s`
+    /// together. Each goes through [`Self::end_one`], as the normal end does: its program must be
+    /// outside `%SystemRoot%` and the folders an app can write, and the runner ends it only if
+    /// its pid, creation time and program path still match. A program that ended by itself, or
+    /// whose pid another program took over, is not ended. What a root started in its turn is left
+    /// to it (never a tree), and nothing is ended when nothing was spawned.
+    fn end_roots(&self, s: &LocalService, roots: &[Root]) {
+        let r = &self.0.runner;
+        let deadline = r.now() + Duration::from_secs(u64::from(s.stop_s));
+        for root in roots {
+            let Some(image) = root.image.as_deref() else {
+                log::warn!(
+                    "local services: {}: the program it spawned (pid {}) can't be named, so it is not ended",
+                    s.name,
+                    root.owner.pid
+                );
+                continue;
+            };
+            let left = deadline.saturating_duration_since(r.now());
+            self.end_one(s, &root.owner, image, left);
+        }
+    }
+
+    /// The end both ways share: the program's path outside every folder it must not be in, then
+    /// the runner ends the one process named (pid, creation time and program, on its handle).
+    /// True when the process is gone (ended now, or already).
+    fn end_one(&self, s: &LocalService, owner: &Owner, image: &str, limit: Duration) -> bool {
+        if let Err(why) = self.real_path_ok(Path::new(image)) {
+            log::warn!("local services: {}: not ended: {why}", s.name);
+            return false;
+        }
+        match self.0.runner.end(owner, image, limit) {
+            End::Ended => log::info!("local services: {}: ended (pid {})", s.name, owner.pid),
+            End::Gone => log::info!("local services: {}: it had already ended", s.name),
+            End::NotThat => {
+                log::warn!(
+                    "local services: {}: pid {} is another program now; nothing was ended",
+                    s.name,
+                    owner.pid
+                );
+                return false;
+            }
+            End::Failed(why) => {
+                log::warn!("local services: {}: not ended: {why}", s.name);
+                return false;
+            }
+        }
+        true
+    }
+
     /// (v1.47) `stop = "end"`: ends the one process `claim` names, then waits within `limit` for
     /// the service to stop answering. Nothing is ended unless, one more time and right before,
     /// the process listening on the `health` port is the recorded one and its recorded program
@@ -905,10 +975,6 @@ impl LocalServices {
             log::warn!("local services: {}: nothing recorded to end", s.name);
             return false;
         };
-        if let Err(why) = self.real_path_ok(Path::new(image)) {
-            log::warn!("local services: {}: not ended: {why}", s.name);
-            return false;
-        }
         if r.port_owner(&address) != Some(owner) {
             log::info!(
                 "local services: {}: what answers now isn't what Hideout started; not ended",
@@ -917,21 +983,8 @@ impl LocalServices {
             return false;
         }
         let deadline = r.now() + limit;
-        match r.end(&owner, image, limit) {
-            End::Ended => log::info!("local services: {}: ended (pid {})", s.name, owner.pid),
-            End::Gone => log::info!("local services: {}: it had already ended", s.name),
-            End::NotThat => {
-                log::warn!(
-                    "local services: {}: pid {} is another program now; nothing was ended",
-                    s.name,
-                    owner.pid
-                );
-                return false;
-            }
-            End::Failed(why) => {
-                log::warn!("local services: {}: not ended: {why}", s.name);
-                return false;
-            }
+        if !self.end_one(s, &owner, image, limit) {
+            return false;
         }
         // Gone: the port stops answering. Bounded by `limit`, with the quit's own limits inside.
         let mut gap = Duration::from_millis(100);

@@ -168,8 +168,14 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
     commands); then it answers or logs as a stop does. An end that fails, or a service that still
     answers, is one log line, and the record line follows the rule of stop commands (kept at a quit until the
     service is seen down);
-  - a start that never answered has no recorded process, so nothing is ended for it (a `"end"`
-    service has no stop command to run for a failed start);
+  - a start that never answered has no recorded process, and a `"end"` service has no stop
+    command to run for a failed start. Instead, a start that fails or runs past `start_s` ends
+    each program it spawned, by the pid, creation time and program path read when it was spawned,
+    on the same terms as the end above (the program outside `%SystemRoot%` and the folders an
+    app can write; the runner ends it only if all three still match; a program that ended, or
+    whose pid another program took, is not ended; within `stop_s`; never by name, port or tree,
+    so what such a program started itself is left to it). A start that spawned nothing, or
+    found the port answering already, ends nothing. No wire shape changes;
   - the Allow dialog's sentence for such a service ends with "When {app} no longer needs it, Hideout stops it at once, like End task in Task Manager, so it gets no chance to save first"
     (§4.12), and a changed `stop` is a changed program line, so the hub asks again.
   An older hub reads the manifest's `hub = "1.17"` first and says it needs a newer Hideout, as for
@@ -4618,7 +4624,8 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
     (`ours` true; false, and no line, when that process can't be read), or `failed` (`ours`
     false, `reason`). A failed start runs the stop commands when at least one start command
     started (what it started is the hub's), and runs none when not even the first one started
-    (nothing of the hub's runs); either way it takes its line out of the record, so a program
+    (nothing of the hub's runs); for `stop = "end"` it ends the programs it spawned instead (see
+    `local.service.stop`); either way it takes its line out of the record, so a program
     that comes up later is not the hub's.
   - While a start of the same service for the same app runs, another start answers `starting`
     and that caller is told too.

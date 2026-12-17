@@ -107,6 +107,9 @@ struct Pc {
     /// After this many reads of the port's listener, another process answers (None: never).
     switch_after_reads: Option<u32>,
     owner_reads: u32,
+    /// (#2035) The process a `start` spawn puts in the table (the program the hub spawned, pid
+    /// `SPAWNED`), whether or not the service comes up.
+    root_proc: Option<Proc>,
 }
 
 /// One process of the fake PC.
@@ -239,6 +242,12 @@ impl Runner for Fake {
                 drop(pc);
                 let _ = rx.lock().unwrap().recv();
                 pc = self.0.lock().unwrap();
+            }
+        }
+        if matches!(args.last().map(String::as_str), Some("up" | "start")) {
+            if let Some(root) = pc.root_proc.clone() {
+                pc.table.retain(|p| p.pid != root.pid);
+                pc.table.push(root);
             }
         }
         match args.last().map(String::as_str) {
@@ -1643,4 +1652,155 @@ fn another_program_taking_the_port_between_the_claim_and_the_end_is_not_ended() 
         b.pc.lock().unwrap().refused.is_empty(),
         "the runner was never asked"
     );
+}
+
+// ---- (#2035) a failed or timed-out start with stop = "end" ends the root it spawned ----
+
+/// A bench whose start never answers, with the program the hub spawns in the fake table as `root`.
+fn timed_out(dir: &Path, root: Proc, hub_image: &str) -> (Bench, Raw) {
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(root);
+        p.hub_image = Some(hub_image.into());
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert_eq!(told["params"]["ours"], false, "{told}");
+    (b, app)
+}
+
+#[test]
+fn a_start_that_times_out_ends_the_root_it_spawned() {
+    let dir = scratch::temp_dir();
+    let (b, _app) = timed_out(&dir, proc(SPAWNED, TOOL), TOOL);
+    {
+        let p = b.pc.lock().unwrap();
+        assert_eq!(p.killed, [SPAWNED.pid]);
+        assert!(p.refused.is_empty());
+        assert!(p.table.is_empty());
+        // Only the one start command ran: there is no stop command for "end".
+        assert!(!p.ran.iter().any(|c| c.ends_with("stop")), "{:?}", p.ran);
+    }
+    assert!(!b.local.ours(APP, SERVICE));
+    assert_eq!(written(&b)["started"], json!([]));
+}
+
+#[test]
+fn a_root_whose_pid_another_program_took_over_is_not_ended() {
+    let dir = scratch::temp_dir();
+    // Same pid, another creation time.
+    let mut other = proc(SPAWNED, TOOL);
+    other.created = 99;
+    let (b, _app) = timed_out(&dir, other, TOOL);
+    {
+        let p = b.pc.lock().unwrap();
+        assert!(p.killed.is_empty(), "{:?}", p.killed);
+        assert!(
+            !p.refused.is_empty() && p.refused.iter().all(|&x| x == SPAWNED.pid),
+            "the runner was asked and refused"
+        );
+        assert_eq!(p.table.len(), 1);
+    }
+    // Same pid and creation time, but the process runs another program than the one read at spawn.
+    let dir2 = scratch::temp_dir().join("two");
+    std::fs::create_dir_all(&dir2).unwrap();
+    let (b, _app) = timed_out(
+        &dir2,
+        proc(SPAWNED, TOOL),
+        r"C:\Users\someone\x\tool\tool.exe",
+    );
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty(), "{:?}", p.killed);
+    assert!(!p.refused.is_empty() && p.refused.iter().all(|&x| x == SPAWNED.pid));
+}
+
+#[test]
+fn a_root_in_a_folder_it_may_not_be_in_is_not_ended() {
+    let dir = scratch::temp_dir();
+    let system = r"C:\Windows\tool\tool.exe";
+    let (b, _app) = timed_out(&dir, proc(SPAWNED, system), system);
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty() && p.refused.is_empty(), "never asked");
+    assert_eq!(p.table.len(), 1);
+}
+
+#[test]
+fn a_root_whose_program_cannot_be_named_is_not_ended() {
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.hub_image = None;
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(
+        app.event("local.service.state")["params"]["state"],
+        "failed"
+    );
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+}
+
+#[test]
+fn a_port_another_program_holds_is_never_started_so_nothing_is_ended() {
+    let dir = scratch::temp_dir();
+    let pc_ = pc(true, false);
+    pc_.lock().unwrap().root_proc = Some(proc(SPAWNED, TOOL));
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    let told = app.start(1, SERVICE);
+    assert_eq!(told["result"]["state"], "running", "{told}");
+    assert_eq!(told["result"]["ours"], false, "{told}");
+    let p = b.pc.lock().unwrap();
+    assert!(p.ran.is_empty(), "nothing was spawned: {:?}", p.ran);
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+    assert!(p.up, "the user's server still answers");
+}
+
+#[test]
+fn a_start_command_that_does_not_spawn_leaves_nothing_to_end() {
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.refuse = Some("up");
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(
+        app.event("local.service.state")["params"]["state"],
+        "failed"
+    );
+    let p = b.pc.lock().unwrap();
+    assert!(p.ran.is_empty());
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+    assert!(p.table.is_empty(), "nothing was spawned");
+}
+
+#[test]
+fn a_later_command_that_does_not_spawn_ends_what_the_first_spawned() {
+    let dir = scratch::temp_dir();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.refuse = Some("start");
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    assert_eq!(
+        app.event("local.service.state")["params"]["state"],
+        "failed"
+    );
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
 }
