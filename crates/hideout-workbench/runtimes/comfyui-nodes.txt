@@ -1,3 +1,3 @@
 # The built-in node classes of the pinned ComfyUI (G4: a template's class_type must be in this list).
 # One class name per line. EMPTY ON PURPOSE in G4a: On-call fills it from /object_info after the
-# install (plan G4 step O4) and a later PR commits it. Nothing reads this file yet.
+# install (plan G4 step O4) and a later PR commits it. `job::classes` reads it; while it is empty every template is refused.

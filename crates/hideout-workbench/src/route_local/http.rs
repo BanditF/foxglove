@@ -73,6 +73,171 @@ pub fn get_json(address: &str, path: &str, limit: Duration) -> Option<serde_json
         .and_then(parse)
 }
 
+/// The most bytes of a request body sent (a job's graph).
+pub const MAX_REQUEST: usize = 1024 * 1024;
+
+/// What one request got back: the status, and the body when it was JSON (None for an empty or
+/// any other body: ComfyUI answers `/interrupt` and `/free` with nothing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Option<serde_json::Value>,
+}
+
+/// Why a request got no reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetFail {
+    /// Not a loopback address or not a plain path, or the body is over [`MAX_REQUEST`].
+    Refused,
+    /// Nothing answered (refused, reset, closed before the head).
+    NoAnswer,
+    /// The limit passed.
+    Timeout,
+    /// The answer was not HTTP, or its body was over [`MAX_BODY`].
+    Garbled,
+}
+
+/// POSTs `body` as JSON to `path` at `address`: loopback only, no proxy, no name lookup, no
+/// `Origin` header (ComfyUI's origin check then has nothing to judge). At most [`MAX_REQUEST`]
+/// bytes out and [`MAX_BODY`] in, all of it by `limit` from the call.
+pub fn post_json(
+    address: &str,
+    path: &str,
+    body: &serde_json::Value,
+    limit: Duration,
+) -> Result<Reply, NetFail> {
+    let bytes = serde_json::to_vec(body).map_err(|_| NetFail::Refused)?;
+    if bytes.len() > MAX_REQUEST {
+        return Err(NetFail::Refused);
+    }
+    exchange("POST", address, path, Some(&bytes), limit)
+}
+
+/// GETs `path` and gives the status whatever it is (unlike [`get_json`], which wants a 200).
+pub fn get_reply(address: &str, path: &str, limit: Duration) -> Result<Reply, NetFail> {
+    exchange("GET", address, path, None, limit)
+}
+
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
+fn exchange(
+    method: &str,
+    address: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Reply, NetFail> {
+    let addr = loopback(address).ok_or(NetFail::Refused)?;
+    if !path.starts_with('/') || path.starts_with("//") || path.contains(['\r', '\n', ' ']) {
+        return Err(NetFail::Refused);
+    }
+    let end = Instant::now() + limit;
+    let left = || {
+        end.checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(NetFail::Timeout)
+    };
+    let mut s = TcpStream::connect_timeout(&addr, left()?).map_err(|e| {
+        if timed_out(&e) {
+            NetFail::Timeout
+        } else {
+            NetFail::NoAnswer
+        }
+    })?;
+    s.set_write_timeout(Some(left()?))
+        .map_err(|_| NetFail::NoAnswer)?;
+    let host = match addr.ip() {
+        IpAddr::V4(_) => format!("127.0.0.1:{}", addr.port()),
+        IpAddr::V6(_) => format!("[::1]:{}", addr.port()),
+    };
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\n");
+    if let Some(b) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).map_err(|_| NetFail::NoAnswer)?;
+    if let Some(b) = body {
+        s.write_all(b).map_err(|_| NetFail::NoAnswer)?;
+    }
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        s.set_read_timeout(Some(left()?))
+            .map_err(|_| NetFail::NoAnswer)?;
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > MAX_BODY + 64 * 1024 {
+                    return Err(NetFail::Garbled);
+                }
+                if let Some(done) = reply_complete(&raw) {
+                    return done;
+                }
+            }
+            Err(e) if timed_out(&e) => return Err(NetFail::Timeout),
+            Err(_) => return Err(NetFail::NoAnswer),
+        }
+    }
+    // Closed: a head with no length is complete at the close.
+    if raw.is_empty() {
+        return Err(NetFail::NoAnswer);
+    }
+    let (head, body) = head(&raw).ok_or(NetFail::Garbled)?;
+    let status = status_of(head).ok_or(NetFail::Garbled)?;
+    if body.len() > MAX_BODY {
+        return Err(NetFail::Garbled);
+    }
+    Ok(reply(status, body))
+}
+
+/// The status code of a response head.
+fn status_of(head: &str) -> Option<u16> {
+    let line = head.lines().next()?;
+    let mut w = line.split_whitespace();
+    w.next().filter(|v| v.starts_with("HTTP/1."))?;
+    w.next()?.parse().ok().filter(|s| (100..600).contains(s))
+}
+
+fn reply(status: u16, body: &[u8]) -> Reply {
+    Reply {
+        status,
+        body: serde_json::from_slice(body).ok(),
+    }
+}
+
+/// The reply once the answer is complete by its length or its chunks; None while more is to come.
+fn reply_complete(raw: &[u8]) -> Option<Result<Reply, NetFail>> {
+    let (head, body) = head(raw)?;
+    let Some(status) = status_of(head) else {
+        return Some(Err(NetFail::Garbled));
+    };
+    if let Some(len) = header(head, "content-length") {
+        let len: usize = match len.parse() {
+            Ok(l) if l <= MAX_BODY => l,
+            _ => return Some(Err(NetFail::Garbled)),
+        };
+        return (body.len() >= len).then(|| Ok(reply(status, &body[..len])));
+    }
+    if header(head, "transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
+        return dechunk(body).map(|d| match d {
+            Some(b) => Ok(reply(status, &b)),
+            None => Err(NetFail::Garbled),
+        });
+    }
+    // No length and not chunked: a status that has no body is complete now, any other waits for the close.
+    matches!(status, 204 | 304).then(|| Ok(reply(status, &[])))
+}
+
 fn parse(body: Vec<u8>) -> Option<serde_json::Value> {
     serde_json::from_slice(&body).ok()
 }
@@ -139,6 +304,10 @@ fn dechunk(mut b: &[u8]) -> Option<Option<Vec<u8>>> {
         if size == 0 {
             return Some(Some(out));
         }
+        // A size the server made up must not overflow or reach past what is held.
+        if size > MAX_BODY {
+            return Some(None);
+        }
         if b.len() < size + 2 {
             return None;
         }
@@ -170,6 +339,23 @@ mod tests {
             "http://user@127.0.0.1:1234",
         ] {
             assert!(loopback(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_made_up_chunk_size_is_refused_not_a_panic() {
+        for size in [
+            "ffffffffffffffff",
+            "fffffffffffffffe",
+            "7fffffffffffffff",
+            "400001",
+        ] {
+            let r = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nx");
+            assert_eq!(complete(r.as_bytes()), Some(None), "{size}");
+            assert!(matches!(
+                reply_complete(r.as_bytes()),
+                Some(Err(NetFail::Garbled))
+            ));
         }
     }
 
