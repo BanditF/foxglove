@@ -189,3 +189,12 @@ pub fn section_with(
 pub fn engine_installed(spec: &EngineSpec, install: Option<&Path>) -> bool {
     install.is_some_and(|dir| spec.verify(dir).is_ok())
 }
+
+/// (#2015) Why the engine at `install` isn't installed, as one phrase for the log (None: it
+/// is). The same check as [`engine_installed`].
+pub fn engine_problem(spec: &EngineSpec, install: Option<&Path>) -> Option<String> {
+    match install {
+        None => Some("no folder to look for the engine in".into()),
+        Some(dir) => spec.verify(dir).err().map(|e| e.to_string()),
+    }
+}

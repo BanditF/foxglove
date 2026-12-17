@@ -10,7 +10,8 @@
 use std::path::Path;
 
 use hideout_acp::model::{
-    shown_plan, Answer, Approval, Card, Failure, Item, LineKind, PlanStatus, ToolCall, TurnEnd,
+    shown_plan, Answer, Approval, Card, EngineFilesWhy, Failure, Item, LineKind, PlanStatus,
+    ToolCall, TurnEnd,
 };
 use hideout_acp::visible;
 use serde_json::{json, Value};
@@ -225,6 +226,35 @@ fn notice(c: &Conversation) -> Vec<Value> {
     )]
 }
 
+/// (#2015) The failed-start line for each way the engine's files can fail. No file names or
+/// internals: the log has them. Each says what to do next.
+pub fn engine_files_words(why: &EngineFilesWhy, engine: &str) -> String {
+    match why {
+        EngineFilesWhy::NoFolder => format!(
+            "Hideout doesn't know where {engine} is on this PC, so your message wasn't sent. \
+             Open Engines and press Test. If it still says {engine} isn't installed, reinstall \
+             Hideout, then press Retry."
+        ),
+        EngineFilesWhy::NoProgram => format!(
+            "Hideout couldn't find {engine}'s program on this PC, so your message wasn't sent. \
+             Open Engines and press Test. If it still says {engine} isn't installed, reinstall \
+             Hideout, then press Retry."
+        ),
+        EngineFilesWhy::NotPinned => format!(
+            "This version of Hideout can't check {engine}'s files, so your message wasn't sent. \
+             Update or reinstall Hideout, then press Retry."
+        ),
+        EngineFilesWhy::Changed { .. } => format!(
+            "{engine}'s files on this PC don't match this version of Hideout, so your message \
+             wasn't sent. Reinstall Hideout, then press Retry."
+        ),
+        EngineFilesWhy::CantStart => format!(
+            "{engine} wouldn't start on this PC, so your message wasn't sent. Press Retry. If it \
+             fails again, restart Hideout, then press Retry."
+        ),
+    }
+}
+
 /// A turn's failure, in words that say what to do next (plan §5).
 pub fn failure_words(f: &Failure, engine: &str) -> String {
     failure_words_for(f, engine, false)
@@ -276,6 +306,8 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             "{engine} isn't installed on this PC, so your message wasn't sent. Press Retry. If \
              it fails again, open Engines and press Test."
         ),
+        // (#2015) Which check failed, and what to do about it. Every line ends in a step.
+        Failure::EngineFiles(why) => engine_files_words(why, engine),
         Failure::EngineStopped => format!(
             "{engine} stopped during this reply. Press Retry to pick up the conversation; \
              nothing was lost."

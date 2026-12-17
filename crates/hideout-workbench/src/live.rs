@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use hideout_acp::model::Failure;
+use hideout_acp::model::{EngineFilesWhy, Failure};
 use hideout_acp::{
     Auth, ChildEnv, Engine, EngineEvent, EngineSpec, Limits, Opened, Secret, StartSpec,
 };
@@ -146,6 +146,9 @@ pub struct Setup {
     pub spec: EngineSpec,
     /// The install folder; None when none is known yet ("Claude isn't installed").
     pub install: Option<PathBuf>,
+    /// (#2015) How `install` was found (the setting file read, or the runtime folder): named in
+    /// the log line of a start that fails on the engine's files. None: not known (tests).
+    pub lookup: Option<crate::settings::Lookup>,
     /// The engine's own config folder (`<data>\engine\<id>`), never the user's.
     pub config_dir: PathBuf,
     /// Arguments after the spec's (the fake agent's scenario in tests).
@@ -444,19 +447,72 @@ fn stopped(stop: &AtomicBool) -> Result<(), NotStarted> {
     }
 }
 
+/// (#2015) The log line of an engine start that failed on the engine's files: the cause, the
+/// folder looked in and where that folder came from (the settings file read, or the runtime
+/// folder), and, in the cause, the file or pin that failed. One line, no secrets.
+pub fn start_line(cause: &str, lookup: Option<&crate::settings::Lookup>) -> String {
+    let looked = match lookup {
+        Some(l) => l.describe(),
+        None => "the folder looked in is not known".to_string(),
+    };
+    crate::diag::bounded_to(
+        &format!("the engine didn't start: {cause}; {looked}"),
+        crate::diag::START_LINE,
+    )
+}
+
+/// (#2015) The start-up line that says where the engine is looked for. Bounded: an
+/// `engine_install` value with line breaks or thousands of characters is still one line of at
+/// most [`crate::diag::START_LINE`] characters, so it can't write many lines or fake others.
+pub fn engine_line(lookup: &crate::settings::Lookup) -> String {
+    crate::diag::bounded_to(
+        &format!("engine: {}", lookup.describe()),
+        crate::diag::START_LINE,
+    )
+}
+
+/// (#2015) The line Test logs when the engine isn't installed (None: it is).
+pub fn test_line(setup: &Setup) -> Option<String> {
+    let why = crate::engines::engine_problem(&setup.spec, setup.install.as_deref())?;
+    Some(start_line(&format!("Test: {why}"), setup.lookup.as_ref()))
+}
+
+/// (#2015) The install folder, after the quick look at it. A refusal keeps its cause: the log
+/// line names the folder and its source, and the failure says which check failed.
+fn quick_look(setup: &Setup) -> Result<PathBuf, NotStarted> {
+    let no = |why: EngineFilesWhy, cause: String| {
+        eprintln!("{}", start_line(&cause, setup.lookup.as_ref()));
+        NotStarted::Refused(Failure::EngineFiles(why))
+    };
+    let Some(install) = setup.install.clone() else {
+        return Err(no(
+            EngineFilesWhy::NoFolder,
+            "no folder to look for the engine in".into(),
+        ));
+    };
+    if setup.spec.files.is_empty() {
+        return Err(no(
+            EngineFilesWhy::NotPinned,
+            "this build has no list of the engine's files".into(),
+        ));
+    }
+    let program = install.join(&setup.spec.program);
+    if !program.is_file() {
+        return Err(no(
+            EngineFilesWhy::NoProgram,
+            format!("the program {} is not there", setup.spec.program),
+        ));
+    }
+    Ok(install)
+}
+
 fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, NotStarted> {
     let refused = NotStarted::Refused;
     // An engine that isn't there loads no model for nothing.
-    let install = setup
-        .install
-        .clone()
-        .ok_or(refused(Failure::NotInstalled))?;
     // A quick look before the route loads a model for minutes: an engine with no pins, or no
     // program where the setting points, can't start (review 1764 S2). The full check of every
     // pinned file still runs in `Engine::start`.
-    if setup.spec.files.is_empty() || !install.join(&setup.spec.program).is_file() {
-        return Err(refused(Failure::NotInstalled));
-    }
+    let install = quick_look(setup)?;
     stopped(&job.stop)?;
     let (prepared, route_spec, _idle_s) = if let Some(warm) = &job.warm {
         // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
@@ -544,13 +600,7 @@ fn run_key(
     tx: &Sender<Input>,
 ) -> Result<Started, NotStarted> {
     let refused = NotStarted::Refused;
-    let install = setup
-        .install
-        .clone()
-        .ok_or(refused(Failure::NotInstalled))?;
-    if setup.spec.files.is_empty() || !install.join(&setup.spec.program).is_file() {
-        return Err(refused(Failure::NotInstalled));
-    }
+    let install = quick_look(setup)?;
     stopped(&job.stop)?;
     let env = setup.key_env(key).map_err(refused)?;
     // A Stop pressed while the block was built: nothing starts, and the block is dropped.
@@ -590,7 +640,7 @@ fn open(
         ev_tx,
     )
     .map_err(|e| {
-        log::warn!("workbench: the engine didn't start: {e}");
+        eprintln!("{}", start_line(&e.to_string(), setup.lookup.as_ref()));
         refused(e.failure())
     })?;
     let engine = Arc::new(engine);

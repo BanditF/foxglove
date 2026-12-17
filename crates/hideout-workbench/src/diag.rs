@@ -32,15 +32,23 @@ pub fn stderr() -> Sink {
 /// `text` as one line: the prefix, control characters as spaces, at most [`MAX_LINE`]
 /// characters (cut with an ellipsis).
 pub fn bounded(text: &str) -> String {
+    bounded_to(text, MAX_LINE)
+}
+
+/// The longest line of an engine start's failure (#2015): it names two folders and a file.
+pub const START_LINE: usize = 480;
+
+/// [`bounded`] with its own limit `max`.
+pub fn bounded_to(text: &str, max: usize) -> String {
     let one: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let line = format!("{PREFIX}{one}");
-    if line.chars().count() <= MAX_LINE {
+    if line.chars().count() <= max {
         return line;
     }
-    let mut cut: String = line.chars().take(MAX_LINE - 1).collect();
+    let mut cut: String = line.chars().take(max - 1).collect();
     cut.push('…');
     cut
 }

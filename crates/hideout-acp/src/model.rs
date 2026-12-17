@@ -816,6 +816,22 @@ pub enum TurnEnd {
     Failed(Failure),
 }
 
+/// (#2015) Why the engine's files couldn't be used to start it. Kept in the turn's failure, so
+/// the page line and the transcript say which check failed, not only "not installed".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EngineFilesWhy {
+    /// No folder to look in: no setting, and no runtime folder known.
+    NoFolder,
+    /// The folder is there, the program is not.
+    NoProgram,
+    /// This build has no list of the engine's files to check against.
+    NotPinned,
+    /// A file is missing or differs from its pin; `file` is its name inside the folder.
+    Changed { file: String },
+    /// The files passed but the engine would not start (the spec, or the system said no).
+    CantStart,
+}
+
 /// Why a turn or a start failed, one per refusal of plan §5.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
@@ -847,6 +863,9 @@ pub enum Failure {
     Overloaded,
     /// The engine is missing or differs from its pins.
     NotInstalled,
+    /// (#2015) The engine can't start, and which of its checks said so. The page tells the
+    /// cases apart (what to do next differs); the log line has the folder and the file.
+    EngineFiles(EngineFilesWhy),
     /// The engine process ended mid-turn.
     EngineStopped,
     /// The engine refused to pick the conversation up.

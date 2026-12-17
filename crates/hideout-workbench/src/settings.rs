@@ -14,6 +14,27 @@
 //! folder doesn't exist, so Send says Claude isn't installed, with the next step. Once the hub
 //! installs runtimes, its `module.toml` at the top of that folder would fail the engine's verify:
 //! BanditF/foxglove#1770 tracks what must hold then.
+//!
+//! # Where it is looked for (#2015)
+//!
+//! [`engine_lookup`] runs once at start, over the data folder the app actually opened (the root the
+//! hub handed, the lab's `FOXGLOVE_CONFIG_DIR\workbench`, or the older hub's `<hub>\workbench`):
+//!
+//! 1. `engine_install` in `workbench.toml` of **that** folder. A lab hub's Workbench opens
+//!    `<hub>\lab-app-data\hideout.workbench`; a file in `<hub>\workbench` is never read once the
+//!    root is the live folder.
+//! 2. The hub's runtime folder, when it holds the program.
+//! 3. A hub other than the user's (a lab hub's scratch home, which has no runtime): the user's
+//!    installed runtime folder `%LOCALAPPDATA%\Hideout\modules\<id>\<version>`, **read-only**. It
+//!    is only looked at (looking never creates, writes, moves or locks it; a lab start that uses
+//!    it holds the user's engine files against writes and renames while the lab engine runs), and the pins still verify its
+//!    files at every start. `LOCALAPPDATA` comes from [`crate::search::local_app_data`]. For the
+//!    user's own hub this is the same folder as 2, so it changes nothing there.
+//! 4. Otherwise the hub's runtime folder (which the start then reports missing), or no folder.
+//!
+//! A start that fails on the engine's files logs one line in `hideout.workbench.log` (`workbench:
+//! the engine didn't start: <cause>; looked in <folder>, <source>`; the cause names the file or the
+//! pin that failed), and the turn's failure says which check failed (`EngineFilesWhy`).
 
 use std::path::{Path, PathBuf};
 
@@ -311,6 +332,96 @@ pub fn engine_install_setting(data: &Path) -> Option<PathBuf> {
 /// Where the engine is installed: the setting, else the hub's runtime folder.
 pub fn engine_install(data: &Path, hub: Option<&Path>, spec: &EngineSpec) -> Option<PathBuf> {
     engine_install_setting(data).or_else(|| runtime_folder(hub, spec))
+}
+
+/// (#2015) Where the engine lookup found its folder, so the log line and the tests can say why
+/// this folder and not another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    /// `engine_install` in this settings file.
+    Setting(PathBuf),
+    /// The hub's runtime folder for the pinned runtime.
+    Runtime,
+    /// A hub other than the user's (a lab hub's scratch home) has no engine in its runtime
+    /// folder, so the user's own installed one is used, read-only: nothing is written there.
+    UserInstall,
+    /// Nothing named a folder.
+    Nothing,
+}
+
+/// (#2015) The engine's folder and how it was found. `data` is the folder the Workbench
+/// actually opened, `settings_file` the file read in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lookup {
+    pub folder: Option<PathBuf>,
+    pub via: Via,
+    /// The hub folder the runtime folder was looked for under (None: not known).
+    pub hub: Option<PathBuf>,
+    /// The settings file that was (or would have been) read.
+    pub file: PathBuf,
+}
+
+impl Lookup {
+    /// One phrase for the log: the folder looked in and where it came from.
+    pub fn describe(&self) -> String {
+        let folder = match &self.folder {
+            Some(f) => f.display().to_string(),
+            None => "no folder".to_string(),
+        };
+        let file = self.file.display();
+        let from = match &self.via {
+            Via::Setting(f) => format!("set by engine_install in {}", f.display()),
+            Via::Runtime => {
+                format!("the hub's runtime folder; no engine_install in {file}")
+            }
+            Via::UserInstall => format!(
+                "the user's installed engine, read-only; the hub has none and no engine_install in {file}"
+            ),
+            Via::Nothing => format!("no engine_install in {file} and no hub folder is known"),
+        };
+        format!("looked in {folder}, {from}")
+    }
+}
+
+/// (#2015) [`engine_install`] with how it was found. Order: the setting in `data`'s file; the
+/// hub's runtime folder when it holds the program; for a hub other than the user's (a lab
+/// hub's scratch home, which never holds a runtime) the user's installed runtime folder
+/// `<local_app_data>\Hideout\modules\<id>\<version>`, read-only (never created, written or
+/// changed; the pins still verify it at the start); else the hub's runtime folder, or nothing.
+/// `local_app_data` comes from [`crate::search::local_app_data`], the app's one place for that
+/// variable.
+pub fn engine_lookup(
+    data: &Path,
+    hub: Option<&Path>,
+    local_app_data: Option<&Path>,
+    spec: &EngineSpec,
+) -> Lookup {
+    let file = data.join(FILE);
+    let base = |folder, via| Lookup {
+        folder,
+        via,
+        hub: hub.map(Path::to_path_buf),
+        file: file.clone(),
+    };
+    if let Some(f) = engine_install_setting(data) {
+        return base(Some(f), Via::Setting(file.clone()));
+    }
+    let runtime = runtime_folder(hub, spec);
+    let has_program = |f: &Path| f.join(&spec.program).is_file();
+    if let Some(r) = runtime.as_ref().filter(|r| has_program(r)) {
+        return base(Some(r.clone()), Via::Runtime);
+    }
+    // The user's own hub has its runtime folder as the first choice, so this is only reached
+    // for a hub other than the user's (a lab hub's scratch home): its runtime folder had no
+    // program, the user's has.
+    let user_hub = local_app_data.map(|l| l.join("Hideout"));
+    if let Some(u) = runtime_folder(user_hub.as_deref(), spec).filter(|u| has_program(u)) {
+        return base(Some(u), Via::UserInstall);
+    }
+    match runtime {
+        Some(r) => base(Some(r), Via::Runtime),
+        None => base(None, Via::Nothing),
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +776,155 @@ mod tests {
         assert_eq!(Fields.worst(File), File);
         assert_eq!(File.worst(None), File);
         assert_eq!(None.worst(None), None);
+    }
+
+    // ---- (#2015) where the engine is looked for ---------------------------------------------
+
+    fn put(file: &Path, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// A runtime folder holding the program (a file; the pins are checked at the start).
+    fn runtime_with_program(hub: &Path, spec: &EngineSpec) -> PathBuf {
+        let f = runtime_folder(Some(hub), spec).unwrap();
+        put(&f.join(&spec.program), "x");
+        f
+    }
+
+    /// Every file and folder under `dir` with its size and time, to see that nothing changed.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let m = std::fs::metadata(e.path()).unwrap();
+                out.push((e.path(), m.len(), m.modified().ok()));
+                if m.is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_setting_is_read_from_the_folder_the_app_opened() {
+        use crate::store::{data_dir_for, Source};
+        let spec = hideout_acp::claude_agent();
+        let root = scratch("opened");
+        let hub = root.join("hub");
+        let var = |hub: PathBuf| {
+            move |k: &str| (k == "HIDEOUT_CONFIG_DIR").then(|| hub.clone().into_os_string())
+        };
+        // A lab hub hands its modules a root under lab-app-data: that is where it is read, not
+        // in the old <hub>\workbench folder.
+        let handed = hub.join("lab-app-data").join("hideout.workbench");
+        let (dir, source) = data_dir_for(Some(&handed), var(hub.clone())).unwrap();
+        assert_eq!((dir.clone(), source), (handed.clone(), Source::Handed));
+        put(&dir.join(FILE), "engine_install = 'C:\\in-root'\n");
+        put(
+            &hub.join("workbench").join(FILE),
+            "engine_install = 'C:\\in-old'\n",
+        );
+        let l = engine_lookup(&dir, Some(&hub), None, &spec);
+        assert_eq!(l.folder, Some(PathBuf::from("C:\\in-root")));
+        assert_eq!(l.via, Via::Setting(handed.join(FILE)));
+        // The one the user wrote in the old folder is not read once the root is the live one:
+        // the line says which file was read, so that is plain.
+        std::fs::remove_file(handed.join(FILE)).unwrap();
+        let l = engine_lookup(&dir, Some(&hub), None, &spec);
+        assert_eq!(l.folder, runtime_folder(Some(&hub), &spec));
+        assert_ne!(l.via, Via::Setting(hub.join("workbench").join(FILE)));
+        assert!(
+            l.describe()
+                .contains(&handed.join(FILE).display().to_string()),
+            "{}",
+            l.describe()
+        );
+        // The older hub's folder, and the lab's own (FOXGLOVE_CONFIG_DIR), are read as they are.
+        let (old, source) = data_dir_for(None, var(hub.clone())).unwrap();
+        assert_eq!(
+            (old.clone(), source),
+            (hub.join("workbench"), Source::OlderHub)
+        );
+        let l = engine_lookup(&old, Some(&hub), None, &spec);
+        assert_eq!(l.folder, Some(PathBuf::from("C:\\in-old")));
+        let lab_var = {
+            let c = root.join("cfg");
+            move |k: &str| (k == "FOXGLOVE_CONFIG_DIR").then(|| c.clone().into_os_string())
+        };
+        let (lab, source) = data_dir_for(None, lab_var).unwrap();
+        assert_eq!(source, Source::Lab);
+        put(&lab.join(FILE), "engine_install = 'C:\\in-lab'\n");
+        let l = engine_lookup(&lab, None, None, &spec);
+        assert_eq!(l.folder, Some(PathBuf::from("C:\\in-lab")));
+        assert_eq!(l.via, Via::Setting(lab.join(FILE)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_lab_hub_with_no_engine_uses_the_users_installed_one_read_only() {
+        let spec = hideout_acp::claude_agent();
+        let root = scratch("fallback");
+        let (local, lab) = (root.join("local"), root.join("lab"));
+        let data = lab.join("lab-app-data").join("hideout.workbench");
+        std::fs::create_dir_all(&data).unwrap();
+        let user = runtime_with_program(&local.join("Hideout"), &spec);
+        let before = (snapshot(&local), snapshot(&lab));
+        let l = engine_lookup(&data, Some(&lab), Some(&local), &spec);
+        assert_eq!(l.folder, Some(user.clone()));
+        assert_eq!(l.via, Via::UserInstall);
+        assert!(l.describe().contains("read-only"), "{}", l.describe());
+        assert_eq!(
+            before,
+            (snapshot(&local), snapshot(&lab)),
+            "looking writes nothing, in the user's folder or the lab's"
+        );
+        // The lab hub's own runtime folder wins when it has the program.
+        let own = runtime_with_program(&lab, &spec);
+        let l = engine_lookup(&data, Some(&lab), Some(&local), &spec);
+        assert_eq!((l.folder, l.via), (Some(own), Via::Runtime));
+        // And the setting wins over both.
+        put(&data.join(FILE), "engine_install = 'C:\\set'\n");
+        let l = engine_lookup(&data, Some(&lab), Some(&local), &spec);
+        assert_eq!(l.folder, Some(PathBuf::from("C:\\set")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_users_own_hub_and_a_missing_user_install_use_the_runtime_folder() {
+        let spec = hideout_acp::claude_agent();
+        let root = scratch("nofallback");
+        let local = root.join("local");
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // The user's own hub: its runtime folder, found or not; never a different one.
+        let hub = local.join("Hideout");
+        let l = engine_lookup(&data, Some(&hub), Some(&local), &spec);
+        assert_eq!(l.via, Via::Runtime);
+        assert_eq!(l.folder, runtime_folder(Some(&hub), &spec));
+        let own = runtime_with_program(&hub, &spec);
+        let l = engine_lookup(&data, Some(&hub), Some(&local), &spec);
+        assert_eq!((l.folder, l.via), (Some(own), Via::Runtime));
+        std::fs::remove_dir_all(&hub).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        // A lab hub with the user's engine missing (no program there): nothing to fall back to.
+        let lab = root.join("lab");
+        std::fs::create_dir_all(runtime_folder(Some(&hub), &spec).unwrap()).unwrap();
+        let l = engine_lookup(&data, Some(&lab), Some(&local), &spec);
+        assert_eq!(l.via, Via::Runtime);
+        assert_eq!(l.folder, runtime_folder(Some(&lab), &spec));
+        // No hub folder, and no LOCALAPPDATA: nothing at all.
+        let l = engine_lookup(&data, None, None, &spec);
+        assert_eq!((l.folder.clone(), l.via.clone()), (None, Via::Nothing));
+        assert!(
+            l.describe().contains("no engine_install in"),
+            "{}",
+            l.describe()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

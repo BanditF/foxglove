@@ -30,9 +30,11 @@ use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::Session;
 use hideout_acp::engine::FilePin;
-use hideout_acp::model::{Failure, Item, TurnEnd, INTERRUPTED};
+use hideout_acp::model::{EngineFilesWhy, Failure, Item, TurnEnd, INTERRUPTED};
 use hideout_acp::scenario::{from_transcript, RpcError, Scenario, Step};
 use hideout_acp::{EngineSpec, Lifecycle, Limits};
+use std::io::Write;
+
 use hideout_workbench::conversation::Phase;
 use hideout_workbench::live::{self, Input, Setup, StartJob};
 use hideout_workbench::page::{closed_before_answer, INTERRUPTED_WORDS};
@@ -284,6 +286,7 @@ fn setup_for(w: &World, name: &str, sc: &Scenario) -> Setup {
     Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
+        lookup: None,
         config_dir: w.root.join("engine-config"),
         extra_args: vec![path.display().to_string()],
         parent: Some(Arc::new(move |n: &str| parent.get(n).cloned())),
@@ -969,18 +972,243 @@ fn a_load_keeps_only_what_the_transcript_lacks() {
     assert_eq!(a.conversation(&id).unwrap().thread, live);
 }
 
-#[test]
-fn a_bad_install_refuses_before_anything_loads() {
-    let w = world("noinstall");
-    let empty = w.root.join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
+/// (#2015) A start that fails on the engine's files: the turn's failure keeps which check
+/// failed (not one word for all of them), nothing loads, and the page line says what to do.
+fn refused_with(name: &str, change: impl FnOnce(&World, &mut Setup)) -> (World, Failure) {
+    let w = world(name);
     let sc = scenario(vec![vec![chunk("One.")]]);
-    let mut a = app_with(&w, "sc", &sc, None, |s| s.install = Some(empty));
+    let mut a = app_with(&w, "sc", &sc, None, |s| change(&w, s));
     let id = send_new(&mut a, &w, "Hi");
     until(&mut a, "the refusal", |a| turn_ended(a, &id, 0));
     let end = a.conversation(&id).unwrap().thread.turns[0].end.clone();
-    assert_eq!(end, Some(TurnEnd::Failed(Failure::NotInstalled)));
+    match end {
+        Some(TurnEnd::Failed(f)) => (w, f),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_bad_install_refuses_before_anything_loads() {
+    let (w, f) = refused_with("noinstall", |w, s| {
+        let empty = w.root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        s.install = Some(empty);
+    });
+    assert_eq!(f, Failure::EngineFiles(EngineFilesWhy::NoProgram));
     assert!(w.machine.runs().is_empty(), "nothing loaded");
+}
+
+#[test]
+fn no_folder_to_look_in_is_told_apart_from_a_missing_program() {
+    let (w, f) = refused_with("nofolder", |_, s| s.install = None);
+    assert_eq!(f, Failure::EngineFiles(EngineFilesWhy::NoFolder));
+    assert!(w.machine.runs().is_empty(), "nothing loaded");
+}
+
+#[test]
+fn a_changed_engine_file_names_the_file_and_the_page_says_reinstall() {
+    // The program is there, but its bytes are not the pinned ones: `Engine::start` refuses it.
+    let (_, f) = refused_with("changed", |w, s| {
+        let other = w.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut bytes = std::fs::read(w.install.join(FAKE)).unwrap();
+        bytes.push(0);
+        std::fs::write(other.join(FAKE), bytes).unwrap();
+        s.install = Some(other);
+    });
+    assert_eq!(
+        f,
+        Failure::EngineFiles(EngineFilesWhy::Changed { file: FAKE.into() })
+    );
+    let words = hideout_workbench::page::failure_words(&f, "Claude");
+    assert!(words.contains("Reinstall Hideout"), "{words}");
+    assert!(words.contains("press Retry"), "{words}");
+    assert!(!words.contains(FAKE), "no file name on the page: {words}");
+}
+
+/// (#2015) The app's start, as the binary does it: the engine's folder comes from
+/// `engine_lookup` over the data folder the app opened. A lab hub's file written in the old
+/// folder is not read, so the engine isn't found; one in the opened folder is.
+fn hosted_end(w: &World, name: &str, hub: &Path, local: Option<&Path>) -> Option<TurnEnd> {
+    let sc = scenario(vec![vec![chunk("One.")]]);
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, Some(hub), local, &w.spec);
+    let mut a = app_with(w, name, &sc, None, |s| {
+        s.install = lookup.folder.clone();
+        s.lookup = Some(lookup);
+    });
+    let id = send_new(&mut a, w, "Hi");
+    until(&mut a, "the turn's end", |a| turn_ended(a, &id, 0));
+    a.conversation(&id).unwrap().thread.turns[0].end.clone()
+}
+
+#[test]
+fn a_hosted_start_reads_the_setting_from_the_folder_the_app_opened() {
+    let w = world("hosted");
+    let hub = w.root.join("hub");
+    let old = hub.join("workbench");
+    std::fs::create_dir_all(&old).unwrap();
+    let setting = format!("engine_install = '{}'\n", w.install.display());
+    // On-call's file: in the old folder, while the app opened `w.data`.
+    std::fs::write(old.join("workbench.toml"), &setting).unwrap();
+    assert_eq!(
+        hosted_end(&w, "a", &hub, None),
+        Some(TurnEnd::Failed(Failure::EngineFiles(
+            EngineFilesWhy::NoProgram
+        ))),
+        "the old folder's file is not the one read"
+    );
+    std::fs::write(w.data.join("workbench.toml"), &setting).unwrap();
+    assert_eq!(
+        hosted_end(&w, "b", &hub, None),
+        Some(TurnEnd::Stopped("end_turn".into())),
+        "the opened folder's file is"
+    );
+}
+
+#[test]
+fn a_lab_hub_with_no_engine_starts_the_users_installed_one() {
+    let w = world("labfallback");
+    let (lab, local) = (w.root.join("lab"), w.root.join("local"));
+    std::fs::create_dir_all(&lab).unwrap();
+    let user =
+        hideout_workbench::settings::runtime_folder(Some(&local.join("Hideout")), &w.spec).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::copy(w.install.join(FAKE), user.join(FAKE)).unwrap();
+    assert_eq!(
+        hosted_end(&w, "a", &lab, None),
+        Some(TurnEnd::Failed(Failure::EngineFiles(
+            EngineFilesWhy::NoProgram
+        ))),
+        "no local folder known: nothing to fall back to"
+    );
+    assert_eq!(
+        hosted_end(&w, "b", &lab, Some(&local)),
+        Some(TurnEnd::Stopped("end_turn".into()))
+    );
+    // Its pins still hold in the user's folder: a changed file there is refused, and nothing
+    // in the user's folder was written by the start.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(user.join(FAKE))
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    assert_eq!(
+        hosted_end(&w, "c", &lab, Some(&local)),
+        Some(TurnEnd::Failed(Failure::EngineFiles(
+            EngineFilesWhy::Changed { file: FAKE.into() }
+        )))
+    );
+}
+
+#[test]
+fn an_extra_file_in_the_fallback_folder_is_refused_as_changed() {
+    let w = world("labextra");
+    let (lab, local) = (w.root.join("lab"), w.root.join("local"));
+    std::fs::create_dir_all(&lab).unwrap();
+    let user =
+        hideout_workbench::settings::runtime_folder(Some(&local.join("Hideout")), &w.spec).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::copy(w.install.join(FAKE), user.join(FAKE)).unwrap();
+    std::fs::write(user.join("extra.dll"), b"x").unwrap();
+    match hosted_end(&w, "a", &lab, Some(&local)) {
+        Some(TurnEnd::Failed(Failure::EngineFiles(EngineFilesWhy::Changed { file }))) => {
+            assert_eq!(file, "extra.dll")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_long_engine_install_with_line_breaks_is_one_bounded_log_line() {
+    use hideout_workbench::diag;
+    let w = world("longline");
+    // TOML escapes: the file holds `\n` and `\r\n` as text, the value gets real line breaks.
+    let value = format!("C:\\\\x\\nworkbench: fake line\\r\\n{}", "a".repeat(2000));
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("engine_install = \"{value}\"\n"),
+    )
+    .unwrap();
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, None, None, &w.spec);
+    assert!(lookup
+        .folder
+        .as_ref()
+        .unwrap()
+        .to_string_lossy()
+        .contains('\n'));
+    let line = live::engine_line(&lookup);
+    assert!(!line.contains('\n') && !line.contains('\r'), "{line:?}");
+    assert!(line.starts_with("workbench: engine: "), "{line:?}");
+    assert!(line.chars().count() <= diag::START_LINE, "{}", line.len());
+    // The start failure's line is bounded the same way.
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    s.install = lookup.folder.clone();
+    s.lookup = Some(lookup);
+    let t = live::test_line(&s).unwrap();
+    assert!(
+        !t.contains('\n') && t.chars().count() <= diag::START_LINE,
+        "{t:?}"
+    );
+}
+
+#[test]
+fn the_test_button_logs_which_check_failed_and_where() {
+    let w = world("testline");
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    assert_eq!(
+        live::test_line(&s),
+        None,
+        "an engine that matches its pins says nothing"
+    );
+    let empty = w.root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    s.install = Some(empty.clone());
+    s.lookup = Some(hideout_workbench::settings::engine_lookup(
+        &w.data,
+        Some(&w.root.join("hub")),
+        None,
+        &w.spec,
+    ));
+    let line = live::test_line(&s).unwrap();
+    assert!(
+        line.starts_with("workbench: the engine didn't start: Test: "),
+        "{line}"
+    );
+    assert!(line.contains("looked in"), "{line}");
+    assert!(
+        line.contains(&w.data.join("workbench.toml").display().to_string()),
+        "{line}"
+    );
+    s.install = None;
+    assert!(live::test_line(&s).unwrap().contains("no folder"));
+}
+
+#[test]
+fn the_log_line_names_the_folder_the_source_and_the_failed_pin() {
+    use hideout_workbench::settings::{Lookup, Via};
+    let file = PathBuf::from(r"C:\hub\lab-app-data\hideout.workbench\workbench.toml");
+    let lookup = Lookup {
+        folder: Some(r"C:\engine\x64".into()),
+        via: Via::Setting(file.clone()),
+        hub: Some(r"C:\hub".into()),
+        file,
+    };
+    let line = hideout_workbench::live::start_line(
+        "engine file differs from its pin: claude.exe",
+        Some(&lookup),
+    );
+    assert!(!line.contains('\n'));
+    assert!(line.starts_with("workbench: "), "{line}");
+    for want in [
+        r"C:\engine\x64",
+        r"set by engine_install in C:\hub\lab-app-data\hideout.workbench\workbench.toml",
+        "differs from its pin: claude.exe",
+    ] {
+        assert!(line.contains(want), "{want} not in {line}");
+    }
+    let none = hideout_workbench::live::start_line("x", None);
+    assert!(none.contains("not known"), "{none}");
 }
 
 #[test]
