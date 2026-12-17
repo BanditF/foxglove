@@ -157,6 +157,14 @@ try {
         }
         # Never narrower than before: any other program under the library folders is still a game.
         Check 'game-check: an unlisted steamapps game is still caught by the library pattern' ((Invoke-GC "$steam\Some Other Game\some.exe" $null).Code -eq 3)
+        # #1790: the launcher words match the FILE NAME, never the folder, so the library folder
+        # 'Ubisoft Game Launcher\games' (and 'Epic Games\Launcher') does not hide the games under it.
+        $ubi = 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games'
+        Check 'game-check: a Ubisoft Connect game under the launcher library folder is a game' ((Invoke-GC "$ubi\Far Cry 6\FarCry6.exe" $null).Code -eq 3)
+        Check 'game-check: a launcher exe inside the Ubisoft library folder is not a game' ((Invoke-GC "$ubi\Far Cry 6\UbisoftGameLauncher.exe" $null).Code -eq 0)
+        Check 'game-check: BsgLauncher.exe in a Steam library folder is not a game' ((Invoke-GC "$steam\Some Other Game\BsgLauncher.exe" $null).Code -eq 0)
+        Check 'game-check: an Epic game under a Launcher-named folder is a game' ((Invoke-GC 'C:\Program Files\Epic Games\Launcher\Fortnite\Fortnite.exe' $null).Code -eq 3)
+        Check 'game-check: EpicGamesLauncher.exe is not a game' ((Invoke-GC 'C:\Program Files\Epic Games\Launcher\EpicGamesLauncher.exe' $null).Code -eq 0)
         # A game outside every library pattern and only in the built-in list: caught by the hub rule.
         $gh = Join-Path $gscratch 'home-good'; New-Item -ItemType Directory $gh | Out-Null
         Set-Content -Encoding UTF8 (Join-Path $gh 'games.toml') "# mine`ngames = [`n  'D:\Spiele\Example Game', # comment`n  `"E:\\Games\\Other Game`",`n]`nnot_games = ['patcher']`n"

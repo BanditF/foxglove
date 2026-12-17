@@ -222,7 +222,7 @@ function Get-GameReason {
     param($List, [string[]]$Paths, $GpuUtil, $CpuUtil, $Hub)
     $pattern = ($List.libraryPatterns -join '|')
     foreach ($p in $Paths) {
-        $hit = ($Hub -and (Test-HubGame $Hub $p)) -or ($p -and ($p -match $pattern) -and ($p -notmatch $List.notGamesPattern))
+        $hit = ($Hub -and (Test-HubGame $Hub $p)) -or ($p -and ($p -match $pattern) -and ($p.Substring($p.LastIndexOf('\') + 1) -notmatch $List.notGamesNamePattern) -and ($p -notmatch $List.notGamesFolderPattern))
         if ($hit) { return "held: game running ($($p.Substring($p.LastIndexOf('\') + 1)))" }
     }
     # Load while the local LLM runs is its own work (compute:local-llm-eligible), not a game or a busy PC.
