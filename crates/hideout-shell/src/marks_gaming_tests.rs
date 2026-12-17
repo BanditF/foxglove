@@ -4,8 +4,9 @@
 //! (`hub.gaming`, `hub.gaming.why`, `hub.gaming.games`) and reads what the tray and the strip say.
 
 use crate::marks::{
-    not_gaming_click, set_not_gaming_setter, GamingItem, Marks, GAMING_CANT_CHECK, GAMING_CHECKING,
-    GAMING_LABEL, GAMING_SET_ASIDE, NOT_GAMING_LABEL, NO_HUB_NOT_GAMING, TIP_MAX,
+    fit_tip, not_gaming_click, set_not_gaming_setter, GamingItem, Marks, GAMING_CANT_CHECK,
+    GAMING_CHECKING, GAMING_LABEL, GAMING_SET_ASIDE, NOT_GAMING_LABEL, NO_HUB_NOT_GAMING, TIP_MAX,
+    TOLD,
 };
 use serde_json::{json, Value};
 
@@ -213,6 +214,15 @@ fn checked_exactly_when_held_and_the_unknowns_never_hold_or_pose_as_off() {
         for why in whys {
             for check in ["checking", "ok", "unavailable"] {
                 for running in [&[][..], &[T][..]] {
+                    // Facts that describe one state only (the tray keeps the last whole state).
+                    let coherent = if on {
+                        why != Some("game") || !running.is_empty()
+                    } else {
+                        running.is_empty() && !matches!(why, Some("toggle" | "game" | "not_gaming"))
+                    };
+                    if !coherent {
+                        continue;
+                    }
                     let m = marks(on, why, check, running, &[]);
                     let item = m.gaming_item();
                     assert_eq!(item.checked, on, "{on} {why:?} {check}");
@@ -317,7 +327,7 @@ fn the_tooltip_keeps_the_whole_suffix_with_the_longest_names() {
                 m.fact("module.a.art.state", &json!("starting"));
                 let tip = m.look().2;
                 let suffix = m.gaming_tip_suffix().unwrap();
-                assert!(tip.chars().count() <= TIP_MAX, "{tip}");
+                assert!(tip.encode_utf16().count() <= TIP_MAX, "{tip}");
                 assert!(tip.ends_with(&suffix), "{tip}");
             }
         }
@@ -368,8 +378,9 @@ fn no_internal_word_in_any_gaming_string() {
 #[test]
 fn choosing_im_not_gaming_goes_to_the_setter_the_hub_registered() {
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // No setter yet: it tells the user and doesn't panic.
+    // No setter yet: it tells the user (recorded here, no real notification) and doesn't panic.
     not_gaming_click();
+    assert!(TOLD.lock().unwrap().iter().any(|t| t == NO_HUB_NOT_GAMING));
     let s = seen.clone();
     set_not_gaming_setter(Box::new(move || {
         s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -380,5 +391,86 @@ fn choosing_im_not_gaming_goes_to_the_setter_the_hub_registered() {
     assert_eq!(
         NO_HUB_NOT_GAMING,
         "\"I'm not gaming\" didn't work, because Hideout isn't ready. Start Hideout, then choose it again."
+    );
+}
+
+/// A game's name with `&` is said as written in every string (the tray escapes it for the menu).
+#[test]
+fn an_ampersand_in_a_name_is_kept_in_the_words() {
+    let m = marks(true, Some("game"), "ok", &["Command & Conquer"], &[]);
+    assert_eq!(
+        m.gaming_item().text,
+        "Gaming mode: Command & Conquer is running"
+    );
+    assert_eq!(
+        crate::tray::menu_text(&m.gaming_item().text),
+        "Gaming mode: Command && Conquer is running"
+    );
+}
+
+/// The tooltip counts UTF-16 units: two 30-emoji names (60 units each) still keep the suffix.
+#[test]
+fn the_tooltip_counts_utf16_units_not_characters() {
+    let emoji = "\u{1F3AE}".repeat(30);
+    let m = marks(true, Some("game"), "ok", &[&emoji, &emoji], &[]);
+    let tip = m.look().2;
+    let suffix = m.gaming_tip_suffix().unwrap();
+    assert!(tip.encode_utf16().count() <= TIP_MAX, "{tip}");
+    // The names don't fit at all: the tooltip says it without them, whole.
+    assert!(suffix.encode_utf16().count() > TIP_MAX);
+    assert!(tip.ends_with(" \u{b7} Gaming mode is on"), "{tip}");
+    // One emoji name fits and is kept.
+    let m = marks(true, Some("game"), "ok", &[&emoji], &[]);
+    assert!(m.look().2.ends_with(&m.gaming_tip_suffix().unwrap()));
+}
+
+/// A cut never drops a "not": the line is kept whole, cut after whole words that keep it true, or
+/// goes down to the product name.
+#[test]
+fn a_cut_line_never_loses_its_not() {
+    let suffix = " \u{b7} Gaming mode is on (Escape from Tarkov and Rust are running)";
+    for pad in 0..60 {
+        let line = format!("{}Foxglove is not running", "x".repeat(pad));
+        let tip = fit_tip("Hideout", &line, suffix);
+        assert!(tip.encode_utf16().count() <= TIP_MAX, "{tip}");
+        assert!(tip.ends_with(suffix), "{tip}");
+        let body = tip.strip_suffix(suffix).unwrap();
+        assert!(body == "Hideout" || body.contains(" not"), "{tip}");
+    }
+    assert_eq!(
+        fit_tip("Hideout", "Foxglove is not running", suffix),
+        "Hideout \u{b7} Foxglove is not running".to_string() + suffix
+    );
+}
+
+/// Between two facts of one change the tray keeps the last whole state: after "I'm not gaming" the
+/// hub's `hub.gaming` goes false before `why` and `games`, and the item never reads plain.
+#[test]
+fn between_two_facts_the_last_whole_state_stays() {
+    let mut m = marks(true, Some("game"), "ok", &[T], &[]);
+    let held = m.gaming_item();
+    m.fact("hub.gaming", &json!(false));
+    assert_eq!(m.gaming_item(), held, "off with the reason still game");
+    m.fact("hub.gaming.why", &json!("not_gaming"));
+    assert_eq!(m.gaming_item(), held, "set aside, not named yet");
+    m.fact(
+        "hub.gaming.games",
+        &json!({"check": "ok", "running": [], "set_aside": [T]}),
+    );
+    assert_eq!(m.gaming_item().text, GAMING_SET_ASIDE);
+    // A game starts: the reason before its name changes nothing.
+    let mut m = marks(false, None, "ok", &[], &[]);
+    let plain = m.gaming_item();
+    m.fact("hub.gaming", &json!(true));
+    m.fact("hub.gaming.why", &json!("game"));
+    // The reason before its name never says "game running" or names a game not known yet.
+    assert_eq!(m.gaming_item().text, "Gaming mode", "{plain:?}");
+    m.fact(
+        "hub.gaming.games",
+        &json!({"check": "ok", "running": [T], "set_aside": []}),
+    );
+    assert_eq!(
+        m.gaming_item().text,
+        "Gaming mode: Escape from Tarkov is running"
     );
 }

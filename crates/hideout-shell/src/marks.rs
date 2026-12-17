@@ -59,6 +59,66 @@ struct Games {
     set_aside: Vec<String>,
 }
 
+/// Whether the three gaming facts describe one state. The hub sends them one after the other, so
+/// a reader sees "off" with the reason still "game", or a game's reason before its name: those are
+/// not shown (the last agreeing state stays). A game that holds is named; off holds no game, and
+/// "set aside" names the game set aside.
+fn gaming_agrees(r: &Reading) -> bool {
+    use hideout_router::gaming::Why;
+    if r.on {
+        return r.why != Some(Why::Game) || !r.running.is_empty();
+    }
+    match r.why {
+        Some(Why::Toggle | Why::Game) => false,
+        Some(Why::NotGaming) => r.running.is_empty() && !r.set_aside.is_empty(),
+        _ => r.running.is_empty(),
+    }
+}
+
+fn units(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Words whose loss would turn a line into its opposite ("Art is not running").
+const NEGATIONS: &[&str] = &[
+    "not", "no", "never", "stopped", "can't", "couldn't", "isn't", "won't", "didn't",
+];
+
+/// "Hideout · line" plus the gaming `suffix`, in at most [`TIP_MAX`] UTF-16 units: the suffix is
+/// whole, the line is cut at a word boundary with "…", and a line that can't be cut without losing
+/// a "not" (or can't keep one word) goes, leaving the product name and the suffix.
+pub(crate) fn fit_tip(product: &str, line: &str, suffix: &str) -> String {
+    let full = format!("{product} \u{b7} {line}");
+    if units(&full) + units(suffix) <= TIP_MAX {
+        return full + suffix;
+    }
+    let head = format!("{product} \u{b7} ");
+    let room = TIP_MAX.saturating_sub(units(suffix));
+    let words: Vec<&str> = line.split(' ').collect();
+    let mut kept = String::new();
+    let mut n = 0;
+    for w in &words {
+        let cand = if kept.is_empty() {
+            (*w).to_string()
+        } else {
+            format!("{kept} {w}")
+        };
+        if units(&head) + units(&cand) + 1 > room {
+            break;
+        }
+        kept = cand;
+        n += 1;
+    }
+    let loses_a_not = words[n..].iter().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        NEGATIONS.contains(&w.to_lowercase().as_str())
+    });
+    if kept.is_empty() || loses_a_not {
+        return format!("{product}{suffix}");
+    }
+    format!("{head}{kept}\u{2026}{suffix}")
+}
+
 /// "A is running", "A and B are running", "A and 2 other games are running".
 fn games_said(names: &[String]) -> String {
     match names {
@@ -206,6 +266,10 @@ pub struct Marks {
     gaming: bool,
     gaming_why: Option<hideout_router::gaming::Why>,
     games: Option<Games>,
+    /// The last reading whose three facts agree (see `gaming_agrees`): the hub publishes
+    /// `hub.gaming`, `.why` and `.games` one after the other, and the tray never shows a mix of
+    /// two states in between.
+    settled: Option<Reading>,
     /// What the menu's Gaming mode item shows now (the last `take_gaming_change`).
     shown_gaming: Option<GamingItem>,
 }
@@ -322,16 +386,19 @@ impl Marks {
     pub fn fact(&mut self, key: &str, value: &serde_json::Value) {
         if key == hideout_router::gaming::FACT {
             self.gaming = value.as_bool() == Some(true);
+            self.settle();
             return;
         }
         if key == hideout_router::gaming::GAMES_FACT {
             self.games = parse_games(value);
+            self.settle();
             return;
         }
         if key == hideout_router::gaming::WHY_FACT {
             self.gaming_why = value
                 .as_str()
                 .and_then(hideout_router::gaming::Why::from_token);
+            self.settle();
             return;
         }
         if key == "hub.safe_mode" {
@@ -427,6 +494,19 @@ impl Marks {
     /// Where gaming stands, as `hideout --gaming` reads it: what holds, why, whether the hub can
     /// see games, and the games by name. Without the games fact the check is `checking`.
     pub fn gaming_reading(&self) -> Reading {
+        self.settled.clone().unwrap_or_else(|| self.live_reading())
+    }
+
+    /// Takes the facts as they are now as the reading, unless they are between two states.
+    fn settle(&mut self) {
+        let live = self.live_reading();
+        if gaming_agrees(&live) {
+            self.settled = Some(live);
+        }
+    }
+
+    /// The facts as they are now, whether or not they agree yet.
+    fn live_reading(&self) -> Reading {
         use hideout_router::gaming::{Check, Why};
         let (check, running, set_aside) = match &self.games {
             Some(g) => (g.check, g.running.clone(), g.set_aside.clone()),
@@ -496,6 +576,15 @@ impl Marks {
         let item = self.gaming_item();
         (item.checked || self.gaming_reading().check == Check::Unavailable && !self.gaming)
             .then_some(item.text)
+    }
+
+    /// The suffix without the names, for names too long to fit the tooltip.
+    pub(crate) fn gaming_tip_short(&self, suffix: &str) -> String {
+        if self.gaming_reading().on {
+            format!(" \u{b7} {GAMING_LABEL} is on")
+        } else {
+            suffix.to_string()
+        }
     }
 
     /// The tray tooltip's suffix: " \u{b7} Gaming mode is on (Escape from Tarkov is running)" while
@@ -678,14 +767,14 @@ impl Marks {
         if let Some(suffix) = self.gaming_tip_suffix() {
             // A reminder for the user who never opens the menu; the glyph and line stay as they
             // are. Paused, needs-you and safe mode keep their own tooltips above. Windows cuts a
-            // tray tooltip at 127 characters: the gaming part goes first, so a long line is
-            // shortened instead of losing it.
-            let room = TIP_MAX.saturating_sub(suffix.chars().count());
-            if tip.chars().count() > room {
-                let keep: String = tip.chars().take(room.saturating_sub(1)).collect();
-                tip = format!("{}\u{2026}", keep.trim_end());
-            }
-            tip.push_str(&suffix);
+            // tray tooltip at 127 UTF-16 units: the gaming part stays whole, the line is cut.
+            // Names too long for the product's tooltip (wide characters) say less, never cut.
+            let suffix = if units(product) + units(&suffix) > TIP_MAX {
+                self.gaming_tip_short(&suffix)
+            } else {
+                suffix
+            };
+            tip = fit_tip(product, &line, &suffix);
         }
         (State::Normal, line, tip)
     }
@@ -740,6 +829,27 @@ static RESUMER: Mutex<Option<Resumer>> = Mutex::new(None);
 
 /// Ends the leases of `family` at `provider` (the tray's Resume, #1142).
 pub type Resumer = Box<dyn Fn(&str, &str) + Send>;
+
+/// Tells the user in a notification. Tests record the words instead of showing a notification
+/// (no toast, no registry write).
+fn tell(body: &str) {
+    #[cfg(test)]
+    TOLD.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(body.into());
+    #[cfg(not(test))]
+    crate::notify::toast(
+        "Gaming mode".into(),
+        body.into(),
+        Vec::new(),
+        String::new(),
+        std::sync::Arc::new(|_: &str| {}),
+    );
+}
+
+/// What `tell` was asked to say in tests.
+#[cfg(test)]
+pub(crate) static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Applies the user's Gaming mode click (the hub's router and `hideout.toml`).
 pub type GamingSetter = Box<dyn Fn(bool) + Send + Sync>;
@@ -839,13 +949,7 @@ pub(crate) fn gaming_click(on: bool) {
         }
         None => {
             log::warn!("Gaming mode from the tray: no hub in this Hideout; the item is put back");
-            crate::notify::toast(
-                "Gaming mode".into(),
-                NO_HUB_TO_TELL.into(),
-                Vec::new(),
-                String::new(),
-                std::sync::Arc::new(|_: &str| {}),
-            );
+            tell(NO_HUB_TO_TELL);
             // A sentinel no item equals, so the tray is told its true state again.
             with(|m| {
                 m.shown_gaming = Some(GamingItem {
@@ -878,13 +982,7 @@ pub(crate) fn not_gaming_click() {
         Some(f) => f(),
         None => {
             log::warn!("Gaming mode: \"I'm not gaming\" from the tray: no hub in this Hideout");
-            crate::notify::toast(
-                "Gaming mode".into(),
-                NO_HUB_NOT_GAMING.into(),
-                Vec::new(),
-                String::new(),
-                std::sync::Arc::new(|_: &str| {}),
-            );
+            tell(NO_HUB_NOT_GAMING);
         }
     }
 }
