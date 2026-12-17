@@ -18,6 +18,9 @@
 //!   Thicket's GPU lock, the engine's route variables, and unloading only what it loaded.
 //! - [`route_comfy`] (G4a): the picture and video maker's pin as data (`runtimes/comfyui.toml`, its lock) and
 //!   the check that the pinned copy is on this PC and intact. Nothing runs and nothing is downloaded here.
+//! - [`download`] (G4e): the safe, resumable downloader and the approval card that asks first: one file
+//!   at a time, a partial file with a sidecar, the pinned SHA-256 read before the final name, redirects only
+//!   to the request's hosts, and only under the app's own data folder. Nothing is placed on a page yet.
 //! - [`engines`] (A3 S2): the Engines section of the Workbench page, with Test.
 //! - [`store`] (A3): the conversation index, written atomically with a `.bak`, and the
 //!   transcripts.
@@ -56,6 +59,7 @@ pub mod context;
 pub mod conversation;
 pub mod delete;
 pub mod diag;
+pub mod download;
 pub mod earlier;
 pub mod engines;
 pub mod folders;
