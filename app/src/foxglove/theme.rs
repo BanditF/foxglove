@@ -36,6 +36,9 @@ pub struct Palette {
     /// Buttons and other controls.
     pub control: Color32,
     pub control_line: Color32,
+    /// The edge of an unchecked checkbox (and the other controls at rest): 3:1 against the
+    /// ground, a card, a raised row and the control's own fill (WCAG 1.4.11, #1786).
+    pub control_edge: Color32,
     pub text: Color32,
     pub text_strong: Color32,
     pub muted: Color32,
@@ -81,6 +84,7 @@ pub fn dark(roles: &Roles) -> Palette {
         strip_chip_fill: hex(0x1c2321),
         control: hex(0x232b28),
         control_line: hex(0x34403b),
+        control_edge: hex(0x72807a),
         text: hex(0xd9e0dc),
         text_strong: hex(0xf2f5f3),
         muted: hex(0x8e9a94),
@@ -108,6 +112,7 @@ pub fn light(roles: &Roles) -> Palette {
         strip_chip_fill: hex(0xdde4df),
         control: hex(0xe8ede9),
         control_line: hex(0xb9c4be),
+        control_edge: hex(0x78857e),
         text: hex(0x26302c),
         text_strong: hex(0x0e1211),
         muted: hex(0x5a6660),
@@ -136,6 +141,7 @@ impl Palette {
             ("strip_chip_fill", self.strip_chip_fill),
             ("control", self.control),
             ("control_line", self.control_line),
+            ("control_edge", self.control_edge),
             ("text", self.text),
             ("text_strong", self.text_strong),
             ("muted", self.muted),
@@ -269,7 +275,7 @@ pub fn visuals(p: &Palette) -> egui::Visuals {
 
     w.inactive.bg_fill = p.control;
     w.inactive.weak_bg_fill = p.control;
-    w.inactive.bg_stroke = Stroke::new(1.0, p.control_line);
+    w.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = r6;
 
@@ -2098,6 +2104,49 @@ mod tests {
             out.extend([dark(&roles), light(&roles)]);
         }
         out
+    }
+
+    /// The edge of an unchecked checkbox (egui draws it with the widget state's `bg_stroke` on
+    /// its `bg_fill`) reaches 3:1 (WCAG 1.4.11) against the page, a card, a raised row and its
+    /// own fill, in every theme: at rest, on hover, and pressed or keyboard-focused (#1786).
+    #[test]
+    fn unchecked_checkbox_edge_reaches_3_to_1_in_every_theme() {
+        let mut low = Vec::new();
+        for p in &every_theme() {
+            let v = visuals(p);
+            let w = &v.widgets;
+            for (state, s) in [
+                ("rest", &w.inactive),
+                ("hover", &w.hovered),
+                ("pressed or focused", &w.active),
+            ] {
+                let edge = s.bg_stroke.color;
+                // Pressed or focused, the box is filled with the same orange as its ring, so
+                // its own fill is the edge; the ring is measured against what it sits on.
+                let own = (state != "pressed or focused").then_some(("own fill", s.bg_fill));
+                for (name, bg) in [
+                    ("ground", p.ground),
+                    ("surface", p.surface),
+                    ("surface_raised", p.surface_raised),
+                ]
+                .into_iter()
+                .chain(own)
+                {
+                    let c = contrast(edge, bg);
+                    println!(
+                        "checkbox edge {edge:?} on {name} {bg:?}, {state}, dark {}: {c:.2}",
+                        p.dark
+                    );
+                    if c < 3.0 {
+                        low.push(format!(
+                            "checkbox edge {state} on {name} (dark {}): {c:.2}",
+                            p.dark
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(low.is_empty(), "below 3:1: {low:#?}");
     }
 
     #[test]
