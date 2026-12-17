@@ -2856,3 +2856,59 @@ impl Rig {
             .unwrap_or_else(|| opened["result"]["tree"].clone())
     }
 }
+
+#[test]
+fn making_now_names_the_game_or_the_toggle_and_a_check_that_cant_say_pauses_nothing() {
+    use hideout_workbench::gaming::Games;
+    let mut r = rig("now-say", Some(Setup::Installed), |w, jobs| {
+        put(w, jobs, job(2, Kind::Video, State::Making, "A fox in snow"));
+        put(w, jobs, job(3, Kind::Picture, State::Waiting, "Second"));
+        put(w, jobs, job(4, Kind::Picture, State::Waiting, "Third"));
+    });
+    let now = |r: &Rig| find(&r.page(), "wb-gen-now").cloned().unwrap();
+    let value = |r: &Rig| now(r)["props"]["value"].as_str().unwrap().to_string();
+    let games = |check: &str, running: &[&str]| {
+        Games::from_value(&json!({"check": check, "running": running, "set_aside": []}))
+    };
+    // No reading: today's words.
+    r.app.set_gaming(true);
+    assert_eq!(
+        value(&r),
+        "Paused while you're gaming: 3 waiting. Making carries on by itself when Gaming mode is off in the tray menu."
+    );
+    r.app.set_why(Some("game".into()));
+    r.app.set_games(games("ok", &["Escape from Tarkov"]));
+    assert_eq!(
+        value(&r),
+        "Paused while Escape from Tarkov is running: 3 waiting. Making carries on by itself when the game closes, or choose \"I'm not gaming\" in the tray menu."
+    );
+    assert_eq!(now(&r)["props"]["tone"], "attention");
+    r.app
+        .set_games(games("ok", &["Escape from Tarkov", "Rust"]));
+    assert_eq!(
+        value(&r),
+        "Paused while Escape from Tarkov and Rust are running: 3 waiting. Making carries on by itself when the games close, or choose \"I'm not gaming\" in the tray menu."
+    );
+    r.app
+        .set_games(games("ok", &["Escape from Tarkov", "Rust", "Arc Raiders"]));
+    assert_eq!(
+        value(&r),
+        "Paused while Escape from Tarkov and 2 other games are running: 3 waiting. Making carries on by itself when the games close, or choose \"I'm not gaming\" in the tray menu."
+    );
+    r.app.set_why(Some("toggle".into()));
+    assert_eq!(
+        value(&r),
+        "Paused because you turned on Gaming mode: 3 waiting. Making carries on by itself when you turn it off in the tray menu."
+    );
+    // Not held: Making goes on, whatever the check says.
+    r.app.set_gaming(false);
+    for check in ["checking", "unavailable", "ok"] {
+        r.app.set_games(games(check, &[]));
+        assert_eq!(now(&r)["props"]["tone"], "active", "{check}");
+        assert!(
+            value(&r).starts_with("\u{201c}A fox in snow\u{201d}"),
+            "{check}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}

@@ -378,6 +378,11 @@ impl Generate {
 
     /// The Workbench page's section, when there is one to draw.
     pub fn section(&self, gaming: bool) -> Option<Value> {
+        self.section_say(gaming, &crate::gaming::Cause::Unnamed)
+    }
+
+    /// [`Generate::section`] with why Gaming mode holds (gaming v2), for Making's line.
+    pub fn section_say(&self, gaming: bool, cause: &crate::gaming::Cause) -> Option<Value> {
         let setup = self.setup_shown()?;
         let thumb = |job: &Job| self.thumb_of(job, files::TILE_SIDE);
         let said = self.said.as_ref().map(|(w, t)| (w.as_str(), *t));
@@ -390,6 +395,7 @@ impl Generate {
                 order: self.order,
                 shown: self.shown,
                 gaming,
+                cause,
                 said,
                 thumb: &thumb,
             },

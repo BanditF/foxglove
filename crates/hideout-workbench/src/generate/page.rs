@@ -93,6 +93,8 @@ pub struct SectionView<'a> {
     /// How many results the gallery holds now (24, and 24 more per Show more).
     pub shown: usize,
     pub gaming: bool,
+    /// Why Gaming mode holds, for Making's line (gaming v2).
+    pub cause: &'a crate::gaming::Cause,
     /// The answer to the last Open folder: words and tone.
     pub said: Option<(&'a str, &'a str)>,
     /// The thumbnail of a job's tile, when it is on the hub.
@@ -213,7 +215,7 @@ pub fn section(surface: &Surface, v: &SectionView) -> Value {
     let busy = busy(v.jobs);
     if let Some(first) = busy.first() {
         let (text, tone) = if v.gaming {
-            (words::paused(busy.len()), "attention")
+            (v.cause.making(busy.len()), "attention")
         } else {
             let title = title_of(surface, v.jobs, first);
             (words::making(&title, busy.len() - 1), "active")

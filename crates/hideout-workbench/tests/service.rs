@@ -156,6 +156,11 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
             "facts.subscribe",
             "facts.subscribe",
             "facts.get",
+            // (Gaming v2) Why, and which games: subscribed, then read once, words only.
+            "facts.subscribe",
+            "facts.subscribe",
+            "facts.get",
+            "facts.get",
             // (W3-4a) Whether an API key is saved, asked once.
             "secrets.get",
             "ui.children",
@@ -168,7 +173,11 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(out[4]["params"]["pattern"], "gpu.reserved");
     assert_eq!(out[5]["params"]["pattern"], "hub.gaming");
     assert_eq!(out[6]["params"]["key"], "hub.gaming");
-    assert_eq!(out[7]["params"]["name"], "anthropic-api-key");
+    assert_eq!(out[7]["params"]["pattern"], "hub.gaming.why");
+    assert_eq!(out[8]["params"]["pattern"], "hub.gaming.games");
+    assert_eq!(out[9]["params"]["key"], "hub.gaming.why");
+    assert_eq!(out[10]["params"]["key"], "hub.gaming.games");
+    assert_eq!(out[11]["params"]["name"], "anthropic-api-key");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
     assert_eq!(out[0]["params"]["hub"], "1.16");
     let page = &out[2]["params"]["panels"][0];
@@ -196,7 +205,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
         find(&page["tree"], "wb-engines-title").unwrap()["props"]["text"],
         "## Engines"
     );
-    let list = &out[8]["params"];
+    let list = &out[12]["params"];
     check_list(list);
     assert_eq!(list["new"], words::NEW);
     assert_eq!(list["groups"], json!([]));

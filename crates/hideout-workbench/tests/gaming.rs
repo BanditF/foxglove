@@ -982,3 +982,267 @@ fn a_running_reply_on_the_warm_path_is_not_cut_and_nothing_unloads_under_it() {
     until(&mut a, "the stop", |a| ended(a, &id, 0));
     a.shutdown();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Gaming v2, PR C: the lines name the game or the toggle, and a check that can't say holds
+// nothing. The two facts only choose words; `hub.gaming` alone holds.
+
+/// The hub tells the app a fact's value (a `facts.changed`).
+fn told(app: &mut Service, key: &str, value: Value) -> Vec<Value> {
+    hub(
+        app,
+        json!({"jsonrpc": "2.0", "method": "facts.changed",
+               "params": {"subscription": 3, "key": key, "value": value}}),
+    )
+}
+
+fn why(app: &mut Service, token: &str) {
+    told(app, "hub.gaming.why", json!(token));
+}
+
+fn games(app: &mut Service, check: &str, running: &[&str], aside: &[&str]) {
+    told(
+        app,
+        "hub.gaming.games",
+        json!({"check": check, "running": running, "set_aside": aside}),
+    );
+}
+
+/// The Workbench page now (as the hub would draw it).
+fn now_page(app: &mut Service) -> Value {
+    app.page_tree()
+}
+
+fn engines_line(p: &Value) -> Option<(String, String)> {
+    find(p, GAMING_LINE).map(|l| {
+        (
+            l["props"]["text"].as_str().unwrap().to_string(),
+            l["props"]["tone"].as_str().unwrap().to_string(),
+        )
+    })
+}
+
+/// The pages held for the patch rate go out (a page is sent at most every 100 ms).
+fn settle(app: &mut Service) {
+    std::thread::sleep(Duration::from_millis(150));
+    told(app, "unrelated.fact", json!(1));
+}
+
+fn turn_line(app: &Service, id: &str, n: usize) -> String {
+    let t = tree(app, id);
+    find(&t, &format!("t{n}-why")).unwrap()["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_engines_line_the_prewarm_line_and_a_failed_turn_name_the_game_then_the_toggle() {
+    let w = world("say");
+    w.machine.up.store(false, Ordering::SeqCst);
+    let (mut a, warm) = app(&w, &quick(), None, true);
+    let warm = warm.unwrap();
+    // A game holds, and the app was told which.
+    why(&mut a, "game");
+    games(&mut a, "ok", &["Escape from Tarkov"], &[]);
+    gaming(&mut a, true);
+    let out = visible(&mut a);
+    assert!(!out.iter().any(|m| m["method"] == "local.service.start"));
+    let tarkov = "Paused while Escape from Tarkov is running. Not playing? Choose \"I'm not gaming\" in the tray menu.";
+    let p = now_page(&mut a);
+    assert_eq!(
+        engines_line(&p),
+        Some((tarkov.to_string(), "attention".to_string()))
+    );
+    assert_eq!(
+        find(&p, "wb-engine-local").unwrap()["props"]["value"],
+        "Not checked yet. Press Test.",
+        "the value keeps its words, Paused shows once Claude is ready"
+    );
+    assert_eq!(warm.warmth(), Warmth::Gaming);
+    assert_eq!(warm.words(), Some((tarkov.to_string(), "attention")));
+    // A turn the game held says the same, with Retry.
+    let id = send_new(&mut a, &w, "Hello");
+    until(&mut a, "the refusal", |a| ended(a, &id, 0));
+    assert!(refused(&a, &id, 0));
+    assert_eq!(
+        turn_line(&a, &id, 0),
+        "Paused while Escape from Tarkov is running. Not playing? Choose \"I'm not gaming\" in the tray menu, then press Retry."
+    );
+    // Two games, then three: the words follow the facts, with nothing polled.
+    games(&mut a, "ok", &["Escape from Tarkov", "Rust"], &[]);
+    settle(&mut a);
+    assert!(
+        turn_line(&a, &id, 0).starts_with("Paused while Escape from Tarkov and Rust are running."),
+        "{}",
+        turn_line(&a, &id, 0)
+    );
+    games(
+        &mut a,
+        "ok",
+        &["Escape from Tarkov", "Rust", "Arc Raiders"],
+        &[],
+    );
+    settle(&mut a);
+    assert!(
+        turn_line(&a, &id, 0)
+            .starts_with("Paused while Escape from Tarkov and 2 other games are running."),
+        "{}",
+        turn_line(&a, &id, 0)
+    );
+    assert_eq!(
+        warm.words().unwrap().0,
+        "Paused while Escape from Tarkov and 2 other games are running. Not playing? Choose \"I'm not gaming\" in the tray menu."
+    );
+    // The toggle holds too (the hub names it first): the toggle's words, on every page.
+    why(&mut a, "toggle");
+    settle(&mut a);
+    assert_eq!(
+        turn_line(&a, &id, 0),
+        "Paused because you turned on Gaming mode. Turn it off in the tray menu, then press Retry."
+    );
+    assert_eq!(
+        engines_line(&now_page(&mut a)).unwrap().0,
+        "Paused because you turned on Gaming mode. Turn it off in the tray menu to continue."
+    );
+    assert_eq!(
+        warm.words().unwrap().0,
+        "Paused because you turned on Gaming mode. Turn it off in the tray menu to continue."
+    );
+    w.machine.assert_untouched("a held start");
+    // Off again: the line goes and nothing was held by the words.
+    gaming(&mut a, false);
+    assert!(engines_line(&now_page(&mut a)).is_none());
+    a.shutdown();
+}
+
+#[test]
+fn the_log_names_the_game_that_held_the_start() {
+    let w = world("saylog");
+    w.machine.up.store(false, Ordering::SeqCst);
+    let (mut a, warm) = app(&w, &quick(), None, true);
+    let warm = warm.unwrap();
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    warm.set_diag(Arc::new(move |l: &str| {
+        sink.lock().unwrap().push(l.to_string())
+    }));
+    why(&mut a, "game");
+    games(&mut a, "ok", &["Escape from Tarkov"], &[]);
+    gaming(&mut a, true);
+    visible(&mut a);
+    assert_eq!(
+        lines.lock().unwrap().last().map(String::as_str),
+        Some("workbench: local start not asked: Escape from Tarkov is running")
+    );
+    a.shutdown();
+}
+
+#[test]
+fn without_the_two_reads_or_on_an_older_hub_today_s_words_stay() {
+    let w = world("sayold");
+    w.machine.up.store(false, Ordering::SeqCst);
+    let (mut a, warm) = app(&w, &quick(), None, true);
+    let warm = warm.unwrap();
+    // The app's reads were refused (no permission yet) or had no value (an older hub).
+    a.gaming_reasons_requested(41, 42);
+    a.answered(41, "facts.get", Err(RpcError::new(5, "not allowed")));
+    a.answered(42, "facts.get", Ok(json!({"value": null})));
+    assert!(a.games().is_none());
+    gaming(&mut a, true);
+    visible(&mut a);
+    assert_eq!(warm.warmth(), Warmth::Gaming);
+    assert_eq!(warm.words(), Some((WORDS.to_string(), "attention")));
+    told(&mut a, "hub.gaming.games", json!("odd"));
+    assert!(a.games().is_none(), "a shape not known is no reading");
+    told(&mut a, "hub.gaming.why", json!(null));
+    assert_eq!(
+        engines_line(&now_page(&mut a)),
+        Some((WORDS.to_string(), "attention".to_string()))
+    );
+    let id = send_new(&mut a, &w, "Hello");
+    until(&mut a, "the refusal", |a| ended(a, &id, 0));
+    assert_refusal_shown(&a, &id, 0, "Hello");
+    // The reasons the app doesn't know say nothing new either.
+    why(&mut a, "keyboard");
+    assert_eq!(
+        engines_line(&now_page(&mut a)).unwrap().0,
+        WORDS,
+        "a held start with a reason that isn't a cause keeps today's words"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_check_that_cant_say_and_a_game_set_aside_hold_nothing_and_say_so() {
+    let checking = "Checking whether a game is running. If this stays, quit Hideout from the tray menu and start it again.";
+    let unavailable = "Hideout can't check for games right now, so nothing pauses for them. Turn on Gaming mode in the tray menu while you play.";
+    for (name, check, aside, line) in [
+        ("checking", "checking", vec![], Some(checking)),
+        ("unavailable", "unavailable", vec![], Some(unavailable)),
+        // Row 6: the user said they aren't gaming: nothing on the page, and work runs.
+        ("aside", "ok", vec!["Escape from Tarkov"], None),
+    ] {
+        let w = world(&format!("saynone-{name}"));
+        let (mut a, warm) = app(&w, &quick(), None, true);
+        let warm = warm.unwrap();
+        told(
+            &mut a,
+            "hub.gaming.why",
+            json!(if name == "aside" {
+                "not_gaming"
+            } else {
+                "none"
+            }),
+        );
+        games(&mut a, check, &[], &aside);
+        assert!(!a.gaming(), "{name}");
+        let p = now_page(&mut a);
+        let got = engines_line(&p);
+        match line {
+            Some(l) => assert_eq!(got, Some((l.to_string(), "info".to_string())), "{name}"),
+            None => assert_eq!(got, None, "{name}"),
+        }
+        assert_ne!(
+            find(&p, "wb-engine-local").unwrap()["props"]["value"],
+            "Paused",
+            "{name}"
+        );
+        // Nothing is held: the page's warm-up goes ahead, and a Send loads once and replies.
+        visible(&mut a);
+        until(&mut a, "the warm-up", |_| {
+            matches!(warm.warmth(), Warmth::Ready { .. })
+        });
+        assert_eq!(w.machine.count("load"), 1, "{name}: the warm-up loads");
+        let id = send_new(&mut a, &w, "Hello");
+        until(&mut a, "the reply", |a| ended(a, &id, 0));
+        assert!(replied(&a, &id, 0), "{name}: {:?}", end_of(&a, &id, 0));
+        a.shutdown();
+    }
+}
+
+#[test]
+fn the_toggle_with_the_check_unknown_still_holds_and_says_the_toggle() {
+    // Row 10: the toggle holds whatever the check says.
+    for check in ["checking", "unavailable"] {
+        let w = world(&format!("say10-{check}"));
+        let (mut a, _) = app(&w, &quick(), None, false);
+        told(&mut a, "hub.gaming.why", json!("toggle"));
+        games(&mut a, check, &[], &[]);
+        gaming(&mut a, true);
+        assert_eq!(
+            engines_line(&now_page(&mut a)),
+            Some((
+                "Paused because you turned on Gaming mode. Turn it off in the tray menu to continue."
+                    .to_string(),
+                "attention".to_string()
+            )),
+            "{check}: one line only, the hold's"
+        );
+        let id = send_new(&mut a, &w, "Hello");
+        until(&mut a, "the refusal", |a| ended(a, &id, 0));
+        assert!(refused(&a, &id, 0));
+        w.machine.assert_untouched(check);
+        a.shutdown();
+    }
+}

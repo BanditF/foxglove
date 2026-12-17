@@ -843,7 +843,7 @@ fn the_search_note_no_longer_says_nothing_leaves_this_pc() {
 }
 
 #[test]
-fn the_manifest_declares_the_secret_and_the_call_to_anthropic_and_nothing_else_new() {
+fn the_manifest_declares_the_secret_and_the_call_to_anthropic_and_the_two_gaming_reads() {
     let text = include_str!("../module.toml");
     hideout_contract::module::Module::parse(text, &Default::default()).unwrap();
     let t: toml::Value = toml::from_str(text).unwrap();
@@ -859,6 +859,8 @@ fn the_manifest_declares_the_secret_and_the_call_to_anthropic_and_nothing_else_n
             "files",
             "facts.read:gpu.reserved",
             "facts.read:hub.gaming",
+            "facts.read:hub.gaming.why",
+            "facts.read:hub.gaming.games",
             "local.service:lm-studio",
             "secrets",
             "net.connect:api.anthropic.com:443"

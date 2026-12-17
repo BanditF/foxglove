@@ -893,11 +893,11 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
             }
         }
         if let Some(TurnEnd::Failed(f)) = &turn.end {
-            let mut lines = vec![toned(
-                format!("{p}-why"),
-                failure_words_for(f, &c.engine, c.key_route),
-                "attention",
-            )];
+            let words = match (f, &c.gaming_turn) {
+                (Failure::Gaming, Some(w)) => w.clone(),
+                _ => failure_words_for(f, &c.engine, c.key_route),
+            };
+            let mut lines = vec![toned(format!("{p}-why"), words, "attention")];
             // Retry can't pick up a conversation the engine refused to resume: the words say
             // to start a new one instead.
             if *f != Failure::ResumeRefused {

@@ -51,7 +51,7 @@ pub const HISTORY_NOTE: &str = "Summarizing only changes what Claude keeps in mi
 pub const SEARCH_LABEL: &str = "Let the app search the files in each conversation's folder";
 pub const SEARCH_ON: &str = "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.";
 pub const SEARCH_OFF: &str = "Claude still finds files by name and by the words in them.";
-pub const PAUSED_GAMING: &str = "Search is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu.";
+pub const PAUSED_GAMING: &str = crate::gaming::SEARCH_UNNAMED;
 pub const PAUSED_RESERVED: &str = "Search is paused while the graphics card is set aside for a game. It carries on by itself after you press Release GPU reservation in the tray menu.";
 pub const NO_PROGRAM: &str = "Search isn't available yet: it needs Thicket, the AI app, on this PC. Install the AI app's newest version, then start a new conversation.";
 pub const FILES_LABEL: &str = "Most files in a folder";
@@ -392,6 +392,11 @@ fn note(id: &str, text: &str) -> Value {
 
 /// The section, from what the file says (`l`) and what holds search (`hold`).
 pub fn section(l: &Long, hold: Hold, folders: &Folders) -> Value {
+    section_say(l, hold, folders, &crate::gaming::Cause::Unnamed)
+}
+
+/// [`section`] with the cause Gaming mode holds for (gaming v2), said under the search toggle.
+pub fn section_say(l: &Long, hold: Hold, folders: &Folders, cause: &crate::gaming::Cause) -> Value {
     let mut kids = vec![heading(format!("{SECTION}-title"), 2, TITLE)];
     match l.damage {
         Damage::None => {}
@@ -422,7 +427,11 @@ pub fn section(l: &Long, hold: Hold, folders: &Folders) -> Value {
         if l.search { SEARCH_ON } else { SEARCH_OFF },
     ));
     if l.search {
-        if let Some(words) = hold.words() {
+        let words = match hold {
+            Hold::Gaming => Some(cause.search()),
+            other => other.words().map(str::to_string),
+        };
+        if let Some(words) = words {
             kids.push(toned(SEARCH_STATE, words, "attention"));
         }
         kids.push(choice(

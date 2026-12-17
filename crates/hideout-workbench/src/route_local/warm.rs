@@ -281,6 +281,8 @@ struct Inner {
     gaming: bool,
     /// The app's first read of `hub.gaming` isn't answered yet: nothing warms until it is.
     gaming_wait: bool,
+    /// (Gaming v2) Why Gaming mode holds, for the status line's words only.
+    cause: crate::gaming::Cause,
     /// A warm-up was asked for while the read was out.
     begin_waiting: bool,
     /// (G2a) The role it was asked for.
@@ -437,6 +439,7 @@ impl Warm {
                     reserved: false,
                     gaming: false,
                     gaming_wait: false,
+                    cause: crate::gaming::Cause::Unnamed,
                     begin_waiting: false,
                     begin_role: None,
                     server: None,
@@ -635,7 +638,12 @@ impl Warm {
             (Warmth::Ready { .. }, false, false) if g.wake_since.is_some() => Warmth::Starting,
             (w, _, _) => w.clone(),
         };
-        warmth.line(model_shown, denied, g.long)
+        let mut line = warmth.line(model_shown, denied, g.long);
+        // (Gaming v2) The hold names the game, or the toggle, and what to press.
+        if let (Warmth::Gaming, Some(l)) = (&warmth, line.as_mut()) {
+            l.text = g.cause.engine();
+        }
+        line
     }
 
     /// (SD3) Unloaded, loading or loaded, for the Engines value. None while Gaming mode or the
@@ -1122,6 +1130,13 @@ impl Warm {
         }
         g.gaming = on;
         self.hold_changed(g);
+    }
+
+    /// (Gaming v2) Why Gaming mode holds, as the app was told: the status line's words and the
+    /// log's, nothing else. Holds nothing and starts nothing.
+    pub fn set_gaming_cause(&self, cause: crate::gaming::Cause) {
+        self.diag.set_gaming_note(cause.diag());
+        self.inner().cause = cause;
     }
 
     /// The app's first read of `hub.gaming` was sent: nothing warms until [`Warm::gaming_answered`].

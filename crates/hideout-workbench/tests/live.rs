@@ -2606,3 +2606,77 @@ fn a_shorter_memory_than_everyday_shows_one_attention_line_through_the_app() {
     assert_eq!(count_nodes(&tree(&a, &id), "wb-memory-short"), 0);
     a.shutdown();
 }
+
+#[test]
+fn the_search_line_names_the_game_or_the_toggle_and_keeps_today_s_words_without_the_reads() {
+    use hideout_workbench::long::PAUSED_GAMING;
+    let w = world("lc-say");
+    let exe = w.root.join("thicket.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("search_command = '{}'\n", exe.display()),
+    )
+    .unwrap();
+    let search = Search::new(&w.data, None, None);
+    let mut a = app_with(&w, "sc", &scenario(vec![]), None, |s| {
+        s.search = Some(search)
+    });
+    let line = |a: &Service| long_prop(a, "wb-lc-search-state", "text");
+    let told = |a: &mut Service, key: &str, value: Value| {
+        hub(
+            a,
+            json!({"jsonrpc": "2.0", "method": "facts.changed",
+                   "params": {"subscription": 1, "key": key, "value": value}}),
+        );
+    };
+    let games = |a: &mut Service, check: &str, running: &[&str], aside: &[&str]| {
+        told(
+            a,
+            "hub.gaming.games",
+            json!({"check": check, "running": running, "set_aside": aside}),
+        )
+    };
+    assert_eq!(line(&a), Value::Null);
+    // Without a reading: today's words, and still held.
+    fact(&mut a, "hub.gaming", true);
+    assert_eq!(line(&a), json!(PAUSED_GAMING));
+    // A game holds.
+    told(&mut a, "hub.gaming.why", json!("game"));
+    games(&mut a, "ok", &["Escape from Tarkov"], &[]);
+    assert_eq!(
+        line(&a),
+        json!("Search is paused while Escape from Tarkov is running. It carries on by itself when the game closes, or choose \"I'm not gaming\" in the tray menu.")
+    );
+    games(&mut a, "ok", &["Escape from Tarkov", "Rust"], &[]);
+    assert_eq!(
+        line(&a),
+        json!("Search is paused while Escape from Tarkov and Rust are running. It carries on by itself when the games close, or choose \"I'm not gaming\" in the tray menu.")
+    );
+    games(
+        &mut a,
+        "ok",
+        &["Escape from Tarkov", "Rust", "Arc Raiders"],
+        &[],
+    );
+    assert_eq!(
+        line(&a),
+        json!("Search is paused while Escape from Tarkov and 2 other games are running. It carries on by itself when the games close, or choose \"I'm not gaming\" in the tray menu.")
+    );
+    // The toggle holds.
+    told(&mut a, "hub.gaming.why", json!("toggle"));
+    assert_eq!(
+        line(&a),
+        json!("Search is paused because you turned on Gaming mode. It carries on by itself when you turn it off in the tray menu.")
+    );
+    // Not held (the user set the game aside, or the check can't say): no search line at all.
+    fact(&mut a, "hub.gaming", false);
+    told(&mut a, "hub.gaming.why", json!("not_gaming"));
+    games(&mut a, "ok", &[], &["Escape from Tarkov"]);
+    assert_eq!(line(&a), Value::Null);
+    for check in ["checking", "unavailable"] {
+        games(&mut a, check, &[], &[]);
+        assert_eq!(line(&a), Value::Null, "{check} holds nothing");
+    }
+    a.shutdown();
+}

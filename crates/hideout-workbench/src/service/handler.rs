@@ -58,6 +58,7 @@ impl Handler for Service {
             self.convs.insert(id.clone(), c);
         }
         self.refresh_undo(&id);
+        self.sync_turn_words(&id);
         let tree = conversation_tree(&self.convs[&id]);
         self.visible.insert(id.clone());
         self.sent_at.insert(id.clone(), Instant::now());
@@ -242,6 +243,13 @@ impl Handler for Service {
         }
         if method == "facts.changed" && params["key"] == GAMING_FACT {
             self.set_gaming(params["value"] == true);
+        }
+        // (Gaming v2) Words only: a value not known is no reading.
+        if method == "facts.changed" && params["key"] == crate::gaming::WHY_FACT {
+            self.set_why(params["value"].as_str().map(str::to_string));
+        }
+        if method == "facts.changed" && params["key"] == crate::gaming::GAMES_FACT {
+            self.set_games(crate::gaming::Games::from_value(&params["value"]));
         }
     }
 
