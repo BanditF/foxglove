@@ -984,3 +984,66 @@ fn a_reload_beside_qwen_uses_the_measured_pair_too() {
     // No reading: Qwen is given back, never a load beside.
     assert_eq!(gemma_reload(None), (1, 1));
 }
+
+/// (#1845) Qwen 4 at `q_ctx` and gemma at 32768 from the shipped data, with the readings set (Qwen
+/// alone `q_mib` at `q_ctx`, `q_measured` or not) and one pair row for gemma at 32768 beside Qwen
+/// at `q_ctx` (`pair_mib` together, `pair_measured`).
+fn big_pair_world(
+    q_ctx: u64,
+    q_mib: u64,
+    q_measured: bool,
+    pair_mib: u64,
+    pair_measured: bool,
+) -> (LocalRoute, Fake) {
+    let mut spec = LocalSpec::shipped();
+    for m in spec.model.iter_mut() {
+        match m.name.as_str() {
+            QWEN4 => {
+                m.everyday_context = q_ctx;
+                m.vram_mib = Some(q_mib);
+                m.vram_mib_at = [(q_ctx.to_string(), q_mib)].into_iter().collect();
+                m.mib_measured = q_measured;
+                m.pair.clear();
+            }
+            GEMMA => {
+                m.pair.clear();
+                let mut p = LocalSpec::shipped()
+                    .model
+                    .iter()
+                    .find(|x| x.name == GEMMA)
+                    .unwrap()
+                    .pair[0]
+                    .clone();
+                (p.context, p.with_context, p.mib, p.with_mib) = (32_768, q_ctx, pair_mib, q_mib);
+                p.mib_measured = pair_measured;
+                m.pair.push(p);
+            }
+            _ => {}
+        }
+    }
+    let m = Fake::new();
+    *m.models.borrow_mut() = gemma_models();
+    (LocalRoute::new(spec), m)
+}
+
+/// Unloads when a start for gemma has `free` showing beside Qwen (resident at `q_ctx`).
+fn big_pair_unloads(world: (LocalRoute, Fake), free: Option<u64>) -> usize {
+    let (mut r, m) = world;
+    start(&mut r, &m, Some("reasoner"), false, &yes).unwrap();
+    m.clear_log();
+    m.free.set(free);
+    start(&mut r, &m, Some("catcher"), false, &yes).unwrap();
+    m.count("unload")
+}
+
+#[test]
+fn a_pair_measured_at_the_long_size_is_decided_from_its_own_numbers() {
+    // Qwen alone 28200 at 262144, gemma beside it 37000 together: needs 8800 free.
+    for (free, unloads) in [(8_800, 0), (8_799, 1), (9_577, 0)] {
+        let w = big_pair_world(262_144, 28_200, true, 37_000, true);
+        assert_eq!(big_pair_unloads(w, Some(free)), unloads, "free {free}");
+    }
+    // A pair needing less than gemma alone: 9247 loads beside although 9577 is not free.
+    let w = big_pair_world(262_144, 28_200, true, 37_000, true);
+    assert_eq!(big_pair_unloads(w, Some(9_247)), 0);
+}
