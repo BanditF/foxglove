@@ -455,6 +455,7 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
             {
                 if !item.allowable {
                     ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.label(egui::RichText::new(&item.line).color(c(t.text)));
                         if item.new {
                             ui.label(fine(ui, "New").strong().color(c(t.attention)));

@@ -8437,9 +8437,7 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
         group: g,
         allowable,
         sensitive: false,
-        reason: (!allowable).then(|| {
-            "Hideout never allows this for this app, so there is nothing to choose.".into()
-        }),
+        reason: (!allowable).then(|| hideout_registry::permission::REASON_NEVER.into()),
         checked: false,
         confirmed: false,
         new: false,
@@ -8502,10 +8500,28 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
             v
         }),
         ("only-never", vec![kept_never()]),
+        ("kept-overlap", {
+            let mut v = cur();
+            v.push(ListItem {
+                reason: Some(hideout_registry::permission::REASON_OVERLAP.into()),
+                ..it(
+                    "provide:overlay.hidden",
+                    "Whether the overlay is hidden",
+                    Group::CantBeAllowed,
+                    true,
+                    false,
+                )
+            });
+            v
+        }),
     ];
     for (case, items) in cases {
         for (dark, tag) in [(true, "dark"), (false, "light")] {
-            for (ppp, pct) in [(1.0f32, 100u32), (1.5, 150)] {
+            for (ppp, pct, wide, wtag) in [
+                (1.0f32, 100u32, 760u32, ""),
+                (1.5, 150, 760, ""),
+                (1.0, 100, 480, "-narrow"),
+            ] {
                 let t = crate::theme::tokens(dark);
                 let choice = if dark {
                     ThemeChoice::Dark
@@ -8541,7 +8557,7 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
                         eprintln!("  ROW {}", i.said());
                     }
                 }
-                let (w, h) = (760u32, 1000u32);
+                let (w, h) = (wide, 1000u32);
                 let Some(rgba) = rasterise_scaled(
                     choice,
                     ppp,
@@ -8556,7 +8572,7 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
                     return;
                 };
                 save_png(
-                    &format!("change-{case}-{tag}-{pct}.png"),
+                    &format!("change-{case}-{tag}-{pct}{wtag}.png"),
                     scaled(w, ppp),
                     scaled(h, ppp),
                     rgba,

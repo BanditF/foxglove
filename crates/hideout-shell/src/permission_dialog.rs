@@ -606,6 +606,17 @@ pub(crate) fn lines_under(stream: Option<&Stream>, mark: Option<String>) -> Opti
     }
 }
 
+/// The reason the registry gives an item another app already answers
+/// (`hideout_registry::permission::REASON_OVERLAP`): its first words.
+const OVERLAP_START: &str = "Another app already answers";
+
+/// A refused item that another app already answers; any other refusal is a "never".
+fn is_overlap(i: &ListItem) -> bool {
+    i.reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with(OVERLAP_START))
+}
+
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListItem {
@@ -895,14 +906,24 @@ impl PermDialog {
     pub fn intro(&self) -> String {
         let n = self.items.iter().filter(|i| !i.kept).count();
         let earlier = self.allowable().filter(|i| i.kept).count();
+        // Items from an earlier version that can't be allowed any more (#2031), counted apart:
+        // the ones Hideout never allows, and the ones another app already answers.
+        let kept_with = |overlap: bool| {
+            self.items
+                .iter()
+                .filter(|i| i.kept && !i.allowable && is_overlap(i) == overlap)
+                .count()
+        };
+        let earlier_never = kept_with(false);
+        let earlier_overlap = kept_with(true);
         let mut s = match n {
+            0 if earlier_never + earlier_overlap > 0 => {
+                format!("This version of {} doesn't ask for anything.", self.name)
+            }
             0 => format!("{} doesn't ask for anything.", self.name),
             1 => format!("{} asks for 1 thing.", self.name),
             _ => format!("{} asks for these {n} things.", self.name),
         };
-        // Items from an earlier version that can't be allowed any more (#2031): counted apart,
-        // with what to do about them (nothing to choose).
-        let earlier_never = self.items.iter().filter(|i| i.kept && !i.allowable).count();
         if n + earlier > 0 {
             let never = n - self.allowable().filter(|i| !i.kept).count();
             if never > 0 {
@@ -924,19 +945,6 @@ impl PermDialog {
                 )),
             }
         }
-        if earlier_never > 0 {
-            let one = earlier_never == 1;
-            let how_many = match (n + earlier > 0, one) {
-                (true, true) => "1 other".to_string(),
-                (true, false) => format!("{earlier_never} others"),
-                (false, true) => "1 thing".to_string(),
-                (false, false) => format!("{earlier_never} things"),
-            };
-            s.push_str(&format!(
-                " {how_many} from an earlier version can't be allowed. Hideout never allows {} for this app, so there is nothing to choose.",
-                if one { "it" } else { "them" }
-            ));
-        }
         if n + earlier > 0 {
             let used = n + earlier;
             s.push_str(if used == 1 {
@@ -944,6 +952,32 @@ impl PermDialog {
             } else {
                 " Each app that uses them still needs its own permission."
             });
+        }
+        let counted = |k: usize| match (n + earlier > 0, k) {
+            (true, 1) => "1 other".to_string(),
+            (true, k) => format!("{k} others"),
+            (false, 1) => "1 thing".to_string(),
+            (false, k) => format!("{k} things"),
+        };
+        if earlier_never > 0 {
+            let it = if earlier_never == 1 { "it" } else { "them" };
+            s.push_str(&format!(
+                " {} from an earlier version can't be allowed. Hideout never allows {it} for {}, so there is nothing to choose.",
+                counted(earlier_never),
+                self.name
+            ));
+        }
+        if earlier_overlap > 0 {
+            let (is, it) = if earlier_overlap == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            s.push_str(&format!(
+                " {} from an earlier version {is} already answered by another app. To have {} answer {it}, first turn {it} off for the other app on the Apps page.",
+                counted(earlier_overlap),
+                self.name
+            ));
         }
         if self.stays_local() {
             s.push_str(" Nothing leaves this PC.");
@@ -2034,6 +2068,7 @@ pub fn status_note(name: &str, items: &[SectionItem]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hideout_registry::permission::{REASON_NEVER, REASON_OVERLAP};
 
     fn item(raw: &str, g: Group, sensitive: bool, checked: bool) -> ListItem {
         ListItem {
@@ -3272,6 +3307,7 @@ mod tests {
             stream: None,
             kept: true,
             allowable: false,
+            reason: Some(REASON_NEVER.to_string()),
             group: Group::CantBeAllowed,
             ..item(raw, Group::CantBeAllowed, false, false)
         };
@@ -3280,10 +3316,36 @@ mod tests {
         d.items = vec![never("apps.list")];
         assert_eq!(
             d.intro(),
-            "Foxglove doesn't ask for anything. 1 thing from an earlier version can't be allowed. Hideout never allows it for this app, so there is nothing to choose."
+            "This version of Foxglove doesn't ask for anything. 1 thing from an earlier version can't be allowed. Hideout never allows it for Foxglove, so there is nothing to choose."
         );
         d.items.push(never("apps.watch"));
-        assert!(d.intro().contains(" 2 things from an earlier version can't be allowed. Hideout never allows them for this app,"));
+        assert!(d.intro().contains(" 2 things from an earlier version can't be allowed. Hideout never allows them for Foxglove,"));
+        // The prefix match follows the registry's own words.
+        assert!(
+            REASON_OVERLAP.starts_with(OVERLAP_START) && !REASON_NEVER.starts_with(OVERLAP_START)
+        );
+        // A kept item another app already answers is not "never": it has its own next step.
+        let overlap = ListItem {
+            reason: Some(REASON_OVERLAP.to_string()),
+            ..never("provide:overlay.shown")
+        };
+        let mut o = dialog();
+        o.reach.held = Held::Off;
+        o.items = vec![never("apps.list"), overlap.clone()];
+        let said = o.intro();
+        assert!(said.contains(" 1 thing from an earlier version can't be allowed. Hideout never allows it for Foxglove,"), "{said}");
+        assert!(said.ends_with(" 1 thing from an earlier version is already answered by another app. To have Foxglove answer it, first turn it off for the other app on the Apps page."), "{said}");
+        o.items = vec![
+            overlap.clone(),
+            ListItem {
+                raw: "provide:b".into(),
+                ..overlap
+            },
+        ];
+        assert_eq!(
+            o.intro(),
+            "This version of Foxglove doesn't ask for anything. 2 things from an earlier version are already answered by another app. To have Foxglove answer them, first turn them off for the other app on the Apps page."
+        );
         // The row's accessible text carries the same words as the visible label.
         let said = d.items[0].said();
         assert!(said.contains(&format!(", {}", EARLIER_MARK.to_lowercase())));
@@ -3325,11 +3387,12 @@ mod tests {
         d.items.push(ListItem {
             stream: None,
             allowable: false,
+            reason: Some(REASON_NEVER.to_string()),
             group: Group::CantBeAllowed,
             ..kept("facts.write:c.*")
         });
-        let stuck = " 1 other from an earlier version can't be allowed. Hideout never allows it for this app, so there is nothing to choose.";
-        assert_eq!(d.intro(), format!("{listed}{two}{stuck}{each}"));
+        let stuck = " 1 other from an earlier version can't be allowed. Hideout never allows it for Foxglove, so there is nothing to choose.";
+        assert_eq!(d.intro(), format!("{listed}{two}{each}{stuck}"));
         // A version that lists nothing.
         d.items.retain(|i| i.kept && i.allowable);
         let none = "Foxglove doesn't ask for anything.";
