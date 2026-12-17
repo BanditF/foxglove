@@ -26,7 +26,8 @@
 //! 2. The hub's runtime folder, when it holds the program.
 //! 3. A hub other than the user's (a lab hub's scratch home, which has no runtime): the user's
 //!    installed runtime folder `%LOCALAPPDATA%\Hideout\modules\<id>\<version>`, **read-only**. It
-//!    is only looked at (never created, written, moved or locked), and the pins still verify its
+//!    is only looked at (looking never creates, writes, moves or locks it; a lab start that uses
+//!    it holds the user's engine files against writes and renames while the lab engine runs), and the pins still verify its
 //!    files at every start. `LOCALAPPDATA` comes from [`crate::search::local_app_data`]. For the
 //!    user's own hub this is the same folder as 2, so it changes nothing there.
 //! 4. Otherwise the hub's runtime folder (which the start then reports missing), or no folder.

@@ -1102,6 +1102,89 @@ fn a_lab_hub_with_no_engine_starts_the_users_installed_one() {
 }
 
 #[test]
+fn an_extra_file_in_the_fallback_folder_is_refused_as_changed() {
+    let w = world("labextra");
+    let (lab, local) = (w.root.join("lab"), w.root.join("local"));
+    std::fs::create_dir_all(&lab).unwrap();
+    let user =
+        hideout_workbench::settings::runtime_folder(Some(&local.join("Hideout")), &w.spec).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::copy(w.install.join(FAKE), user.join(FAKE)).unwrap();
+    std::fs::write(user.join("extra.dll"), b"x").unwrap();
+    match hosted_end(&w, "a", &lab, Some(&local)) {
+        Some(TurnEnd::Failed(Failure::EngineFiles(EngineFilesWhy::Changed { file }))) => {
+            assert_eq!(file, "extra.dll")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_long_engine_install_with_line_breaks_is_one_bounded_log_line() {
+    use hideout_workbench::diag;
+    let w = world("longline");
+    // TOML escapes: the file holds `\n` and `\r\n` as text, the value gets real line breaks.
+    let value = format!("C:\\\\x\\nworkbench: fake line\\r\\n{}", "a".repeat(2000));
+    std::fs::write(
+        w.data.join("workbench.toml"),
+        format!("engine_install = \"{value}\"\n"),
+    )
+    .unwrap();
+    let lookup = hideout_workbench::settings::engine_lookup(&w.data, None, None, &w.spec);
+    assert!(lookup
+        .folder
+        .as_ref()
+        .unwrap()
+        .to_string_lossy()
+        .contains('\n'));
+    let line = live::engine_line(&lookup);
+    assert!(!line.contains('\n') && !line.contains('\r'), "{line:?}");
+    assert!(line.starts_with("workbench: engine: "), "{line:?}");
+    assert!(line.chars().count() <= diag::START_LINE, "{}", line.len());
+    // The start failure's line is bounded the same way.
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    s.install = lookup.folder.clone();
+    s.lookup = Some(lookup);
+    let t = live::test_line(&s).unwrap();
+    assert!(
+        !t.contains('\n') && t.chars().count() <= diag::START_LINE,
+        "{t:?}"
+    );
+}
+
+#[test]
+fn the_test_button_logs_which_check_failed_and_where() {
+    let w = world("testline");
+    let mut s = setup_for(&w, "t", &scenario(vec![]));
+    assert_eq!(
+        live::test_line(&s),
+        None,
+        "an engine that matches its pins says nothing"
+    );
+    let empty = w.root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    s.install = Some(empty.clone());
+    s.lookup = Some(hideout_workbench::settings::engine_lookup(
+        &w.data,
+        Some(&w.root.join("hub")),
+        None,
+        &w.spec,
+    ));
+    let line = live::test_line(&s).unwrap();
+    assert!(
+        line.starts_with("workbench: the engine didn't start: Test: "),
+        "{line}"
+    );
+    assert!(line.contains("looked in"), "{line}");
+    assert!(
+        line.contains(&w.data.join("workbench.toml").display().to_string()),
+        "{line}"
+    );
+    s.install = None;
+    assert!(live::test_line(&s).unwrap().contains("no folder"));
+}
+
+#[test]
 fn the_log_line_names_the_folder_the_source_and_the_failed_pin() {
     use hideout_workbench::settings::{Lookup, Via};
     let file = PathBuf::from(r"C:\hub\lab-app-data\hideout.workbench\workbench.toml");

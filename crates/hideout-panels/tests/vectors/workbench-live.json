@@ -1679,7 +1679,7 @@
               "type": "label",
               "id": "t0-why",
               "props": {
-                "text": "Some of Claude's files on this PC are missing or have changed, so your message wasn't sent. Reinstall Hideout, then press Retry.",
+                "text": "Claude's files on this PC don't match this version of Hideout, so your message wasn't sent. Reinstall Hideout, then press Retry.",
                 "tone": "attention"
               }
             },

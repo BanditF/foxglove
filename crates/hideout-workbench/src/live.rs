@@ -461,6 +461,22 @@ pub fn start_line(cause: &str, lookup: Option<&crate::settings::Lookup>) -> Stri
     )
 }
 
+/// (#2015) The start-up line that says where the engine is looked for. Bounded: an
+/// `engine_install` value with line breaks or thousands of characters is still one line of at
+/// most [`crate::diag::START_LINE`] characters, so it can't write many lines or fake others.
+pub fn engine_line(lookup: &crate::settings::Lookup) -> String {
+    crate::diag::bounded_to(
+        &format!("engine: {}", lookup.describe()),
+        crate::diag::START_LINE,
+    )
+}
+
+/// (#2015) The line Test logs when the engine isn't installed (None: it is).
+pub fn test_line(setup: &Setup) -> Option<String> {
+    let why = crate::engines::engine_problem(&setup.spec, setup.install.as_deref())?;
+    Some(start_line(&format!("Test: {why}"), setup.lookup.as_ref()))
+}
+
 /// (#2015) The install folder, after the quick look at it. A refusal keeps its cause: the log
 /// line names the folder and its source, and the failure says which check failed.
 fn quick_look(setup: &Setup) -> Result<PathBuf, NotStarted> {

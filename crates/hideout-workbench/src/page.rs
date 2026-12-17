@@ -245,7 +245,7 @@ pub fn engine_files_words(why: &EngineFilesWhy, engine: &str) -> String {
              Update or reinstall Hideout, then press Retry."
         ),
         EngineFilesWhy::Changed { .. } => format!(
-            "Some of {engine}'s files on this PC are missing or have changed, so your message \
+            "{engine}'s files on this PC don't match this version of Hideout, so your message \
              wasn't sent. Reinstall Hideout, then press Retry."
         ),
         EngineFilesWhy::CantStart => format!(

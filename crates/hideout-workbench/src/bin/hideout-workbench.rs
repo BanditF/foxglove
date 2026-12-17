@@ -145,7 +145,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         hideout_workbench::search::local_app_data().as_deref(),
         &spec,
     );
-    eprintln!("{ID}: engine: {}", lookup.describe());
+    eprintln!("{}", hideout_workbench::live::engine_line(&lookup));
     let install = lookup.folder.clone();
     let setup = Setup {
         lookup: Some(lookup),

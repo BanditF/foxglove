@@ -3542,13 +3542,9 @@ impl Service {
         let tx = self.tx.clone();
         live::background("workbench-test", move || {
             let installed = crate::engines::engine_installed(&setup.spec, setup.install.as_deref());
-            if let Some(why) = crate::engines::engine_problem(&setup.spec, setup.install.as_deref())
-            {
+            if let Some(line) = live::test_line(&setup) {
                 // (#2015) Test says "isn't installed"; the log says which check and where.
-                eprintln!(
-                    "{}",
-                    live::start_line(&format!("Test: {why}"), setup.lookup.as_ref())
-                );
+                eprintln!("{line}");
             }
             let r = setup.route().test(&*setup.machine, installed);
             let _ = tx.send(Input::Tested(r));

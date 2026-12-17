@@ -232,7 +232,8 @@ the user turns it on in the app.
   `modules\hideout.claude-agent\0.115.1`. The `workbench.toml` read is the one in the data folder the app opened (a lab
   hub's is `lab-app-data\hideout.workbench`, not the old `workbench` folder); a hub other than the user's with no engine of
   its own falls back to the user's installed one under `%LOCALAPPDATA%\Hideout\modules`, read-only, pins still verified
-  (#2015). The MSI (`hideout.wxs`) does not carry apps yet.
+  (looking never locks the user's folder, but a lab start that uses it holds the engine files against writes and renames
+  while the lab engine runs) (#2015). The MSI (`hideout.wxs`) does not carry apps yet.
 - **Idempotent.** The same exe again changes nothing; a missing shortcut or record is repaired.
 - **Keeps the previous version.** A different exe already in place is moved (a running exe can be renamed) to
   `Programs\Hideout\previous\<stamp>-<version>\` with its old record (`record.json`). Nothing in `previous` is ever deleted.
