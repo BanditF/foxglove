@@ -244,11 +244,16 @@ pub enum Source {
     Handed,
     /// The hub's folder, guessed (a hub older than contract 1.48): never migrated.
     OlderHub,
+    /// (#2007) A hub older than contract 1.48 that handed no root, but the root in its own
+    /// folder (`app-data\hideout.workbench`, `lab-app-data` for a lab hub) holds the finished
+    /// copy's marker or an unfinished copy. Opened like a handed root, so that the old folder
+    /// is only compared with the copy (the page note) and the conversations are not hidden.
+    OlderHubRoot,
 }
 
 /// [`data_dir_for`] with the process's environment (the one place the app's start reads it).
 pub fn data_dir_for_env(handed: Option<&Path>) -> Option<(PathBuf, Source)> {
-    data_dir_for(handed, |k| std::env::var_os(k))
+    data_dir_for_with(handed, |k| std::env::var_os(k), |p| p.is_file())
 }
 
 /// (F6 S4) The data folder in order: `FOXGLOVE_CONFIG_DIR`, then the root the hub `handed`
@@ -257,11 +262,32 @@ pub fn data_dir_for(
     handed: Option<&Path>,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<(PathBuf, Source)> {
+    data_dir_for_with(handed, var, |p| p.is_file())
+}
+
+/// [`data_dir_for`] with `exists` saying whether a file is there. (#2007) With no handed root
+/// (a hub older than contract 1.48), the hub's own `app-data\hideout.workbench` is used when
+/// it holds `migrated.json` or an unfinished copy: the old `<hub>\workbench` is no longer the
+/// live folder after the move, and opening it would hide what was saved in the root.
+pub fn data_dir_for_with(
+    handed: Option<&Path>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, Source)> {
     if var("FOXGLOVE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
         return data_dir_from(var).map(|d| (d, Source::Lab));
     }
     if let Some(root) = handed {
         return Some((root.to_path_buf(), Source::Handed));
+    }
+    if let Some(hub) = hub_home_from(&var) {
+        let lab = var("HIDEOUT_CONFIG_DIR").is_some_and(|v| !v.is_empty());
+        let base = if lab { "lab-app-data" } else { "app-data" };
+        let root = hub.join(base).join(crate::service::ID);
+        if exists(&root.join(crate::migrate::MARKER)) || exists(&root.join(crate::migrate::PARTIAL))
+        {
+            return Some((root, Source::OlderHubRoot));
+        }
     }
     data_dir_from(var).map(|d| (d, Source::OlderHub))
 }

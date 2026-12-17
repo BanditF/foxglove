@@ -83,7 +83,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{ID}: older hub: using the old data folder");
             dir
         }
-        store::Source::Handed => {
+        store::Source::Handed | store::Source::OlderHubRoot => {
+            if source == store::Source::OlderHubRoot {
+                eprintln!("{ID}: older hub: using the data root found in its folder");
+            }
             // Copies the old `<hub>\workbench` into the root once, before the store opens. The
             // root's lock is kept up to the store's open (no other Workbench gets in between).
             let old = store::hub_home().map(|h| h.join("workbench"));
