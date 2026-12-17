@@ -1,0 +1,1349 @@
+{
+  "pages": {
+    "ask": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-0",
+          "props": {
+            "text": "Size: 25.6 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space after: 188.1 GB on C:",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-download",
+              "props": {
+                "label": "Download",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "ask-unknown-size": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-0",
+          "props": {
+            "text": "Size: not known until it starts",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space now: 213 GB on C:",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-download",
+              "props": {
+                "label": "Download",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "ask-unknown-room": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-0",
+          "props": {
+            "text": "Size: 25.6 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space now: not known",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-download",
+              "props": {
+                "label": "Download",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "no-room": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-0",
+          "props": {
+            "text": "Size: 25.6 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space now: 20 GB on C:",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "There isn't room for MiniMax H3 video model: it needs 26.6 GB and C: has 20 GB free. Free up 6.6 GB on C:, then press Check again.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-check",
+              "props": {
+                "label": "Check again",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "ask-two-files": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-0",
+          "props": {
+            "text": "Size: 25.6 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-1",
+          "props": {
+            "text": "File: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-1",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-1",
+          "props": {
+            "text": "Size: 14.7 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space after: 172.8 GB on C:",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-download",
+              "props": {
+                "label": "Download",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "ask-one-already-here": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-dl-minimax-title",
+          "props": {
+            "text": "### Download MiniMax H3 video model?"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-have-0",
+          "props": {
+            "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · already on this PC",
+            "tone": "ok"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-1",
+          "props": {
+            "text": "File: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-1",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-size-1",
+          "props": {
+            "text": "Size: 14.7 GB",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-to",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-free",
+          "props": {
+            "text": "Free space after: 198.3 GB on C:",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-licence-0",
+          "props": {
+            "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-note",
+          "props": {
+            "text": "It's checked against the version we tested before it's used. You can pause it and carry on later.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-download",
+              "props": {
+                "label": "Download",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-not-now",
+              "props": {
+                "label": "Not now"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "already-here": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "MiniMax H3 video model is already on this PC.",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "paused-after-restart": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Paused at 11.1 GB of 25.6 GB.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-carry-on",
+              "props": {
+                "label": "Carry on",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "running": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Downloading MiniMax H3 video model: 9.1 GB of 25.6 GB (36%)",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-pause",
+              "props": {
+                "label": "Pause",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "running-restarted": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Downloading MiniMax H3 video model: 9.1 GB of 25.6 GB (36%)",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-restarted",
+          "props": {
+            "text": "files.example has a different copy now, so the download started again from the beginning.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-pause",
+              "props": {
+                "label": "Pause",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "checking": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Checking MiniMax H3 video model…",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-restarted",
+          "props": {
+            "text": "files.example has a different copy now, so the download started again from the beginning.",
+            "tone": "attention"
+          }
+        }
+      ]
+    },
+    "paused-gaming": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Paused while you're gaming. It carries on when you stop.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "running-unknown-size": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Downloading MiniMax H3 video model: 2.8 GB so far",
+            "tone": "active",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-pause",
+              "props": {
+                "label": "Pause",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "done": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "MiniMax H3 video model is downloaded and checked.",
+            "tone": "ok",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "mismatch": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "The downloaded file isn't the version we tested, so it was deleted. Nothing was used. Press Download again to try once more.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-again",
+              "props": {
+                "label": "Download again",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "offline": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "The download stopped: files.example can't be reached. What's downloaded is kept. Press Carry on when you're online.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-carry-on",
+              "props": {
+                "label": "Carry on",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "sign-in": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "files.example gives this file only to signed-in accounts, so it can't be downloaded from here. Nothing was downloaded. Press Close and leave it for now.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "gone": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "files.example doesn't have this file any more. Nothing was downloaded. Press Close and leave it for now.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "host": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "evil.example sent the download somewhere unexpected, so it was stopped. Nothing was kept. Press Close, and try again later.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "exists": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "A different file named minimax_h3_fl2va_pruned_int8_convrot.safetensors is already in C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models, so nothing was downloaded and that file was left alone. Move it somewhere else, then press Download again.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-again",
+              "props": {
+                "label": "Download again",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "disk-full": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-file-0",
+          "props": {
+            "text": "File: minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-from-0",
+          "props": {
+            "text": "From: files.example",
+            "tone": ""
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "The download stopped: C: is full. What's downloaded is kept. Free up some room, then press Carry on.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-dl-minimax-cancel-note",
+          "props": {
+            "text": "Cancel deletes what has been downloaded so far.",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-carry-on",
+              "props": {
+                "label": "Carry on",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            },
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-cancel",
+              "props": {
+                "label": "Cancel",
+                "focus_after": "wb-dl-minimax-status"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "mismatch-again": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "It came back different again, so files.example has changed this file. Leave it for now; nothing on this PC was changed. Press Close.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "unusable": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "This download can't start: its folder inside the app's own folder can't be used. Nothing was downloaded. Press Close.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "cancelled": {
+      "type": "column",
+      "id": "wb-dl-minimax",
+      "props": {},
+      "children": [
+        {
+          "type": "value",
+          "id": "wb-dl-minimax-status",
+          "props": {
+            "label": "MiniMax H3 video model",
+            "value": "Cancelled. What was downloaded is deleted.",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-dl-minimax-buttons",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-dl-minimax-close",
+              "props": {
+                "label": "Close"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
