@@ -54,6 +54,43 @@ pub fn admit(need: Need, free: Option<u64>, margin: u64, anything_ledgered: bool
     }
 }
 
+/// (#1845) What is known of two models together on the card, from a reading taken with both loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairNeed {
+    /// Both loaded at once measured `together` MiB; the model already on the card measured
+    /// `other_alone` MiB by itself at the size it is loaded at. Taken at the two sizes in use only.
+    Measured { together: u64, other_alone: u64 },
+    /// Measured together and found to spill past the card (first words slow, main memory growing):
+    /// never together, whatever is free.
+    Spills,
+    /// Never measured together at these two sizes (or a size read is an estimate): not known.
+    Unmeasured,
+}
+
+/// Whether a model may load beside the one on the card, from a pair reading, with `free` MiB
+/// showing now and `margin` left over (all MiB). Only a measured, non-spilling pair with a free
+/// reading says [`Admit::Fits`]: the pair needs `together - other_alone` more than is on the card,
+/// plus the margin. A missing reading is never 0; an unmeasured pair is [`Admit::Unknown`], never
+/// "fits"; a spilling pair is [`Admit::NeedsRoom`].
+pub fn admit_pair(pair: PairNeed, free: Option<u64>, margin: u64) -> Admit {
+    let (together, other_alone) = match pair {
+        PairNeed::Spills => return Admit::NeedsRoom,
+        PairNeed::Unmeasured => return Admit::Unknown,
+        PairNeed::Measured {
+            together,
+            other_alone,
+        } => (together, other_alone),
+    };
+    let Some(free) = free else {
+        return Admit::Unknown;
+    };
+    if u128::from(together) + u128::from(margin) <= u128::from(free) + u128::from(other_alone) {
+        Admit::Fits
+    } else {
+        Admit::NeedsRoom
+    }
+}
+
 /// The sort key of a candidate: class rank, last use, owner, instance.
 type Sort<'a> = (usize, u64, &'a str, &'a str);
 
@@ -207,6 +244,52 @@ mod tests {
         ["generator", "catcher", "reasoner", "other"]
             .map(String::from)
             .to_vec()
+    }
+
+    #[test]
+    fn a_measured_pair_fits_only_when_both_sizes_and_the_margin_are_free() {
+        use PairNeed::Measured;
+        // (context, together, other alone): the shipped pairs' shapes at three sizes, and a
+        // 262144 pair (Qwen alone 28200, together 37000: 8800 more is needed beside it).
+        for (ctx, together, alone) in [
+            (4096, 12_000, 8_000),
+            (32_768, 29_684, 21_761),
+            (262_144, 37_000, 28_200),
+        ] {
+            let need = together - alone;
+            for margin in [0, 2048] {
+                let p = Measured {
+                    together,
+                    other_alone: alone,
+                };
+                let at = |free| admit_pair(p, Some(free), margin);
+                assert_eq!(at(need + margin), Admit::Fits, "{ctx} margin {margin}");
+                assert_eq!(
+                    at(need + margin - 1),
+                    Admit::NeedsRoom,
+                    "{ctx} margin {margin}"
+                );
+                assert_eq!(at(0), Admit::NeedsRoom, "{ctx}");
+                assert_eq!(admit_pair(p, None, margin), Admit::Unknown, "{ctx}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_or_spilling_pair_never_fits() {
+        for free in [None, Some(0), Some(99_999), Some(u64::MAX)] {
+            assert_eq!(admit_pair(PairNeed::Unmeasured, free, 2048), Admit::Unknown);
+            assert_eq!(admit_pair(PairNeed::Spills, free, 0), Admit::NeedsRoom);
+        }
+    }
+
+    #[test]
+    fn a_pair_sum_does_not_overflow() {
+        let p = PairNeed::Measured {
+            together: u64::MAX,
+            other_alone: 0,
+        };
+        assert_eq!(admit_pair(p, Some(u64::MAX), 1), Admit::NeedsRoom);
     }
 
     #[test]

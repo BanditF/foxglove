@@ -342,10 +342,23 @@ impl Pair {
     /// Only a measured, non-spilling row with a known free reading says yes: a missing reading
     /// is never 0 and never "fits".
     pub fn admits(&self, free: Option<u64>) -> bool {
-        if !self.mib_measured || self.spills {
-            return false;
+        gpu::budget::admit_pair(self.need(), free, 0) == gpu::budget::Admit::Fits
+    }
+
+    /// What the row says about the pair, for the budget's rule: a spilling row is `Spills`, a row
+    /// not marked measured is `Unmeasured`. (The route keeps no margin for a pair: the rows were
+    /// measured with the desktop running and the tests pin the exact boundary.)
+    pub fn need(&self) -> gpu::budget::PairNeed {
+        if self.spills {
+            gpu::budget::PairNeed::Spills
+        } else if !self.mib_measured {
+            gpu::budget::PairNeed::Unmeasured
+        } else {
+            gpu::budget::PairNeed::Measured {
+                together: self.mib,
+                other_alone: self.with_mib,
+            }
         }
-        free.is_some_and(|f| u128::from(f) + u128::from(self.with_mib) >= u128::from(self.mib))
     }
 }
 
