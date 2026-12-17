@@ -10,12 +10,20 @@
 //! - [`install`]: the start check of the pinned copy (`install.json` against the files on disk),
 //!   shallow (size, time, the files that run first) or full (every file's hash), through a small
 //!   file-system trait so tests use fakes and scratch folders.
+//! - [`job`] (G4d): the job client: submit with our own id, follow the events, collect the files into the
+//!   outputs folder, stop, `/free`; with [`socket`] (the event stream behind a trait: the websocket crate
+//!   is not added yet), [`template`], [`outputs`] and [`times`].
 //! - [`gen`] (G4c): the service through the hub (start, `ours`, idle, gaming and quit stops) and the
 //!   GPU stand-in; effects are traits, so tests use a fake hub and a fake clock.
 
 pub mod gen;
 pub mod install;
+pub mod job;
+pub mod outputs;
 pub mod pin;
+pub mod socket;
+pub mod template;
+pub mod times;
 
 /// The shipped pin: the version, the archive and its SHA-256, the hosts, the model files.
 pub const PIN_TOML: &str = include_str!("../runtimes/comfyui.toml");

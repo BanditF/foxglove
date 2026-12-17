@@ -215,6 +215,8 @@ struct Inner {
     stopping: bool,
     /// The `hub.gaming` fact as last told (no fact is false).
     gaming: bool,
+    /// The running job began with the service not yet ours: it was started for it (cold).
+    cold: bool,
     /// When the idle stop is due; None when disarmed.
     deadline: Option<Instant>,
 }
@@ -250,6 +252,7 @@ impl Gen {
                 quitting: false,
                 stopping: false,
                 gaming: false,
+                cold: false,
                 deadline: None,
             }),
         }
@@ -271,6 +274,12 @@ impl Gen {
     /// Whether a job holds the card.
     pub fn running(&self) -> bool {
         self.inner().running
+    }
+
+    /// Whether the job that began last found the service not ours yet, so it was started for it
+    /// (its first run loads everything: the time table keeps cold and warm runs apart).
+    pub fn cold(&self) -> bool {
+        self.inner().cold
     }
 
     /// The `hub.gaming` fact was told (a missing fact is off). On with nothing running, an
@@ -318,6 +327,7 @@ impl Gen {
             g.deadline = None;
             g.starting = true;
             g.quitting = false;
+            g.cold = !g.ours;
         }
         let result = self.admit_and_start(need);
         let mut g = self.inner();
@@ -507,6 +517,22 @@ impl Gen {
         if stop {
             self.stop_now("gaming");
         }
+        self.gate.done();
+    }
+
+    /// [`Gen::end_job`] for a job that would not stop when asked (the interrupt was not
+    /// answered in time): the service is stopped at once whatever Gaming mode says, so the card is
+    /// let go of. The card goes back after the stop.
+    pub fn end_job_stop(&self) {
+        {
+            let mut g = self.inner();
+            if !g.running {
+                return;
+            }
+            g.running = false;
+            g.deadline = None;
+        }
+        self.stop_now("job would not stop");
         self.gate.done();
     }
 
