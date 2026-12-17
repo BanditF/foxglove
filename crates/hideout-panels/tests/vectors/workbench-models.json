@@ -100,7 +100,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 48.2 GB. 120 GB free on C:."
+                "value": "Models use 48.2 GB. 120 GB free on drive C."
               }
             },
             {
@@ -150,8 +150,7 @@
                       "type": "button",
                       "id": "wb-model-minimax-h3-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-minimax-h3-said"
+                        "label": "Show files"
                       }
                     }
                   ]
@@ -168,7 +167,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -176,7 +175,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -184,7 +183,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -192,7 +191,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -200,7 +199,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -255,8 +254,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-1-small-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-1-small-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -281,7 +279,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -289,7 +287,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -297,7 +295,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -315,7 +313,7 @@
                   "id": "wb-model-wan-2-2-5b-state",
                   "props": {
                     "label": "Wan 2.2 5B",
-                    "value": "Not on this PC · 10.7 GB to download",
+                    "value": "Not all on this PC · 10.7 GB to download",
                     "tone": "off"
                   }
                 },
@@ -352,8 +350,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-2-5b-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-2-5b-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -378,7 +375,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -386,7 +383,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -394,7 +391,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -666,7 +663,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "No models on this PC yet. 120 GB free on C:."
+                "value": "No models on this PC yet. 120 GB free on drive C."
               }
             },
             {
@@ -708,6 +705,20 @@
                   }
                 },
                 {
+                  "type": "row",
+                  "id": "wb-model-minimax-h3-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    }
+                  ]
+                },
+                {
                   "type": "section",
                   "id": "wb-model-minimax-h3-files",
                   "props": {
@@ -719,7 +730,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -727,7 +738,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -735,7 +746,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -743,7 +754,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -751,7 +762,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
                         "tone": "off"
                       }
                     }
@@ -804,6 +815,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-wan-2-1-small-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-wan-2-1-small-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -824,7 +842,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -832,7 +850,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -840,7 +858,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -893,6 +911,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-wan-2-2-5b-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-wan-2-2-5b-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -913,7 +938,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -921,7 +946,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -929,7 +954,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -1201,7 +1226,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 48.2 GB. 120 GB free on C:."
+                "value": "Models use 48.2 GB. 120 GB free on drive C."
               }
             },
             {
@@ -1251,8 +1276,7 @@
                       "type": "button",
                       "id": "wb-model-minimax-h3-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-minimax-h3-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -1277,7 +1301,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1285,7 +1309,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1293,7 +1317,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1301,7 +1325,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1309,7 +1333,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -1364,8 +1388,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-1-small-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-1-small-said"
+                        "label": "Show files"
                       }
                     }
                   ]
@@ -1382,7 +1405,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1390,7 +1413,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1398,7 +1421,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -1416,7 +1439,7 @@
                   "id": "wb-model-wan-2-2-5b-state",
                   "props": {
                     "label": "Wan 2.2 5B",
-                    "value": "Not on this PC · 10.7 GB to download",
+                    "value": "Not all on this PC · 10.7 GB to download",
                     "tone": "off"
                   }
                 },
@@ -1453,8 +1476,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-2-5b-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-2-5b-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -1479,7 +1501,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -1487,7 +1509,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1495,7 +1517,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -1767,7 +1789,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 9.1 GB. 120 GB free on C:."
+                "value": "Models use 9.1 GB. 120 GB free on drive C."
               }
             },
             {
@@ -1815,6 +1837,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-minimax-h3-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -1835,7 +1864,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -1843,7 +1872,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -1851,7 +1880,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -1859,7 +1888,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -1867,7 +1896,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
                         "tone": "off"
                       }
                     }
@@ -1922,8 +1951,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-1-small-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-1-small-said"
+                        "label": "Show files"
                       }
                     }
                   ]
@@ -1940,7 +1968,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1948,7 +1976,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -1956,7 +1984,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -1984,7 +2012,7 @@
                   "id": "wb-model-wan-2-2-5b-state",
                   "props": {
                     "label": "Wan 2.2 5B",
-                    "value": "Not on this PC · 10.7 GB to download",
+                    "value": "Not all on this PC · 10.7 GB to download",
                     "tone": "off"
                   }
                 },
@@ -2021,8 +2049,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-2-5b-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-2-5b-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -2047,7 +2074,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -2055,7 +2082,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -2063,7 +2090,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -2335,7 +2362,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "No models on this PC yet. 120 GB free on C:."
+                "value": "No models on this PC yet. 120 GB free on drive C."
               }
             },
             {
@@ -2383,6 +2410,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-minimax-h3-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -2403,7 +2437,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -2411,7 +2445,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -2419,7 +2453,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -2427,7 +2461,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -2435,7 +2469,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
                         "tone": "off"
                       }
                     }
@@ -2488,6 +2522,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-wan-2-1-small-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-wan-2-1-small-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -2508,7 +2549,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -2516,7 +2557,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -2524,7 +2565,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -2571,6 +2612,20 @@
                   }
                 },
                 {
+                  "type": "row",
+                  "id": "wb-model-wan-2-2-5b-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-2-5b-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    }
+                  ]
+                },
+                {
                   "type": "section",
                   "id": "wb-model-wan-2-2-5b-files",
                   "props": {
@@ -2582,7 +2637,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -2590,7 +2645,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -2598,7 +2653,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -2609,7 +2664,7 @@
                   "id": "wb-model-wan-2-2-5b-said",
                   "props": {
                     "label": "Wan 2.2 5B",
-                    "value": "Wan 2.2 5B is picked for videos, but it can't be downloaded from here. Put its files in C:\\AI\\image-models, then come back.",
+                    "value": "Wan 2.2 5B is picked for videos, but it can't be downloaded from here. Put each file where its line under Files says, then come back.",
                     "tone": "attention",
                     "live": true
                   }
@@ -2880,7 +2935,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 9.1 GB. Free space on C: not known."
+                "value": "Models use 9.1 GB. Free space on drive C not known."
               }
             },
             {
@@ -2928,6 +2983,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-minimax-h3-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -2948,7 +3010,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -2956,7 +3018,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -2964,7 +3026,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -2972,7 +3034,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     },
@@ -2980,7 +3042,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
                         "tone": "off"
                       }
                     }
@@ -3035,8 +3097,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-1-small-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-1-small-said"
+                        "label": "Show files"
                       }
                     }
                   ]
@@ -3053,7 +3114,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3061,7 +3122,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3069,7 +3130,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -3087,7 +3148,7 @@
                   "id": "wb-model-wan-2-2-5b-state",
                   "props": {
                     "label": "Wan 2.2 5B",
-                    "value": "Not on this PC · 10.7 GB to download",
+                    "value": "Not all on this PC · 10.7 GB to download",
                     "tone": "off"
                   }
                 },
@@ -3124,8 +3185,7 @@
                       "type": "button",
                       "id": "wb-model-wan-2-2-5b-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-wan-2-2-5b-said"
+                        "label": "Show files"
                       }
                     },
                     {
@@ -3150,7 +3210,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -3158,7 +3218,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3166,7 +3226,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -3438,7 +3498,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 39.1 GB. 120 GB free on C:."
+                "value": "Models use 39.1 GB. 120 GB free on drive C."
               }
             },
             {
@@ -3488,8 +3548,7 @@
                       "type": "button",
                       "id": "wb-model-minimax-h3-show",
                       "props": {
-                        "label": "Show files",
-                        "focus_after": "wb-model-minimax-h3-said"
+                        "label": "Show files"
                       }
                     }
                   ]
@@ -3506,7 +3565,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-0",
                       "props": {
-                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB",
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3514,7 +3573,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-1",
                       "props": {
-                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB",
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3522,7 +3581,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-2",
                       "props": {
-                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB",
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3530,7 +3589,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-3",
                       "props": {
-                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB",
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · on this PC",
                         "tone": "off"
                       }
                     },
@@ -3538,7 +3597,7 @@
                       "type": "label",
                       "id": "wb-model-minimax-h3-file-4",
                       "props": {
-                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB",
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · on this PC",
                         "tone": "off"
                       }
                     }
@@ -3601,6 +3660,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-wan-2-1-small-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-wan-2-1-small-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -3621,7 +3687,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-0",
                       "props": {
-                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB",
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -3629,7 +3695,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -3637,7 +3703,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-1-small-file-2",
                       "props": {
-                        "text": "wan_2.1_vae.safetensors · 242 MB",
+                        "text": "wan_2.1_vae.safetensors · 242 MB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }
@@ -3690,6 +3756,13 @@
                   "children": [
                     {
                       "type": "button",
+                      "id": "wb-model-wan-2-2-5b-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
                       "id": "wb-model-wan-2-2-5b-use-for-videos",
                       "props": {
                         "label": "Use for videos",
@@ -3710,7 +3783,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-0",
                       "props": {
-                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB",
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
                         "tone": "off"
                       }
                     },
@@ -3718,7 +3791,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-1",
                       "props": {
-                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB",
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · goes in C:\\AI\\image-models\\text_encoders",
                         "tone": "off"
                       }
                     },
@@ -3726,7 +3799,7 @@
                       "type": "label",
                       "id": "wb-model-wan-2-2-5b-file-2",
                       "props": {
-                        "text": "wan2.2_vae.safetensors · 1.3 GB",
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
                         "tone": "off"
                       }
                     }

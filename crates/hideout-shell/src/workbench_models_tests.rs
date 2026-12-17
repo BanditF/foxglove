@@ -173,5 +173,10 @@ fn renders_the_models_section_for_review() {
         return;
     }
     let mut b = shown("png-narrow", "page_list", false, NARROW);
-    draw_narrow("g5-narrow-models-list", &mut b);
+    if !draw_narrow("g5-narrow-models-list", &mut b) {
+        return;
+    }
+    // The Files lists open at 730 px, 100% and 150%: every long name wraps, none is cut off.
+    let mut b = shown("png-narrow-files", "page_list", true, (NARROW.0, 4200));
+    draw_for_review("g5-narrow-models-files", &mut b);
 }

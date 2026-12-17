@@ -54,13 +54,14 @@ pub mod words {
     pub const SHOW_FILES: &str = "Show files";
     pub const USE_FOR_VIDEOS: &str = "Use for videos";
     pub const USED_TAG: &str = " · Used for videos";
-    pub const STALE: &str = "The list of models changed. Look at it again and pick again.";
+    pub const STALE: &str = "The list of models changed, so nothing was picked. Pick again.";
 
-    /// "Models use {a}. {f} free on {drive}." and its two other readings.
+    /// "Models use {a}. {f} free on drive {letter}." and its other readings; `drive` is `C:`.
     pub fn disk(models: u64, free: Option<u64>, drive: &str) -> String {
+        let letter = drive.trim_end_matches(':');
         let free = match free {
-            Some(f) => format!("{} free on {drive}.", bytes_words(f, false)),
-            None => format!("Free space on {drive} not known."),
+            Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
+            None => format!("Free space on drive {letter} not known."),
         };
         if models == 0 {
             format!("No models on this PC yet. {free}")
@@ -74,11 +75,17 @@ pub mod words {
         format!("On this PC · {}", bytes_words(bytes, false))
     }
 
-    /// "Not on this PC · {s} to download", or "Not on this PC · size not known".
-    pub fn not_here(to_get: Option<u64>) -> String {
+    /// "Not on this PC · {s} to download", or "Not on this PC · size not known"; "Not all on
+    /// this PC" when some of the files are here.
+    pub fn not_here(to_get: Option<u64>, some_here: bool) -> String {
+        let head = if some_here {
+            "Not all on this PC"
+        } else {
+            "Not on this PC"
+        };
         match to_get {
-            Some(b) => format!("Not on this PC · {} to download", bytes_words(b, true)),
-            None => "Not on this PC · size not known".to_string(),
+            Some(b) => format!("{head} · {} to download", bytes_words(b, true)),
+            None => format!("{head} · size not known"),
         }
     }
 
@@ -93,12 +100,18 @@ pub mod words {
         format!("Kept in {folder}.")
     }
 
-    /// "{file} · {size}", the size as the pin has it.
-    pub fn file(file: &str, bytes: u64) -> String {
-        if bytes == 0 {
-            format!("{file} · size not known")
+    /// "{file} · {size} · on this PC", or "… · goes in {folder}" (the size as the pin has it).
+    /// The names are the literal ones the user must match in File Explorer.
+    pub fn file(file: &str, bytes: u64, here: bool, goes_in: &str) -> String {
+        let size = if bytes == 0 {
+            "size not known".to_string()
         } else {
-            format!("{file} · {}", bytes_words(bytes, false))
+            bytes_words(bytes, false)
+        };
+        if here {
+            format!("{file} · {size} · on this PC")
+        } else {
+            format!("{file} · {size} · goes in {goes_in}")
         }
     }
 
@@ -107,15 +120,10 @@ pub mod words {
         format!("{model} is now used for videos.")
     }
 
-    /// S80, not on this PC and the page offers Download.
-    pub fn picked_download(model: &str) -> String {
-        format!("{model} is picked for videos. It isn't on this PC yet. Press Download… to get it.")
-    }
-
-    /// S80, not on this PC and it can't be downloaded from here.
-    pub fn picked_put(model: &str, folder: &str) -> String {
+    /// S80, not on this PC (nothing here downloads it yet).
+    pub fn picked_put(model: &str) -> String {
         format!(
-            "{model} is picked for videos, but it can't be downloaded from here. Put its files in {folder}, then come back."
+            "{model} is picked for videos, but it can't be downloaded from here. Put each file where its line under Files says, then come back."
         )
     }
 
@@ -147,6 +155,8 @@ struct Snapshot {
     /// Per file id: the size of the plain file at its place, when there is one.
     sizes: HashMap<String, u64>,
     free: Option<u64>,
+    /// The models folder is there (Show files has something to open).
+    folder: bool,
 }
 
 /// The shell's answer to a Show files press.
@@ -174,8 +184,6 @@ pub struct Library {
     sizes: Arc<dyn Sizes>,
     opener: Arc<dyn Opener>,
     tx: Option<std::sync::mpsc::Sender<crate::live::Input>>,
-    /// Whether the section offers Download… (the download card is a later part).
-    offers_download: bool,
     snap: Mutex<Option<Snapshot>>,
     /// The last answer: the model's id, words, tone.
     said: Option<(String, String, &'static str)>,
@@ -195,7 +203,6 @@ impl Library {
             sizes: Arc::new(RealSizes),
             opener: Arc::new(files::Shell),
             tx: None,
-            offers_download: false,
             snap: Mutex::new(None),
             said: None,
             opening: 0,
@@ -209,12 +216,6 @@ impl Library {
 
     pub fn with_sizes(mut self, sizes: Arc<dyn Sizes>) -> Library {
         self.sizes = sizes;
-        self
-    }
-
-    /// Whether the section offers Download… (the download card is a later part; tests).
-    pub fn offering_download(mut self, on: bool) -> Library {
-        self.offers_download = on;
         self
     }
 
@@ -259,6 +260,8 @@ impl Library {
         Snapshot {
             sizes,
             free: self.disk.free(&pin.image_models),
+            folder: std::fs::symlink_metadata(&pin.image_models)
+                .is_ok_and(|m| m.is_dir() && !is_reparse(&m)),
         }
     }
 
@@ -340,7 +343,7 @@ impl Library {
                 .collect();
             let to_get = (!missing.is_empty() && missing.iter().all(|d| d.bytes > 0))
                 .then(|| missing.iter().map(|d| d.bytes).sum());
-            words::not_here(to_get)
+            words::not_here(to_get, any_here)
         };
         if used {
             state.push_str(words::USED_TAG);
@@ -357,11 +360,12 @@ impl Library {
         ];
         let said_id = format!("{id}-said");
         let mut buttons = Vec::new();
-        if any_here {
+        // Explorer takes the focus when it opens, so no line is named to take it.
+        if any_here || snap.folder {
             buttons.push(node(
                 "button",
                 format!("{id}-show"),
-                json!({"label": words::SHOW_FILES, "focus_after": said_id}),
+                json!({"label": words::SHOW_FILES}),
             ));
         }
         if !used {
@@ -383,7 +387,7 @@ impl Library {
             .map(|(i, d)| {
                 toned(
                     format!("{id}-file-{i}"),
-                    words::file(&d.file, d.bytes),
+                    words::file(&d.file, d.bytes, here[i], &goes_in(pin, d)),
                     "off",
                 )
             })
@@ -446,13 +450,10 @@ impl Library {
             let files = m.download_files(pin);
             !files.is_empty() && files.iter().all(|d| Library::here(&snap, d))
         };
-        let folder = files::shown_path(&pin.image_models);
         let (text, tone) = if all_here {
             (words::now_used(&m.title), "ok")
-        } else if self.offers_download && m.download {
-            (words::picked_download(&m.title), "attention")
         } else {
-            (words::picked_put(&m.title, &folder), "attention")
+            (words::picked_put(&m.title), "attention")
         };
         self.said = Some((id.to_string(), text, tone));
     }
@@ -522,6 +523,15 @@ fn file_size(sizes: &dyn Sizes, pin: &Pin, d: &Download) -> Option<u64> {
     }
     p.push(&req.file);
     sizes.plain_size(&p)
+}
+
+/// Where file `d` goes, as the user reads it: the models folder and the file's folder under it.
+fn goes_in(pin: &Pin, d: &Download) -> String {
+    let mut p = pin.image_models.clone();
+    for part in d.folder.split('/') {
+        p.push(part);
+    }
+    files::shown_path(&p)
 }
 
 /// The drive of `p` as `C:`.

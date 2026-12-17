@@ -513,8 +513,25 @@ fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
     let sec = r.section().unwrap();
     assert_eq!(
         state(&sec, "wan-2-1-small"),
-        "Not on this PC · 2.7 GB to download"
+        "Not all on this PC · 2.7 GB to download"
     );
+    // Each line says where its file goes, or that it is here.
+    let line =
+        |sec: &Value, i: usize| prop(sec, &format!("wb-model-wan-2-1-small-file-{i}"), "text");
+    let models = r.pin.image_models.display().to_string();
+    assert!(line(&sec, 0).contains(" · goes in "), "{}", line(&sec, 0));
+    assert!(line(&sec, 0).contains(&models), "{}", line(&sec, 0));
+    assert!(
+        line(&sec, 1).ends_with(" · on this PC"),
+        "{}",
+        line(&sec, 1)
+    );
+    assert!(
+        line(&sec, 2).ends_with(" · on this PC"),
+        "{}",
+        line(&sec, 2)
+    );
+    assert!(line(&sec, 1).len() > 10 && line(&sec, 2).len() > 10);
     // A file the data gives no size for: size not known, and no number made up.
     let mut pin = r.pin.clone();
     pin.downloads
@@ -530,7 +547,9 @@ fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
         state(&sec, "wan-2-1-small"),
         "Not on this PC · size not known"
     );
-    assert!(prop(&sec, "wb-model-wan-2-1-small-file-0", "text").ends_with("· size not known"));
+    assert!(
+        prop(&sec, "wb-model-wan-2-1-small-file-0", "text").contains("· size not known · goes in ")
+    );
     r.done();
 }
 
@@ -541,7 +560,7 @@ fn the_disk_line_reads_the_models_drive_and_an_unknown_reading_says_so() {
     let sec = r.section().unwrap();
     let drive = &prop(&sec, "wb-models-disk", "value");
     assert!(
-        drive.starts_with("No models on this PC yet. 120 GB free on "),
+        drive.starts_with("No models on this PC yet. 120 GB free on drive "),
         "{drive}"
     );
     r.fake.have(&r.pin, &["wan-2-1-small"]);
@@ -549,7 +568,7 @@ fn the_disk_line_reads_the_models_drive_and_an_unknown_reading_says_so() {
     r.visible();
     let line = prop(&r.section().unwrap(), "wb-models-disk", "value");
     assert!(
-        line.starts_with("Models use 9.1 GB. 120.5 GB free on "),
+        line.starts_with("Models use 9.1 GB. 120.5 GB free on drive "),
         "{line}"
     );
     assert!(!line.ends_with(':') && line.ends_with('.'), "{line}");
@@ -557,7 +576,7 @@ fn the_disk_line_reads_the_models_drive_and_an_unknown_reading_says_so() {
     r.visible();
     let line = prop(&r.section().unwrap(), "wb-models-disk", "value");
     assert!(
-        line.starts_with("Models use 9.1 GB. Free space on "),
+        line.starts_with("Models use 9.1 GB. Free space on drive "),
         "{line}"
     );
     assert!(line.ends_with(" not known."), "{line}");
@@ -617,9 +636,16 @@ fn the_buttons_follow_what_is_on_this_pc_and_what_is_used() {
     let sec = r.section().unwrap();
     // The used one has Show files and no Use for videos; the others have Use for videos, and
     // Show files only where something is on this PC.
+    // The models folder is there, so every entry can show it.
     assert_eq!(buttons(&sec, "minimax-h3"), ["Show files"]);
-    assert_eq!(buttons(&sec, "wan-2-1-small"), ["Use for videos"]);
-    assert_eq!(buttons(&sec, "wan-2-2-5b"), ["Use for videos"]);
+    assert_eq!(
+        buttons(&sec, "wan-2-1-small"),
+        ["Show files", "Use for videos"]
+    );
+    assert_eq!(
+        buttons(&sec, "wan-2-2-5b"),
+        ["Show files", "Use for videos"]
+    );
     // Nothing offers Delete or Download yet.
     r.done();
 }
@@ -659,10 +685,10 @@ fn use_for_videos_stores_one_key_keeps_the_rest_and_says_what_comes_next() {
     let sec = r.section().unwrap();
     let line = said_by(&sec, "wan-2-2-5b").unwrap();
     assert!(
-        line.starts_with("Wan 2.2 5B is picked for videos, but it can't be downloaded from here. Put its files in "),
+        line.starts_with("Wan 2.2 5B is picked for videos, but it can't be downloaded from here. Put each file where its line under Files says, then come back."),
         "{line}"
     );
-    assert!(line.ends_with(", then come back."), "{line}");
+    assert!(!line.contains("Download…"), "{line}");
     assert!(
         said_by(&sec, "wan-2-1-small").is_none(),
         "one answer at a time"
