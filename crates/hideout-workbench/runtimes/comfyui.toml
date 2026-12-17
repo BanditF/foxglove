@@ -2,12 +2,12 @@
 # runs anything. Read by `route_comfy::pin::Pin` (strict: an unknown key, a bad hash, a path under
 # AppData or a host that is not a plain DNS name refuses the whole file) and by On-call's install
 # script, tools\comfyui-install.ps1, which also refuses any host this file does not name.
-# The service entry, the job client and the UI come in later PRs; nothing here is a manifest change.
+# The service entry is in the Workbench's module.toml (G4c); a test keeps it and this file the same. The job client and the UI come in later PRs.
 #
 # The id of this runtime and the kinds of model it can run.
 id = "comfyui"
 kinds = ["image", "video"]
-# The hub's id of its local service (the manifest entry is G4c's).
+# The hub's id of its local service (the manifest's `[[local_service]]`).
 service = "comfyui"
 # Where it will answer: this PC only, and not Thicket's 8188, LM Studio's 1234 or llama-server's 8091.
 address = "http://127.0.0.1:8189"

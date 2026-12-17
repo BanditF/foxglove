@@ -681,7 +681,10 @@ fn the_manifest_is_a_valid_hideout_app() {
     let m = hideout_contract::module::Module::parse(text, &Default::default()).unwrap();
     assert_eq!(m.id, "hideout.workbench");
     assert_eq!(m.name, "Workbench");
-    assert_eq!(m.hub, "1.16");
+    assert_eq!(
+        m.hub, "1.17",
+        "stop = \"end\" (the picture and video maker) needs hub 1.17"
+    );
     assert_eq!(
         m.run.as_deref(),
         Some(&["hideout-workbench.exe".to_string()][..])
