@@ -2813,10 +2813,16 @@ fn the_states_as_vectors() {
     let v = json!({"pages": pages});
     let shown = dest.root().join("diffusion_models").display().to_string();
     let escaped = serde_json::to_string(&shown).unwrap();
+    let other =
+        serde_json::to_string(&dest.root().join("text_encoders").display().to_string()).unwrap();
     let fixed = "C:\\\\Users\\\\you\\\\AppData\\\\Local\\\\Hideout\\\\app-data\\\\hideout.workbench\\\\downloads\\\\diffusion_models";
     let text = serde_json::to_string_pretty(&v)
         .unwrap()
         .replace(escaped.trim_matches('"'), fixed)
+        .replace(
+            other.trim_matches('"'),
+            &fixed.replace("diffusion_models", "text_encoders"),
+        )
         + "\n";
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VECTORS);
     if std::env::var_os("HIDEOUT_BLESS").is_some() {

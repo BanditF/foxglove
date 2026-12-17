@@ -513,7 +513,7 @@ impl Library {
 }
 
 /// The size of the plain file at the pin's place for `d`, when there is one.
-fn file_size(sizes: &dyn Sizes, pin: &Pin, d: &Download) -> Option<u64> {
+pub(crate) fn file_size(sizes: &dyn Sizes, pin: &Pin, d: &Download) -> Option<u64> {
     // The names are the pin's own, and are checked as a download's are before they are joined.
     let req = Request::from_pin(pin, d);
     req.validate().ok()?;
@@ -535,7 +535,7 @@ fn goes_in(pin: &Pin, d: &Download) -> String {
 }
 
 /// The drive of `p` as `C:`.
-fn drive_of(p: &Path) -> Option<String> {
+pub(crate) fn drive_of(p: &Path) -> Option<String> {
     p.components().find_map(|c| match c {
         Component::Prefix(x) => match x.kind() {
             Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {

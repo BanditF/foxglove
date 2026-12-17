@@ -505,6 +505,8 @@ pub struct Service {
     generate: Generate,
     /// (G5c) The Models section: drawn only where pictures and videos are.
     library: crate::library::Library,
+    /// (G4f) The Engines block "Pictures and videos on this PC".
+    maker: crate::maker::Maker,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -752,6 +754,8 @@ impl Service {
         generate.attach(tx.clone());
         let mut library = crate::library::Library::shipped();
         library.attach(tx.clone());
+        // The block draws on this PC only where the app gives it (the app's binary does).
+        let maker = crate::maker::Maker::none();
         // (#1898) A refused key is remembered in the data folder, beside the other app files.
         let key = if store.writable() {
             crate::key::Row::remembering(store.dir().join(crate::key::FLAG_FILE))
@@ -816,6 +820,7 @@ impl Service {
             key_waits: Vec::new(),
             generate,
             library,
+            maker,
         }
     }
 
@@ -829,6 +834,19 @@ impl Service {
     /// (G5c) The Models section.
     pub fn library(&self) -> &crate::library::Library {
         &self.library
+    }
+
+    /// (G4f) The Engines block for the picture and video maker: the app's binary gives the
+    /// shipped one, the tests and renders their own.
+    pub fn with_maker(mut self, mut maker: crate::maker::Maker) -> Service {
+        maker.attach(self.tx.clone());
+        self.maker = maker;
+        self
+    }
+
+    /// (G4f) The Engines block.
+    pub fn maker(&self) -> &crate::maker::Maker {
+        &self.maker
     }
 
     /// (G5a) Pictures and videos as `generate` has them: the tests' and renders' way in. The
@@ -1477,6 +1495,14 @@ impl Service {
         // (W3-4a) The API-key block: after the local rows, before Long conversations.
         if let Some(rows) = engines["children"].as_array_mut() {
             rows.extend(self.key.rows());
+            // (G4f) The picture and video maker: the last row of the section.
+            let around = crate::maker::Around {
+                gaming: self.gaming,
+                cause: cause.clone(),
+                reserved: self.reserved,
+                finishing: None,
+            };
+            rows.extend(self.maker.rows(&around));
         }
         kids.push(engines);
         // (C4a) What Claude does as a conversation grows long: read from the settings file now,
@@ -3300,6 +3326,11 @@ impl Service {
                     self.page_changed();
                 }
             }
+            Input::Maker(made) => {
+                if self.maker.made(made) {
+                    self.page_changed();
+                }
+            }
         }
     }
 
@@ -3968,6 +3999,23 @@ impl Service {
     /// (A3 S7) The earlier conversations as the list and the Workbench page show them.
     pub fn earlier(&self) -> &Earlier {
         &self.earlier
+    }
+
+    /// (G4f) A press on the picture and video maker's block: Check and Check again read this PC
+    /// off the page's thread, Show folder opens the folder; each answers later (`Input::Maker`).
+    /// Set up, Carry on and Get are not drawn in a build that can't start a run, so a press of
+    /// one (or of the parts question) is a stale page.
+    fn maker_event(&mut self, node: &str, kind: &str) -> Result<Value, RpcError> {
+        match self.maker.press(node, kind) {
+            crate::maker::Press::None => {
+                self.page_changed();
+                Ok(json!({}))
+            }
+            crate::maker::Press::Stale => {
+                self.page_changed();
+                Err(refused(crate::library::words::STALE))
+            }
+        }
     }
 
     /// (G5a) Sends what pictures and videos changed: the Workbench page, the list, a job's page,

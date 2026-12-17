@@ -41,6 +41,8 @@ pub const ENGINE_TOGGLE: &str =
     "Paused because you turned on Gaming mode. Turn it off in the tray menu to continue.";
 pub const TURN_TOGGLE: &str =
     "Paused because you turned on Gaming mode. Turn it off in the tray menu, then press Retry.";
+pub const SETUP_UNNAMED: &str = "Setting up is paused while you're gaming. It carries on by itself when Gaming mode is off in the tray menu.";
+pub const SETUP_TOGGLE: &str = "Setting up is paused because you turned on Gaming mode. It carries on by itself when you turn it off in the tray menu.";
 pub const SEARCH_TOGGLE: &str = "Search is paused because you turned on Gaming mode. It carries on by itself when you turn it off in the tray menu.";
 
 /// What the hub's check says.
@@ -208,6 +210,18 @@ impl Cause {
             ),
             None if *self == Cause::Toggle => SEARCH_TOGGLE.into(),
             None => SEARCH_UNNAMED.into(),
+        }
+    }
+
+    /// Setting up the picture and video maker (G4f): the search family's words. The press of Set up
+    /// while this holds starts it by itself when the hold ends.
+    pub fn setup(&self) -> String {
+        match self.games() {
+            Some((g, be, closes)) => format!(
+                "Setting up is paused while {g} {be} running. It carries on by itself when {closes}, or choose \"I'm not gaming\" in the tray menu."
+            ),
+            None if *self == Cause::Toggle => SETUP_TOGGLE.into(),
+            None => SETUP_UNNAMED.into(),
         }
     }
 

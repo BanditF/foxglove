@@ -416,6 +416,14 @@
         },
         {
           "type": "label",
+          "id": "wb-dl-minimax-to-0",
+          "props": {
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "tone": ""
+          }
+        },
+        {
+          "type": "label",
           "id": "wb-dl-minimax-file-1",
           "props": {
             "text": "File: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
@@ -440,9 +448,9 @@
         },
         {
           "type": "label",
-          "id": "wb-dl-minimax-to",
+          "id": "wb-dl-minimax-to-1",
           "props": {
-            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\diffusion_models",
+            "text": "Saved to: C:\\Users\\you\\AppData\\Local\\Hideout\\app-data\\hideout.workbench\\downloads\\text_encoders",
             "tone": ""
           }
         },
