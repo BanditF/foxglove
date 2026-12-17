@@ -746,7 +746,9 @@ fn setting_fields(ui: &mut egui::Ui, plugin: &Installed, state: &mut UiState) {
                         .setting_text
                         .entry(key.clone())
                         .or_insert_with(|| current.as_str().unwrap_or_default().to_string());
-                    let done = ui.text_edit_singleline(text).lost_focus();
+                    let done = ui
+                        .themed_text_edit(egui::TextEdit::singleline(text))
+                        .lost_focus();
                     let text = text.clone();
                     (done && Some(text.as_str()) != current.as_str()).then(|| Value::from(text))
                 }
@@ -773,7 +775,7 @@ fn secret_fields(ui: &mut egui::Ui, plugin: &Installed, state: &mut UiState) {
             ui.add_space(16.0);
             ui.label(&decl.label);
             let input = state.secret_input.entry(key.clone()).or_default();
-            ui.add(
+            ui.themed_text_edit(
                 egui::TextEdit::singleline(input)
                     .password(true)
                     .desired_width(160.0)

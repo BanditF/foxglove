@@ -6,6 +6,7 @@
 //! ([`check_layer_op`]); the board is the source of truth afterwards, so each change is
 //! followed by a read of its keymap, and the overlay and the layer names follow it.
 
+use super::theme::ThemedUi;
 use egui::RichText;
 use egui_phosphor::regular as icon;
 
@@ -177,7 +178,7 @@ impl EditorState {
                     } else {
                         usize::MAX
                     });
-                let response = ui.add(edit);
+                let response = ui.themed_text_edit(edit);
                 let typed = self.studio.layer_names[i].trim().to_string();
                 let current = layer.name.clone().unwrap_or_default();
                 if response.lost_focus() && typed != current {

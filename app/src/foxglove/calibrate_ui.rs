@@ -24,6 +24,7 @@
 //! it on the page; [`draw`] paints a [`Wizard`] and returns what was asked, so the previews and
 //! tests need no device.
 
+use super::theme::ThemedUi;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -1002,7 +1003,7 @@ fn share(ui: &mut egui::Ui, w: &mut Wizard, out: &mut Output) {
     let Some(text) = w.import.as_mut() else {
         return;
     };
-    ui.add(
+    ui.themed_text_edit(
         egui::TextEdit::multiline(text)
             .desired_rows(4)
             .desired_width(f32::INFINITY)

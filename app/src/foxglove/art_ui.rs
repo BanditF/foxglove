@@ -1673,7 +1673,7 @@ fn draw_pc(ui: &mut egui::Ui, art: &Art, state: &mut UiState, acts: &mut Vec<Act
                 }
             }
         });
-        let r = ui.add(egui::TextEdit::singleline(&mut state.search).hint_text("Search").desired_width(140.0));
+        let r = ui.themed_text_edit(egui::TextEdit::singleline(&mut state.search).hint_text("Search").desired_width(140.0));
         theme::named(r, "Search art");
         {
             ui.menu_button("Add art…", |ui| {

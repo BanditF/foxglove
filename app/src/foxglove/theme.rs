@@ -37,8 +37,8 @@ pub struct Palette {
     pub control: Color32,
     pub control_line: Color32,
     /// The edge of an unchecked checkbox or radio at rest: 3:1 against the ground, a card, a
-    /// raised row and the box's own fill (WCAG 1.4.11, #1786). Only [`ThemedUi`] uses it;
-    /// buttons and fields keep `control_line`.
+    /// raised row and the box's own fill (WCAG 1.4.11, #1786). Only [`ThemedUi`] uses it, for
+    /// checkboxes, radios and text fields (#2030); buttons keep `control_line`.
     pub control_edge: Color32,
     pub text: Color32,
     pub text_strong: Color32,
@@ -161,14 +161,50 @@ impl Palette {
 /// The visuals a checkbox or radio is drawn with: the same theme, with the resting edge of the
 /// box (`widgets.inactive.bg_stroke`, which egui paints the box with) set to `control_edge`.
 /// Hover and keyboard focus or press keep the accent ring.
-fn box_visuals(p: &Palette, mut v: egui::Visuals) -> egui::Visuals {
+///
+/// egui fills a focused or pressed box with `widgets.active.bg_fill` (solid accent) whether or
+/// not it is checked, so an unchecked box with the keyboard focus looked checked (#2030). An
+/// unchecked box keeps its own fill and shows the focus as the 2 px accent ring alone; a
+/// checked box keeps the accent fill, and its tick, which sets it apart without colour.
+fn box_visuals(p: &Palette, mut v: egui::Visuals, checked: bool) -> egui::Visuals {
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
+    if !checked {
+        v.widgets.active.bg_fill = p.control;
+    }
+    v
+}
+
+/// The visuals an editable text field is drawn with (#2030): the resting edge is
+/// `control_edge` (3:1 against the ground, a card, a raised row and the field's `well` fill,
+/// WCAG 1.4.11). `selection.stroke` stays `on_accent`: egui also colours selected text with it,
+/// on the `selection.bg_fill` box, so changing it here would hide selected text. The focus ring
+/// is painted by [`focus_ring`] instead.
+fn text_field_visuals(p: &Palette, mut v: egui::Visuals) -> egui::Visuals {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.control_edge);
     v
 }
 
-/// Checkboxes and radios with an edge that reaches 3:1 (#1786). Use these instead of
-/// `Ui::checkbox` and `Ui::radio`; nothing else's edge changes. The style is swapped only while
-/// the one widget is added, so ids and layout are as before.
+/// The focus ring of a text field: 2 px accent, painted over the 1 px `selection.stroke` line
+/// egui draws on a focused, editable field. egui's frame is the response rect grown by the
+/// active `expansion` and strokes `Inside`; so is this, and it covers that line exactly. The
+/// field's size and text do not move.
+fn focus_ring(ui: &egui::Ui, r: &egui::Response, p: &Palette) {
+    if r.has_focus() {
+        let active = ui.visuals().widgets.active;
+        ui.painter().rect_stroke(
+            r.rect.expand(active.expansion),
+            active.corner_radius,
+            Stroke::new(2.0, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Checkboxes and radios with an edge that reaches 3:1 (#1786) and a focus ring that does not
+/// look like a tick (#2030), and text fields with a 3:1 edge and a visible focus ring (#2030).
+/// Use these instead of `Ui::checkbox`, `Ui::radio` and `Ui::add(TextEdit)`; nothing else's
+/// edge changes. The style is swapped only while the one widget is added, so ids and layout are
+/// as before.
 pub trait ThemedUi {
     fn themed_checkbox(
         &mut self,
@@ -177,6 +213,28 @@ pub trait ThemedUi {
     ) -> egui::Response;
     fn themed_radio(&mut self, selected: bool, text: impl Into<egui::WidgetText>)
         -> egui::Response;
+    /// A text field, single or multi-line, password or not.
+    fn themed_text_edit(&mut self, edit: egui::TextEdit<'_>) -> egui::Response;
+    /// A text field of a given size (`Ui::add_sized`).
+    fn themed_text_edit_sized(
+        &mut self,
+        size: egui::Vec2,
+        edit: egui::TextEdit<'_>,
+    ) -> egui::Response;
+}
+
+/// Runs `add` with the visuals `make` gives, then puts the old ones back.
+fn with_visuals<R>(
+    ui: &mut egui::Ui,
+    make: impl FnOnce(&Palette, egui::Visuals) -> egui::Visuals,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let old = ui.visuals().clone();
+    let p = palette(ui);
+    *ui.visuals_mut() = make(p, old.clone());
+    let r = add(ui);
+    *ui.visuals_mut() = old;
+    r
 }
 
 impl ThemedUi for egui::Ui {
@@ -185,12 +243,12 @@ impl ThemedUi for egui::Ui {
         checked: &mut bool,
         text: impl Into<egui::WidgetText>,
     ) -> egui::Response {
-        let old = self.visuals().clone();
-        let p = palette(self);
-        *self.visuals_mut() = box_visuals(p, old.clone());
-        let r = self.checkbox(checked, text);
-        *self.visuals_mut() = old;
-        r
+        let was = *checked;
+        with_visuals(
+            self,
+            |p, v| box_visuals(p, v, was),
+            |ui| ui.checkbox(checked, text),
+        )
     }
 
     fn themed_radio(
@@ -198,12 +256,31 @@ impl ThemedUi for egui::Ui {
         selected: bool,
         text: impl Into<egui::WidgetText>,
     ) -> egui::Response {
-        let old = self.visuals().clone();
-        let p = palette(self);
-        *self.visuals_mut() = box_visuals(p, old.clone());
-        let r = self.radio(selected, text);
-        *self.visuals_mut() = old;
-        r
+        with_visuals(
+            self,
+            |p, v| box_visuals(p, v, selected),
+            |ui| ui.radio(selected, text),
+        )
+    }
+
+    fn themed_text_edit(&mut self, edit: egui::TextEdit<'_>) -> egui::Response {
+        with_visuals(self, text_field_visuals, |ui| {
+            let r = ui.add(edit);
+            focus_ring(ui, &r, palette(ui));
+            r
+        })
+    }
+
+    fn themed_text_edit_sized(
+        &mut self,
+        size: egui::Vec2,
+        edit: egui::TextEdit<'_>,
+    ) -> egui::Response {
+        with_visuals(self, text_field_visuals, |ui| {
+            let r = ui.add_sized(size, edit);
+            focus_ring(ui, &r, palette(ui));
+            r
+        })
     }
 }
 
@@ -2166,7 +2243,7 @@ mod tests {
         let mut low = Vec::new();
         for p in &every_theme() {
             let style = egui::Style {
-                visuals: box_visuals(p, visuals(p)),
+                visuals: box_visuals(p, visuals(p), false),
                 ..Default::default()
             };
             for (label, state) in [
@@ -2178,9 +2255,9 @@ mod tests {
                     .checkbox_style(&Classes::default(), state)
                     .checkbox_frame;
                 let edge = frame.stroke.color;
-                // Pressed or focused, the box is filled with the same orange as its ring, so
-                // its own fill is the edge; the ring is measured against what it sits on.
-                let own = (state != WidgetState::Active).then_some(("own fill", frame.fill));
+                // Pressed or focused, an unchecked box keeps its own fill (#2030), so the
+                // ring is measured against it too.
+                let own = Some(("own fill", frame.fill));
                 for (name, bg) in [
                     ("ground", p.ground),
                     ("surface", p.surface),
@@ -2206,8 +2283,9 @@ mod tests {
         assert!(low.is_empty(), "below 3:1: {low:#?}");
     }
 
-    /// Buttons and text fields keep the card-family outline: only checkboxes and radios take
-    /// `control_edge` (#1786 review).
+    /// Buttons keep the card-family outline, and the global selection stroke (the text colour on
+    /// selected buttons and labels) stays `on_accent`: only the helpers' scoped visuals change
+    /// (#1786 review, #2030).
     #[test]
     fn global_resting_stroke_is_unchanged() {
         for p in &every_theme() {
@@ -2216,9 +2294,147 @@ mod tests {
                 v.widgets.inactive.bg_stroke,
                 Stroke::new(1.0, p.control_line)
             );
-            let boxed = box_visuals(p, v);
+            assert_eq!(v.selection.stroke, Stroke::new(1.0, p.on_accent));
+            assert_eq!(v.widgets.active.bg_fill, p.accent);
+            let boxed = box_visuals(p, v.clone(), true);
             assert_eq!(boxed.widgets.inactive.bg_stroke.color, p.control_edge);
+            // A checked box keeps the accent fill; nothing else of the theme moves.
+            assert_eq!(boxed.widgets.active.bg_fill, p.accent);
+            let field = text_field_visuals(p, v.clone());
+            assert_eq!(field.widgets.inactive.bg_stroke.color, p.control_edge);
+            assert_eq!(field.selection, v.selection);
+            for helper in [boxed, box_visuals(p, v.clone(), false), field] {
+                assert_eq!(helper.widgets.hovered, v.widgets.hovered);
+                assert_eq!(helper.widgets.noninteractive, v.widgets.noninteractive);
+                assert_eq!(helper.widgets.inactive.bg_fill, v.widgets.inactive.bg_fill);
+                assert_eq!(helper.selection.bg_fill, v.selection.bg_fill);
+                assert_eq!(helper.text_edit_bg_color, v.text_edit_bg_color);
+            }
         }
+    }
+
+    /// A text field's edge reaches 3:1 (WCAG 1.4.11) at rest on the ground, a card, a raised
+    /// row and its own `well` fill, and its focus ring (egui draws a focused, editable field
+    /// with `selection.stroke`, which [`focus_ring`] covers with `accent`) reaches 3:1 against the
+    /// fill and the surfaces too, in every theme (#2030). Prints the numbers before (the plain theme) and after (the helper).
+    #[test]
+    fn text_field_edge_and_focus_ring_reach_3_to_1_in_every_theme() {
+        let mut low = Vec::new();
+        for p in &every_theme() {
+            let plain = visuals(p);
+            let themed = text_field_visuals(p, visuals(p));
+            let under = [
+                ("ground", p.ground),
+                ("surface", p.surface),
+                ("surface_raised", p.surface_raised),
+                ("own fill (well)", p.well),
+            ];
+            for (when, v) in [("before", &plain), ("after", &themed)] {
+                for (what, color) in [
+                    ("rest edge", v.widgets.inactive.bg_stroke.color),
+                    (
+                        "focus ring",
+                        if when == "before" {
+                            v.selection.stroke.color
+                        } else {
+                            p.accent
+                        },
+                    ),
+                ] {
+                    for (name, bg) in under {
+                        let c = contrast(color, bg);
+                        println!(
+                            "text field {what} {color:?} on {name}, {when}, dark {}: {c:.2}",
+                            p.dark
+                        );
+                        if when == "after" && c < 3.0 {
+                            low.push(format!("{what} on {name} (dark {}): {c:.2}", p.dark));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(low.is_empty(), "below 3:1: {low:#?}");
+    }
+
+    /// Selected text in a field: egui paints the glyphs with `selection.stroke.color` on a box
+    /// of `selection.bg_fill` (`text_selection/visuals.rs`), inside the helper's scope, so the
+    /// helper's visuals must keep them readable: 4.5:1 in every theme (#2030 review).
+    #[test]
+    fn selected_text_in_a_field_is_readable_in_every_theme() {
+        let mut low = Vec::new();
+        for p in &every_theme() {
+            for (when, v) in [
+                ("plain", visuals(p)),
+                ("helper", text_field_visuals(p, visuals(p))),
+            ] {
+                let c = contrast(v.selection.stroke.color, v.selection.bg_fill);
+                println!(
+                    "selected text vs selection box, {when}, dark {}: {c:.2}",
+                    p.dark
+                );
+                if when == "helper" && c < 4.5 {
+                    low.push(format!("dark {}: {c:.2}", p.dark));
+                }
+            }
+        }
+        assert!(low.is_empty(), "selected text below 4.5:1: {low:#?}");
+    }
+
+    /// A focused or pressed unchecked checkbox or radio shows the focus as a ring on its own
+    /// fill, not the solid accent a checked one has: the two fills differ visibly, and the ring
+    /// reaches 3:1 against the box's fill and the surfaces it sits on, in every theme (#2030).
+    #[test]
+    fn focused_unchecked_box_is_a_ring_not_a_filled_box() {
+        use egui::widget_style::{Classes, WidgetState};
+        let mut low = Vec::new();
+        for p in &every_theme() {
+            let frame = |v: egui::Visuals| {
+                let style = egui::Style {
+                    visuals: v,
+                    ..Default::default()
+                };
+                style
+                    .checkbox_style(&Classes::default(), WidgetState::Active)
+                    .checkbox_frame
+            };
+            let before = frame(visuals(p));
+            let unchecked = frame(box_visuals(p, visuals(p), false));
+            let checked = frame(box_visuals(p, visuals(p), true));
+            let apart = |a: &egui::Frame, b: &egui::Frame| contrast(a.fill, b.fill);
+            println!(
+                "focused unchecked fill vs checked fill, before: {:.2}, after: {:.2} (dark {})",
+                apart(&before, &checked),
+                apart(&unchecked, &checked),
+                p.dark
+            );
+            println!(
+                "focus ring vs own fill, before: {:.2}, after: {:.2} (dark {})",
+                contrast(before.stroke.color, before.fill),
+                contrast(unchecked.stroke.color, unchecked.fill),
+                p.dark
+            );
+            if apart(&unchecked, &checked) < 3.0 {
+                low.push(format!("fills too alike (dark {})", p.dark));
+            }
+            assert!(unchecked.stroke.width >= 2.0, "a 2 px ring");
+            assert_eq!(unchecked.stroke.color, p.accent);
+            assert_eq!(unchecked.fill, p.control);
+            assert_eq!(checked.fill, p.accent);
+            for (name, bg) in [
+                ("own fill", unchecked.fill),
+                ("ground", p.ground),
+                ("surface", p.surface),
+                ("surface_raised", p.surface_raised),
+            ] {
+                let c = contrast(unchecked.stroke.color, bg);
+                println!("focus ring on {name} after: {c:.2} (dark {})", p.dark);
+                if c < 3.0 {
+                    low.push(format!("ring on {name} (dark {}): {c:.2}", p.dark));
+                }
+            }
+        }
+        assert!(low.is_empty(), "below 3:1: {low:#?}");
     }
 
     #[test]
