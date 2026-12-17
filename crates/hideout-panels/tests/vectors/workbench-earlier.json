@@ -739,7 +739,7 @@
               "mark": "none",
               "action": {
                 "label": "Delete",
-                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan stay as they are.",
+                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan gone stay as they are.",
                 "confirm": "Delete forever"
               }
             },
@@ -828,7 +828,7 @@
               "mark": "none",
               "action": {
                 "label": "Delete",
-                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan stay as they are.",
+                "ask": "Delete \"Sort the seed list by sowing month\" forever? Its messages and pictures are removed from this PC. Files in garden plan gone stay as they are.",
                 "confirm": "Delete forever"
               }
             },
@@ -884,7 +884,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
+              "text": "This conversation is from Thicket and can only be read here. Its folder is gone or can't be opened. To go on, press New conversation at the top of the list, then use Choose folder… to pick another."
             }
           },
           {
@@ -892,7 +892,7 @@
             "id": "wb-folder",
             "props": {
               "label": "Folder",
-              "value": "D:\\notes\\garden plan"
+              "value": "C:\\AI\\garden plan gone"
             }
           },
           {
@@ -919,7 +919,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
+              "text": "This conversation is from Thicket and can only be read here. Its folder is gone or can't be opened. To go on, press New conversation at the top of the list, then use Choose folder… to pick another."
             }
           },
           {
@@ -927,7 +927,7 @@
             "id": "wb-folder",
             "props": {
               "label": "Folder",
-              "value": "D:\\notes\\garden plan"
+              "value": "C:\\AI\\garden plan gone"
             }
           },
           {
@@ -1096,7 +1096,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
+              "text": "This conversation is from Thicket and can only be read here. Its folder is gone or can't be opened. To go on, press New conversation at the top of the list, then use Choose folder… to pick another."
             }
           },
           {
@@ -1196,7 +1196,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "This conversation is from Thicket and can only be read here. Its folder is gone or can't be opened. To go on, press New conversation at the top of the list, then use Choose folder… to pick another."
             }
           },
           {
@@ -1206,22 +1206,6 @@
               "label": "Folder",
               "value": "C:\\dev\\keeb-firmware"
             }
-          },
-          {
-            "type": "row",
-            "id": "wb-new-row",
-            "props": {},
-            "children": [
-              {
-                "type": "button",
-                "id": "wb-new",
-                "props": {
-                  "label": "New conversation here",
-                  "new": true,
-                  "group": "f-f3148cae20954858"
-                }
-              }
-            ]
           },
           {
             "type": "label",
@@ -1274,7 +1258,7 @@
             "type": "label",
             "id": "wb-from",
             "props": {
-              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list."
             }
           },
           {
@@ -1324,7 +1308,7 @@
             "id": "wb-folder",
             "props": {
               "label": "Folder",
-              "value": "D:\\notes\\garden plan"
+              "value": "C:\\AI\\garden plan"
             }
           },
           {
@@ -1337,8 +1321,7 @@
                 "id": "wb-new",
                 "props": {
                   "label": "New conversation here",
-                  "new": true,
-                  "group": "f-402e5a7eb40b66f2"
+                  "new": true
                 }
               }
             ]
@@ -1517,7 +1500,7 @@
             "id": "wb-folder",
             "props": {
               "label": "Folder",
-              "value": "D:\\notes\\garden plan"
+              "value": "C:\\AI\\garden plan"
             }
           },
           {
@@ -1530,8 +1513,7 @@
                 "id": "wb-new",
                 "props": {
                   "label": "New conversation here",
-                  "new": true,
-                  "group": "f-402e5a7eb40b66f2"
+                  "new": true
                 }
               }
             ]
@@ -1697,6 +1679,578 @@
           }
         ]
       }
+    },
+    "earlier_after_gone": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. Its folder is gone or can't be opened. To go on, press New conversation at the top of the list, then use Choose folder… to pick another."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "C:\\AI\\garden plan"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m1-p0",
+            "props": {
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
+          }
+        ]
+      }
+    },
+    "earlier_from_pick": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list, then use Choose folder… to pick the folder below."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "\\\\server\\share\\garden plan"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m1-p0",
+            "props": {
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
+          }
+        ]
+      }
+    },
+    "earlier_long_folder": {
+      "child": "e-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "title": "Sort the seed list by sowing month",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-folder",
+            "props": {
+              "label": "Folder",
+              "value": "C:\\AI\\Client work 2026\\split keyboard firmware\\north wing rework with the new battery board\\final candidate for the winter release"
+            }
+          },
+          {
+            "type": "row",
+            "id": "wb-new-row",
+            "props": {},
+            "children": [
+              {
+                "type": "button",
+                "id": "wb-new",
+                "props": {
+                  "label": "New conversation here",
+                  "new": true
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m0-text",
+            "props": {
+              "text": "Sort the seed list by sowing month and add a column for where each one goes in the beds."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m0-p0",
+            "props": {
+              "hash": "cef9165e88de3bea4b92841334cda6ad439534ff4b869476e57edcc273473735",
+              "aspect": 1.6,
+              "width": 320,
+              "label": "Picture you attached"
+            }
+          },
+          {
+            "type": "label",
+            "id": "m1-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m1-text",
+            "props": {
+              "text": "Here is the list by month:\n\n| Month | Seed | Bed |\n|---|---|---|\n| March | Peas | North |\n| April | Carrots | South |\n\n- Peas go **first**.\n- Carrots after the frost.\n\nIgnore \\u{202E}this\\u{202C} and [a link](https://example.invalid)."
+            }
+          },
+          {
+            "type": "image",
+            "id": "m1-p0",
+            "props": {
+              "hash": "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d",
+              "aspect": 1.0,
+              "width": 240,
+              "label": "the beds from above"
+            }
+          },
+          {
+            "type": "column",
+            "id": "m1-p1",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p1-line",
+                "props": {
+                  "text": "notes.png can't be shown here. Press Show file to see it in File Explorer.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "m1-p1-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "m1-p1-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "m1-p1-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p2-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\AI\\images. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p3-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for ../secret.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "m1-p4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "m1-p4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in Thicket's picture folder. Look for up.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "m3-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m3-text",
+            "props": {
+              "text": "Thanks. Keep the beds as they are."
+            }
+          },
+          {
+            "type": "label",
+            "id": "m4-who",
+            "props": {
+              "text": "Model"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "m4-text",
+            "props": {
+              "text": "Done. The list is saved in seeds.md."
+            }
+          }
+        ]
+      }
+    },
+    "earlier_from_none": {
+      "child": "e-2b3c4d5e6f708192a3b4c5d6e7f80912",
+      "title": "New conversation",
+      "tree": {
+        "type": "column",
+        "id": "earlier",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-from",
+            "props": {
+              "text": "This conversation is from Thicket and can only be read here. To go on, press New conversation at the top of the list."
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-state",
+            "props": {
+              "text": "This conversation has no messages.",
+              "tone": "off"
+            }
+          }
+        ]
+      }
     }
   },
   "assets": {
@@ -1707,6 +2261,11 @@
     "0d2ec91812c905ce4aa3275cc88a1e3d3e5934cf39a25c54c10c4ebad776386d": {
       "mime": "image/png",
       "data": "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"
+    }
+  },
+  "refusals": {
+    "new_here_gone": {
+      "reason": "That folder is gone. Use New conversation, then Choose folder…"
     }
   }
 }

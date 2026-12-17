@@ -15,7 +15,10 @@ name = "Workbench"
 version = "0.1.0"
 kind = "service"
 family = "hideout"
-hub = "1.17"
+# hub 1.18: a page's New button says where it was pressed (`from`, contract 1.51), so "New conversation
+# here" on an earlier conversation can start in that conversation's folder (#1774). An older hub
+# reads this file as needing a newer Hideout.
+hub = "1.18"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
 # (W3-4a, plan w34-ux-plan.md) `secrets` keeps the user's API key for Claude with your API key, in the
@@ -69,8 +72,8 @@ stop_with_app = true
 # (G4c, #1859) The picture and video maker (ComfyUI, pinned in runtimes/comfyui.toml): the hub starts
 # it for the Workbench when a picture or video is made and nothing answers, hidden and apart from
 # every job, and ends it at idle, when Gaming mode turns on after a job, and at a quit. It has no
-# stop command and no shutdown route, so `stop = "end"` (contract 1.47, hub 1.17, hence the
-# `hub = "1.17"` above): the hub ends only the process its own record names. A test keeps the
+# stop command and no shutdown route, so `stop = "end"` (contract 1.47, hub 1.17, hence a `hub` line
+# of 1.17 or newer above): the hub ends only the process its own record names. A test keeps the
 # program, the port and the health address the same as the pin's, and keeps the start line within
 # the contract's word cap (the program and 15 more). Adding `local.service:comfyui` is a permission
 # change: the update review lists it and asks again (it names the program, and says it is ended

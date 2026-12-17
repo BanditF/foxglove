@@ -15,7 +15,8 @@
 
 use super::*;
 use eframe::egui::accesskit::{Action as Ak, ActionRequest, NodeId, Role};
-use hideout_contract::messages::UiAssetPut;
+use hideout_contract::messages::{ChildFrom, UiAssetPut, UiChildSet};
+use hideout_panels::ChildCall;
 
 /// The app's id: its own ribbon row.
 const APP: &str = "hideout.workbench";
@@ -23,6 +24,8 @@ const APP: &str = "hideout.workbench";
 const TALL: (u32, u32) = (1280, 3000);
 /// The review pictures' window.
 const REVIEW: (u32, u32) = (1100, 820);
+/// A narrow window: the page beside no room for the column.
+const NARROW: (u32, u32) = (520, 820);
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!(
@@ -207,6 +210,10 @@ fn the_earlier_pages_are_taken_with_their_pictures() {
         "earlier_picture_lines",
         "earlier_new_pressed",
         "earlier_new_here",
+        "earlier_from_pick",
+        "earlier_from_none",
+        "earlier_after_gone",
+        "earlier_long_folder",
     ] {
         let mut b = shown(&format!("page-{name}"), "page_before", "list_earlier", TALL);
         open(&mut b, name);
@@ -221,6 +228,86 @@ fn the_earlier_pages_are_taken_with_their_pictures() {
             b.said()
         );
     }
+}
+
+/// The earlier page `earlier_new_here` open, its New conversation here pressed, and the app's
+/// answer given: the call the hub made, and the bench after.
+fn pressed_here(
+    name: &str,
+    size: (u32, u32),
+    answer: Result<ChildOpened, ChildError>,
+) -> (Bench, ChildCall) {
+    let mut b = shown(name, "page_before", "list_earlier", size);
+    open(&mut b, "earlier_new_here");
+    let button = b.old_role_node(Role::Button, "New conversation here");
+    b.old_press(Ak::Click, button);
+    let call = b
+        .router
+        .take()
+        .into_iter()
+        .find_map(|o| match o {
+            Outbound::ChildOpen(c) if c.params.new == Some(true) => Some(c),
+            _ => None,
+        })
+        .expect("the press asks the app for a new page");
+    let refused = answer.is_err();
+    b.router.push(Inbound::ChildOpened {
+        module: APP.into(),
+        seq: call.seq,
+        result: answer,
+    });
+    b.frames();
+    if refused {
+        // The app draws the page again, as it does after a folder that is gone: the way on,
+        // no button.
+        let page = b.v["pages"]["earlier_after_gone"].clone();
+        b.router.push(Inbound::ChildSet {
+            module: APP.into(),
+            set: UiChildSet {
+                panel: format!("{PAGE}.{}", words(&page, "child")),
+                title: Some(words(&page, "title").to_string()),
+                tree: page["tree"].clone(),
+            },
+        });
+        b.frames();
+    }
+    (b, call)
+}
+
+#[test]
+fn the_page_button_says_where_it_was_pressed_and_a_refusal_shows_on_the_page() {
+    let child = words(&vectors()["pages"]["earlier_new_here"], "child").to_string();
+    let refusal = vectors()["refusals"]["new_here_gone"].clone();
+    let reason = words(&refusal, "reason").to_string();
+    assert!(reason.len() <= 64, "the hub cuts a longer reason");
+    let (b, call) = pressed_here(
+        "press-gone",
+        TALL,
+        Err(ChildError {
+            id: refusal["id"].as_str().map(str::to_string),
+            reason: reason.clone(),
+        }),
+    );
+    // The call is the plain New of the Workbench page, with where it came from.
+    assert_eq!(call.module, APP);
+    assert_eq!(call.params.panel, PAGE);
+    assert_eq!(call.params.group, None);
+    assert_eq!(
+        call.params.from,
+        Some(ChildFrom {
+            panel: format!("{PAGE}.{child}"),
+            node: "wb-new".into(),
+        })
+    );
+    // The app's words show on the page the button is on, with nothing opened.
+    assert!(b.says(&reason), "{reason:?} not in {:?}", b.said());
+    // And the page itself no longer promises "the same folder" with a button that can't work.
+    let again = b.v["pages"]["earlier_after_gone"]["tree"]["children"][0]["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(b.says(&again), "{again:?} not in {:?}", b.said());
+    assert!(!b.says("This conversation is from Thicket and can only be read here. To go on, start a new conversation in the same folder."));
 }
 
 #[test]
@@ -272,6 +359,8 @@ fn renders_earlier_conversations_for_review() {
         "earlier_picture_lines",
         "earlier_new_pressed",
         "earlier_new_here",
+        "earlier_from_pick",
+        "earlier_from_none",
     ] {
         let mut b = shown(
             &format!("png-{name}"),
@@ -298,6 +387,44 @@ fn renders_earlier_conversations_for_review() {
     scenes.push(("delete-confirm".into(), b));
     for (name, mut b) in scenes {
         if !draw_for_review(&format!("a3-s7-{name}"), &mut b) {
+            return;
+        }
+    }
+}
+
+/// (#1774) The pages and the refusal of New conversation here, wide and narrow: files
+/// `a3-1774-*.png`.
+#[test]
+fn renders_new_conversation_here_for_review() {
+    let refusal = vectors()["refusals"]["new_here_gone"].clone();
+    let refused = || {
+        Err(ChildError {
+            id: refusal["id"].as_str().map(str::to_string),
+            reason: words(&refusal, "reason").to_string(),
+        })
+    };
+    let mut scenes: Vec<(String, Bench)> = Vec::new();
+    for (tag, size) in [("wide", REVIEW), ("narrow", NARROW)] {
+        for name in [
+            "earlier_new_here",
+            "earlier_from_pick",
+            "earlier_from_none",
+            "earlier_long_folder",
+        ] {
+            let mut b = shown(
+                &format!("png-1774-{name}-{tag}"),
+                "page_before",
+                "list_earlier",
+                size,
+            );
+            open(&mut b, name);
+            scenes.push((format!("{}-{tag}", name.replace('_', "-")), b));
+        }
+        let (b, _) = pressed_here(&format!("png-1774-gone-{tag}"), size, refused());
+        scenes.push((format!("refused-gone-{tag}"), b));
+    }
+    for (name, mut b) in scenes {
+        if !draw_for_review(&format!("a3-1774-{name}"), &mut b) {
             return;
         }
     }

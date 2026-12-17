@@ -873,8 +873,8 @@ fn the_manifest_declares_the_secret_and_the_call_to_anthropic_and_the_two_gaming
     assert_eq!(secrets[0]["label"].as_str(), Some("Claude API key"));
     assert_eq!(
         t["hub"].as_str(),
-        Some("1.17"),
-        "hub 1.17 since the picture and video maker stops by ending its process (#1859)"
+        Some("1.18"),
+        "hub 1.18 since New conversation here reads where the press came from (#1774); 1.17 before"
     );
 }
 

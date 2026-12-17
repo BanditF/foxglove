@@ -87,7 +87,7 @@ use crate::undo::{Refusal, Source, Undo};
 /// The app's id (module.toml).
 pub const ID: &str = "hideout.workbench";
 /// The contract version the app is written for (module.toml `hub`).
-pub const HUB: &str = "1.17";
+pub const HUB: &str = "1.18";
 /// The Workbench page panel; its children are `workbench.<conversation id>`.
 pub const PANEL: &str = "workbench";
 /// The list's caps (contract §5.10).
@@ -156,6 +156,12 @@ pub mod words {
     pub const NOT_SAVED: &str =
         "Couldn't save the conversation. Check that the drive has space, then press Send again.";
     pub const NEW_FAILED: &str = "Couldn't start a conversation. Press New again.";
+    // (#1774) New conversation here, refused (`data.reason`; the hub cuts at 64 bytes).
+    pub const GONE_HERE: &str = "That folder is gone. Use New conversation, then Choose folder…";
+    pub const CANT_OPEN_HERE: &str =
+        "Can't open that folder. Check it in File Explorer, then retry.";
+    pub const PICK_HERE: &str = "Use New conversation, then Choose folder… to pick this folder.";
+    pub const NOT_READ_YET: &str = "Workbench is still reading this page. Press the button again.";
     pub const CANT_READ: &str = "This conversation can't be read. Press Try again.";
     pub const GONE: &str = "It's gone. Press New conversation to start one.";
     // S3: the hub shows these on the page's refusal line, with the typed text kept.
@@ -2042,9 +2048,6 @@ impl Service {
         self.sync_generate(false);
         self.share_in_use();
         let list = self.children();
-        // An earlier conversation's New button carries its folder's group, when it has one.
-        let ids = list.groups.iter().map(|g| g.id.clone()).collect();
-        self.earlier.set_groups(ids);
         // One list waiting is enough: a newer one replaces it.
         self.out.retain(|o| !matches!(o, Out::Children(_)));
         self.out.push(Out::Children(list));
@@ -2228,12 +2231,7 @@ impl Service {
     }
 
     fn new_draft(&mut self, group: Option<&str>) -> Result<ChildOpened, RpcError> {
-        if self.unfinished() {
-            return Err(refused(words::UNFINISHED));
-        }
-        if self.drafts.len() >= DRAFTS {
-            return Err(refused(words::NEW_FAILED));
-        }
+        self.check_new()?;
         let folder = match group {
             Some(g) => self
                 .store
@@ -2246,6 +2244,47 @@ impl Service {
             None => None,
         }
         .or_else(|| self.last_folder.clone());
+        Ok(self.make_draft(folder))
+    }
+
+    /// (#1774) New conversation here: a draft in the folder Thicket recorded for the earlier
+    /// conversation `from`, the page the press came from. The folder is looked up here, from the
+    /// app's own state for that page, and checked now ([`earlier::here_folder`]); a folder that
+    /// can't be used refuses with words that say what to do, and never falls back to another
+    /// folder. The draft's folder does not become the default for the next New.
+    fn new_draft_here(&mut self, from: &str) -> Result<ChildOpened, RpcError> {
+        self.check_new()?;
+        let Some(path) = self.earlier.page_path(from) else {
+            return Err(refused(words::NOT_READ_YET));
+        };
+        let Some(path) = path else {
+            return Err(refused(words::PICK_HERE));
+        };
+        match earlier::here_folder(path) {
+            earlier::Here::Usable(folder) => Ok(self.make_draft(Some(folder))),
+            earlier::Here::NotAPath => Err(refused(words::PICK_HERE)),
+            earlier::Here::Gone => {
+                // The page says so too: it no longer offers a button that can't work.
+                self.earlier.redraw(from);
+                self.earlier_effects();
+                Err(refused(words::GONE_HERE))
+            }
+            earlier::Here::CantOpen => Err(refused(words::CANT_OPEN_HERE)),
+        }
+    }
+
+    /// New is refused while an unfinished copy of the data waits, and past the draft cap.
+    fn check_new(&self) -> Result<(), RpcError> {
+        if self.unfinished() {
+            return Err(refused(words::UNFINISHED));
+        }
+        if self.drafts.len() >= DRAFTS {
+            return Err(refused(words::NEW_FAILED));
+        }
+        Ok(())
+    }
+
+    fn make_draft(&mut self, folder: Option<String>) -> ChildOpened {
         let id = store::new_id(|x| self.store.get(x).is_some() || self.drafts.contains_key(x));
         let route = self.default_route();
         let role = self.default_role();
@@ -2261,11 +2300,11 @@ impl Service {
         );
         self.visible.insert(id.clone());
         self.list();
-        Ok(ChildOpened {
+        ChildOpened {
             child: Some(id),
             title: words::NEW.into(),
             tree,
-        })
+        }
     }
 
     fn set_page(&mut self, id: &str, title: String, tree: Value) {

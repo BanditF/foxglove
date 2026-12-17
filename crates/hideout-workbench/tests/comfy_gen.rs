@@ -127,8 +127,8 @@ fn the_manifest_asks_for_the_service_and_the_hub_that_ends_it() {
     let t: toml::Value = toml::from_str(MANIFEST).unwrap();
     assert_eq!(
         t["hub"].as_str(),
-        Some("1.17"),
-        "stop = \"end\" needs hub 1.17"
+        Some("1.18"),
+        "stop = \"end\" needs hub 1.17, and New conversation here needs 1.18"
     );
 }
 
