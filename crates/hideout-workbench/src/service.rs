@@ -2402,38 +2402,53 @@ impl Service {
     /// key, is working, is not paused or stopped, shows no card waiting and has no tool running
     /// (compaction is one). Otherwise it has none. Either way the line goes back to "working".
     fn requiet(&mut self, id: &str, now: Instant) {
-        let live = self
-            .runners
+        if let Some(c) = self.convs.get_mut(id) {
+            c.still_waiting = false;
+        }
+        if self.quiet_applies(id) {
+            self.quiet.arm(id, now);
+        } else {
+            self.quiet.clear(id);
+        }
+    }
+
+    /// (W3-4e) The arming rule, in one place: `requiet` (a deadline) and `wake` (the line) both
+    /// ask it, so a deadline that outlived a change nobody told the engine about (a pause, the
+    /// route, a card, a tool) cannot show the line. The engine is live and not being stopped,
+    /// and the conversation runs with the user's key, is working, is not paused, shows no card
+    /// waiting and has no tool running (compaction is one).
+    fn quiet_applies(&self, id: &str) -> bool {
+        self.runners
             .get(id)
-            .is_some_and(|r| !r.stop.load(Ordering::SeqCst));
-        let arm = live
-            && self.convs.get_mut(id).is_some_and(|c| {
-                c.still_waiting = false;
+            .is_some_and(|r| !r.stop.load(Ordering::SeqCst))
+            && self.convs.get(id).is_some_and(|c| {
                 c.key_route
                     && c.phase == Phase::Working
                     && !c.held()
                     && c.thread.waiting() == 0
                     && !c.tool_running()
-            });
-        if arm {
-            self.quiet.arm(id, now);
-        } else {
-            self.quiet.clear(id);
-            if let Some(c) = self.convs.get_mut(id) {
-                c.still_waiting = false;
-            }
-        }
+            })
     }
 
-    /// (W3-4e) `id`'s quiet deadline, for tests.
+    /// (W3-4e) `id`'s quiet deadline, for tests (the integration tests are another crate, so
+    /// `cfg(test)` and `pub(crate)` would hide it from them).
+    #[doc(hidden)]
     pub fn quiet_deadline(&self, id: &str) -> Option<Instant> {
         self.quiet.deadline(id)
     }
 
     /// (W3-4e) The running engine's start number for `id`, for tests that say what the engine
-    /// says without a process.
+    /// says without a process (for tests, as `quiet_deadline`).
+    #[doc(hidden)]
     pub fn engine_gen(&self, id: &str) -> Option<u64> {
         self.runners.get(id).map(|r| r.gen)
+    }
+
+    /// (W3-4e) Conversation `id`, changeable, for tests that move the arming rule's inputs
+    /// without the engine saying anything (as `quiet_deadline`).
+    #[doc(hidden)]
+    pub fn conversation_mut(&mut self, id: &str) -> Option<&mut Conversation> {
+        self.convs.get_mut(id)
     }
 
     /// The time came: held trees go, idle engines close.
@@ -2449,12 +2464,14 @@ impl Service {
         }
         // (W3-4e) A quiet time ran out: the line says so, once; nothing re-arms it until the
         // engine says something.
+        // The rule is asked again: the deadline may be older than a pause or a card.
         for id in self.quiet.due(now) {
+            if !self.quiet_applies(&id) {
+                continue;
+            }
             if let Some(c) = self.convs.get_mut(&id) {
-                if c.key_route && c.phase == Phase::Working {
-                    c.still_waiting = true;
-                    self.changed(&id);
-                }
+                c.still_waiting = true;
+                self.changed(&id);
             }
         }
         if self.earlier.deadline().is_some_and(|at| at <= now) {

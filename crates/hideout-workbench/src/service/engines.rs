@@ -188,9 +188,9 @@ impl Service {
                 // (A3 S2b) Idle on the warm-up's model counts from here.
                 self.warm_turn_ended(id);
                 self.next_in_room();
-                self.requiet(id, now);
                 // (W3-4b) The key changed during the reply: this engine goes now.
                 if self.runners.get(id).is_some_and(|r| r.retire) {
+                    self.requiet(id, now);
                     self.close_engine_with(id, false);
                     return;
                 }
