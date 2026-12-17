@@ -304,6 +304,10 @@ fn dechunk(mut b: &[u8]) -> Option<Option<Vec<u8>>> {
         if size == 0 {
             return Some(Some(out));
         }
+        // A size the server made up must not overflow or reach past what is held.
+        if size > MAX_BODY {
+            return Some(None);
+        }
         if b.len() < size + 2 {
             return None;
         }
@@ -335,6 +339,23 @@ mod tests {
             "http://user@127.0.0.1:1234",
         ] {
             assert!(loopback(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_made_up_chunk_size_is_refused_not_a_panic() {
+        for size in [
+            "ffffffffffffffff",
+            "fffffffffffffffe",
+            "7fffffffffffffff",
+            "400001",
+        ] {
+            let r = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nx");
+            assert_eq!(complete(r.as_bytes()), Some(None), "{size}");
+            assert!(matches!(
+                reply_complete(r.as_bytes()),
+                Some(Err(NetFail::Garbled))
+            ));
         }
     }
 

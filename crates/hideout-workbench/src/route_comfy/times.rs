@@ -26,6 +26,8 @@ const MAX_BYTES: u64 = 512 * 1024;
 const MAX_SUBJECTS: usize = 64;
 const MAX_SIZES: usize = 64;
 const VERSION: u32 = 1;
+/// The most seconds any field of a run may hold (7 days); more reads as a damaged file.
+const MAX_S: u64 = 7 * 24 * 3600;
 
 /// One finished job's times, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +55,10 @@ struct Doc {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Times {
     subjects: BTreeMap<String, BTreeMap<String, Vec<Run>>>,
+}
+
+fn sane(r: &Run) -> bool {
+    r.queue_s <= MAX_S && r.run_s <= MAX_S && r.load_s.is_none_or(|l| l <= MAX_S)
 }
 
 /// A size key: `WxHxFRAMESxSTEPS` (four whole numbers).
@@ -90,9 +96,9 @@ impl Times {
                 let ok = d.subjects.iter().all(|(s, sizes)| {
                     subject_ok(s)
                         && sizes.len() <= MAX_SIZES
-                        && sizes
-                            .iter()
-                            .all(|(k, runs)| size_key_ok(k) && runs.len() <= KEEP)
+                        && sizes.iter().all(|(k, runs)| {
+                            size_key_ok(k) && runs.len() <= KEEP && runs.iter().all(sane)
+                        })
                 });
                 if ok {
                     Times {
@@ -109,7 +115,8 @@ impl Times {
     /// Adds one run (the oldest beyond [`KEEP`] go). A subject or size that is not well formed,
     /// or one more than the caps allow, is not recorded.
     pub fn add(&mut self, subject: &str, size: &str, run: Run) -> bool {
-        if !subject_ok(subject) || !size_key_ok(size) {
+        // A run in which nothing ran (a cached graph) says nothing about how long it takes.
+        if !subject_ok(subject) || !size_key_ok(size) || !sane(&run) || run.run_s == 0 {
             return false;
         }
         if !self.subjects.contains_key(subject) && self.subjects.len() >= MAX_SUBJECTS {
@@ -159,7 +166,8 @@ pub fn estimate(times: &Times, entry: &VideoModel, size: &str, cold: bool) -> Op
         .runs(&entry.id, size)
         .iter()
         .filter(|r| r.cold == cold)
-        .map(|r| r.load_s.unwrap_or(0) + r.run_s)
+        .map(|r| r.load_s.unwrap_or(0).saturating_add(r.run_s))
+        .filter(|s| *s > 0)
         .collect();
     if !mine.is_empty() {
         mine.sort_unstable();
@@ -167,7 +175,7 @@ pub fn estimate(times: &Times, entry: &VideoModel, size: &str, cold: bool) -> Op
         return Some(if n % 2 == 1 {
             mine[n / 2]
         } else {
-            (mine[n / 2 - 1] + mine[n / 2]).div_ceil(2)
+            mine[n / 2 - 1].saturating_add(mine[n / 2]).div_ceil(2)
         });
     }
     entry.estimate.iter().find(|e| e.size == size).map(|e| {

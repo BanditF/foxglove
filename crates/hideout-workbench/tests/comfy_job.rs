@@ -810,7 +810,21 @@ fn done(r: Result<Outcome, JobFailure>) -> Done {
 #[test]
 fn a_job_runs_from_the_template_to_files_in_the_outputs_folder() {
     let r = rig("happy", |_| {});
-    r.on_prompt(happy("mp4"));
+    // A job that really takes a moment (a run that took no time is not a timing).
+    r.on_prompt(|f, id| {
+        // After the answer: the script itself runs before it is sent.
+        let (f, id) = (f.clone(), id.to_string());
+        std::thread::spawn(move || {
+            started(&f, &id);
+            step(&f, &id, 1);
+            std::thread::sleep(Duration::from_millis(1100));
+            step(&f, &id, 8);
+            let name = format!("{id}_00001_.mp4");
+            f.write("hw", &name, b"bytes");
+            f.history_ok(&id, &[Fake::file(&name)]);
+            f.event("execution_success", &id, json!({}));
+        });
+    });
     let spec = r.spec("alpha-one");
     let (res, seen) = r.run_seen(&spec);
     let d = done(res);
@@ -1042,6 +1056,13 @@ fn a_template_that_does_not_agree_with_its_entry_is_refused() {
     edit(&|t| t.slots[0].at.input = "no_such_input".into());
     edit(&|t| t.progress_node = Some("99".into()));
     edit(&|t| t.graph = json!({}));
+    // A save node whose prefix the template did not list is not trusted, in any case.
+    edit(&|t| {
+        t.graph["4"] = json!({"class_type": "SaveThing", "inputs": {"filename_prefix": "mine"}})
+    });
+    edit(&|t| {
+        t.graph["4"] = json!({"class_type": "SaveThing", "inputs": {"Filename_Prefix": "mine"}})
+    });
     assert!(r.order().is_empty());
     // And a pinned list with nothing in it trusts no template.
     let r2 = rig("agree-empty", |_| {});
@@ -1372,19 +1393,14 @@ fn a_lost_event_stream_is_a_crash_unless_the_service_answers() {
 }
 
 #[test]
-fn an_app_with_no_event_stream_fails_cleanly() {
+fn an_app_with_no_event_stream_refuses_before_it_touches_the_service() {
     let r = rig_with("nosocket", |_| {}, Some(Arc::new(NoSocket)));
     assert!(matches!(
         r.run(&r.spec("alpha-one")),
         Err(JobFailure::Failed(_))
     ));
-    r.released();
-    assert_eq!(
-        r.fake.count("POST", "/prompt"),
-        0,
-        "nothing is submitted without a stream"
-    );
-    assert_eq!(r.fake.count("POST", "/free"), 1);
+    assert!(r.order().is_empty(), "no start, no card: {:?}", r.order());
+    assert!(r.fake.world().requests.is_empty());
 }
 
 // ---- stopping ----
@@ -1440,18 +1456,183 @@ fn a_running_job_is_interrupted_when_the_user_stops_it_and_nothing_is_kept() {
 
 #[test]
 fn a_job_in_the_line_is_taken_out_of_it() {
-    let r = Arc::new(rig("stop-queued", |_| {}));
+    let r = rig("stop-queued", |_| {});
     let spec = r.spec("alpha-one");
     let cancel = Cancel::new();
-    // Asked before the stream is even open: kept.
-    cancel.request();
-    let res = r.runner.run(&spec, &cancel, &mut |_| {});
+    let c2 = cancel.clone();
+    // Never begins: stopped once it is submitted and waiting.
+    let res = r.runner.run(&spec, &cancel, &mut |u| {
+        if u == Update::Waiting {
+            c2.request();
+        }
+    });
     assert_eq!(res, Ok(Outcome::Stopped));
     assert_eq!(
         r.fake.requests("POST", "/queue"),
         vec![json!({"delete": [spec.job]})]
     );
     r.released();
+}
+
+#[test]
+fn a_stop_pressed_while_the_service_starts_submits_nothing() {
+    let r = rig("stop-early", |_| {});
+    let cancel = Cancel::new();
+    cancel.request();
+    let res = r.runner.run(&r.spec("alpha-one"), &cancel, &mut |_| {});
+    assert_eq!(res, Ok(Outcome::Stopped));
+    assert_eq!(r.fake.count("POST", "/prompt"), 0);
+    assert_eq!(r.fake.count("POST", "/queue"), 0);
+    r.released();
+}
+
+#[test]
+fn a_panic_in_the_callback_still_frees_the_card_and_the_job() {
+    let r = rig("panic", |_| {});
+    r.on_prompt(happy("mp4"));
+    let spec = r.spec("alpha-one");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = r.runner.run(&spec, &Cancel::new(), &mut |u| {
+            if u == Update::Waiting {
+                panic!("the page's callback broke");
+            }
+        });
+    }));
+    assert!(caught.is_err());
+    r.released();
+    assert_eq!(r.fake.count("POST", "/free"), 1);
+    r.swept();
+    let o = r.order();
+    assert!(
+        o.iter().position(|x| x == "http POST /free") < o.iter().position(|x| x == "gate done")
+    );
+}
+
+/// A job that keeps sending frames of its own, so the stream never goes quiet.
+fn flood(f: &Fake, id: &str) {
+    let (f2, id2) = (f.clone(), id.to_string());
+    std::thread::spawn(move || {
+        for v in 0..150u64 {
+            std::thread::sleep(Duration::from_millis(20));
+            step(&f2, &id2, v % 8);
+        }
+    });
+}
+
+#[test]
+fn a_job_that_keeps_sending_frames_still_meets_its_limits() {
+    // The stop is not answered, and frames keep coming: stuck within the stop wait.
+    let r = rig("flood-stop", |s| s.stop_wait = Duration::from_millis(300));
+    r.on_prompt(|f, id| {
+        started(f, id);
+        flood(f, id);
+    });
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        c2.request();
+    });
+    let at = Instant::now();
+    let res = r.runner.run(&r.spec("alpha-one"), &cancel, &mut |_| {});
+    t.join().unwrap();
+    assert_eq!(res, Ok(Outcome::Stopped));
+    assert!(
+        at.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        at.elapsed()
+    );
+    assert!(
+        r.order().iter().any(|x| x == STOP),
+        "stuck: the service is stopped"
+    );
+
+    // Too long, with frames all the while.
+    let r = rig("flood-max", |s| s.job_max = Duration::from_millis(300));
+    r.on_prompt(|f, id| {
+        started(f, id);
+        flood(f, id);
+    });
+    r.on_interrupt(|f, id| f.event("execution_interrupted", id, json!({})));
+    let at = Instant::now();
+    assert_eq!(r.run(&r.spec("alpha-one")), Err(JobFailure::TooLong));
+    assert!(
+        at.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        at.elapsed()
+    );
+
+    // Frames of nobody's (a broadcast) don't keep a silent job alive past quiet_s.
+    let r = rig("flood-other", |s| s.quiet = Duration::from_millis(200));
+    r.on_prompt(|f, id| {
+        started(f, id);
+        f.world().running.clear();
+        let f2 = f.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(20));
+                f2.push(Item::Text(
+                    json!({"type": "status", "data": {}}).to_string(),
+                ));
+            }
+        });
+    });
+    let at = Instant::now();
+    assert!(matches!(
+        r.run(&r.spec("alpha-one")),
+        Err(JobFailure::Failed(_))
+    ));
+    assert!(at.elapsed() < Duration::from_millis(1500));
+}
+
+#[test]
+fn a_stop_whose_stream_drops_is_still_a_stop_and_does_not_kill_the_service() {
+    // The stream drops with the stop; the history says "error" (that is the stop).
+    let r = rig("stop-lost", |_| {});
+    r.on_prompt(|f, id| {
+        started(f, id);
+        step(f, id, 1);
+    });
+    r.on_interrupt(|f, id| {
+        let mut w = f.world();
+        w.running.retain(|p| p != id);
+        w.history.insert(
+            id.to_string(),
+            json!({"outputs": {}, "status": {"status_str": "error", "completed": false}}),
+        );
+        drop(w);
+        f.push(Item::Lost);
+    });
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let res = r.runner.run(&r.spec("alpha-one"), &cancel, &mut |u| {
+        if matches!(u, Update::Step { .. }) {
+            c2.request();
+        }
+    });
+    assert_eq!(res, Ok(Outcome::Stopped));
+    assert!(!r.order().iter().any(|x| x == STOP));
+    r.released();
+
+    // The interrupt event never comes but the job is gone from the queue: stopped, not stuck.
+    let r = rig("stop-missed", |s| s.stop_wait = Duration::from_millis(200));
+    r.on_prompt(|f, id| {
+        started(f, id);
+        step(f, id, 1);
+    });
+    r.on_interrupt(|f, id| {
+        f.world().running.retain(|p| p != id);
+    });
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let res = r.runner.run(&r.spec("alpha-one"), &cancel, &mut |u| {
+        if matches!(u, Update::Step { .. }) {
+            c2.request();
+        }
+    });
+    assert_eq!(res, Ok(Outcome::Stopped));
+    assert!(!r.order().iter().any(|x| x == STOP), "{:?}", r.order());
+    assert!(r.gen.deadline().is_some(), "idling, not stopped");
 }
 
 #[test]
@@ -1543,7 +1724,7 @@ fn a_known_need_goes_to_the_card_and_an_unknown_one_does_not() {
         Settings::from_pin(&r.pin),
         gen,
         r.shelf.clone(),
-        Arc::new(NoSocket),
+        Arc::new(r.fake.clone()),
         r.fs.clone(),
         job::classes("LoadThing\nSampleThing\nSaveThing"),
         None,
@@ -1604,7 +1785,6 @@ fn a_file_comfyui_names_is_taken_only_when_it_is_ours() {
         json!({"filename": "JOB_00001_.png", "subfolder": "", "type": "output"}),
         json!({"filename": "JOB_00001_.png", "subfolder": "other", "type": "output"}),
         json!({"filename": "JOB_00001_.png", "subfolder": "hw/..", "type": "output"}),
-        json!({"filename": "JOB_00001_.png", "subfolder": "hw", "type": "temp"}),
         json!({"filename": "JOB_00001_.png", "subfolder": "hw", "type": "input"}),
         json!({"filename": "someone-elses.png", "subfolder": "hw", "type": "output"}),
         json!({"filename": "JOB_00001_.exe", "subfolder": "hw", "type": "output"}),
@@ -1636,6 +1816,32 @@ fn a_file_comfyui_names_is_taken_only_when_it_is_ours() {
             "{b}"
         );
         r.released();
+    }
+}
+
+#[test]
+fn a_preview_is_skipped_and_a_report_that_points_elsewhere_is_refused_on_its_own() {
+    let good = json!({"filename": "JOB_00001_.png", "subfolder": "hw", "type": "output"});
+    let temp = json!({"filename": "JOB_00002_.png", "subfolder": "hw", "type": "temp"});
+    let (r, res) = run_with_files(
+        "temp",
+        vec![good.clone(), temp],
+        &["JOB_00001_.png", "JOB_00002_.png"],
+    );
+    assert_eq!(done(res).files.len(), 1, "the preview is not a result");
+    r.swept();
+    // A real file of ours is there, but the report says another folder or kind: not taken.
+    for other in [
+        json!({"filename": "JOB_00001_.png", "subfolder": "other", "type": "output"}),
+        json!({"filename": "JOB_00001_.png", "subfolder": "", "type": "output"}),
+        json!({"filename": "JOB_00001_.png", "subfolder": "hw", "type": "input"}),
+    ] {
+        let (r, res) = run_with_files("elsewhere", vec![other.clone()], &["JOB_00001_.png"]);
+        assert!(
+            matches!(res, Err(JobFailure::Failed(_))),
+            "{other}: {res:?}"
+        );
+        assert!(!r.dest.exists() || std::fs::read_dir(&r.dest).unwrap().next().is_none());
     }
 }
 
@@ -1760,6 +1966,17 @@ fn an_estimate_is_this_pcs_own_median_then_the_entrys_row_and_never_a_guess() {
         },
     );
     assert_eq!(times::estimate(&u, &m, k, false), Some(77));
+    // A run in which nothing ran says nothing.
+    assert!(!t.add(
+        "model-a",
+        k,
+        Run {
+            queue_s: 0,
+            load_s: None,
+            run_s: 0,
+            cold: false
+        }
+    ));
     // Odd keys are not recorded.
     assert!(!t.add("Model A", k, run(1, false)));
     assert!(!t.add("model-a", "big", run(1, false)));
@@ -1788,6 +2005,8 @@ fn the_times_file_reads_strictly_and_writes_whole() {
         "{\"version\": 1, \"subjects\": {\"Bad Id\": {}}}".to_string(),
         "{\"version\": 1, \"subjects\": {\"a\": {\"nope\": []}}}".to_string(),
         "{\"version\": 1, \"subjects\": {\"a\": {\"1x1x1x1\": [{\"queue_s\":1,\"load_s\":null,\"run_s\":1,\"cold\":true,\"more\":1}]}}}".to_string(),
+        // A number that would overflow a sum is a damaged file.
+        "{\"version\": 1, \"subjects\": {\"a\": {\"1x1x1x1\": [{\"queue_s\":1,\"load_s\":18446744073709551615,\"run_s\":18446744073709551615,\"cold\":true}]}}}".to_string(),
         "x".repeat(600 * 1024),
         "not json".to_string(),
     ] {

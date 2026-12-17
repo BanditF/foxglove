@@ -65,7 +65,32 @@ pub enum ConnectFail {
 pub type Opened = (Box<dyn Socket>, Arc<dyn Waker>);
 
 /// Opens the event stream of the service at `address` for `client_id`.
+///
+/// **What the real adapter (over the `tungstenite` crate, a later PR) must do** (security review of
+/// PR 2037, section 8):
+/// - Take only `http::loopback(address)` and build `ws://127.0.0.1:<port>/ws?clientId=<uuid>` from
+///   the `SocketAddr`; `client_id` must pass `job::uuid_ok`. Use `tungstenite::client(request, stream)`
+///   over our own `TcpStream`, never `connect()` (no name is looked up).
+/// - Handshake: `Host` is the IP, no `Origin`, no extensions (no compression), no subprotocol, no
+///   cookie; any status but 101 is [`ConnectFail::Refused`]; one deadline for the whole handshake.
+/// - Limits: a message or frame over [`MAX_FRAME`] is [`Next::Lost`]; binary frames are dropped; a
+///   ping, a pong or a binary frame never extends the wait.
+/// - [`Socket::next`]: one deadline across its inner loops; `wait == 0` returns [`Next::Quiet`]
+///   without setting a zero read timeout; a timeout is `Quiet`; a close or any error is `Lost`.
+/// - **The waker must not shut the stream down** (that turns every stop into `Lost` and can swallow
+///   the `execution_interrupted` that answers it). Use one named reader thread per connection that
+///   blocks on `read` and feeds a bounded `sync_channel`; `next` is `recv_timeout`; `wake()` sends
+///   a `Woken` marker into the same channel (edge-triggered, kept if sent before `next`). Dropping
+///   the socket shuts the stream, so the thread's life is the job's.
+/// - Tests against a loopback websocket server: oversize frame, binary and ping flood, slow
+///   handshake, a 302 or 403, no `Origin`, deflate not negotiated, wake before and during `next`.
 pub trait Connector: Send + Sync {
+    /// Whether this app has a way to open the stream at all. A job that can't be followed is
+    /// refused before the service is started or the card is taken.
+    fn available(&self) -> bool {
+        true
+    }
+
     fn connect(&self, address: &str, client_id: &str) -> Result<Opened, ConnectFail>;
 }
 
@@ -73,6 +98,10 @@ pub trait Connector: Send + Sync {
 pub struct NoSocket;
 
 impl Connector for NoSocket {
+    fn available(&self) -> bool {
+        false
+    }
+
     fn connect(&self, _address: &str, _client_id: &str) -> Result<Opened, ConnectFail> {
         Err(ConnectFail::Unavailable)
     }
@@ -122,10 +151,27 @@ pub fn parse(text: &str, prompt_id: &str) -> Option<Event> {
     let kind = v.get("type")?.as_str()?;
     let data = v.get("data").filter(|d| d.is_object());
     // An event that names a job is ours or it is nothing to us.
-    if let Some(id) = data.and_then(|d| d.get("prompt_id")) {
+    let named = data.and_then(|d| d.get("prompt_id"));
+    if let Some(id) = named {
         if id.as_str() != Some(prompt_id) {
             return None;
         }
+    }
+    // A job's own events must say whose they are: ComfyUI (or a custom node) can broadcast one
+    // with no id to every client, and it is nobody's in particular.
+    let ours_only = matches!(
+        kind,
+        "execution_start"
+            | "execution_cached"
+            | "execution_success"
+            | "execution_error"
+            | "execution_interrupted"
+            | "executing"
+            | "progress"
+            | "executed"
+    );
+    if ours_only && named.is_none() {
+        return None;
     }
     let field = |k: &str| data.and_then(|d| d.get(k));
     Some(match kind {
@@ -181,6 +227,26 @@ mod tests {
             parse(r#"{"type":"status","data":{"status":{}}}"#, ID),
             Some(Event::Other)
         );
+    }
+
+    #[test]
+    fn a_job_event_without_our_id_is_nobodys() {
+        for k in [
+            "execution_start",
+            "execution_cached",
+            "execution_success",
+            "execution_error",
+            "execution_interrupted",
+            "executing",
+            "progress",
+            "executed",
+        ] {
+            let bare = format!(r#"{{"type":"{k}"}}"#);
+            let empty = format!(r#"{{"type":"{k}","data":{{"node":"1","value":1,"max":2}}}}"#);
+            assert_eq!(parse(&bare, ID), None, "{k}");
+            assert_eq!(parse(&empty, ID), None, "{k}");
+        }
+        assert_eq!(parse(r#"{"type":"something_new"}"#, ID), Some(Event::Other));
     }
 
     #[test]

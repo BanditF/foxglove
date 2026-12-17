@@ -281,6 +281,30 @@ pub struct Runner {
     sink: Sink,
 }
 
+/// The one ending of a job that began: leftovers swept, the card's memory freed, the service
+/// released (stopped when the job would not stop). Its drop runs on every exit, a panic included.
+struct Ending<'a> {
+    r: &'a Runner,
+    job: &'a str,
+    stuck: bool,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        outputs::sweep(&self.r.settings.output, self.job);
+        if self.r.settings.free_after_job {
+            self.r.free();
+        }
+        if self.stuck {
+            self.r.gen.end_job_stop();
+            // The service may have written a little more before it was stopped.
+            outputs::sweep(&self.r.settings.output, self.job);
+        } else {
+            self.r.gen.end_job();
+        }
+    }
+}
+
 /// How the follow ended, besides its result.
 struct Ended {
     result: Result<Outcome, JobFailure>,
@@ -372,6 +396,11 @@ impl Runner {
         on: &mut dyn FnMut(Update),
     ) -> Result<Outcome, JobFailure> {
         let (entry, prepared) = self.prepare(spec)?;
+        // No way to follow the job: refuse before the service starts or the card is taken.
+        if !self.sockets.available() {
+            self.say("no event stream in this app");
+            return Err(JobFailure::Failed("no event stream"));
+        }
         let need = Need {
             mib: (entry.mib_measured && entry.mib > 0).then_some(entry.mib),
         };
@@ -381,23 +410,21 @@ impl Runner {
         }
         let cold = self.gen.cold();
         self.say(&format!("{} begun", Self::short(&spec.job)));
+        // From here every way out, a panic included, ends the same way (the guard's drop).
+        let mut ending = Ending {
+            r: self,
+            job: &spec.job,
+            stuck: false,
+        };
         let mut ended = self.live(spec, &prepared, cancel, on, cold);
+        ending.stuck = ended.stuck;
         if let Err(JobFailure::Model { model, file }) = &mut ended.result {
             if model.is_empty() {
                 *model = entry.title.clone();
             }
             let _ = file;
         }
-        // The same ending whatever happened: leftovers, the card's memory, the service.
-        outputs::sweep(&self.settings.output, &spec.job);
-        if self.settings.free_after_job {
-            self.free();
-        }
-        if ended.stuck {
-            self.gen.end_job_stop();
-        } else {
-            self.gen.end_job();
-        }
+        drop(ending);
         match &ended.result {
             Ok(Outcome::Done(d)) => {
                 self.say(&format!("{} done", Self::short(&spec.job)));
@@ -490,6 +517,13 @@ impl Runner {
             Err(ConnectFail::Refused) => return fail(JobFailure::Crashed),
         };
         cancel.attach(waker);
+        // Stopped while the service was starting: nothing was submitted, nothing to take back.
+        if cancel.asked() {
+            return Ended {
+                result: Ok(Outcome::Stopped),
+                stuck: false,
+            };
+        }
         if let Err(e) = self.submit(spec, prep) {
             return fail(e);
         }
@@ -620,7 +654,7 @@ impl<'a> Follow<'a> {
             let _ = self.r.post("/queue", &json!({"delete": [id]}));
         }
         let _ = self.r.post("/interrupt", &json!({"prompt_id": id}));
-        self.stopping = Some((why, Instant::now() + self.r.settings.stop_wait));
+        self.stopping = Some((why, later(Instant::now(), self.r.settings.stop_wait)));
         // Out of the line before it began: no event will say so.
         self.began.is_none() && self.r.queued(id) == Some(false)
     }
@@ -638,13 +672,38 @@ impl<'a> Follow<'a> {
         cancel: &Arc<Cancel>,
         on: &mut dyn FnMut(Update),
     ) -> Ended {
-        let max_at = self.submitted + self.r.settings.job_max;
-        let mut quiet_at = self.submitted + self.r.settings.quiet;
+        let max_at = later(self.submitted, self.r.settings.job_max);
+        let mut quiet_at = later(self.submitted, self.r.settings.quiet);
         loop {
+            // Every limit is looked at on every pass, whatever the stream delivers: a job that
+            // keeps sending frames still meets `job_max_s`, and a stop that is not answered
+            // still ends.
             if cancel.asked() && self.stopping.is_none() && self.ask_stop(Why::User) {
                 return self.stopped(Why::User);
             }
             let now = Instant::now();
+            if let Some((why, by)) = self.stopping {
+                if now >= by {
+                    return self.not_answered(why);
+                }
+            } else if now >= max_at {
+                if self.ask_stop(Why::TooLong) {
+                    return self.stopped(Why::TooLong);
+                }
+                continue;
+            } else if now >= quiet_at {
+                match self.r.queued(&self.spec.job) {
+                    Some(true) => quiet_at = later(now, self.r.settings.quiet),
+                    Some(false) => {
+                        if let Some(done) = self.settle_from_history(on) {
+                            return done;
+                        }
+                        return self.end(Err(JobFailure::Failed("the job left the line")));
+                    }
+                    None => return self.end(Err(JobFailure::Crashed)),
+                }
+                continue;
+            }
             let due = match self.stopping {
                 Some((_, by)) => by,
                 None => quiet_at.min(max_at),
@@ -655,42 +714,33 @@ impl<'a> Follow<'a> {
                     let Some(ev) = socket::parse(&t, &self.spec.job) else {
                         continue;
                     };
-                    quiet_at = Instant::now() + self.r.settings.quiet;
+                    // Only our own job's events show it is alive; a broadcast is not one.
+                    if ev != Event::Other {
+                        quiet_at = later(Instant::now(), self.r.settings.quiet);
+                    }
                     if let Some(done) = self.event(ev, socket, on) {
                         return done;
                     }
                 }
-                Next::Woken => {}
-                Next::Quiet => {
-                    let now = Instant::now();
-                    if let Some((why, by)) = self.stopping {
-                        if now >= by {
-                            self.r.say("the stop was not answered in time");
-                            return self.stuck(why);
-                        }
-                    } else if now >= max_at {
-                        if self.ask_stop(Why::TooLong) {
-                            return self.stopped(Why::TooLong);
-                        }
-                    } else if now >= quiet_at {
-                        match self.r.queued(&self.spec.job) {
-                            Some(true) => quiet_at = now + self.r.settings.quiet,
-                            Some(false) => {
-                                if let Some(done) = self.settle_from_history(on) {
-                                    return done;
-                                }
-                                return self.end(Err(JobFailure::Failed("the job left the line")));
-                            }
-                            None => return self.end(Err(JobFailure::Crashed)),
-                        }
-                    }
-                }
+                Next::Woken | Next::Quiet => {}
                 Next::Lost => {
                     if let Some(done) = self.lost(socket, cancel, on) {
                         return done;
                     }
-                    quiet_at = Instant::now() + self.r.settings.quiet;
+                    quiet_at = later(Instant::now(), self.r.settings.quiet);
                 }
+            }
+        }
+    }
+
+    /// The stop was not answered by an event in time. Before the service is called stuck (and
+    /// stopped), the queue is read once: a job that is no longer running was stopped.
+    fn not_answered(&mut self, why: Why) -> Ended {
+        match self.r.queued(&self.spec.job) {
+            Some(false) => self.stopped(why),
+            _ => {
+                self.r.say("the stop was not answered in time");
+                self.stuck(why)
             }
         }
     }
@@ -766,10 +816,14 @@ impl<'a> Follow<'a> {
         on: &mut dyn FnMut(Update),
     ) -> Option<Ended> {
         self.r.say("event stream lost");
-        if self.reconnected || !self.r.answers() {
+        // While stopping, a loss may come with the stop itself: it doesn't use up the one reconnect.
+        let stopping = self.stopping;
+        if (self.reconnected && stopping.is_none()) || !self.r.answers() {
             return Some(self.end(Err(JobFailure::Crashed)));
         }
-        self.reconnected = true;
+        if stopping.is_none() {
+            self.reconnected = true;
+        }
         match self
             .r
             .sockets
@@ -780,6 +834,17 @@ impl<'a> Follow<'a> {
                 cancel.attach(w);
             }
             Err(_) => return Some(self.end(Err(JobFailure::Crashed))),
+        }
+        if let Some((why, _)) = stopping {
+            // A stopped job's history says "error": that is the stop, not a failure.
+            return match (
+                self.r.history(&self.spec.job),
+                self.r.queued(&self.spec.job),
+            ) {
+                (Ok(Some(e)), _) if status(&e).is_some() => Some(self.stopped(why)),
+                (_, Some(false)) => Some(self.stopped(why)),
+                _ => None,
+            };
         }
         self.settle_from_history(on)
     }
@@ -821,7 +886,11 @@ impl<'a> Follow<'a> {
     fn collect_from(&mut self, entry: Value, on: &mut dyn FnMut(Update)) -> Ended {
         on(Update::Collecting);
         let ended = Instant::now();
-        let found: Vec<Found> = outputs::found(&entry);
+        // A preview a node saves as `temp` is not a result: skipped, never taken.
+        let found: Vec<Found> = outputs::found(&entry)
+            .into_iter()
+            .filter(|f| f.kind != "temp")
+            .collect();
         if found.is_empty() {
             return self.end(Err(JobFailure::Failed("the job made no file")));
         }
@@ -868,6 +937,12 @@ impl<'a> Follow<'a> {
             cold: self.cold,
         })))
     }
+}
+
+/// `t` plus `d`, or a far-off time when that would not fit.
+fn later(t: Instant, d: Duration) -> Instant {
+    t.checked_add(d)
+        .unwrap_or_else(|| t + Duration::from_secs(10 * 365 * 24 * 3600))
 }
 
 /// Whether a history entry says the job succeeded (`Some(true)`), failed (`Some(false)`), or isn't

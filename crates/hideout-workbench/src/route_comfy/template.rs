@@ -12,7 +12,8 @@
 //!   or on a file-name input (a job never sets a path);
 //! - the progress node, when named, exists.
 //!
-//! Every `filename_prefix` is then set to `hw/<job>` by the client, whatever the template held.
+//! Every `filename_prefix` input in the graph must be one the template lists as its own; the client then
+//! sets each to `hw/<job>`, whatever the template held. An unlisted one refuses the template.
 
 use std::collections::HashSet;
 
@@ -123,6 +124,21 @@ pub fn prepare(
         }
         if !n.get("inputs").is_some_and(Value::is_object) {
             return Err("a node has no inputs");
+        }
+    }
+    // Every input that names an output file is the client's: listed in `prefixes` (and then
+    // set to `hw/<job>`), or the template is refused.
+    for (id, n) in nodes.iter() {
+        if let Some(inputs) = n.get("inputs").and_then(Value::as_object) {
+            for k in inputs.keys() {
+                let at = At {
+                    node: id.clone(),
+                    input: k.clone(),
+                };
+                if k.eq_ignore_ascii_case("filename_prefix") && !t.prefixes.contains(&at) {
+                    return Err("a save node's prefix is not the client's");
+                }
+            }
         }
     }
     for l in &t.loaders {

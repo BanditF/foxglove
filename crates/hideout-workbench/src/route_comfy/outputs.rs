@@ -179,11 +179,16 @@ pub fn take(
             Err(_) => return Err(Refused::Dest),
         }
     };
-    let moved = fs::rename(&from, &to).or_else(|_| {
-        // Another volume: copy, then remove the original.
-        fs::copy(&from, &to)
-            .map(drop)
-            .and_then(|()| fs::remove_file(&from))
+    let moved = fs::rename(&from, &to).or_else(|e| {
+        // Only another volume (17 on Windows, 18 elsewhere) is copied; the good copy is kept even
+        // when the original can't be removed (the sweep takes it later). Any other error fails.
+        if matches!(e.raw_os_error(), Some(17 | 18)) {
+            fs::copy(&from, &to).map(|_| {
+                let _ = fs::remove_file(&from);
+            })
+        } else {
+            Err(e)
+        }
     });
     if moved.is_err() {
         let _ = fs::remove_file(&to);
