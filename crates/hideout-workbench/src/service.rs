@@ -126,14 +126,23 @@ pub mod words {
         "Your conversations were saved by a newer Hideout. Update Hideout, then press Send again.";
     pub const IN_USE: &str =
         "Another Workbench is saving your conversations. Restart Hideout, then press Send again.";
+    /// (#2006) A save or a new conversation, while an unfinished copy is the reason.
+    pub const UNFINISHED: &str = "This can't be saved yet, because Hideout found an unfinished copy of your conversations. The note at the top of the Workbench page says what to do.";
+    /// (#2006) A setting change, for the same reason.
+    pub const SETTINGS_UNFINISHED: &str = "Settings can't be changed yet, because Hideout found an unfinished copy of your conversations. The note at the top of the Workbench page says what to do.";
     /// (#1989) Both folders hold conversations; only the older one is shown.
     pub const FOLDER_BOTH: &str = "Hideout found your conversations in two folders and is showing only the ones in the older folder. The others aren't listed, but they are kept on this PC and nothing was deleted. Keep working as usual, and don't remove either folder.";
     /// (#1990) An older Hideout saved conversations in the older folder after the move.
     pub const FOLDER_OLD_NEWER: &str = "An older version of Hideout saved conversations or messages in the older folder after the move, and they aren't shown here. They are kept on this PC and nothing was deleted. Keep working as usual, and don't remove the older folder.";
     /// (#1989) The move was skipped; everything is listed.
     pub const FOLDER_KEPT: &str = "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual.";
-    /// (#1989) An unfinished copy was refused.
-    pub const FOLDER_TORN: &str = "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help.";
+    /// (#1989, #2006) An unfinished copy was refused; `folder` is the old folder.
+    pub fn torn(folder: &str) -> String {
+        format!(
+ "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. New conversations and setting changes can't be saved until this is fixed. If you moved or deleted the folder {folder}, put it back (look in the Recycle Bin), then restart Hideout. Otherwise don't remove any Hideout folders, and ask for help."
+ )
+    }
+
     pub const FOLDER: &str = "Folder";
     pub const NONE_CHOSEN: &str = "None chosen";
     pub const CHOOSE: &str = "Choose folder…";
@@ -839,12 +848,18 @@ impl Service {
         self
     }
 
+    /// Whether the folder is open only because an unfinished copy sits in the data root (#2006).
+    fn unfinished(&self) -> bool {
+        matches!(self.store.opened(), crate::store::Opened::Unfinished)
+    }
+
     /// The app with its engines: Send starts one through `setup`.
     pub fn live(store: Store, engine: Engine, instance: &str, setup: Setup) -> Service {
         let mut s = Service::new(store, engine, instance);
         // (C5) What an earlier run left in the pause file is not true now: nothing is held
         // until the hub says so.
-        if let Some(search) = &setup.search {
+        // An unfinished copy beside the opened folder: nothing is made in it (#2006).
+        if let (Some(search), true) = (&setup.search, s.store.writable()) {
             search.write_pause(false, false);
         }
         // (W3-3) What the page needs to say which Long sizes are offered, taken once: the route
@@ -908,7 +923,12 @@ impl Service {
     }
 
     /// The local route's warm-up, if this route has one.
+    /// None while an unfinished copy is the reason the folder is read-only: a warm-up writes the
+    /// model's load record into the folder, and a file there makes the next start wipe the copy.
     pub fn warm(&self) -> Option<&Warm> {
+        if self.unfinished() {
+            return None;
+        }
         self.local.as_ref().map(|(w, _)| w)
     }
 
@@ -1333,6 +1353,7 @@ impl Service {
             Opened::Fresh | Opened::Read => return None,
             Opened::Newer(_) => words::NEWER.into(),
             Opened::InUse => words::IN_USE.into(),
+            Opened::Unfinished => words::UNFINISHED.into(),
             Opened::Stuck => words::stuck(&folder(self.store.dir())),
             Opened::SetAside(a) => words::set_aside(&folder(a.parent().unwrap_or(a))),
             Opened::FromBackup(a) => words::from_backup(&folder(a.parent().unwrap_or(a))),
@@ -1344,13 +1365,16 @@ impl Service {
 
     /// The note about the data folder in use: its words, and whether it says conversations are
     /// not listed (then it is drawn as a warning).
-    pub fn folder_words(&self) -> Option<(&'static str, bool)> {
+    pub fn folder_words(&self) -> Option<(String, bool)> {
         use crate::migrate::Note;
         Some(match self.folder_note? {
-            Note::Both => (words::FOLDER_BOTH, true),
-            Note::OldNewer => (words::FOLDER_OLD_NEWER, true),
-            Note::Kept => (words::FOLDER_KEPT, false),
-            Note::Torn => (words::FOLDER_TORN, true),
+            Note::Both => (words::FOLDER_BOTH.into(), true),
+            Note::OldNewer => (words::FOLDER_OLD_NEWER.into(), true),
+            Note::Kept => (words::FOLDER_KEPT.into(), false),
+            Note::Torn => (
+                words::torn(&shown(&self.store.dir().display().to_string(), 200)),
+                true,
+            ),
         })
     }
 
@@ -1359,7 +1383,11 @@ impl Service {
     pub fn page_tree(&self) -> Value {
         let n = self.store.entries().len();
         let mut kids = vec![heading("wb-heading", 1, words::HEADING)];
-        if let Some(line) = self.store_words() {
+        // With an unfinished copy the folder note says it all (one line, not two).
+        let line = self
+            .store_words()
+            .filter(|_| !matches!(self.store.opened(), crate::store::Opened::Unfinished));
+        if let Some(line) = line {
             kids.push(node(
                 "label",
                 "wb-store",
@@ -1375,7 +1403,9 @@ impl Service {
             kids.push(node("label", "wb-folder", props));
         }
         kids.extend(self.warm_line_for(self.panel_role(PANEL).as_deref(), false));
-        if n == 0 {
+        if self.unfinished() {
+            // No conversation can be started: no invitation, no New button.
+        } else if n == 0 {
             kids.push(node("label", "wb-lead", json!({"text": words::EMPTY})));
             kids.push(with_children(
                 node("row", "wb-new-row", json!({})),
@@ -1713,6 +1743,10 @@ impl Service {
     /// (C4a, SD3) Saves one edit of the settings file through [`crate::settings::save`], and
     /// draws the page; a refusal carries the page's words (the hub puts the control back).
     fn save_setting(&mut self, edit: impl FnOnce(&mut toml::Table)) -> Result<Value, RpcError> {
+        // A file saved in the old folder would make the next start wipe the unfinished copy.
+        if self.unfinished() {
+            return Err(refused(words::SETTINGS_UNFINISHED));
+        }
         let dir = self.store.dir().to_path_buf();
         let id = self.engine.id.clone();
         // The next read of the role pick sees the file as this save leaves it.
@@ -2109,6 +2143,9 @@ impl Service {
     }
 
     fn new_draft(&mut self, group: Option<&str>) -> Result<ChildOpened, RpcError> {
+        if self.unfinished() {
+            return Err(refused(words::UNFINISHED));
+        }
         if self.drafts.len() >= DRAFTS {
             return Err(refused(words::NEW_FAILED));
         }
@@ -2407,6 +2444,14 @@ impl Service {
         if text.trim().is_empty() {
             return Ok(json!({}));
         }
+        // A store that can't be written refuses before anything is written, transcripts too.
+        if !self.store.writable() {
+            return Err(refused(
+                &self
+                    .store_words()
+                    .unwrap_or_else(|| words::NOT_SAVED.into()),
+            ));
+        }
         // (A3 S2b) Send during warm-up waits for it; Send with nothing warm starts it.
         // A Send on a running engine only counts as input: its model is checked, and loaded
         // again under its own name, by the reload (SD1), never by a new warm-up beside it.
@@ -2419,14 +2464,6 @@ impl Service {
             } else {
                 w.begin_for(self.panel_role(&format!("{PANEL}.{id}")).as_deref());
             }
-        }
-        // A store that can't be written refuses before anything is written, transcripts too.
-        if !self.store.writable() {
-            return Err(refused(
-                &self
-                    .store_words()
-                    .unwrap_or_else(|| words::NOT_SAVED.into()),
-            ));
         }
         let prompt = transcript::prompt_line(text);
         if let Some(draft) = self.drafts.get(id).cloned() {
@@ -3691,7 +3728,10 @@ impl Service {
             self.clear_wake_words();
         }
         // (C5) Project search pauses with either, and says which.
-        if let Some(search) = self.setup.as_ref().and_then(|s| s.search.as_ref()) {
+        if let (Some(search), true) = (
+            self.setup.as_ref().and_then(|s| s.search.as_ref()),
+            self.store.writable(),
+        ) {
             search.write_pause(self.gaming, self.reserved);
         }
         if self.setup.is_some() && held != before {

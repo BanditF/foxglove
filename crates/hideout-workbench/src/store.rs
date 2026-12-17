@@ -190,12 +190,19 @@ pub enum Opened {
     Stuck,
     /// Another Workbench holds the store: it is read, never written.
     InUse,
+    /// An unfinished copy sits in the new data root and this folder is the old one: it is read,
+    /// never written, never locked or made. A file written here would make the next start copy
+    /// over, and wipe, the unfinished copy.
+    Unfinished,
 }
 
 impl Opened {
     /// Whether the store may be written after opening like this.
     pub fn writable(&self) -> bool {
-        !matches!(self, Opened::Newer(_) | Opened::Stuck | Opened::InUse)
+        !matches!(
+            self,
+            Opened::Newer(_) | Opened::Stuck | Opened::InUse | Opened::Unfinished
+        )
     }
 }
 
@@ -275,20 +282,32 @@ pub fn live_data_dir_from(
         return data_dir_from(&var).map(|d| (d, Source::Lab));
     }
     let marked = |r: &Path| exists(&r.join(crate::migrate::MARKER));
+    // (#2006) A root holding an unfinished copy: the app opens the old folder read-only, and
+    // anything written there would make the next start wipe the copy. Nothing is written.
+    let unfinished = |r: &Path| exists(&r.join(crate::migrate::PARTIAL)) && !marked(r);
     let handed = var("HIDEOUT_DATA_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .filter(|p| foxglove_plugin::hideout::check_data_root(p, &|_| false).is_ok());
+    if handed.as_deref().is_some_and(unfinished) {
+        return None;
+    }
     if let Some(h) = handed.filter(|h| marked(h)) {
         return Some((h, Source::Handed));
     }
     let hub = hub_home_from(&var)?;
     let lab = var("HIDEOUT_CONFIG_DIR").is_some_and(|v| !v.is_empty());
     let id = crate::service::ID;
+    if lab && unfinished(&hub.join("lab-app-data").join(id)) {
+        return None;
+    }
     if lab && marked(&hub.join("lab-app-data").join(id)) {
         return Some((hub.join("lab-app-data").join(id), Source::Handed));
     }
     let root = hub.join("app-data").join(id);
+    if unfinished(&root) {
+        return None;
+    }
     if marked(&root) {
         return Some((root, Source::Handed));
     }
@@ -456,6 +475,36 @@ impl Store {
         Store::open_holding(dir, replace, None)
     }
 
+    /// Opens the old folder read-only while an unfinished copy sits in the data root
+    /// ([`Opened::Unfinished`]): what reads is listed; nothing is made, locked, moved or written.
+    pub fn open_unfinished(dir: &Path, replace: Replace) -> (Store, Opened) {
+        (
+            Store::read_only(dir, replace, Opened::Unfinished),
+            Opened::Unfinished,
+        )
+    }
+
+    /// The index as it reads, never written: `why` says what is holding the store.
+    fn read_only(dir: &Path, replace: Replace, why: Opened) -> Store {
+        let read = |p: &Path| std::fs::read(p).ok();
+        let bak = dir.join(format!("{INDEX}.bak"));
+        let source = match read(&dir.join(INDEX)).as_deref().map(parse) {
+            Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+            _ => match read(&bak).map(|b| parse(&b)) {
+                Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
+                _ => None,
+            },
+        };
+        Store {
+            dir: dir.to_path_buf(),
+            index: source.unwrap_or_default(),
+            last_good: None,
+            opened: why,
+            replace,
+            _lock: None,
+        }
+    }
+
     /// [`Store::open_with`] on a lock the caller already holds (`migrate` takes the folder's lock
     /// before it decides and keeps it up to here, so no other Workbench gets in between).
     pub fn open_holding(dir: &Path, replace: Replace, taken: Option<File>) -> (Store, Opened) {
@@ -476,15 +525,7 @@ impl Store {
         let main_parsed = main_bytes.as_deref().map(parse);
         // Another Workbench writes here: read what reads, move nothing, write nothing.
         if held.is_none() {
-            let source = match main_parsed {
-                Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
-                _ => match read(&bak).map(|b| parse(&b)) {
-                    Some(Parsed::Good(i) | Parsed::Partial(i, _)) => Some(i),
-                    _ => None,
-                },
-            };
-            store.index = source.unwrap_or_default();
-            store.opened = Opened::InUse;
+            let store = Store::read_only(dir, replace, Opened::InUse);
             return (store, Opened::InUse);
         }
         store._lock = held;
@@ -671,6 +712,12 @@ impl Store {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "not a conversation id",
+            ));
+        }
+        if !self.writable() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this store is read only",
             ));
         }
         let path = self.transcript(id);
@@ -1185,6 +1232,23 @@ pub(crate) mod tests {
         assert_eq!(
             live_data_dir_from(env(handed), no),
             Some((PathBuf::from(r"C:\hub\workbench"), Source::OlderHub))
+        );
+        // (#2006) A root with an unfinished copy and no marker: no folder at all, so nothing
+        // (the recall command) writes into the old folder beside it.
+        let partial = |p: &Path| p.ends_with(crate::migrate::PARTIAL);
+        let handed_torn: &[(&str, &str)] = &[
+            ("HIDEOUT_DATA_ROOT", r"C:\x\root"),
+            ("HIDEOUT_HOME", r"C:\hub"),
+        ];
+        let lab_torn: &[(&str, &str)] = &[("HIDEOUT_CONFIG_DIR", r"C:\scratch\hub")];
+        for vars in [handed_torn, hub, lab_torn] {
+            assert_eq!(live_data_dir_from(env(vars), partial), None, "{vars:?}");
+        }
+        // Finished (the marker is there too) is the root, as before.
+        let both = |p: &Path| p.ends_with(crate::migrate::PARTIAL) || p.ends_with("migrated.json");
+        assert_eq!(
+            live_data_dir_from(env(hub), both).map(|d| d.1),
+            Some(Source::Handed)
         );
         // A bad handed value is ignored, as the SDK ignores it.
         let bad: &[(&str, &str)] = &[("HIDEOUT_DATA_ROOT", r"..\x"), ("HIDEOUT_HOME", r"C:\hub")];

@@ -283,6 +283,22 @@ pub fn choose(root: &Path, old: Option<&Path>) -> (Choice, Option<String>) {
     (choice, line)
 }
 
+/// Opens the store of a [`Choice::Open`]: read-only when the note says an unfinished copy sits
+/// in the root and the old folder is the one opened. A file written in the old folder then would
+/// make the next start copy over, and wipe, the unfinished copy.
+pub fn open_store(
+    dir: &Path,
+    lock: Option<File>,
+    note: Option<Note>,
+    replace: crate::store::Replace,
+) -> (crate::store::Store, crate::store::Opened) {
+    if note == Some(Note::Torn) {
+        crate::store::Store::open_unfinished(dir, replace)
+    } else {
+        crate::store::Store::open_holding(dir, replace, lock)
+    }
+}
+
 fn keep(k: Keep) -> Run {
     Run {
         outcome: Outcome::Old(k),
@@ -1391,9 +1407,9 @@ mod tests {
                 fs::create_dir_all(&root).unwrap();
                 let _held = (row.prep)(&root, &old);
                 let (choice, _) = choose(&root, Some(&old));
-                let opened = match choice {
-                    Choice::Open { dir, .. } => Some(dir),
-                    Choice::Refuse(_) => None,
+                let (opened, torn) = match choice {
+                    Choice::Open { dir, note, .. } => (Some(dir), note == Some(Note::Torn)),
+                    Choice::Refuse(_) => (None, false),
                 };
                 let want = row
                     .live_is_root
@@ -1405,10 +1421,17 @@ mod tests {
                     if !hub_only {
                         vars.insert("HIDEOUT_DATA_ROOT", root.clone().into());
                     }
-                    let (read, _) =
+                    let read =
                         crate::store::live_data_dir_from(|k| vars.get(k).cloned(), |p| p.is_file())
-                            .unwrap();
-                    assert_eq!(read, dir, "reader (hub only: {hub_only}): {}", row.name);
+                            .map(|r| r.0);
+                    // (#2006) An unfinished copy: the old folder is read-only, so no reader
+                    // is given a folder to write in.
+                    let want_read = if torn { None } else { Some(dir) };
+                    assert_eq!(
+                        read, want_read,
+                        "reader (hub only: {hub_only}): {}",
+                        row.name
+                    );
                 }
                 let _ = fs::remove_dir_all(&base);
                 let _ = fs::remove_dir_all(old.with_file_name("elsewhere"));
@@ -1665,6 +1688,124 @@ mod tests {
         drop(first);
         fs::remove_dir_all(&old).unwrap();
         assert_eq!(note_of(choose(&root, Some(&old)).0), Some(Note::Torn));
+        let _ = fs::remove_dir_all(base_of(&root));
+    }
+
+    /// Every file under `dir` with its bytes, sorted (a missing folder is empty).
+    fn tree_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk1(d: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let Ok(rd) = fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                let rel = p.strip_prefix(base).unwrap().display().to_string();
+                if p.is_dir() {
+                    out.push((format!("{rel}/"), Vec::new()));
+                    walk1(&p, base, out);
+                } else {
+                    out.push((rel, fs::read(&p).unwrap_or_default()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk1(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_torn_copy_opens_the_old_folder_read_only_and_a_write_changes_nothing() {
+        use crate::store::{replace_file, tests::entry, Opened};
+        for old_exists in [false, true] {
+            let (root, old) = setup(&format!("mig-ro-{old_exists}"));
+            let first = run_seam(&root, &old, &|s, _| s != Step::Copy(1));
+            drop(first);
+            fs::remove_dir_all(&old).unwrap();
+            if old_exists {
+                fs::create_dir_all(&old).unwrap();
+            }
+            let (root_before, old_before) = (tree_of(&root), tree_of(&old));
+            assert!(root.join(PARTIAL).exists());
+            // The start: the torn copy is refused, the old folder opens, read-only.
+            let (choice, _) = choose(&root, Some(&old));
+            let Choice::Open { dir, lock, note } = choice else {
+                panic!("refused")
+            };
+            assert_eq!(dir, old);
+            assert_eq!(note, Some(Note::Torn));
+            let (mut store, opened) = open_store(&dir, lock, note, replace_file);
+            assert_eq!(opened, Opened::Unfinished);
+            assert!(!store.writable());
+            // Writes are refused, whichever way they come.
+            assert!(store
+                .put(entry(
+                    "c0000000000000000000000000000001",
+                    "C:\\Dev",
+                    "One",
+                    1
+                ))
+                .is_err());
+            assert!(store
+                .append(
+                    "c0000000000000000000000000000001",
+                    &serde_json::json!({"t": "x"})
+                )
+                .is_err());
+            assert!(store.save().is_err());
+            drop(store);
+            // The unfinished copy and the old folder are as they were (nothing made, no lock).
+            assert_eq!(tree_of(&root), root_before);
+            assert_eq!(tree_of(&old), old_before);
+            assert_eq!(old.exists(), old_exists);
+            // The next start sees the same state: nothing was wiped, nothing was written.
+            let (choice, _) = choose(&root, Some(&old));
+            let Choice::Open { note, .. } = choice else {
+                panic!("refused")
+            };
+            assert_eq!(note, Some(Note::Torn));
+            assert_eq!(tree_of(&root), root_before);
+            let _ = fs::remove_dir_all(base_of(&root));
+        }
+    }
+
+    #[test]
+    fn a_start_that_is_not_torn_opens_writable() {
+        use crate::store::{replace_file, tests::entry, Opened};
+        // Copied: the root is the live folder.
+        let (root, old) = setup("mig-rw-root");
+        let (choice, _) = choose(&root, Some(&old));
+        let Choice::Open {
+            dir,
+            lock: l0,
+            note,
+        } = choice
+        else {
+            panic!("refused")
+        };
+        assert_eq!(note, None);
+        let (mut store, opened) = open_store(&dir, l0, note, replace_file);
+        assert!(matches!(opened, Opened::Fresh | Opened::Read), "{opened:?}");
+        assert!(store.writable());
+        store
+            .put(entry(
+                "c0000000000000000000000000000001",
+                "C:\\Dev",
+                "One",
+                1,
+            ))
+            .unwrap();
+        drop(store);
+        let _ = fs::remove_dir_all(base_of(&root));
+        // Kept (the old folder is held): the old folder, writable once the hold is gone.
+        let (root, old) = setup("mig-rw-kept");
+        let held = lock(&old).unwrap();
+        let (choice, _) = choose(&root, Some(&old));
+        let Choice::Open { dir, lock: l, note } = choice else {
+            panic!("refused")
+        };
+        assert_eq!(note, Some(Note::Kept));
+        drop(held);
+        let (store, opened) = open_store(&dir, l, note, replace_file);
+        assert!(store.writable(), "{opened:?}");
         let _ = fs::remove_dir_all(base_of(&root));
     }
 

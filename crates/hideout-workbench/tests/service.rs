@@ -720,7 +720,6 @@ fn the_folder_note_says_its_exact_words_on_every_page_state_and_never_refuses_se
         (Note::Both, words::FOLDER_BOTH, true),
         (Note::OldNewer, words::FOLDER_OLD_NEWER, true),
         (Note::Kept, words::FOLDER_KEPT, false),
-        (Note::Torn, words::FOLDER_TORN, true),
     ];
     // The exact words (the plan's table), as users read them.
     assert_eq!(
@@ -734,10 +733,6 @@ fn the_folder_note_says_its_exact_words_on_every_page_state_and_never_refuses_se
     assert_eq!(
         words::FOLDER_KEPT,
         "Hideout couldn't move your conversations to their new folder this time, so it's still using the old one. Nothing was deleted. Restart Hideout to try again; if this note stays, keep working as usual."
-    );
-    assert_eq!(
-        words::FOLDER_TORN,
-        "Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. Don't start new conversations or remove any Hideout folders yet; restart Hideout, and if they are still missing, ask for help."
     );
     for (note, text, attention) in cases {
         for with_list in [false, true] {
@@ -832,4 +827,94 @@ fn the_folder_note_comes_after_the_store_line_and_is_absent_without_a_note() {
         assert_eq!(find(tree, "wb-folder").is_some(), note.is_some());
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unfinished_copy_blocks_send_with_the_next_step_and_writes_nothing() {
+    use hideout_workbench::migrate::Note;
+    use hideout_workbench::store::replace_file;
+    let root = scratch("unfinished");
+    let data = root.join("old");
+    let den = root.join("den");
+    std::fs::create_dir_all(&den).unwrap();
+    let (store, _) = Store::open_unfinished(&data, replace_file);
+    assert!(!data.exists(), "nothing is made in the old folder");
+    let mut a =
+        Service::new(store, Engine::claude_local(MODEL), "i1").with_folder_note(Some(Note::Torn));
+    let out = handshake(&mut a);
+    let tree = &of(&out, "ui.register")[0]["params"]["panels"][0]["tree"];
+    check_tree(tree);
+    // The page says why once: the folder note, with the way out. No store line, no invitation,
+    // no New button.
+    assert_eq!(
+        words::torn(r"C:\Hub\workbench"),
+        r"Hideout found an unfinished copy of your conversations and didn't open it, so they aren't listed. Nothing was deleted. New conversations and setting changes can't be saved until this is fixed. If you moved or deleted the folder C:\Hub\workbench, put it back (look in the Recycle Bin), then restart Hideout. Otherwise don't remove any Hideout folders, and ask for help."
+    );
+    assert_eq!(
+        words::UNFINISHED,
+        "This can't be saved yet, because Hideout found an unfinished copy of your conversations. The note at the top of the Workbench page says what to do."
+    );
+    assert_eq!(
+        words::SETTINGS_UNFINISHED,
+        "Settings can't be changed yet, because Hideout found an unfinished copy of your conversations. The note at the top of the Workbench page says what to do."
+    );
+    assert!(find(tree, "wb-store").is_none());
+    for gone in ["wb-lead", "wb-new-row", "wb-new"] {
+        assert!(find(tree, gone).is_none(), "{gone}");
+    }
+    let note = &find(tree, "wb-folder").unwrap()["props"];
+    assert_eq!(note["text"], words::torn(&data.display().to_string()));
+    assert_eq!(note["tone"], "attention");
+    assert_eq!(note.as_object().unwrap().len(), 2);
+    let ids = page_ids(tree);
+    assert_eq!(&ids[..2], ["wb-heading", "wb-folder"], "{ids:?}");
+    for banned in [
+        "module",
+        "plugin",
+        "hash",
+        "grant",
+        "provider",
+        "runner",
+        "vendor",
+        "token",
+        "SDK",
+        "ACP",
+        "hub",
+        "LM Studio",
+        "VRAM",
+    ] {
+        for text in [
+            words::UNFINISHED,
+            words::SETTINGS_UNFINISHED,
+            &words::torn(&data.display().to_string()),
+        ] {
+            assert!(!text.contains(banned), "{banned}");
+        }
+    }
+    // New conversation is refused (the backstop for an older page that still draws the button).
+    let out = hub(
+        &mut a,
+        call(1, "ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    assert_eq!(
+        out[0]["error"]["data"]["reason"],
+        words::UNFINISHED,
+        "{out:?}"
+    );
+    // Send too, whatever the id.
+    let out = hub(
+        &mut a,
+        call(
+            3,
+            "ui.event",
+            json!({"panel": format!("{PANEL}.c0000000000000000000000000000001"),
+                   "node": "wb-composer", "kind": "submit", "value": "Hi"}),
+        ),
+    );
+    assert_eq!(
+        out[0]["error"]["data"]["reason"],
+        words::UNFINISHED,
+        "{out:?}"
+    );
+    assert!(!data.exists(), "a refused Send writes nothing");
 }
