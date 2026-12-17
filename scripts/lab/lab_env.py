@@ -46,6 +46,7 @@ DROPPED = {
     'FOXGLOVE_LAB_PANIC': 'a test hook that stops a page',
     'FOXGLOVE_LAB_SCALE': 'a test hook that draws the app at another scaling (lab builds only)',
     'FOXGLOVE_SCENE_DEMO': 'starts a demo scene on the lights',
+    'FOXGLOVE_TEST_MODE': "lets the ComfyUI install use any plain folder instead of its one confirmed folder (default-deny: only a case that sets it in its own env)",
 }
 DROPPED_PREFIX = 'HIDEOUT_'
 
