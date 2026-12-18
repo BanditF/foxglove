@@ -266,7 +266,7 @@ fn a_dropped_asset_frees_its_texture() {
         c.entries.insert(
             (h.to_string(), false),
             Entry {
-                picture: Picture::Ready(tex.clone(), Vec2::splat(4.0)),
+                picture: Picture::Ready(tex.clone(), Vec2::splat(4.0), None),
                 bytes: b,
                 used: 0,
             },
@@ -594,4 +594,249 @@ fn the_larger_view_scales_a_smooth_picture_up_at_most_twice() {
         .fold(0.0_f32, f32::max);
     assert!(near(biggest, 32.0), "{:?}", view.textured);
     assert!(view.texts.iter().any(|t| t == "Close"));
+}
+
+// ---- The plate behind see-through pictures (#2063) ---------------------------------------
+
+const CLEAR: [u8; 4] = [0, 0, 0, 0];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// `w` x `h` RGBA: `mark` where `is` says, else clear.
+fn drawn(w: u32, h: u32, mark: [u8; 4], is: impl Fn(u32, u32) -> bool) -> RgbaImage {
+    RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba(if is(x, y) { mark } else { CLEAR })
+    })
+}
+
+/// A square of `mark` in the middle of a clear 120 x 120.
+fn on_clear(mark: [u8; 4]) -> RgbaImage {
+    drawn(120, 120, mark, |x, y| {
+        (30..90).contains(&x) && (30..90).contains(&y)
+    })
+}
+
+fn of(img: &RgbaImage) -> Option<f32> {
+    marks(img.as_raw(), img.width(), img.height())
+}
+
+#[test]
+fn marks_reads_only_pictures_that_are_see_through() {
+    let opaque = drawn(64, 64, BLACK, |_, _| true);
+    assert_eq!(of(&opaque), None);
+    // Rows 0 to n-1 clear of 100: 4% and 6%.
+    assert_eq!(of(&drawn(100, 100, BLACK, |_, y| y >= 4)), None);
+    assert!(of(&drawn(100, 100, BLACK, |_, y| y >= 6)).is_some());
+    assert_eq!(of(&drawn(64, 64, BLACK, |_, _| false)), None, "all clear");
+    assert!(of(&on_clear(BLACK)).unwrap() < 0.001);
+    assert!(of(&on_clear(WHITE)).unwrap() > 0.999);
+    // A white fringe of alpha 16 does not move black marks.
+    let mut fringed = on_clear(BLACK);
+    for x in 0..120 {
+        fringed.put_pixel(x, 0, image::Rgba([255, 255, 255, 16]));
+    }
+    assert!(of(&fringed).unwrap() < 0.001);
+}
+
+#[test]
+fn marks_is_bounded_and_takes_any_size() {
+    for (w, h) in [(5000, 1), (1, 5000), (4096, 2048), (1024, 1025), (1, 1)] {
+        let img = drawn(w, h, WHITE, |x, y| (x + y) % 2 == 0);
+        let got = of(&img);
+        assert_eq!(got.is_some(), w * h > 1, "{w}x{h}");
+        assert!(
+            got.is_none_or(|y| (y - 1.0).abs() < 0.01),
+            "{w}x{h} {got:?}"
+        );
+    }
+    // Over the sample cap, one-pixel upright lines are still seen.
+    let lines = drawn(4096, 2048, BLACK, |x, _| x % 8 == 1);
+    assert!(of(&lines).unwrap() < 0.001);
+    // Sizes that disagree with the bytes read what there is.
+    assert_eq!(marks(&[], 0, 0), None);
+    assert_eq!(marks(&[], u32::MAX, u32::MAX), None);
+    assert_eq!(marks(&[0, 0, 0], 1, 1), None);
+    assert_eq!(marks(&[0, 0, 0, 255, 0, 0, 0, 0], 0, 7), None);
+    // A long strip says the same as a full read.
+    let strip = drawn(5000, 1, [128, 128, 128, 255], |x, _| x % 3 == 0);
+    assert!((of(&strip).unwrap() - luminance(128, 128, 128)).abs() < 0.01);
+}
+
+/// The page and view fills of the light and the dark theme.
+const SURFACES: [Color32; 4] = [
+    PLATE_LIGHT,
+    PLATE_DARK,
+    Color32::from_rgb(0xff, 0xff, 0xff),
+    Color32::from_rgb(0x2a, 0x26, 0x23),
+];
+
+#[test]
+fn the_plate_table() {
+    let [light, dark, view_light, view_dark] = SURFACES;
+    let (l, d) = (Some(PLATE_LIGHT), Some(PLATE_DARK));
+    // marks, then on: light page, dark page, light view, dark view.
+    for (y, want) in [
+        (0.0, [None, l, None, l]),
+        (0.05, [None, l, None, l]),
+        (0.189, [None, None, None, None]),
+        (0.19, [None, None, None, None]),
+        (0.23, [None, None, None, None]),
+        (0.5, [d, None, d, None]),
+        (1.0, [d, None, d, None]),
+    ] {
+        let got = [light, dark, view_light, view_dark].map(|s| plate(y, s));
+        assert_eq!(got, want, "{y}");
+    }
+    let orange = luminance(230, 80, 40);
+    assert_eq!([plate(orange, light), plate(orange, dark)], [None, None]);
+}
+
+#[test]
+fn every_mark_stands_at_three_to_one() {
+    let lum = |c: Color32| luminance(c.r(), c.g(), c.b());
+    for i in 0..=1000 {
+        let y = i as f32 / 1000.0;
+        for s in SURFACES {
+            let behind = lum(plate(y, s).unwrap_or(s));
+            let ratio = (y.max(behind) + 0.05) / (y.min(behind) + 0.05);
+            assert!(ratio >= 3.0, "{y} on {s:?}: {ratio}");
+        }
+    }
+}
+
+/// The light or dark theme's two fills, as the shell sets them.
+fn themed(dark: bool) -> Option<Context> {
+    let ctx = ctx()?;
+    let [light, night, view_light, view_dark] = SURFACES;
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.panel_fill = if dark { night } else { light };
+    v.window_fill = if dark { view_dark } else { view_light };
+    ctx.set_visuals(v);
+    Some(ctx)
+}
+
+/// The filled plates and the textured meshes painted, in paint order: (colour or `None` for a
+/// picture, bounds).
+fn painted(seen: &Seen) -> Vec<(Option<Color32>, Rect)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(Option<Color32>, Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r) if r.fill == PLATE_LIGHT || r.fill == PLATE_DARK => {
+                // The panel's and the view's own fills are larger than any picture here.
+                if r.rect.width() <= 300.0 {
+                    out.push((Some(r.fill), r.rect));
+                }
+            }
+            egui::Shape::Mesh(m) if m.texture_id != TextureId::default() => {
+                out.push((None, m.calc_bounds()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    seen.out
+        .shapes
+        .iter()
+        .for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+fn shot(dark: bool, tree: Value, img: Vec<u8>) -> Option<Seen> {
+    let ctx = themed(dark)?;
+    ctx.enable_accesskit();
+    let (mut h, k) = host(tree, &[(PNG, "image/png", img)]);
+    frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    Some(frame(&ctx, &mut h, &k, SCREEN, vec![]))
+}
+
+fn bytes(img: RgbaImage) -> Vec<u8> {
+    encoded(DynamicImage::ImageRgba8(img), ImageFormat::Png)
+}
+
+#[test]
+fn the_plate_is_painted_under_the_picture_only_where_it_is_needed() {
+    let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "width": 120,
+        "label": "Mark"}});
+    for (img, dark_plate, light_plate) in [
+        (bytes(on_clear(BLACK)), Some(PLATE_LIGHT), None),
+        (bytes(on_clear(WHITE)), None, Some(PLATE_DARK)),
+        (png(120, 120), None, None),
+    ] {
+        let mut where_drawn = Vec::new();
+        for (dark, want) in [(true, dark_plate), (false, light_plate)] {
+            let Some(seen) = shot(dark, tree.clone(), img.clone()) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            let got = painted(&seen);
+            let (at, picture) = (got.len() - 1, got[got.len() - 1]);
+            assert_eq!(picture.0, None, "the picture is painted last: {got:?}");
+            match want {
+                Some(c) => assert_eq!(got, [(Some(c), picture.1), picture]),
+                None => assert_eq!(at, 0, "no plate: {got:?}"),
+            }
+            where_drawn.push((picture.1, seen.rects["x"]));
+            assert_eq!(image_names(seen), ["Mark"]);
+        }
+        assert_eq!(where_drawn[0], where_drawn[1], "the plate moves nothing");
+    }
+}
+
+#[test]
+fn a_gallery_plates_only_the_thumbnail_that_needs_it() {
+    let Some(ctx) = themed(true) else {
+        eprintln!("no system font; render test skipped");
+        return;
+    };
+    let tree = json!({"type": "gallery", "id": "g", "props": {"hashes": [PNG, SQUARE]}});
+    let (mut h, k) = host(
+        tree,
+        &[
+            (PNG, "image/png", bytes(on_clear(BLACK))),
+            (SQUARE, "image/png", png(30, 30)),
+        ],
+    );
+    let mut seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    for _ in 0..3 {
+        seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+    }
+    let got = painted(&seen);
+    let fills: Vec<Option<Color32>> = got.iter().map(|g| g.0).collect();
+    assert_eq!(fills, [Some(PLATE_LIGHT), None, None], "{got:?}");
+    assert_eq!(got[0].1, got[1].1);
+}
+
+#[test]
+fn the_larger_view_has_the_plate_too() {
+    for (dark, want) in [(true, Some(PLATE_LIGHT)), (false, None)] {
+        let Some(ctx) = themed(dark) else {
+            eprintln!("no system font; render test skipped");
+            return;
+        };
+        let tree = json!({"type": "image", "id": "x", "props": {"hash": PNG, "width": 40}});
+        let (mut h, k) = host(tree, &[(PNG, "image/png", bytes(on_clear(BLACK)))]);
+        let at = frame(&ctx, &mut h, &k, SCREEN, vec![]).rects["x"].center();
+        frame(&ctx, &mut h, &k, SCREEN, vec![]);
+        click(&ctx, &mut h, &k, at);
+        assert!(is_enlarged(&ctx));
+        // The view fades in: its colours are whole after a few frames.
+        for _ in 0..30 {
+            frame(&ctx, &mut h, &k, SCREEN, vec![]);
+        }
+        let seen = frame(&ctx, &mut h, &k, SCREEN, vec![]);
+        let got = painted(&seen);
+        let big = got
+            .iter()
+            .position(|(c, r)| c.is_none() && r.width() > 200.0)
+            .expect("the large picture");
+        let under = big
+            .checked_sub(1)
+            .map(|i| got[i])
+            .filter(|g| g.1 == got[big].1);
+        assert_eq!(under.and_then(|g| g.0), want, "{got:?}");
+    }
 }

@@ -48,6 +48,8 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   ignores it and draws the usual gap, with the page still in order, so no app needs a newer hub
   for it. An app treats it as spacing only: it MUST NOT rely on it to say which caption belongs to
   which picture, and keeps each caption right after its picture.
+- **1.53, clarification** (#2063, see-through pictures get a plate), hub-side drawing only: no
+  message, prop, manifest key or version.
 - **1.52** (Workbench: why Claude's program wasn't found reaches `hideout.log`), hub stays **1.18**:
   one new module-to-hub notification, `module.log` `{line}` (§7.5, §8.8). The hub writes `line` to
   its own log as a warning named by the sending module's id, hidden characters removed, cut to
@@ -1858,6 +1860,13 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
 - **`scaling` (v1.5)** on `image`: `"smooth"` (filtered, the default, for photos and art) or
   `"pixel"` (whole-number steps, no blur, for pixel art and 1-bit screens). An unknown word draws
   as `smooth`; a `scaling` that isn't a string is `ui.prop`.
+- **See-through pictures (drawing only, nothing to send; #2063):** an `image` or `gallery`
+  picture whose asset is at least 5 % see-through, and whose marks would stand at less than 3:1
+  against the surface it is drawn on, is drawn on a plate the size of the picture in the other
+  theme's page colour. So a black drawing on a clear background reads on the dark theme, and a
+  white one reads on the light theme. The plate is not part of the picture's name, size, focus or
+  click. The larger view has it too. A streamed image is drawn as sent. An app can't turn it off
+  and needs nothing newer.
 - **`mono` (v1.5)** on `text`: `true` draws it in the theme's monospace face (logs, code); `false`,
   the default, in the body face. Not a boolean: `ui.prop`. Where the hub wraps a line of `mono`
   text that has no `stream`, it paints a mark at the end of the row; the words are read and copied
