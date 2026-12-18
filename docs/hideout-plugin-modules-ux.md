@@ -12,13 +12,13 @@ and `src/`, and public docs; no code under `app/` was read.
 Mockups (Python + Pillow, [`design/mockups/hideout_plugin_modules_mockups.py`](design/mockups/hideout_plugin_modules_mockups.py),
 the tab and supervisor mockups' helpers and `hideout-shell` DARK tokens; one `tile()` function
 draws every tile from data; the script fails under 4.5:1, lowest 4.9:1):
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h28\ux-h28-proposed-tiles.png`: the tray panel with
+- `C:\Users\you\splitkeeb\worktrees\_review\h28\ux-h28-proposed-tiles.png`: the tray panel with
   all five tiles, the tile's anatomy (hub frame and module body), the six tones
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h28\ux-h28-proposed-tile-states.png`: every state
+- `C:\Users\you\splitkeeb\worktrees\_review\h28\ux-h28-proposed-tile-states.png`: every state
   per module: normal, first run, outside app missing, error
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h28\ux-h28-proposed-supervisor.png`: the tile and the
+- `C:\Users\you\splitkeeb\worktrees\_review\h28\ux-h28-proposed-supervisor.png`: the tile and the
   page while starting, restarting (amber crash bar), stopped, needing a newer Hideout, quarantined
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h28\ux-h28-proposed-pages.png`: the page pattern for
+- `C:\Users\you\splitkeeb\worktrees\_review\h28\ux-h28-proposed-pages.png`: the page pattern for
   Mic mute (working), OBS (can't reach) and Corsair iCUE (first run)
 
 ## Research

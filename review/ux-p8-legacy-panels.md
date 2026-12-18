@@ -3,7 +3,7 @@
 Phase 2 row P8 (v3 H3.2, `review/design-phase2-plan.md`). In module mode the Hub (hideout.exe)
 shows the keyboard's state from the facts foxglove.exe publishes, and one way into Foxglove's own
 settings window. Plan only, no code. Review image:
-`C:\Users\fuchs\splitkeeb\worktrees\h-p8-ux\review\ux-p8-legacy-panels-proposed.svg` (drawn
+`C:\Users\you\splitkeeb\worktrees\h-p8-ux\review\ux-p8-legacy-panels-proposed.svg` (drawn
 mockup with the hub's theme tokens, not an egui render).
 
 ## Research and scope

@@ -5,9 +5,11 @@ value comes from the first of these that has it:
 1. an environment variable (`FOXGLOVE_LEFT_SERIAL`, ...: see ENV below);
 2. `tools/local.toml`, looked for in `FOXGLOVE_LOCAL_TOML`, then the checkout's own `tools/`,
    then the workspace's `tools/` (the folder holding the main checkout, e.g.
-   `C:\\Users\\fuchs\\splitkeeb\\tools\\local.toml`);
-3. the defaults below, which are this PC's values, so nothing changes here without the file
-   (except `[identity]`, which is off unless a local.toml or the environment turns it on).
+   `<workspace>\\tools\\local.toml`);
+3. the defaults below: this PC's keyboard serials, and folders worked out from where the
+   checkout is (the workspace is the folder holding the main checkout), so nothing changes
+   here without the file (`[identity]` is off unless a local.toml or the environment turns
+   it on). An empty folder in a local.toml counts as unset.
 
 `tools/local.example.toml` lists every key. From a shell:
     python scripts/local_config.py get worktrees.root
@@ -19,20 +21,21 @@ import subprocess
 import sys
 import tomllib
 
-# This PC's values: the defaults when nothing else says otherwise.
+# This PC's values: the defaults when nothing else says otherwise. The empty folders are
+# worked out by folder_defaults().
 DEFAULTS = {
     'keyboard': {
         'left_serial': '1E89EF085AA8A635',
         'right_serial': '35B4541F78DE9CF8',
     },
     'flash': {
-        'rollback': r'C:\Users\fuchs\splitkeeb\firmware-358c3d0\firmware',
+        'rollback': '',
     },
     'workspace': {
-        'root': r'C:\Users\fuchs\splitkeeb',
+        'root': '',
     },
     'worktrees': {
-        'root': r'C:\Users\fuchs\splitkeeb\worktrees',
+        'root': '',
     },
     # The one exception: off by default, so the repo, CI and other PCs build without identity.
     # app/build.rs reads the same keys (app/src/foxglove/identity_build.rs, #179).
@@ -41,6 +44,9 @@ DEFAULTS = {
         'publisher': '',
     },
 }
+
+# Folder keys: an empty value counts as unset.
+FOLDERS = (('flash', 'rollback'), ('workspace', 'root'), ('worktrees', 'root'))
 
 # Environment variables that override a key.
 ENV = {
@@ -80,6 +86,14 @@ def candidates(env=os.environ, repo=REPO, workspace=None):
         yield Path(ws) / 'tools' / 'local.toml'
 
 
+def folder_defaults(workspace=None, repo=REPO):
+    """The folder defaults, under the folder holding the main checkout (or this checkout)."""
+    ws = Path(workspace or workspace_of(repo) or repo.parent)
+    return {('flash', 'rollback'): str(ws / 'firmware-358c3d0' / 'firmware'),
+            ('workspace', 'root'): str(ws),
+            ('worktrees', 'root'): str(ws / 'worktrees')}
+
+
 def merge(base, over):
     out = {k: dict(v) for k, v in base.items()}
     for section, values in over.items():
@@ -94,11 +108,20 @@ def load(env=os.environ, files=None):
     for path in (files if files is not None else candidates(env)):
         if path.is_file():
             with open(path, 'rb') as f:
-                config = merge(config, tomllib.load(f))
+                over = tomllib.load(f)
+            for section, key in FOLDERS:
+                if isinstance(over.get(section), dict) and over[section].get(key) == '':
+                    del over[section][key]
+            config = merge(config, over)
             break
     for var, (section, key) in ENV.items():
         if env.get(var, '').strip():
             config.setdefault(section, {})[key] = env[var].strip()
+    unset = [(s, k) for s, k in FOLDERS if not config[s][k]]
+    if unset:
+        found = folder_defaults()
+        for section, key in unset:
+            config[section][key] = found[section, key]
     # As build.rs: the variable is on only as "1" (any other value, e.g. "0", is off).
     sparse = config['identity']['sparse']
     if isinstance(sparse, str):

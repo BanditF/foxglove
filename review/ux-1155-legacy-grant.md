@@ -5,7 +5,7 @@ The per-install, revocable user grant that lets the adopted legacy module `foxgl
 `lighting.*`, `art.*`, `screens.*`, `behaviors.*`, `profiles.*`, `focus.*`. Hub decision (11/12,
 #1155): option B, bound to the verified exe path and identity, recorded in `inventory.json`, off by
 default in module mode; A (a catalog entry) is the long-term path. Plan only, no code. Review
-image: `C:\Users\fuchs\splitkeeb\worktrees\h-1155-ux\review\ux-1155-legacy-grant-proposed.svg`
+image: `C:\Users\you\splitkeeb\worktrees\h-1155-ux\review\ux-1155-legacy-grant-proposed.svg`
 (drawn mockup with the hub's theme tokens, not an egui render).
 
 ## Research and scope

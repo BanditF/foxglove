@@ -125,8 +125,8 @@ the gate prints `pr-checks-advisory: N cloud check(s) failing` for them. `main` 
 protection or ruleset that requires them. A local firmware build for firmware-touching PRs is
 tracked in #2009.
 
-Each job makes its own worktree in `C:\Users\fuchs\splitkeeb\worktrees\<name>`:
-`git -C C:/Users/fuchs/splitkeeb/foxglove worktree add -b <branch> ../worktrees/<name> origin/main`.
+Each job makes its own worktree in `C:\Users\you\splitkeeb\worktrees\<name>`:
+`git -C C:/Users/you/splitkeeb/foxglove worktree add -b <branch> ../worktrees/<name> origin/main`.
 Never put one inside the repo, including `.claude/worktrees/`: from a nested `app/`, cargo finds the
 main checkout's workspace and refuses to build. `scripts/clean-worktrees.ps1` frees merged ones.
 Logs and scratch files go in `worktrees\_logs\`, not loose in `worktrees\`; the cleanup prunes

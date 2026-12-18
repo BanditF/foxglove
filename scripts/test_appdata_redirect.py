@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appdata_redirect as ar  # noqa: E402
 
-ASKED = r'C:\Users\fuchs\AppData\Local\Foxglove\flash-history.log'
-COPY = r'C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Foxglove\flash-history.log'
+ASKED = r'C:\Users\someone\AppData\Local\Foxglove\flash-history.log'
+COPY = r'C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Foxglove\flash-history.log'
 
 
 class Rule(unittest.TestCase):
@@ -22,9 +22,9 @@ class Rule(unittest.TestCase):
         self.assertIsNone(ar.redirected(ASKED, '\\\\?\\' + ASKED.upper()))
         self.assertIsNone(ar.redirected(ASKED, r'\\?\D:\Local\Foxglove\flash-history.log'))
         self.assertIsNone(ar.redirected(
-            ASKED, r'\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\RoamingState\x.log'))
+            ASKED, r'\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\RoamingState\x.log'))
         self.assertIsNone(ar.redirected(
-            ASKED, r'\\?\C:\Users\fuchs\AppData\Local\Packages\BanditF.Foxglove_abc\LocalCache\Local\x.log'))
+            ASKED, r'\\?\C:\Users\someone\AppData\Local\Packages\BanditF.Foxglove_abc\LocalCache\Local\x.log'))
 
     def test_the_rule_matches_the_rust_crate(self):
         # crates/redirect keeps the same name for Foxglove's own package.

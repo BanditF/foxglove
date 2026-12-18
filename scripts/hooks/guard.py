@@ -229,7 +229,7 @@ def check_base(call, line, gh=None, branch=None):
 
 def worktree_root(cwd):
     """Where worktrees go: FOXGLOVE_WORKTREES, else `worktrees` beside the main checkout
-    (C:/Users/fuchs/splitkeeb/worktrees). Never inside the repo: cargo walks up from a nested
+    (<workspace>/worktrees). Never inside the repo: cargo walks up from a nested
     app/ into the main checkout's workspace and refuses to build."""
     if os.environ.get('FOXGLOVE_WORKTREES'):
         return Path(os.environ['FOXGLOVE_WORKTREES'])

@@ -85,19 +85,19 @@ mod tests {
     use foxglove_redirect::redirected;
     use std::path::PathBuf;
 
-    const ASKED: &str = r"C:\Users\fuchs\AppData\Roaming\Foxglove\logs\foxglove.log";
+    const ASKED: &str = r"C:\Users\someone\AppData\Roaming\Foxglove\logs\foxglove.log";
 
     /// Measured 11/07 in a Claude shell: the real file under Claude's LocalCache.
     #[test]
     fn another_apps_local_cache_is_a_redirect() {
-        let real = r"\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log";
+        let real = r"\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log";
         let r = redirected(&PathBuf::from(ASKED), real).expect("redirected");
         assert_eq!(r.package, "Claude_pzs8sxrjxfjjc");
         assert_eq!(
             r.path,
-            r"C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log"
+            r"C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log"
         );
-        let line = log_line(&r, Path::new(r"C:\Users\fuchs\AppData\Roaming\Foxglove"));
+        let line = log_line(&r, Path::new(r"C:\Users\someone\AppData\Roaming\Foxglove"));
         assert!(
             line.contains("another app's package (Claude_pzs8sxrjxfjjc)"),
             "{line}"

@@ -128,17 +128,17 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    const ASKED: &str = r"C:\Users\fuchs\AppData\Roaming\Foxglove\logs\foxglove.log";
+    const ASKED: &str = r"C:\Users\someone\AppData\Roaming\Foxglove\logs\foxglove.log";
 
     /// Measured 11/07 in a Claude shell: the real file under Claude's LocalCache.
     #[test]
     fn another_apps_local_cache_is_a_redirect() {
-        let real = r"\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log";
+        let real = r"\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log";
         let r = redirected(&PathBuf::from(ASKED), real).expect("redirected");
         assert_eq!(r.package, "Claude_pzs8sxrjxfjjc");
         assert_eq!(
             r.path,
-            r"C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log"
+            r"C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Foxglove\logs\foxglove.log"
         );
     }
 
@@ -161,10 +161,10 @@ mod tests {
     /// #894: the flasher's history and the lab's injection log, under %LOCALAPPDATA%.
     #[test]
     fn local_app_data_redirects_too() {
-        let asked = PathBuf::from(r"C:\Users\fuchs\AppData\Local\Foxglove\lab-injections.log");
+        let asked = PathBuf::from(r"C:\Users\someone\AppData\Local\Foxglove\lab-injections.log");
         let r = redirected(
             &asked,
-            r"\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Foxglove\lab-injections.log",
+            r"\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Foxglove\lab-injections.log",
         )
         .expect("redirected");
         assert_eq!(r.package, "Claude_pzs8sxrjxfjjc");
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(
             redirected(
                 &asked,
-                r"\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\RoamingState\foxglove.log"
+                r"\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\RoamingState\foxglove.log"
             ),
             None
         );
@@ -205,15 +205,15 @@ mod tests {
         assert_eq!(
             redirected(
                 &asked,
-                r"\\?\C:\Users\fuchs\AppData\Local\Packages\BanditF.Foxglove_abc123\LocalCache\Roaming\Foxglove\logs\foxglove.log"
+                r"\\?\C:\Users\someone\AppData\Local\Packages\BanditF.Foxglove_abc123\LocalCache\Roaming\Foxglove\logs\foxglove.log"
             ),
             None
         );
         // A folder under the package (FOXGLOVE_CONFIG_DIR in %TEMP%) still counts.
-        let temp = PathBuf::from(r"C:\Users\fuchs\AppData\Local\Temp\fg\foxglove.toml");
+        let temp = PathBuf::from(r"C:\Users\someone\AppData\Local\Temp\fg\foxglove.toml");
         assert!(redirected(
             &temp,
-            r"\\?\C:\Users\fuchs\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Temp\fg\foxglove.toml"
+            r"\\?\C:\Users\someone\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\Temp\fg\foxglove.toml"
         )
         .is_some());
     }

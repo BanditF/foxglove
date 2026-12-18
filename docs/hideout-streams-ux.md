@@ -15,14 +15,14 @@ Mockups (Python + Pillow, [`design/mockups/hideout_streams_mockups.py`](design/m
 the tab and supervisor mockups' helpers and `hideout-shell` DARK tokens; one `stream_box()` draws
 every canvas and image state, one `text_stream()` every text state; the script fails under 4.5:1,
 lowest 5.8:1; no window opens):
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h29\ux-h29-proposed-states.png`: every state of a
+- `C:\Users\you\splitkeeb\worktrees\_review\h29\ux-h29-proposed-states.png`: every state of a
   canvas/image stream (connecting, live, back on screen, paused by you, no new frames, stopped
   updating, module restarting, couldn't be shown) and of a text stream (following, scrolled up,
   copy, module restarting)
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h29\ux-h29-proposed-page.png`: the lab sample, a
+- `C:\Users\you\splitkeeb\worktrees\_review\h29\ux-h29-proposed-page.png`: the lab sample, a
   module page with a room map (canvas), a screen preview (image) and an activity log (text), live
   and under the amber crash bar
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h29\ux-h29-proposed-sizing.png`: canvas and image
+- `C:\Users\you\splitkeeb\worktrees\_review\h29\ux-h29-proposed-sizing.png`: canvas and image
   scaling, no layout jump on a new frame size, reduced motion, the pause control
 
 ## Research

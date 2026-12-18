@@ -1,7 +1,7 @@
 """Mockups for the existing plugins as Hideout modules (#975, H2.8). Python + Pillow, no app code.
 
 Run: python docs/design/mockups/hideout_plugin_modules_mockups.py [out_dir]
-Writes ux-h28-proposed-*.png (default: C:/Users/fuchs/splitkeeb/worktrees/_review/h28) and fails if
+Writes ux-h28-proposed-*.png (default: <workspace>/worktrees/_review/h28) and fails if
 any drawn label is under 4.5:1. Reuses the tab and supervisor mockups' helpers and hideout-shell's
 DARK tokens. Every tile is drawn by one function from data (the module's tree), never per plugin.
 """
@@ -15,7 +15,11 @@ from hideout_tabs_mockups import (ACCENT, BG, BORDER, CANVAS, CHROME, DANGER, F,
                                   F_TINY, ICON, ICON_S, MUTED, ON_ACCENT, SURFACE, TEXT, PAIRS, rr, text)
 from hideout_supervisor_mockups import AMBER, AMBER_BG, button  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\worktrees\_review\h28"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "worktrees", "_review", "h28")
 GREEN = (0x7B, 0xD8, 0x8F)
 GREY_FG = (0x9A, 0x92, 0x8B)  # greyed body text on SURFACE (stale view)
 F_BIG = m.font("seguisb.ttf", 26)

@@ -12,9 +12,9 @@ was read.
 Mockups (Python + Pillow, [`design/mockups/hideout_revoked_mockups.py`](design/mockups/hideout_revoked_mockups.py),
 the earlier mockups' helpers and `hideout-shell` DARK tokens; the script fails under 4.5:1, lowest
 5.4:1, and checks the note-cleaning rule):
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h1026\ux-revoked-proposed-states.png`: the page
+- `C:\Users\you\splitkeeb\worktrees\_review\h1026\ux-revoked-proposed-states.png`: the page
   card, sidebar and tab mark, the tile, the Apps page rows, tray menu and icon, the notification
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h1026\ux-revoked-proposed-card.png`: the card with
+- `C:\Users\you\splitkeeb\worktrees\_review\h1026\ux-revoked-proposed-card.png`: the card with
   no note, with a long note cleaned and capped, while checking, after "nothing newer", and with
   no previous version
 

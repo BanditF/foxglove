@@ -92,7 +92,7 @@ impl Rig {
 }
 
 const ME_FILE: &str = r"C:\Program Files\Foxglove\foxglove.exe";
-const OTHER_FILE: &str = r"C:\Users\fuchs\splitkeeb\app-main\foxglove-9f29911.exe";
+const OTHER_FILE: &str = r"C:\Users\someone\splitkeeb\app-main\foxglove-9f29911.exe";
 const GONE_FILE: &str = r"C:\worktrees\_targets\oncall-673-app\release\foxglove.exe";
 const DEV: Option<&str> = Some("a dev build");
 
@@ -376,18 +376,18 @@ fn uninstall_removes_only_this_exes_entries() {
 fn dev_paths_are_recognised() {
     let dev = |p: &str| dev_build(Path::new(p), false).is_some();
     assert!(dev(
-        r"C:\Users\fuchs\splitkeeb\worktrees\_targets\oncall-673-app\release\foxglove.exe"
+        r"C:\Users\someone\splitkeeb\worktrees\_targets\oncall-673-app\release\foxglove.exe"
     ));
     assert!(dev(
-        r"C:\Users\fuchs\splitkeeb\foxglove\app\target\release\foxglove.exe"
+        r"C:\Users\someone\splitkeeb\foxglove\app\target\release\foxglove.exe"
     ));
     assert!(dev(
-        r"C:\Users\fuchs\splitkeeb\worktrees\autostart\app\Target\release\foxglove.exe"
+        r"C:\Users\someone\splitkeeb\worktrees\autostart\app\Target\release\foxglove.exe"
     ));
     assert!(!dev(ME_FILE));
     assert!(!dev(OTHER_FILE));
     assert!(!dev(
-        r"C:\Users\fuchs\AppData\Local\Programs\Foxglove\foxglove.exe"
+        r"C:\Users\someone\AppData\Local\Programs\Foxglove\foxglove.exe"
     ));
     assert!(
         dev_build(Path::new(ME_FILE), true).is_some(),

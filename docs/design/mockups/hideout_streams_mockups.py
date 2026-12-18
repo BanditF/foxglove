@@ -1,7 +1,7 @@
 """Mockups for live streams in panels (#976, H2.9). Python + Pillow, no app code, no window.
 
 Run: python docs/design/mockups/hideout_streams_mockups.py [out_dir]
-Writes ux-h29-proposed-*.png (default: C:/Users/fuchs/splitkeeb/worktrees/_review/h29) and fails if
+Writes ux-h29-proposed-*.png (default: <workspace>/worktrees/_review/h29) and fails if
 any drawn hub label is under 4.5:1. Reuses the tab and supervisor mockups' helpers and
 hideout-shell's DARK tokens. One function per stream kind draws every state from data
 (`stream_box` for canvas and image, `text_stream` for text); nothing is per module. The room map
@@ -19,7 +19,11 @@ from hideout_tabs_mockups import (ACCENT, BG, BORDER, CANVAS, CHROME, F, F_B, F_
                                   ICON, ICON_S, MUTED, ON_ACCENT, SURFACE, TEXT, PAIRS, rr, text)
 from hideout_supervisor_mockups import AMBER, AMBER_BG  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\worktrees\_review\h29"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "worktrees", "_review", "h29")
 F_MONO = m.font("consola.ttf", 13)
 GL = {"play": "\ue768", "pause": "\ue769", "copy": "\ue8c8", "down": "\ue74b", "warn": "\ue7ba",
       "check": "\ue73e", "sync": "\ue895"}

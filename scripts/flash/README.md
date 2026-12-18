@@ -3,7 +3,7 @@
 Python 3.12, standard library only. From the repository root:
 
 ```powershell
-python scripts/flash/foxglove_flash.py --firmware C:\Users\fuchs\splitkeeb\firmware-358c3d0\firmware --dry-run
+python scripts/flash/foxglove_flash.py --firmware C:\Users\you\splitkeeb\firmware-358c3d0\firmware --dry-run
 python scripts/flash/foxglove_flash.py --firmware C:\path\to\firmware
 ```
 
@@ -107,7 +107,7 @@ Hardware enumeration, actual reset/write behavior, and typing require manual
 validation; unit tests use fake devices and synthetic UF2s.
 
 Rollback: use known-good firmware from
-`C:\Users\fuchs\splitkeeb\firmware-358c3d0\firmware\`, left first, test typing,
+`C:\Users\you\splitkeeb\firmware-358c3d0\firmware\`, left first, test typing,
 then right. Do not retry with the oversized image.
 
 Run offline checks with:

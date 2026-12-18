@@ -1,5 +1,5 @@
 # The release gate: everything the Test lab checks before a release, in one report folder.
-#   powershell -File scripts\release-test.ps1 -Firmware C:\Users\fuchs\splitkeeb\firmware-<sha>\firmware
+#   powershell -File scripts\release-test.ps1 -Firmware C:\Users\you\splitkeeb\firmware-<sha>\firmware
 # 1. UF2 preflight of both halves (scripts/flash, --dry-run: reads files only, never flashes).
 # 2. The ZMK simulator's CI run for this commit (zmk-sim.yml, read with gh; #627's activity-relay).
 # 3. How each half shows up on USB (foxglove-lab usb).

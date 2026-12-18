@@ -28,7 +28,7 @@ the secret into a private temp file and deletes when the step ends.
 
 ## The user's steps
 
-Run the commands in PowerShell, in `C:\Users\fuchs\splitkeeb\foxglove`, on an up-to-date `main`.
+Run the commands in PowerShell, in `C:\Users\you\splitkeeb\foxglove`, on an up-to-date `main`.
 `E:\foxglove-keys` stands for a folder on a USB stick; any folder outside the repository works.
 
 ### 1. Turn on GitHub Pages

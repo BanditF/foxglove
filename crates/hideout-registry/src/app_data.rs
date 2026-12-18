@@ -374,7 +374,7 @@ mod tests {
         assert!(check_root(Path::new(r"C:\Users\a\AppData\Local\Hideout\app-data\x")).is_ok());
         assert!(check_root(Path::new(r"relative\x")).is_err());
         assert!(check_root(Path::new(r"C:\a\..\b")).is_err());
-        assert!(check_root(Path::new(r"C:\USERS\FUCHS~1\x")).is_err());
+        assert!(check_root(Path::new(r"C:\USERS\SOMEON~1\x")).is_err());
         assert!(check_root(Path::new(r"\\server\share\x")).is_err());
         assert!(check_root(Path::new(r"\\?\UNC\server\share\x")).is_err());
         assert!(check_root(Path::new(r"\\.\C:\x")).is_err());

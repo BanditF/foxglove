@@ -9,9 +9,9 @@ public docs; no code under `app/` was read.
 
 Mockups (Python + Pillow, [`design/mockups/hideout_bisect_mockups.py`](design/mockups/hideout_bisect_mockups.py),
 the supervisor and tab mockups' helpers and `hideout-shell` DARK tokens; the script fails under 4.5:1):
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h1033\ux-bisect-proposed-rounds.png`: the banner
+- `C:\Users\you\splitkeeb\worktrees\_review\h1033\ux-bisect-proposed-rounds.png`: the banner
   link, a round in progress (bar, sidebar, Apps page), between rounds, the tray
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h1033\ux-bisect-proposed-results.png`: found it,
+- `C:\Users\you\splitkeeb\worktrees\_review\h1033\ux-bisect-proposed-results.png`: found it,
   couldn't find one, closed with nothing on, one module only, the "did it close by itself" question
 
 This replaces the earlier sketch (an always-on-top window asking "Still broken?" each step): the

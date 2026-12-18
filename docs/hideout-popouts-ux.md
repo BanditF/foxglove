@@ -13,11 +13,11 @@ Mockups (Python + Pillow, no window opened,
 [`design/mockups/hideout_popouts_mockups.py`](design/mockups/hideout_popouts_mockups.py), the tab
 and supervisor mockups' helpers and `hideout-shell` DARK tokens; the script fails under 4.5:1,
 lowest 5.4:1):
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h211\ux-h211-proposed-windows.png`: the hub with
+- `C:\Users\you\splitkeeb\worktrees\_review\h211\ux-h211-proposed-windows.png`: the hub with
   placeholder tabs, two pop-outs (one kept on top, its More menu open), the taskbar group
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h211\ux-h211-proposed-gestures.png`: pop out from
+- `C:\Users\you\splitkeeb\worktrees\_review\h211\ux-h211-proposed-gestures.png`: pop out from
   the tab menu, drag a tab out, drag a window back onto the strip, the keyboard
-- `C:\Users\fuchs\splitkeeb\worktrees\_review\h211\ux-h211-proposed-states.png`: module states in
+- `C:\Users\you\splitkeeb\worktrees\_review\h211\ux-h211-proposed-states.png`: module states in
   a pop-out, Hideout in the tray with a pop-out open, placement per screen and the fallback
 
 ## Research

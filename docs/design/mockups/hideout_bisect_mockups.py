@@ -1,7 +1,7 @@
 """Mockups for finding the module that breaks Hideout (safe-mode bisect, #1033). Python + Pillow, no app code.
 
 Run: python docs/design/mockups/hideout_bisect_mockups.py [out_dir]
-Writes ux-bisect-proposed-*.png (default: C:/Users/fuchs/splitkeeb/worktrees/_review/h1033) and
+Writes ux-bisect-proposed-*.png (default: <workspace>/worktrees/_review/h1033) and
 fails if any drawn label is under 4.5:1. Reuses the supervisor and tab mockups' helpers and
 hideout-shell's DARK tokens. Window-free: draws to files only.
 """
@@ -15,7 +15,11 @@ from hideout_tabs_mockups import (ACCENT, BG, BORDER, CANVAS, CHROME, F, F_B, F_
                                   ON_ACCENT, SURFACE, TEXT, MUTED, PAIRS, rr, text)
 from hideout_supervisor_mockups import AMBER, AMBER_BG, button, module_list  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\worktrees\_review\h1033"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "worktrees", "_review", "h1033")
 
 
 def bar(d, x, y, w, title, lines, buttons, links=()):

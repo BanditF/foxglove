@@ -1,7 +1,7 @@
 """Mockups for the knob's "Hide from knob" (#952). Python + Pillow, no app code.
 
 Run: python docs/design/mockups/knob_exclude_mockups.py [out_dir]
-Writes ux-knob-exclude-proposed-*.png (default: C:/Users/fuchs/splitkeeb/review/knob-exclude) and
+Writes ux-knob-exclude-proposed-*.png (default: <workspace>/review/knob-exclude) and
 fails if any drawn label is under 4.5:1. Colours are Foxglove's DARK tokens (app theme.rs:
 ground, surface, surface_raised, line, muted) with the Bandit orange.
 """
@@ -13,7 +13,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hideout_tabs_mockups as m  # noqa: E402  (font, contrast, rounded boxes)
 from hideout_tabs_mockups import F, F_B, F_H, F_S, F_TINY, ICON, ICON_S, rr  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\review\knob-exclude"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "review", "knob-exclude")
 GROUND = (0x0E, 0x12, 0x11)
 SURFACE = (0x16, 0x1C, 0x1A)
 RAISED = (0x1D, 0x24, 0x22)

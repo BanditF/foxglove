@@ -11,12 +11,12 @@ Mockups (Python + Pillow,
 [`design/mockups/screen_ambient_mockups.py`](design/mockups/screen_ambient_mockups.py), Foxglove's
 DARK tokens; the script fails under 4.5:1, lowest 5.42:1). Copies are in
 [`design/images/screen-ambient/`](design/images/screen-ambient/).
-- `C:\Users\fuchs\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-1-consent.png`: the
+- `C:\Users\you\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-1-consent.png`: the
   Scenes page with Screen glow picked, and the permission card after the first Start
-- `C:\Users\fuchs\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-2-running.png`: the
+- `C:\Users\you\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-2-running.png`: the
   room map while it runs (edge strips, a line from each device to its edge), the Effect card with
   Smoothing and "Stop allowing"
-- `C:\Users\fuchs\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-3-tray.png`: the tray
+- `C:\Users\you\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-3-tray.png`: the tray
   icon's eye, the tooltip, the tray panel's Screen glow row, and that row while a gate holds it
 
 ## Research
@@ -296,6 +296,6 @@ The user-guide entry goes under Scenes, after Effect:
 4. **Default:** **off and not allowed** (pick, as the issue recommends). Not a question unless the
    Hub wants it on by default; reading the whole screen should never start unasked.
 
-Images for all four: `C:\Users\fuchs\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-1-consent.png`
+Images for all four: `C:\Users\you\splitkeeb\review\screen-ambient\ux-screen-ambient-proposed-1-consent.png`
 (permission), `...-2-running.png` (map and smoothing), `...-3-tray.png` (indicator and gates), all in
-`C:\Users\fuchs\splitkeeb\review\screen-ambient\`.
+`C:\Users\you\splitkeeb\review\screen-ambient\`.
