@@ -184,6 +184,62 @@ fn the_picture_is_drawn_from_its_asset_at_the_place_its_image_says() {
     }
 }
 
+#[test]
+fn a_clear_picture_reads_on_either_page() {
+    let label = "Picture from Claude, 120 by 120";
+    let paper = [0xfa, 0xf8, 0xf6];
+    let ink = [0x17, 0x15, 0x14];
+    // Each page: the mark's colour, and what must be behind it on the dark and light theme.
+    // A black mark gets a light plate on dark, a white one a dark plate on light.
+    let cases = [
+        ("clear", [0u8; 3], paper, paper),
+        ("clear-white", [255; 3], ink, ink),
+    ];
+    for (page, mark, behind_dark, behind_light) in cases {
+        for ppp in [1.0, 1.5] {
+            for (theme, behind, bg) in [
+                (ThemeChoice::Dark, behind_dark, ink),
+                (ThemeChoice::Light, behind_light, paper),
+            ] {
+                let what = format!("{page} {ppp} {theme:?}");
+                let mut b = shown(page, REVIEW);
+                // The shell's fonts and metrics, as the rasteriser lays the page out, so the
+                // bounds are where the texels are.
+                install_fonts(&b.ctx);
+                set_theme(&b.ctx, theme);
+                b.frames();
+                b.frames();
+                let at = bounds_of(&b, label);
+                let (w, h) = (scaled(REVIEW.0, ppp), scaled(REVIEW.1, ppp));
+                let draw = |c: &egui::Context| b.hub.frame(c);
+                let settled = vec![Vec::new(); 60];
+                let Some(rgba) = rasterise_scaled(theme, ppp, (w, h), settled, draw) else {
+                    eprintln!("no system font; render test skipped");
+                    return;
+                };
+                let px = |p: egui::Pos2| -> [u8; 3] {
+                    let (x, y) = ((p.x * ppp) as usize, (p.y * ppp) as usize);
+                    let i = (y * w as usize + x) * 4;
+                    [rgba[i], rgba[i + 1], rgba[i + 2]]
+                };
+                let near = |got: [u8; 3], want: [u8; 3], where_: &str| {
+                    let near = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 6);
+                    assert!(near, "{what} {where_}: {got:?}, want {want:?}");
+                };
+                near(px(at.left_center() - egui::vec2(6.0, 0.0)), bg, "the page");
+                // 3 px inside a corner, where the picture itself is clear.
+                let corner = px(at.left_top() + egui::vec2(3.0, 3.0));
+                near(corner, behind, "the corner");
+                let centre = px(at.center());
+                near(centre, mark, "the mark");
+                let rgb = |c: [u8; 3]| crate::theme::Rgb(c[0], c[1], c[2]);
+                let ratio = crate::theme::contrast(rgb(centre), rgb(corner));
+                assert!(ratio >= 3.0, "{what}: {ratio}");
+            }
+        }
+    }
+}
+
 /// The bounds of every node of `role` that reads `text`, top first, in points.
 fn rects_of(b: &Bench, role: Role, text: &str) -> Vec<egui::Rect> {
     let mut out: Vec<egui::Rect> = b
