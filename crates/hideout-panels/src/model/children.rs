@@ -888,7 +888,12 @@ impl PanelHost {
     fn add_child(&mut self, key: &PanelKey, parent: &str, title: &str, used: u64) -> usize {
         self.children.closed.retain(|k| k != key);
         self.closed.remove(key);
-        self.views.entry(key.clone()).or_default();
+        // A page the user opens: nothing in its first tree appears (`focus_on_show`).
+        self.views
+            .entry(key.clone())
+            .or_default()
+            .show
+            .forget_tree();
         let icon = self
             .panel(&PanelKey::new(&key.module, parent))
             .map(|p| p.icon.clone())
@@ -1097,6 +1102,8 @@ impl PanelHost {
         let view = self.views.entry(key.clone()).or_default();
         view.registered(old, &tree);
         view.rebuilt(&tree);
+        view.show
+            .tree(&tree, !self.told_visibility || self.shown.contains(&key));
         self.secrets_typed.drop_panel(&key);
         if let Some(title) = title.and_then(|t| clean_line(t, TITLE_CHARS)) {
             p.title = title;
@@ -1118,6 +1125,9 @@ impl PanelHost {
     fn drop_child_tree(&mut self, i: usize, phase: ChildPhase) {
         let key = self.panels[i].key.clone();
         self.forget_panel(&key);
+        if let Some(v) = self.views.get_mut(&key) {
+            v.show.forget_tree();
+        }
         let p = &mut self.panels[i];
         // Nothing is opening any more: a page no one named takes the app's name. A gone page
         // never keeps its old title (v1.38).

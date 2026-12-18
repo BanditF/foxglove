@@ -69,6 +69,8 @@ pub struct ViewState {
     pub refocus: Option<String>,
     /// The frame `refocus` was asked in: a line that is not drawn within a few frames drops it.
     pub refocus_frame: u64,
+    /// `focus_on_show` (v1.54): what appeared, where the hub put the focus, and the limits.
+    pub(crate) show: crate::show_focus::Show,
     /// The `launch` entry whose cold button holds the keyboard focus (the hub-made page, v1.30).
     pub cold_focus: Option<String>,
     /// The entry whose button in the app's own page takes the focus when it replaces the cold
@@ -122,6 +124,7 @@ impl ViewState {
         for op in ops.iter().filter(|o| o.op == PatchOpKind::Insert) {
             let sub = op.tree.clone().map(serde_json::from_value::<Node>);
             if let Some(Ok(sub)) = sub {
+                self.show.inserted(&sub);
                 self.arrived(&sub);
             }
         }

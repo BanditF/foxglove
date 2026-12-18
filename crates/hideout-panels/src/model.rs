@@ -378,6 +378,8 @@ pub struct PanelHost {
     activity_out: Vec<(String, UiActivity)>,
     /// The page panels on screen, from the last [`PanelHost::set_visible`].
     shown: Vec<PanelKey>,
+    /// [`PanelHost::set_visible`] was called, so `shown` says what is on screen.
+    told_visibility: bool,
     /// The tray panel is open: its tiles are `visible` (5.9, v1.4).
     tray_open: bool,
     /// Tiles the user hid (Edit tiles): `hidden` even while the tray panel is open.
@@ -555,6 +557,7 @@ impl PanelHost {
             activity_sent: HashMap::new(),
             activity_out: Vec::new(),
             shown: Vec::new(),
+            told_visibility: false,
             tray_open: false,
             hidden_tiles: HashSet::new(),
             manifests: BTreeMap::new(),
@@ -1282,6 +1285,17 @@ impl PanelHost {
             let drawn = kept.filter(|o| !matches!(o.state, PanelState::Rejected(_)));
             view.registered(drawn.map(|o| &o.tree), &p.tree);
             view.rebuilt(&p.tree);
+            let in_sight = Self::in_sight(
+                (
+                    self.told_visibility,
+                    &self.shown,
+                    self.tray_open,
+                    &self.hidden_tiles,
+                ),
+                &key,
+                p.slot,
+            );
+            view.show.tree(&p.tree, in_sight);
             // The hub's page gave way to the app's own: the focus on its button follows to the
             // app's button for the same entry (v1.30).
             if old.iter().any(|o| o.key == key && o.cold) {
@@ -1463,7 +1477,18 @@ impl PanelHost {
         // A field that is gone, or no longer `secret`, keeps nothing typed.
         self.secrets_typed
             .retain(|k, node| k != &key || secret.contains(node));
+        let in_sight = Self::in_sight(
+            (
+                self.told_visibility,
+                &self.shown,
+                self.tray_open,
+                &self.hidden_tiles,
+            ),
+            &key,
+            self.panels[i].slot,
+        );
         if let Some(v) = self.views.get_mut(&key) {
+            v.show.tree(&self.panels[i].tree, in_sight);
             for node in tree::touched(ops) {
                 v.optimistic.remove(node);
             }
@@ -1595,6 +1620,20 @@ impl PanelHost {
         }
     }
 
+    /// Whether the panel is on screen, for what appears in it (`focus_on_show`). A host that was
+    /// never told what is shown takes every panel to be.
+    fn in_sight(
+        (told, shown, tray_open, hidden_tiles): (bool, &[PanelKey], bool, &HashSet<PanelKey>),
+        key: &PanelKey,
+        slot: Slot,
+    ) -> bool {
+        match slot {
+            _ if !told => true,
+            Slot::Tile => tray_open && !hidden_tiles.contains(key),
+            _ => shown.contains(key),
+        }
+    }
+
     /// The content area changed: `shown` is the page panel on screen, if any. Every other page
     /// panel is `hidden` (5.9). Queues a `ui.visibility` for each panel whose state changed.
     pub fn set_shown(&mut self, shown: Option<&PanelKey>) {
@@ -1614,7 +1653,11 @@ impl PanelHost {
         // A panel that leaves the screen drops what was typed in its `secret` fields (v1.31).
         for gone in self.shown.iter().filter(|k| !shown.contains(k)) {
             self.secrets_typed.drop_panel(gone);
+            if let Some(v) = self.views.get_mut(gone) {
+                v.show.hidden();
+            }
         }
+        self.told_visibility = true;
         self.shown = shown.to_vec();
         self.children_shown(shown);
         self.sync_visibility();

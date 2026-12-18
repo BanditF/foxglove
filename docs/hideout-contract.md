@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.53** (v1.52 plus `gap` on a `column`, an optional tighter spacing so a caption stays with its picture, hub stays 1.18; v1.52 was v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.54** (v1.53 plus `focus_on_show` on a `live` value or a one-line `markdown` heading, announced and, when the keyboard is free, focused as it appears, hub stays 1.18, #2059; v1.53 was v1.52 plus `gap` on a `column`, an optional tighter spacing so a caption stays with its picture, hub stays 1.18; v1.52 was v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.54** (#2059, a card that appears can take the focus), hub stays **1.18**: the prop
+  `focus_on_show` on a `live` value or a one-line `markdown` heading (§5.2). Drawing and focus
+  only: no new message, call, field, permission, manifest key or error id. An older hub ignores
+  it, so no app needs a newer hub for it, and no app may rely on it.
 - **1.53** (#2065, a caption stays with its picture), hub stays **1.18**: the `column` prop `gap`
   (§5.2). Drawing only for the hub: no new message, permission or manifest key. An older hub
   ignores it and draws the usual gap, with the page still in order, so no app needs a newer hub
@@ -2030,6 +2034,40 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   isn't a string is ignored (the hub does not validate it). The focus
   request lasts a few frames, so a node drawn later does not take it. Optional, so an older hub
   ignores it.
+- **`focus_on_show` (v1.54, #2059)** on a `value` with `live: true`, or on a `markdown` node that
+  is one heading line: `true` asks the hub to tell the user about the node when it first appears,
+  and, when the keyboard is free, to move the focus to it. Anything but `true`, or on any other
+  node, is ignored. What must hold:
+  - **First appearance only.** A node's id arriving in a panel's tree in an update after the first
+    tree the panel showed in this hub run (an id that was not in the tree before, or came back
+    after it left). A node in the first tree (the cached draw at start, §2.4, or the first
+    registration), a re-registration that keeps the id, a patch that keeps it, a patch that only
+    adds the prop, and a page the user opens on it are not appearances, nor is a node that a
+    re-registration moves under another parent. The hub acts in the first
+    draws of the appearance (the window `focus_after` already has), and never later: a node in a
+    closed section, an unselected tab or a page that is not shown when it arrives is never
+    focused, also when the user shows it later.
+  - **Announced.** At its appearance the hub has a screen reader say the node's words (its `name`
+    when it has one) politely: it waits for what is being said, it does not interrupt. When the
+    focus moves to the node, the focus itself says them: the node is then no live region until
+    its words change, so they are not read twice.
+  - **The focus moves only when all hold:** the panel is shown in front (its page or pop-out window
+    is on screen and is the window with the system focus); no dialog, menu or list of the hub is
+    open; the last input in that window was a key, not a pointer; and the keyboard focus is nowhere
+    or still on the node the hub moved it to in that panel (`focus_after` or an earlier
+    `focus_on_show`), not moved since. Never while the focus is in a text field anywhere in the
+    window, on the hub's own controls, or in another panel. A take in the same draws as a pending
+    `focus_after` of that panel wins over it. Two such nodes in one draw: the first in tree order
+    is focused, the other is only announced.
+  - **Never more:** the hub never raises, restores or activates a window for it, never moves the
+    focus between windows, never presses, clicks or sends anything, and tells the app nothing (no
+    event says whether the focus moved).
+  - **Limits per panel:** at most one move in any 10 seconds and three moves until the user's next
+    own key or click in that panel; at most one announcement in any 5 seconds (the two nodes of one
+    draw above share one). A move or announcement over a limit is dropped, not kept for later.
+  - An older hub ignores the prop. An app MUST NOT rely on it: what is asked must make sense and
+    be reachable with Tab without it, and a button that starts the work keeps its own
+    `focus_after`.
 - **`value` (#1429)** on `meter`: absent or `null` means no reading. The bar keeps its place and
   isn't drawn, so a missing reading never shows as 0; a `label` is drawn as plain text there
   instead. Send `null`, never 0, for a reading you don't have.
