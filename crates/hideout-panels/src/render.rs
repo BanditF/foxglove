@@ -712,6 +712,33 @@ pub fn plain_rows(ui: &mut Ui) {
     ui.visuals_mut().widgets = plain;
 }
 
+/// The width of the keyboard focus ring of a tab or a list row.
+pub const RING_WIDTH: f32 = 2.0;
+
+/// The keyboard focus ring of a tab or a list row (#1819): [`RING_WIDTH`] painted inside `r`,
+/// over the quiet 1 px border of [`plain_rows`], so nothing moves. It is in the accent. On a row
+/// whose selected fill is the accent itself it is in the colour of the words on it, set in by its
+/// own width: at the very edge it would only look like a smaller row. `selection.stroke` is only
+/// read: it is also the colour of selected text.
+pub fn row_ring(ui: &Ui, r: &egui::Response, selected: bool) {
+    if !r.has_focus() {
+        return;
+    }
+    let v = ui.visuals();
+    let accent = v.hyperlink_color;
+    let (rect, color) = if selected && v.selection.bg_fill == accent {
+        (r.rect.shrink(RING_WIDTH), v.selection.stroke.color)
+    } else {
+        (r.rect, accent)
+    };
+    ui.painter().rect_stroke(
+        rect,
+        v.widgets.active.corner_radius,
+        Stroke::new(RING_WIDTH, color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// `top` (premultiplied, maybe translucent) drawn over the opaque `fill`.
 fn over(top: Color32, fill: Color32) -> Color32 {
     let k = 1.0 - f32::from(top.a()) / 255.0;
@@ -1669,9 +1696,10 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     combo.show_ui(ui, |ui| {
                         ui.visuals_mut().widgets = plain.clone();
                         for o in &options {
-                            if ui.selectable_label(o == &current, o).clicked()
-                                && (repick || o != &current)
-                            {
+                            let selected = o == &current;
+                            let r = ui.selectable_label(selected, o);
+                            row_ring(ui, &r, selected);
+                            if r.clicked() && (repick || !selected) {
                                 d.emit(&n.id, "change", Value::String(o.clone()), true);
                             }
                         }
@@ -1711,7 +1739,9 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             d.scrolled(ui, n, 240.0, |ui, d| {
                 plain_rows(ui);
                 for (i, it) in items.iter().enumerate() {
-                    if ui.selectable_label(selected == Some(i), it).clicked() {
+                    let r = ui.selectable_label(selected == Some(i), it);
+                    row_ring(ui, &r, selected == Some(i));
+                    if r.clicked() {
                         d.emit(&n.id, "select", Value::from(i), true);
                     }
                 }
@@ -2175,6 +2205,7 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 .unwrap_or(&c.id)
                 .to_string();
             let mut r = ui.selectable_label(i == chosen, name);
+            row_ring(ui, &r, i == chosen);
             if keys && i < crate::tab_keys::KEYS.len() {
                 r = r.on_hover_text(format!("Alt+{}", i + 1));
             }
@@ -2234,7 +2265,7 @@ fn tabs(ui: &mut Ui, n: &Node, d: &mut Draw) {
 /// A one-line field as tall as the button beside it (#1819): the kit's control height, with the
 /// text centred in it. Without this the field is its text plus its margin (23 px) next to a
 /// 32 px button.
-fn one_line<'a>(ui: &Ui, edit: egui::TextEdit<'a>) -> egui::TextEdit<'a> {
+pub(crate) fn one_line<'a>(ui: &Ui, edit: egui::TextEdit<'a>) -> egui::TextEdit<'a> {
     edit.min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
         .vertical_align(egui::Align::Center)
 }

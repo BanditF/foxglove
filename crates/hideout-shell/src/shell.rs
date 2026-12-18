@@ -2966,6 +2966,7 @@ impl Hub {
                 let search = ui
                     .add_sized(size, egui::Button::new(glyph))
                     .on_hover_text(SEARCH_NAME);
+                hideout_panels::render::row_ring(ui, &search, false);
                 ui.ctx()
                     .accesskit_node_builder(search.id, |n| n.set_label(SEARCH_NAME));
                 if search.clicked() && !self.palette.open {
@@ -3007,6 +3008,7 @@ impl Hub {
                 |ui| ui.add_sized(size, egui::Button::selectable(selected, glyph)),
             )
             .inner;
+        hideout_panels::render::row_ring(ui, &resp, selected);
         let (said, tip) = match (&off, &e.look) {
             (Some(name), _) => {
                 let said = hideout_supervisor::bisect::words::off_for_round(name);

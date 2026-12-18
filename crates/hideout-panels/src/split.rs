@@ -313,6 +313,7 @@ pub(crate) fn page(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) -> DrawRep
             crate::render::plain_rows(ui);
             for (i, (id, title)) in split.panes.iter().enumerate() {
                 let r = ui.selectable_label(i == shown, title);
+                crate::render::row_ring(ui, &r, i == shown);
                 report.rects.insert(format!("{}#{id}", split.id), r.rect);
                 if r.clicked() && i != shown {
                     state.shown = i;

@@ -1139,7 +1139,7 @@ fn row_ground(
         ui.painter().rect_stroke(
             rect,
             f32::from(crate::kit::RADIUS),
-            egui::Stroke::new(1.5_f32, c(t.accent)),
+            egui::Stroke::new(hideout_panels::render::RING_WIDTH, c(t.accent)),
             egui::StrokeKind::Inside,
         );
     }
