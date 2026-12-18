@@ -1,0 +1,5 @@
+# Under cargo nextest (scripts/check.ps1 uses it when installed) a test still running after ten
+# minutes is killed and fails by name (#2093). check.ps1 also limits each whole test run, with or
+# without nextest (scripts/run_limited.py).
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
