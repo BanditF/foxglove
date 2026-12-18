@@ -1164,3 +1164,42 @@ fn an_unload_that_runs_after_the_next_conversation_started_is_dropped() {
     assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
     assert_eq!(w.machine.ours().len(), 1);
 }
+
+/// (#2086) A warm-up begun after the close keeps the model from the closed engine's late unload,
+/// whichever of the two gets the route's lock first, and the idle time still unloads it.
+#[test]
+fn an_unload_that_runs_after_a_warm_up_began_is_dropped_and_the_idle_time_unloads() {
+    let w = world("late-unload-warm");
+    let route = Arc::new(Mutex::new(LocalRoute::new(LocalSpec::shipped())));
+    let (mut app, warm) = app_on(&w, &quick(), None, route.clone());
+    visible(&mut app);
+    let id = send_new(&mut app, &w, "hello");
+    until(&mut app, "the first reply", |a| replied(a, &id, 0));
+    // The model goes on the idle time, so a warm-up has something to do; the engine lives.
+    spin_down(&w, &mut app, 120);
+    let mut held = route.lock().unwrap();
+    // Loaded again with the warm-up still cold: there is a model of ours to lose.
+    let stop = AtomicBool::new(false);
+    assert!(held.prepare(&*w.machine, false, &stop, &mut |_| {}).is_ok());
+    assert!(delete(&mut app, &id)
+        .iter()
+        .all(|m| m.get("error").is_none()));
+    assert_eq!(app.releases_pending(), 1);
+    assert!(warm.begin());
+    drop(held);
+    until(&mut app, "the unload's end and the warm-up", |a| {
+        a.releases_pending() == 0 && matches!(warm.warmth(), Warmth::Ready { .. })
+    });
+    assert_eq!(w.machine.of("unload").len(), 1, "{:?}", w.machine.runs());
+    assert_eq!(w.machine.ours().len(), 1);
+    pass(&w, &mut app, 120);
+    assert!(w.machine.wait_for("unload", 2), "{:?}", w.machine.runs());
+}
+
+/// The hub's confirmed Delete on `id`'s row.
+fn delete(app: &mut Service, id: &str) -> Vec<Value> {
+    hub(
+        app,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    )
+}

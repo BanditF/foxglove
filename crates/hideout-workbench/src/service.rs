@@ -378,13 +378,14 @@ impl Engine {
 }
 
 /// (#2086) The unload of a closed engine's model, off the app's loop: decided and done under the
-/// route's lock, and dropped when a start claimed the model since (`unclaimed` is false). The
-/// warm-up goes cold in the same step as the decision, so a later claim is never handed the
-/// model that is going: it prepares again, which waits for this lock.
-fn release_unclaimed(setup: &Setup, warm: Option<&Warm>, unclaimed: impl Fn() -> bool) {
+/// route's lock, and dropped when a start claimed the model since (`unclaimed` is false) or a
+/// warm-up runs or began since (`warm` comes with [`Warm::runs`] as it was at the close). With
+/// no warm-up running, the warm-up goes cold in the same step as the decision, so a later claim
+/// is not handed the model that is going: it prepares again, which waits for this lock.
+fn release_unclaimed(setup: &Setup, warm: Option<&(Warm, u64)>, unclaimed: impl Fn() -> bool) {
     let mut route = setup.route();
     let go = match warm {
-        Some(w) => w.release_if(&unclaimed),
+        Some((w, run)) => w.release_if(&unclaimed, *run),
         None => unclaimed(),
     };
     if !go {
@@ -392,7 +393,7 @@ fn release_unclaimed(setup: &Setup, warm: Option<&Warm>, unclaimed: impl Fn() ->
     }
     route.release(&*setup.machine);
     // (A3 S2b) A warm-up that got ready before the unload and said so since is cold too.
-    if let Some(w) = warm {
+    if let Some((w, _)) = warm {
         w.released();
     }
 }
@@ -500,7 +501,7 @@ pub struct Service {
     /// (#2086) Counts the starts on this PC's route: each claims the model before its thread
     /// runs. An unload decided at one count is done only while the count is still that one.
     claims: Arc<AtomicU64>,
-    /// (#2086) Unloads of a closed engine still to be done or dropped.
+    /// (#2086) Unloads of a closed engine still to be done or dropped (read by tests).
     releases: usize,
     /// (G2a) The role a conversation's start began with, kept from `start_engine` until its turn
     /// is released ([`Service::warm_turn_ended`]).
@@ -3336,7 +3337,7 @@ impl Service {
         }
         let release = release && self.local_runners_none();
         let setup = self.setup.clone().filter(|_| release);
-        let warm = self.warm().cloned();
+        let warm = self.warm().map(|w| (w.clone(), w.runs()));
         // (#2086) No engine on this PC's route now; true until the next start claims.
         let claims = self.claims.clone();
         let at = claims.load(Ordering::SeqCst);
