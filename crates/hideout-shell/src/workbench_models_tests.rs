@@ -100,7 +100,7 @@ fn section(b: &Bench, own: &str) -> Value {
     find(&b.v["own"][own]).unwrap_or_else(|| panic!("{own}: no Models section"))
 }
 
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 10] = [
     ("g5-models-list", "page_list"),
     ("g5-models-missing", "page_missing"),
     ("g5-models-video-two", "page_video_two"),
@@ -108,6 +108,9 @@ const PAGES: [(&str, &str); 7] = [
     ("g5-models-use-answer-missing", "page_use_answer_missing"),
     ("g5-models-disk-unknown", "page_disk_unknown"),
     ("g5-models-show-failed", "page_show_failed"),
+    ("g5-models-busy-making", "page_busy_making"),
+    ("g5-models-busy-waiting", "page_busy_waiting"),
+    ("g5-models-shared", "page_files_shared"),
 ];
 
 #[test]
@@ -174,6 +177,10 @@ fn renders_the_models_section_for_review() {
     }
     let mut b = shown("png-narrow", "page_list", false, NARROW);
     if !draw_narrow("g5-narrow-models-list", &mut b) {
+        return;
+    }
+    let mut b = shown("png-shared", "page_files_shared", true, (REVIEW.0, 3000));
+    if !draw_for_review("g5-models-files-shared", &mut b) {
         return;
     }
     // The Files lists open at 730 px, 100% and 150%: every long name wraps, none is cut off.

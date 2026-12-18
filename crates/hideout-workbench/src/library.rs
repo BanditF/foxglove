@@ -17,7 +17,10 @@
 //!   if nothing were stored.
 //! - Show files asks the shell for the models folder only after the same checks the outputs
 //!   folder has; it runs off the app's thread and its answer comes back as one input.
-//! - Nothing here deletes anything: Delete is the next part (it needs its own review).
+//! - A model the job store is making a video with, or has a video waiting for, says so; a file
+//!   on this PC that another model also lists says which.
+//! - Nothing here deletes anything: [`plan`] only works out, from what was already read, what a
+//!   delete would remove. Delete itself is the next part (it needs its own review).
 //! - No poll and no timer: the disk is read when the section is first drawn and when the page
 //!   comes into sight again.
 
@@ -31,6 +34,7 @@ use crate::download::disk::{is_reparse, Disk, RealDisk};
 use crate::download::request::Request;
 use crate::download::words::bytes_words;
 use crate::generate::files::{self, Opener, Outcome};
+use crate::generate::store::Busy;
 use crate::page::{heading, node, toned, with_children};
 use crate::route_comfy::pin::{Download, Pin, VideoModel};
 
@@ -54,6 +58,8 @@ pub mod words {
     pub const SHOW_FILES: &str = "Show files";
     pub const USE_FOR_VIDEOS: &str = "Use for videos";
     pub const USED_TAG: &str = " · Used for videos";
+    pub const MAKING_TAG: &str = " · Making a video now";
+    pub const WAITING_TAG: &str = " · A video is waiting for it";
     pub const STALE: &str = "The list of models changed, so nothing was picked. Pick again.";
 
     /// "Models use {a}. {f} free on drive {letter}." and its other readings; `drive` is `C:`.
@@ -115,6 +121,16 @@ pub mod words {
         }
     }
 
+    /// " · also used by {other}", after the line of a file on this PC that other models list.
+    pub fn also_used_by(others: &[&str]) -> String {
+        let names = match others {
+            [] => return String::new(),
+            [one] => one.to_string(),
+            [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        };
+        format!(" · also used by {names}")
+    }
+
     /// S80, the model is on this PC.
     pub fn now_used(model: &str) -> String {
         format!("{model} is now used for videos.")
@@ -147,6 +163,86 @@ impl Sizes for RealSizes {
         let m = std::fs::symlink_metadata(path).ok()?;
         (m.is_file() && !is_reparse(&m)).then_some(m.len())
     }
+}
+
+/// What a delete of one model would remove and keep. Worked out from sizes already read: no
+/// file is looked at, let alone touched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletePlan {
+    /// The model's files on this PC that no other model on this PC needs, in the data's order.
+    /// None: there is nothing to offer a delete for.
+    pub goes: Vec<Going>,
+    /// The model's files on this PC that another model on this PC needs.
+    pub stays: Vec<Kept>,
+    /// The sizes of `goes`, added up.
+    pub frees: u64,
+    /// Why the delete would not run now; never set when nothing would go.
+    pub refusal: Option<Busy>,
+    /// The model is the one the videos use.
+    pub used: bool,
+}
+
+/// A file that would go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Going {
+    /// The `[[download]]` id.
+    pub file: String,
+    /// Its size on disk.
+    pub bytes: u64,
+}
+
+/// A file that would stay, and the title of the model (the first by rank) it stays for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub file: String,
+    pub other: String,
+}
+
+/// What deleting model `id` would come to. `sizes` is the size on disk per file id (only of
+/// plain files at their places), `stored` the stored pick and `busy` what the job store says
+/// ([`crate::generate::store::Store::busy_models`]). None: the data lists no such model.
+///
+/// Another model needs a file when it lists it too and has at least one of its other files here.
+pub fn plan(
+    pin: &Pin,
+    sizes: &HashMap<String, u64>,
+    stored: Option<&str>,
+    busy: &HashMap<String, Busy>,
+    id: &str,
+) -> Option<DeletePlan> {
+    let model = pin.video_model(id)?;
+    let ordered = Library::ordered(pin);
+    let (mut goes, mut stays) = (Vec::new(), Vec::new());
+    for d in model.download_files(pin) {
+        let Some(&bytes) = sizes.get(&d.id).filter(|_| Library::here(sizes, d)) else {
+            continue;
+        };
+        let holder = ordered.iter().find(|other| {
+            other.id != model.id
+                && other.files.contains(&d.id)
+                && other
+                    .download_files(pin)
+                    .iter()
+                    .any(|f| f.id != d.id && Library::here(sizes, f))
+        });
+        match holder {
+            Some(other) => stays.push(Kept {
+                file: d.id.clone(),
+                other: other.title.clone(),
+            }),
+            None => goes.push(Going {
+                file: d.id.clone(),
+                bytes,
+            }),
+        }
+    }
+    Some(DeletePlan {
+        frees: goes.iter().map(|g| g.bytes).sum(),
+        refusal: busy.get(id).copied().filter(|_| !goes.is_empty()),
+        used: Library::used(pin, sizes, stored).is_some_and(|m| m.id == model.id),
+        goes,
+        stays,
+    })
 }
 
 /// What the disk held when the page was last in sight.
@@ -284,7 +380,10 @@ impl Library {
             .into_iter()
             .map(|m| {
                 let files = m.download_files(pin);
-                let here: Vec<bool> = files.iter().map(|d| Library::here(&snap, d)).collect();
+                let here: Vec<bool> = files
+                    .iter()
+                    .map(|d| Library::here(&snap.sizes, d))
+                    .collect();
                 crate::generate::draft::ModelView {
                     entry: m.clone(),
                     files: files.len(),
@@ -307,18 +406,22 @@ impl Library {
     }
 
     /// Whether the file is on this PC: right size, plain file, the pin's place.
-    fn here(snap: &Snapshot, d: &Download) -> bool {
-        snap.sizes
+    fn here(sizes: &HashMap<String, u64>, d: &Download) -> bool {
+        sizes
             .get(&d.id)
             .is_some_and(|len| *len > 0 && (d.bytes == 0 || *len == d.bytes))
     }
 
     /// The model the videos use: the stored pick when the data still lists it, else the lowest
     /// rank among those all here, else the lowest rank.
-    fn used<'a>(pin: &'a Pin, snap: &Snapshot, stored: Option<&str>) -> Option<&'a VideoModel> {
+    fn used<'a>(
+        pin: &'a Pin,
+        sizes: &HashMap<String, u64>,
+        stored: Option<&str>,
+    ) -> Option<&'a VideoModel> {
         stored
             .and_then(|id| pin.video_model(id))
-            .or_else(|| pin.default_video_model(&|d| Library::here(snap, d)))
+            .or_else(|| pin.default_video_model(&|d| Library::here(sizes, d)))
     }
 
     /// The models in rank order.
@@ -328,19 +431,19 @@ impl Library {
         v
     }
 
-    /// The section, with the pick read from `data` (`workbench.toml`) now. None: the data lists
-    /// no model.
-    pub fn section(&self, data: &Path) -> Option<Value> {
+    /// The section, with the pick read from `data` (`workbench.toml`) now and `busy` as the job
+    /// store has it. None: the data lists no model.
+    pub fn section(&self, data: &Path, busy: &HashMap<String, Busy>) -> Option<Value> {
         let pin = self.pin.as_ref().filter(|p| !p.video_models.is_empty())?;
         let snap = self.snapshot();
         let stored = read_pick(data);
-        let used = Library::used(pin, &snap, stored.as_deref()).map(|m| m.id.clone());
+        let used = Library::used(pin, &snap.sizes, stored.as_deref()).map(|m| m.id.clone());
         let folder = files::shown_path(&pin.image_models);
         let mut kids = vec![heading(TITLE, 2, words::HEADING)];
         let on_disk: u64 = pin
             .downloads
             .iter()
-            .filter(|d| Library::here(&snap, d))
+            .filter(|d| Library::here(&snap.sizes, d))
             .map(|d| snap.sizes.get(&d.id).copied().unwrap_or(0))
             .sum();
         let drive = drive_of(&pin.image_models).unwrap_or_else(|| "this drive".to_string());
@@ -351,15 +454,27 @@ impl Library {
         ));
         for m in Library::ordered(pin) {
             let used = used.as_deref() == Some(m.id.as_str());
-            kids.push(self.entry(pin, &snap, m, used, &folder));
+            let busy = busy.get(&m.id).copied();
+            kids.push(self.entry(pin, &snap, m, used, busy, &folder));
         }
         Some(with_children(node("column", SECTION, json!({})), kids))
     }
 
-    fn entry(&self, pin: &Pin, snap: &Snapshot, m: &VideoModel, used: bool, folder: &str) -> Value {
+    fn entry(
+        &self,
+        pin: &Pin,
+        snap: &Snapshot,
+        m: &VideoModel,
+        used: bool,
+        busy: Option<Busy>,
+        folder: &str,
+    ) -> Value {
         let id = format!("{PREFIX}-{}", m.id);
         let files = m.download_files(pin);
-        let here: Vec<bool> = files.iter().map(|d| Library::here(snap, d)).collect();
+        let here: Vec<bool> = files
+            .iter()
+            .map(|d| Library::here(&snap.sizes, d))
+            .collect();
         let all_here = !files.is_empty() && here.iter().all(|h| *h);
         let any_here = here.iter().any(|h| *h);
         let mut state = if all_here {
@@ -384,11 +499,20 @@ impl Library {
         if used {
             state.push_str(words::USED_TAG);
         }
+        let mut tone = if all_here { "ok" } else { "off" };
+        match busy {
+            Some(Busy::Making) => {
+                state.push_str(words::MAKING_TAG);
+                tone = "active";
+            }
+            Some(Busy::Waiting) => state.push_str(words::WAITING_TAG),
+            None => {}
+        }
         let mut kids = vec![
             node(
                 "value",
                 format!("{id}-state"),
-                json!({"label": m.title, "value": state, "tone": if all_here { "ok" } else { "off" }}),
+                json!({"label": m.title, "value": state, "tone": tone}),
             ),
             toned(format!("{id}-use"), words::uses(m.sound), "off"),
             toned(format!("{id}-licence"), m.licence.clone(), "off"),
@@ -421,11 +545,16 @@ impl Library {
             .iter()
             .enumerate()
             .map(|(i, d)| {
-                toned(
-                    format!("{id}-file-{i}"),
-                    words::file(&d.file, d.bytes, here[i], &goes_in(pin, d)),
-                    "off",
-                )
+                let mut line = words::file(&d.file, d.bytes, here[i], &goes_in(pin, d));
+                if here[i] {
+                    let others: Vec<&str> = Library::ordered(pin)
+                        .into_iter()
+                        .filter(|o| o.id != m.id && o.files.contains(&d.id))
+                        .map(|o| o.title.as_str())
+                        .collect();
+                    line.push_str(&words::also_used_by(&others));
+                }
+                toned(format!("{id}-file-{i}"), line, "off")
             })
             .collect();
         kids.push(with_children(
@@ -484,7 +613,7 @@ impl Library {
         let snap = self.snapshot();
         let all_here = {
             let files = m.download_files(pin);
-            !files.is_empty() && files.iter().all(|d| Library::here(&snap, d))
+            !files.is_empty() && files.iter().all(|d| Library::here(&snap.sizes, d))
         };
         let (text, tone) = if all_here {
             (words::now_used(&m.title), "ok")

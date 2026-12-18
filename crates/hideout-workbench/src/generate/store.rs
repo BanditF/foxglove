@@ -13,6 +13,7 @@
 //! A job's files are named by the index (`file`, `poster`: names, never paths) and live in the
 //! outputs folder; the app reaches them only through [`crate::pictures`]'s checks.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -147,6 +148,15 @@ impl Job {
     pub fn is_live(&self) -> bool {
         matches!(self.state, State::Waiting | State::Making | State::NeedsGo)
     }
+}
+
+/// What the job store says a video model is wanted for, the stronger one when both hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    /// A job of it is being made.
+    Making,
+    /// A job of it waits: in line, or for the user's choice.
+    Waiting,
 }
 
 // ---- the wire shape (private): what the files say ----
@@ -504,7 +514,7 @@ pub struct Store {
     opened: Opened,
     writable: bool,
     /// Records of jobs kept in memory only (a surface that keeps no record, plan section 7).
-    memory: std::collections::HashMap<String, Detail>,
+    memory: HashMap<String, Detail>,
 }
 
 impl Store {
@@ -516,7 +526,7 @@ impl Store {
             jobs: Vec::new(),
             opened: Opened::default(),
             writable,
-            memory: std::collections::HashMap::new(),
+            memory: HashMap::new(),
         };
         let path = dir.join(INDEX);
         let meta = match std::fs::symlink_metadata(&path) {
@@ -645,6 +655,28 @@ impl Store {
             size_key: line(&w.size_key, WORD),
             stem: line(&w.stem, WORD),
         }
+    }
+
+    /// Per video model id: whether a job in the store is being made with it or waits for it.
+    /// Read only. A job whose record names no model holds nothing.
+    pub fn busy_models(&self) -> HashMap<String, Busy> {
+        let mut busy = HashMap::new();
+        for job in &self.jobs {
+            let now = match job.state {
+                State::Making => Busy::Making,
+                State::Waiting | State::NeedsGo => Busy::Waiting,
+                _ => continue,
+            };
+            let model = self.detail(&job.id).model_id;
+            if model.is_empty() {
+                continue;
+            }
+            let held = busy.entry(model).or_insert(now);
+            if now == Busy::Making {
+                *held = now;
+            }
+        }
+        busy
     }
 
     /// Writes the index (`.tmp`, flushed, moved over the real one). Never on a store that is
