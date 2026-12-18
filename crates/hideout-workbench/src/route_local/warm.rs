@@ -73,8 +73,8 @@ use hideout_acp::model::Failure;
 use serde_json::Value;
 
 use super::{
-    listed, LocalRoute, LocalSpec, Machine, Memory, NotPrepared, Prepared, Reload, Step, Swap,
-    Upgrade,
+    listed, LocalRoute, LocalSpec, Machine, Memory, Named, NotPrepared, Prepared, Reload, Step,
+    Swap, Upgrade,
 };
 use crate::diag::{Decisions, NoStart, Sink};
 use crate::page::shown_name;
@@ -1413,7 +1413,7 @@ impl Warm {
     /// (the start that follows begins a new one).
     pub fn unload_others(
         &self,
-        named: &[String],
+        named: &Named,
         limit: Duration,
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),

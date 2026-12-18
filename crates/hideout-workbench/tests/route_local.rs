@@ -2459,7 +2459,8 @@ fn with_no_copy_loaded_the_first_by_id_is_used_as_before() {
 
 #[test]
 fn a_different_model_loaded_or_one_not_matching_does_not_change_the_choice() {
-    // Another model is loaded (not a copy of the asked one): the fit check runs as before.
+    // Another model is loaded (not a copy of the asked one): the fit check runs, and the
+    // refusal names it.
     let m = Fake {
         free: Some(8_100),
         ..two_copies()
@@ -2469,7 +2470,7 @@ fn a_different_model_loaded_or_one_not_matching_does_not_change_the_choice() {
         .push(model("lmstudio-community/some-other-model", 20, true));
     assert!(matches!(
         prepare(&mut route(), &m).0,
-        Err(Failure::NoFit { .. })
+        Err(Failure::OtherLoaded { .. })
     ));
     assert!(m.runs().is_empty());
     // A loaded id that merely looks alike but does not match the pattern is not a copy.

@@ -2,7 +2,7 @@
 //! The Workbench's local route (A3 S2) as `hideout-workbench` builds it
 //! (`hideout-panels/tests/vectors/workbench-local.json`, written by that crate's
 //! `tests/local_vectors.rs`): the start's steps in the status line (loading the model, waiting
-//! for the GPU), every local refusal with Retry, the quiet fallback
+//! for the GPU), every local refusal with Retry or its unload press, the quiet fallback
 //! line, and the Engines section with Test in each of its states. Through the real frame code
 //! with a mock feed, window-free; the review pictures at 100% and 150% in both themes go to
 //! `HIDEOUT_REVIEW_DIR` (files `a3-s2-*.png`).
@@ -54,7 +54,7 @@ fn buttons(node: &Value, out: &mut Vec<String>) {
 #[test]
 fn the_local_pages_are_taken_and_say_what_they_carry() {
     let pages = names();
-    assert_eq!(pages.len(), 26, "{pages:?}");
+    assert_eq!(pages.len(), 32, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -101,6 +101,20 @@ fn renders_the_shorter_memory_line_narrow_for_review() {
     for name in names()
         .into_iter()
         .filter(|n| n.starts_with("memory_short"))
+    {
+        let mut b = shown(&name, NARROW);
+        if !draw_for_review(&format!("a3-s2-narrow-{}", name.replace('_', "-")), &mut b) {
+            return;
+        }
+    }
+}
+
+/// (#1848) The cards about another program's model, narrow, for the UX review.
+#[test]
+fn renders_the_unload_cards_narrow_for_review() {
+    for name in names()
+        .into_iter()
+        .filter(|n| n.contains("other") && n.starts_with("refused") || n.contains("unload"))
     {
         let mut b = shown(&name, NARROW);
         if !draw_for_review(&format!("a3-s2-narrow-{}", name.replace('_', "-")), &mut b) {

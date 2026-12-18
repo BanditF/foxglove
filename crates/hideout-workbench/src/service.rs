@@ -79,6 +79,7 @@ use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::memory::{self, Offer, Offering};
 use crate::page::{folder_name, heading, page_from, COMPOSER};
 use crate::route_local::warm::{self, Alarm, Server, Warm, Warmth};
+use crate::route_local::Named;
 use crate::route_local::{during_reservation, Readiness};
 use crate::route_local::{Cause, Memory, NotPrepared, Prepared, Reload, Short};
 use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
@@ -460,7 +461,7 @@ pub struct Service {
     deferred_starts: Vec<(Arc<Setup>, StartJob)>,
     /// (#1848) The unload press being sent: taken by the start it makes, and dropped when that
     /// press made none.
-    unload_press: Option<(String, Vec<String>)>,
+    unload_press: Option<(String, Named)>,
     readiness: Readiness,
     /// Conversations whose message waits for room (the live limit), oldest first.
     room: VecDeque<String>,
@@ -3775,10 +3776,14 @@ impl Service {
             .and_then(|c| c.thread.turns.get(turn))
             .and_then(|t| match &t.end {
                 Some(TurnEnd::Failed(Failure::OtherLoaded {
+                    models,
                     instances,
                     can_unload: true,
                     ..
-                })) => Some(instances.clone()),
+                })) => Some(Named {
+                    models: models.clone(),
+                    instances: instances.clone(),
+                }),
                 _ => None,
             })
             .ok_or_else(|| RpcError::new(code::UNSUPPORTED, "no such control"))?;

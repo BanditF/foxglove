@@ -38,10 +38,10 @@ use hideout_acp::{
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
 use crate::route_local::warm::{Warm, Warmth};
-use crate::route_local::Short;
 use crate::route_local::{
     step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload, Step,
 };
+use crate::route_local::{Named, Short};
 
 /// Everything the app's loop hears, in one channel.
 pub enum Input {
@@ -258,9 +258,9 @@ pub struct StartJob {
     /// (G2a) The role the conversation began with (its index entry's): the start walks only the
     /// models that serve it. None is the first role.
     pub role: Option<String>,
-    /// (#1848) The instance ids the user's press on this turn's card may unload before the
-    /// start. None for every start without that press.
-    pub unload: Option<Vec<String>>,
+    /// (#1848) What the user's press on this turn's card may unload before the start. None for
+    /// every start without that press.
+    pub unload: Option<Named>,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.

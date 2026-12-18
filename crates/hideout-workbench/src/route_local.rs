@@ -1136,6 +1136,15 @@ enum Miss {
     NoFit { name: String, need: u64, free: u64 },
 }
 
+/// What one card about another program's loads named, and so all its press may unload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The listed ids of the models.
+    pub models: Vec<String>,
+    /// Their loads' instance ids.
+    pub instances: Vec<String>,
+}
+
 /// The most models the card about another program's loads names (and the press unloads).
 const MAX_OTHERS: usize = 8;
 
@@ -2106,16 +2115,17 @@ impl LocalRoute {
     }
 
     /// (#1848) The user's press on the card that named another program's models: unloads the
-    /// loads in `named` (the instance ids that card held) and nothing else. Only ever called for
+    /// loads in `named` (what that card held) and nothing else. Only ever called for
     /// that press. Gaming mode, the reservation, a missing tool and Stop refuse it before anything
     /// is unloaded; the list is read again under the GPU lock, and an instance is unloaded only if
-    /// it is named, still listed, not ours and passes [`id_ok`]. One that is gone is skipped; a
+    /// it is named, still listed under a named model, not ours and passes [`id_ok`]. One that is
+    /// gone is skipped; a
     /// load that appeared since is left alone. A server that stopped answering is left to the
     /// ordinary start that follows, which says so.
     pub fn unload_others(
         &mut self,
         m: &dyn Machine,
-        named: &[String],
+        named: &Named,
         reserved_fact: bool,
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
@@ -2160,11 +2170,12 @@ impl LocalRoute {
         };
         let theirs: Vec<(String, String)> = listed(&self.spec.list, &body)
             .into_iter()
+            .filter(|e| named.models.contains(&e.id))
             .flat_map(|e| {
                 let id = e.id;
                 e.instances
                     .into_iter()
-                    .filter(|i| named.contains(i) && !self.ours.contains(i) && id_ok(i))
+                    .filter(|i| named.instances.contains(i) && !self.ours.contains(i) && id_ok(i))
                     .map(move |i| (id.clone(), i))
             })
             .collect();
@@ -2177,13 +2188,15 @@ impl LocalRoute {
                 return Err(NotPrepared::Stopped);
             }
             on_step(Step::Unloading { model: id.clone() });
-            let args = self.fill(
-                &self.spec.commands.unload,
-                id,
-                instance,
-                self.spec.entry_for(id),
-                0,
-            );
+            // The instance id is another program's: it is put in last, so nothing in it is ever
+            // read as a placeholder of the command.
+            let args: Vec<String> = self
+                .spec
+                .commands
+                .unload
+                .iter()
+                .map(|w| w.replace("{model}", id).replace("{identifier}", instance))
+                .collect();
             if m.run_tool(&args, LocalSpec::secs(self.spec.unload_s)) != Ran::Exited(0) {
                 return Err(Failure::UnloadFailed {
                     model: id.clone(),

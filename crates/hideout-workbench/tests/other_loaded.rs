@@ -15,7 +15,7 @@ use std::time::Duration;
 use hideout_acp::model::Failure;
 use hideout_workbench::route_local::ladder::{Cause, Short};
 use hideout_workbench::route_local::{
-    Held, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared, Ran, Step,
+    Held, LocalRoute, LocalSpec, Machine, Named, NotPrepared, Prepared, Ran, Step,
 };
 use serde_json::{json, Value};
 
@@ -163,7 +163,11 @@ fn press(
     named: &[&str],
     stop: bool,
 ) -> (Result<(), NotPrepared>, Vec<Step>) {
-    let named: Vec<String> = named.iter().map(|s| s.to_string()).collect();
+    // The card named the other model (and, in a doctored transcript, ours).
+    let named = Named {
+        models: vec![OTHER.into(), QWEN.into()],
+        instances: named.iter().map(|s| s.to_string()).collect(),
+    };
     let mut steps = vec![];
     let got = r.unload_others(m, &named, false, &AtomicBool::new(stop), &mut |s| {
         steps.push(s)
@@ -355,4 +359,24 @@ fn gaming_the_reservation_a_held_lock_no_tool_and_stop_unload_nothing() {
         false,
     );
     check(&|_| {}, true, Err(NotPrepared::Stopped), false);
+}
+
+#[test]
+fn the_same_instance_id_on_a_model_the_card_did_not_name_is_left_alone() {
+    let m = Fake::new(
+        vec![model(QWEN, &[]), model("acme/unnamed", &["work"])],
+        Some(8_300),
+    );
+    press(&mut route(), &m, &["work"], false).0.unwrap();
+    assert!(m.runs().is_empty(), "{:?}", m.runs());
+}
+
+#[test]
+fn an_instance_id_that_looks_like_a_placeholder_is_passed_as_it_is() {
+    let m = Fake::new(
+        vec![model(QWEN, &[]), model(OTHER, &["{model}"])],
+        Some(8_300),
+    );
+    press(&mut route(), &m, &["{model}"], false).0.unwrap();
+    assert_eq!(m.runs(), ["unload {model}"]);
 }
