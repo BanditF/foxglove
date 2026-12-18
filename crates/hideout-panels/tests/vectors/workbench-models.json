@@ -6111,7 +6111,7 @@
               "id": "wb-models-disk",
               "props": {
                 "label": "Disk",
-                "value": "Models use 9.1 GB. 120 GB free on drive C."
+                "value": "Video models use 9.1 GB. 120 GB free on drive C."
               }
             },
             {

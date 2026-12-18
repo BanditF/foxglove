@@ -1355,7 +1355,7 @@ fn the_chat_models_come_first_in_role_order_with_what_the_last_list_said() {
     ids(&sec, &mut all);
     let at = |start: &str| all.iter().position(|i| i.starts_with(start)).unwrap();
     assert!(at("wb-chat-") < at("wb-model-"));
-    // No video model is on this PC, chat models are: the line doesn't say there are none.
+    // No video model is on this PC, chat models are listed: the line doesn't say there are none.
     assert_eq!(
         prop(&sec, "wb-models-disk", "value"),
         format!("120 GB free on drive {}.", drive(&r))
@@ -1380,9 +1380,10 @@ fn before_any_list_each_chat_model_is_not_checked_yet_and_roles_order_the_entrie
     for (_, state, tone, _) in &rows {
         assert_eq!((state.as_str(), tone.as_str()), ("Not checked yet", "off"));
     }
-    assert!(
-        prop(&chat_section(&r, &route.roles()), "wb-models-disk", "value")
-            .starts_with("No models on this PC yet. ")
+    // What the chat models come to isn't known: the line never says there are none.
+    assert_eq!(
+        prop(&chat_section(&r, &route.roles()), "wb-models-disk", "value"),
+        format!("120 GB free on drive {}.", drive(&r))
     );
     // A quick helper listed first in the data still comes after the deep thinker.
     let mut spec = LocalSpec::shipped();
@@ -1426,6 +1427,20 @@ fn the_app_draws_the_chat_models_from_its_own_route_and_asks_nothing() {
         assert_eq!(server.lists(), lists);
         r.done();
     }
+}
+
+#[test]
+fn a_listed_size_under_one_byte_is_not_known_never_zero() {
+    let r = rig("chat-zero");
+    let mut under = listed_model(DEEP, None, false);
+    under["size_bytes"] = json!(0.5);
+    let server = Server::of(vec![under, listed_model(QUICK, Some(0), false)]);
+    let rows = chat_rows(&chat_section(&r, &chat_route(Some(&server)).roles()));
+    for name in [DEEP, QUICK] {
+        let row = rows.iter().find(|x| x.0 == name).unwrap();
+        assert_eq!(row.1, "On this PC · size not known", "{name}");
+    }
+    r.done();
 }
 
 /// The section alone as a page, for the hub's render tests.

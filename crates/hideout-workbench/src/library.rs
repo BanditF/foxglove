@@ -76,10 +76,7 @@ pub mod words {
     /// "Models use {a}. {f} free on drive {letter}." and its other readings; `drive` is `C:`.
     pub fn disk(models: u64, free: Option<u64>, drive: &str) -> String {
         let letter = drive.trim_end_matches(':');
-        let free = match free {
-            Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
-            None => format!("Free space on drive {letter} not known."),
-        };
+        let free = free_words(free, letter);
         if models == 0 {
             format!("No models on this PC yet. {free}")
         } else {
@@ -98,14 +95,21 @@ pub mod words {
         out
     }
 
-    /// The disk line where chat models are on this PC too: the sum is of the video files only,
-    /// so it says so, and with none it says the free space alone.
+    /// The disk line where chat models are listed too: the sum is of the video files only, so
+    /// it says so, and with none it says the free space alone.
     pub fn disk_beside_chat(video: u64, free: Option<u64>, drive: &str) -> String {
-        let all = disk(video, free, drive);
+        let free = free_words(free, drive.trim_end_matches(':'));
         if video == 0 {
-            all.replace("No models on this PC yet. ", "")
+            free
         } else {
-            all.replacen("Models use", "Video models use", 1)
+            format!("Video models use {}. {free}", bytes_words(video, false))
+        }
+    }
+
+    fn free_words(free: Option<u64>, letter: &str) -> String {
+        match free {
+            Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
+            None => format!("Free space on drive {letter} not known."),
         }
     }
 
@@ -488,11 +492,11 @@ impl Library {
             .map(|d| snap.sizes.get(&d.id).copied().unwrap_or(0))
             .sum();
         let drive = drive_of(&pin.image_models).unwrap_or_else(|| "this drive".to_string());
-        let (chat, chat_here) = chat.map(chat_entries).unwrap_or_default();
-        let disk = if chat_here {
-            words::disk_beside_chat(on_disk, snap.free, &drive)
-        } else {
+        let chat = chat.map(chat_entries).unwrap_or_default();
+        let disk = if chat.is_empty() {
             words::disk(on_disk, snap.free, &drive)
+        } else {
+            words::disk_beside_chat(on_disk, snap.free, &drive)
         };
         kids.push(node(
             "value",
@@ -725,8 +729,8 @@ impl Library {
     }
 }
 
-/// The chat models' entries, and whether any of them is on this PC.
-fn chat_entries(roles: &Roles) -> (Vec<Value>, bool) {
+/// The chat models' entries.
+fn chat_entries(roles: &Roles) -> Vec<Value> {
     let spec = roles.spec();
     let list = roles.last_list();
     let mut models: Vec<(usize, &ModelSpec)> = spec
@@ -742,8 +746,7 @@ fn chat_entries(roles: &Roles) -> (Vec<Value>, bool) {
             .position(|r| m.roles.contains(&r.id))
             .unwrap_or(spec.role.len())
     });
-    let mut any_here = false;
-    let kids = models
+    models
         .into_iter()
         .map(|(n, m)| {
             let id = format!("{CHAT_PREFIX}-{n}");
@@ -756,7 +759,6 @@ fn chat_entries(roles: &Roles) -> (Vec<Value>, bool) {
                 None => (words::NOT_CHECKED.to_string(), "off"),
                 Some(None) => (words::NOT_ON_PC.to_string(), "off"),
                 Some(Some(s)) => {
-                    any_here = true;
                     let mut state = s
                         .size_bytes
                         .filter(|b| *b > 0)
@@ -785,8 +787,7 @@ fn chat_entries(roles: &Roles) -> (Vec<Value>, bool) {
                 ],
             )
         })
-        .collect();
-    (kids, any_here)
+        .collect()
 }
 
 /// The size of the plain file at the pin's place for `d`, when there is one.
