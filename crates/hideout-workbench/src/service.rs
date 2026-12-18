@@ -458,6 +458,9 @@ pub struct Service {
     /// Starts asked for before that answer: they begin (or are refused) when it arrives, so a
     /// page opened during a game never loads a model in the first moments.
     deferred_starts: Vec<(Arc<Setup>, StartJob)>,
+    /// (#1848) The unload press being sent: taken by the start it makes, and dropped when that
+    /// press made none.
+    unload_press: Option<(String, Vec<String>)>,
     readiness: Readiness,
     /// Conversations whose message waits for room (the live limit), oldest first.
     room: VecDeque<String>,
@@ -813,6 +816,7 @@ impl Service {
             why_get: None,
             games_get: None,
             deferred_starts: Vec::new(),
+            unload_press: None,
             readiness: Readiness::NotChecked,
             room: VecDeque::new(),
             held: HashMap::new(),
@@ -3035,6 +3039,10 @@ impl Service {
             warm: if key { None } else { self.warm().cloned() },
             key,
             role: entry.role.clone(),
+            unload: self
+                .unload_press
+                .take_if(|(c, _)| c == id && !key)
+                .map(|(_, named)| named),
         };
         if key {
             // The key is read from the hub for this start (its answer begins the start); the
@@ -3753,6 +3761,33 @@ impl Service {
             .map(|t| t.user.clone())
             .ok_or_else(|| RpcError::new(code::UNSUPPORTED, "no such control"))?;
         self.submit(id, &text)
+    }
+
+    /// (#1848) The press on a turn's "Unload it and try again": the turn's message is sent again,
+    /// and the start it makes unloads the models that turn's card named, off this thread. Any
+    /// other turn has no such control.
+    fn unload_and_retry(&mut self, id: &str, turn: usize) -> Result<Value, RpcError> {
+        let named = self
+            .convs
+            .get(id)
+            // Only the newest turn's card: the page draws the press nowhere else.
+            .filter(|c| turn + 1 == c.thread.turns.len())
+            .and_then(|c| c.thread.turns.get(turn))
+            .and_then(|t| match &t.end {
+                Some(TurnEnd::Failed(Failure::OtherLoaded {
+                    instances,
+                    can_unload: true,
+                    ..
+                })) => Some(instances.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| RpcError::new(code::UNSUPPORTED, "no such control"))?;
+        self.unload_press = Some((id.to_string(), named));
+        let sent = self.retry_turn(id, turn);
+        // A start that didn't begin now (refused, or waiting for room) takes no press with it:
+        // the card comes back and the user presses again.
+        self.unload_press = None;
+        sent
     }
 
     /// Retry on the paused line: the mode or the model is set back.
@@ -4882,6 +4917,13 @@ impl Service {
                     .and_then(|t| t.parse::<usize>().ok())
                 {
                     return self.retry_turn(&id, turn);
+                }
+                if let Some(turn) = n
+                    .strip_prefix('t')
+                    .and_then(|r| r.strip_suffix("-unload"))
+                    .and_then(|t| t.parse::<usize>().ok())
+                {
+                    return self.unload_and_retry(&id, turn);
                 }
                 Err(RpcError::new(code::UNSUPPORTED, "no such control"))
             }

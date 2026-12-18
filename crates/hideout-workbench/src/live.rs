@@ -40,7 +40,7 @@ use crate::route_local::ladder::short_words;
 use crate::route_local::warm::{Warm, Warmth};
 use crate::route_local::Short;
 use crate::route_local::{
-    step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload,
+    step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload, Step,
 };
 
 /// Everything the app's loop hears, in one channel.
@@ -258,6 +258,9 @@ pub struct StartJob {
     /// (G2a) The role the conversation began with (its index entry's): the start walks only the
     /// models that serve it. None is the first role.
     pub role: Option<String>,
+    /// (#1848) The instance ids the user's press on this turn's card may unload before the
+    /// start. None for every start without that press.
+    pub unload: Option<Vec<String>>,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
@@ -628,6 +631,31 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
     // pinned file still runs in `Engine::start`.
     let install = quick_look(setup, tx)?;
     stopped(&job.stop)?;
+    // (#1848) Only the user's press sets this: the other program's models go first, then the
+    // ordinary start.
+    if let Some(named) = &job.unload {
+        let mut on_step = |step: Step| {
+            let _ = tx.send(Input::Step {
+                id: job.id.clone(),
+                gen: job.gen,
+                words: step_words(&step),
+            });
+        };
+        let unloaded = match &job.warm {
+            Some(warm) => warm.unload_others(named, warm.turn_limit(), &job.stop, &mut on_step),
+            None => setup.route().unload_others(
+                &*setup.machine,
+                named,
+                job.reserved,
+                &job.stop,
+                &mut on_step,
+            ),
+        };
+        unloaded.map_err(|e| match e {
+            NotPrepared::Refused(f) => refused(f),
+            NotPrepared::Stopped => NotStarted::Stopped,
+        })?;
+    }
     let (prepared, route_spec, _idle_s) = if let Some(warm) = &job.warm {
         // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
         // never shows "Starting Claude…" for a minute. Gaming mode and the reservation win.

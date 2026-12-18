@@ -1724,6 +1724,7 @@ fn mcp_servers_via(w: &World, setup: Arc<Setup>) -> Value {
             stop: Arc::new(AtomicBool::new(false)),
             memory: Default::default(),
             role: None,
+            unload: None,
             warm: None,
             key: false,
         },

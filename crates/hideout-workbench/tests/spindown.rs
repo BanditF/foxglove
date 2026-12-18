@@ -54,6 +54,8 @@ struct Fake {
     /// The next list read panics (a bug in a thread of the app).
     panic_on_list: AtomicBool,
     free: Mutex<Option<u64>>,
+    /// The free memory once something is unloaded (None keeps it).
+    free_after_unload: Mutex<Option<u64>>,
     /// Run while a load runs, after the instance is listed.
     in_load: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
@@ -68,6 +70,7 @@ impl Fake {
             gaming: AtomicBool::new(false),
             panic_on_list: AtomicBool::new(false),
             free: Mutex::new(Some(30_000)),
+            free_after_unload: Mutex::new(None),
             in_load: Mutex::new(None),
         }
     }
@@ -162,6 +165,9 @@ impl Machine for Fake {
                 }
             }
             Some("unload") => {
+                if let Some(f) = *self.free_after_unload.lock().unwrap() {
+                    *self.free.lock().unwrap() = Some(f);
+                }
                 for m in models.iter_mut() {
                     m["loaded_instances"]
                         .as_array_mut()
@@ -872,4 +878,97 @@ fn a_panic_in_the_reload_thread_ends_the_turn_and_releases_the_timer() {
     assert!(replied(&a, &id, 2), "{:?}", end_of(&a, &id, 2));
     assert!(warm.deadline().is_some());
     a.shutdown();
+}
+
+// (#1848) Another program's model in the way: the card's press.
+
+/// Another app holds `acme/other` (not in the data) and leaves no room for either model.
+fn crowded(w: &World) {
+    w.machine
+        .models
+        .lock()
+        .unwrap()
+        .push(json!({"key": "acme/other", "size_bytes": 20u64 << 30,
+        "loaded_instances": [{"id": "acme/other", "config": {"context_length": 8192}}]}));
+    *w.machine.free.lock().unwrap() = Some(2_000);
+    *w.machine.free_after_unload.lock().unwrap() = Some(30_000);
+}
+
+fn press(app: &mut Service, id: &str, node: &str) -> Value {
+    let out = hub(app, event(id, node, "click", Value::Null));
+    answer(&out).clone()
+}
+
+fn refused_as_other_loaded(app: &mut Service, id: &str, turn: usize) {
+    until(app, "the card", |a| end_of(a, id, turn).is_some());
+    match end_of(app, id, turn) {
+        Some(TurnEnd::Failed(Failure::OtherLoaded {
+            instances,
+            can_unload: true,
+            ..
+        })) => assert_eq!(instances, ["acme/other"]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_press_unloads_the_named_model_once_and_the_message_is_answered() {
+    let w = world("unload-press");
+    crowded(&w);
+    let (mut app, _) = app(&w, &quick());
+    visible(&mut app);
+    let id = send_new(&mut app, &w, "hello");
+    refused_as_other_loaded(&mut app, &id, 0);
+    assert!(
+        w.machine.runs().is_empty(),
+        "no press, nothing run: {:?}",
+        w.machine.runs()
+    );
+    // A Retry is an ordinary send: it never unloads.
+    retry(&mut app, &id, 0);
+    refused_as_other_loaded(&mut app, &id, 1);
+    assert!(w.machine.runs().is_empty());
+    // The older card's press is gone; the newest one's works.
+    assert!(press(&mut app, &id, "t0-unload").get("error").is_some());
+    assert!(press(&mut app, &id, "t1-unload").get("error").is_none());
+    until(&mut app, "the reply", |a| end_of(a, &id, 2).is_some());
+    assert!(
+        matches!(end_of(&app, &id, 2), Some(TurnEnd::Stopped(_))),
+        "{:?}",
+        end_of(&app, &id, 2)
+    );
+    assert_eq!(
+        w.machine.of("unload"),
+        [["unload".to_string(), "acme/other".to_string()]]
+    );
+    assert_eq!(w.machine.of("load").len(), 1);
+    // Pressed again, late: no such control, nothing run.
+    assert!(press(&mut app, &id, "t1-unload").get("error").is_some());
+    assert_eq!(w.machine.of("unload").len(), 1);
+}
+
+#[test]
+fn a_turn_that_ended_another_way_has_no_unload_control() {
+    let w = world("unload-none");
+    let (mut app, _) = app(&w, &quick());
+    let id = send_new(&mut app, &w, "hello");
+    until(&mut app, "the reply", |a| end_of(a, &id, 0).is_some());
+    w.machine.other_app_loads(OTHER_MODEL, "theirs");
+    assert!(press(&mut app, &id, "t0-unload").get("error").is_some());
+    assert!(press(&mut app, &id, "t9-unload").get("error").is_some());
+    assert!(w.machine.of("unload").is_empty());
+}
+
+#[test]
+fn a_press_while_gaming_unloads_nothing() {
+    let w = world("unload-gaming");
+    crowded(&w);
+    let (mut app, _) = app(&w, &quick());
+    let id = send_new(&mut app, &w, "hello");
+    refused_as_other_loaded(&mut app, &id, 0);
+    gaming(&mut app, true);
+    assert!(press(&mut app, &id, "t0-unload").get("error").is_none());
+    until(&mut app, "the refusal", |a| end_of(a, &id, 1).is_some());
+    assert_eq!(end_of(&app, &id, 1), Some(TurnEnd::Failed(Failure::Gaming)));
+    assert!(w.machine.runs().is_empty(), "{:?}", w.machine.runs());
 }

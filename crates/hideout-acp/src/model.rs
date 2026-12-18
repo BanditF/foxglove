@@ -1127,6 +1127,18 @@ pub enum Failure {
         need_mib: u64,
         free_mib: u64,
     },
+    /// The local route: another program's models are loaded and ours doesn't fit beside them (or
+    /// the free reading is unknown). `models`: listed ids, for the words; `instances`: what the
+    /// user's press may unload (checked ids); `can_unload`: the server's tool was on this PC;
+    /// `server`: the server's name from the route's data (said only where the user must act).
+    OtherLoaded {
+        models: Vec<String>,
+        instances: Vec<String>,
+        can_unload: bool,
+        server: String,
+    },
+    /// The local route: the user's press to unload another program's model failed.
+    UnloadFailed { model: String, server: String },
     /// The local route: the server refused to load the model.
     LoadFailed { model: String, server: String },
     /// The local route: the load didn't finish within its time limit.
