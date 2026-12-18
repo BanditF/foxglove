@@ -525,7 +525,7 @@ mod tests {
                 sources(&src, &mut files);
             }
         }
-        let own = Path::new("foxglove-link").join("src").join("diag.rs");
+        let own = Path::new("hideout-diag").join("src").join("lib.rs");
         let mut text = String::new();
         for f in files.iter().filter(|f| !f.ends_with(&own)) {
             let s = std::fs::read_to_string(f).expect("source");
@@ -540,6 +540,26 @@ mod tests {
             let used = format!("Code::{}", c.name());
             assert!(text.contains(&used), "{} is reported nowhere", c.id());
         }
+    }
+
+    /// Logs, reports and the local API carry these: a code is added at the end of this list,
+    /// never renamed or renumbered.
+    #[test]
+    fn the_code_ids_are_fixed() {
+        let ids: Vec<&str> = Code::ALL.iter().map(|c| c.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "KBD-RELAY-001",
+                "FOX-LAMP-001",
+                "OUT-LAMP-002",
+                "OUT-LAMP-003",
+                "HUB-START-001",
+                "HUB-UI-001",
+                "POP-DRAW-001",
+                "POP-SKIP-001",
+            ]
+        );
     }
 
     #[test]

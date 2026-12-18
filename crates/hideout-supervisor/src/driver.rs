@@ -3562,7 +3562,7 @@ impl Supervisor {
             name: id.into(),
             hub_version: hub_version.into(),
             pid: self.pid(id),
-            codes: foxglove_link::diag::report_lines(),
+            codes: hideout_diag::report_lines(),
             ..Input::default()
         };
         {

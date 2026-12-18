@@ -1433,6 +1433,7 @@ dependencies = [
  "embedded-graphics",
  "foxglove-devices",
  "hidapi",
+ "hideout-diag",
  "toml 0.9.12+spec-1.1.0",
  "windows-sys 0.61.2",
 ]
@@ -2039,7 +2040,6 @@ dependencies = [
 name = "hideout"
 version = "0.1.0"
 dependencies = [
- "foxglove-link",
  "foxglove-plugin",
  "foxglove-plugin-api",
  "foxglove-plugin-host",
@@ -2047,6 +2047,7 @@ dependencies = [
  "hideout-acl",
  "hideout-appwatch",
  "hideout-contract",
+ "hideout-diag",
  "hideout-registry",
  "hideout-router",
  "hideout-services",
@@ -2084,6 +2085,13 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "hideout-diag"
+version = "0.1.0"
+dependencies = [
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -2209,12 +2217,12 @@ name = "hideout-supervisor"
 version = "0.1.0"
 dependencies = [
  "base64",
- "foxglove-link",
  "foxglove-plugin",
  "foxglove-plugin-trust",
  "foxglove-update",
  "hideout-acl",
  "hideout-contract",
+ "hideout-diag",
  "hideout-registry",
  "hideout-router",
  "log",
