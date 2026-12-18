@@ -1468,7 +1468,37 @@ impl Warm {
     /// The engines' side unloaded what the route loaded (S3: the last engine closed): the next
     /// Send warms up again. A server the hub started stays up until idle ends it.
     pub fn released(&self) {
+        self.cool(self.inner());
+    }
+
+    /// (#2086) How many warm-ups have begun: taken when an unload is decided, and given back to
+    /// [`Warm::release_if`].
+    pub fn runs(&self) -> u64 {
+        self.inner().run
+    }
+
+    /// (#2086) [`Warm::released`] ahead of an unload, only if `unclaimed` still says so under
+    /// the lock a Send takes to be handed the ready model, and no warm-up runs or has begun
+    /// since `run`. False: nothing is to be unloaded. What a warm-up keeps from being unloaded
+    /// is its own from here: the idle time (or Gaming mode, or the reservation) unloads it,
+    /// however the warm-up ends.
+    pub fn release_if(&self, unclaimed: &dyn Fn() -> bool, run: u64) -> bool {
         let mut g = self.inner();
+        if !unclaimed() {
+            return false;
+        }
+        if matches!(g.warmth, Warmth::Starting) || g.run != run {
+            g.adopted = true;
+            drop(g);
+            // The idle deadline is taken again.
+            (self.wake)();
+            return false;
+        }
+        self.cool(g);
+        true
+    }
+
+    fn cool(&self, mut g: MutexGuard<'_, Inner>) {
         if g.turns == 0 {
             // Whatever was adopted went with it.
             g.adopted = false;

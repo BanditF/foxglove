@@ -53,7 +53,7 @@ mod undo;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -377,6 +377,27 @@ impl Engine {
     }
 }
 
+/// (#2086) The unload of a closed engine's model, off the app's loop: decided and done under the
+/// route's lock, and dropped when a start claimed the model since (`unclaimed` is false) or a
+/// warm-up runs or began since (`warm` comes with [`Warm::runs`] as it was at the close). With
+/// no warm-up running, the warm-up goes cold in the same step as the decision, so a later claim
+/// is not handed the model that is going: it prepares again, which waits for this lock.
+fn release_unclaimed(setup: &Setup, warm: Option<&(Warm, u64)>, unclaimed: impl Fn() -> bool) {
+    let mut route = setup.route();
+    let go = match warm {
+        Some((w, run)) => w.release_if(&unclaimed, *run),
+        None => unclaimed(),
+    };
+    if !go {
+        return;
+    }
+    route.release(&*setup.machine);
+    // (A3 S2b) A warm-up that got ready before the unload and said so since is cold too.
+    if let Some((w, _)) = warm {
+        w.released();
+    }
+}
+
 /// One conversation's engine, starting or running.
 struct Runner {
     /// Which start this is: events of an earlier one are let go.
@@ -477,6 +498,11 @@ pub struct Service {
     /// (G2a) Each with the role it was counted under, so the count is released by what was
     /// recorded, even when the entry is gone by then (a delete during the turn).
     warm_turns: HashMap<String, Option<String>>,
+    /// (#2086) Counts the starts on this PC's route: each claims the model before its thread
+    /// runs. An unload decided at one count is done only while the count is still that one.
+    claims: Arc<AtomicU64>,
+    /// (#2086) Unloads of a closed engine still to be done or dropped (read by tests).
+    releases: usize,
     /// (G2a) The role a conversation's start began with, kept from `start_engine` until its turn
     /// is released ([`Service::warm_turn_ended`]).
     start_roles: HashMap<String, Option<String>>,
@@ -852,6 +878,8 @@ impl Service {
             local: None,
             diag: crate::diag::stderr(),
             warm_turns: HashMap::new(),
+            claims: Arc::new(AtomicU64::new(0)),
+            releases: 0,
             start_roles: HashMap::new(),
             reloading: HashMap::new(),
             undo: Undo::new(undo_root),
@@ -3048,6 +3076,10 @@ impl Service {
             },
         );
         self.share_in_use();
+        if !key {
+            // (#2086) Before anything of this start runs: an unload still waiting is dropped.
+            self.claims.fetch_add(1, Ordering::SeqCst);
+        }
         // A start counts against the live limit from now.
         self.lifecycle.started(id, Instant::now());
         if key {
@@ -3304,8 +3336,13 @@ impl Service {
             *self.closing.entry(id.to_string()).or_default() += 1;
         }
         let release = release && self.local_runners_none();
-        let setup = self.setup.clone();
-        let warm = self.warm().cloned();
+        let setup = self.setup.clone().filter(|_| release);
+        let warm = self.warm().map(|w| (w.clone(), w.runs()));
+        // (#2086) No engine on this PC's route now; true until the next start claims.
+        let claims = self.claims.clone();
+        let at = claims.load(Ordering::SeqCst);
+        let releasing = setup.is_some();
+        self.releases += usize::from(releasing);
         let tx = self.tx.clone();
         let tracked = id.map(str::to_string);
         let said = session.clone();
@@ -3321,17 +3358,24 @@ impl Service {
                     released,
                 });
             }
-            if let (true, Some(setup)) = (release, setup) {
-                setup.route().release(&*setup.machine);
-                // (A3 S2b) The next Send warms up again.
-                if let Some(w) = warm {
-                    w.released();
-                }
+            if let Some(setup) = setup {
+                release_unclaimed(&setup, warm.as_ref(), || {
+                    claims.load(Ordering::SeqCst) == at
+                });
+                let _ = tx.send(Input::Released);
             }
         });
-        if let (false, Some(id)) = (started, id) {
-            self.on_closed(id, said, false);
+        if !started {
+            self.releases -= usize::from(releasing);
+            if let Some(id) = id {
+                self.on_closed(id, said, false);
+            }
         }
+    }
+
+    /// How many unloads of closed engines are still out (tests).
+    pub fn releases_pending(&self) -> usize {
+        self.releases
     }
 
     /// (A3 S5) One of `id`'s engines ended (`released`: all of its processes too). A delete
@@ -3473,6 +3517,7 @@ impl Service {
                 session,
                 released,
             } => self.on_closed(&id, session, released),
+            Input::Released => self.releases = self.releases.saturating_sub(1),
             Input::Shown { id, path, shown } => self.shown_folder(&id, &path, shown),
             Input::Earlier(made) => {
                 self.earlier.made(made);
@@ -4223,7 +4268,11 @@ impl Service {
                 Some(engine) => {
                     self.after_close_with(Some(&id), Some(engine), live_session, true, !key)
                 }
-                None => self.stale_start(&id, r.gen),
+                None => {
+                    self.stale_start(&id, r.gen);
+                    // (#2086) Its claim may have dropped an unload: this one stands for it.
+                    self.after_close_with(None, None, None, false, !key);
+                }
             }
         }
         self.cleanup_when_ended(pending);

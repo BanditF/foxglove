@@ -114,6 +114,8 @@ pub enum Input {
         session: Option<String>,
         released: bool,
     },
+    /// (#2086) An unload of a closed engine's model was done, or dropped for a newer start.
+    Released,
     /// (A3 S5) Show folder on `id`'s kept line ended.
     Shown {
         id: String,
