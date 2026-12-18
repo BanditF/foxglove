@@ -1595,12 +1595,17 @@ impl LocalRoute {
             .filter(|l| l.instances.iter().any(|i| self.ours.contains(i)))
             .collect();
         for spec in candidates.iter().copied() {
-            // The same model the page's choice names (`Roles::offered`): of several ids that match,
-            // the first by id, whatever order the server lists them in.
+            // Of several ids that match, a copy that is already in memory is the one used as it
+            // is (never a second copy of the same model beside it, and no fit check for it):
+            // one of ours first, then any loaded one, then the first by id (the page's choice,
+            // `Roles::offered`), whatever order the server lists them in.
             let Some(e) = list
                 .iter()
                 .filter(|l| glob(&spec.pattern, &l.id))
-                .min_by(|a, b| a.id.cmp(&b.id))
+                .min_by_key(|l| {
+                    let ours = l.instances.iter().any(|i| self.ours.contains(i));
+                    (!ours, !l.loaded, &l.id)
+                })
             else {
                 misses.push(Miss::Missing {
                     name: spec.name.clone(),
