@@ -696,8 +696,11 @@ impl Store {
         let mut bytes = serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let tmp = self.dir.join(format!("{INDEX}.tmp"));
-        hideout_acl::write_temp(&tmp, &bytes)?;
-        crate::store::replace_file(&tmp, &self.dir.join(INDEX))
+        hideout_acl::write_temp_then(
+            &tmp,
+            |f| std::io::Write::write_all(f, &bytes),
+            |tmp| crate::store::replace_file(tmp, &self.dir.join(INDEX)),
+        )
     }
 
     /// Marks a finished job as opened. True when something changed.
@@ -767,11 +770,12 @@ impl Store {
             stem: d.stem.clone(),
         };
         let tmp = folder.join(format!("{id}.json.tmp"));
-        hideout_acl::write_temp(
+        let bytes = serde_json::to_vec_pretty(&wire).map_err(io::Error::other)?;
+        hideout_acl::write_temp_then(
             &tmp,
-            &serde_json::to_vec_pretty(&wire).map_err(io::Error::other)?,
-        )?;
-        crate::store::replace_file(&tmp, &folder.join(format!("{id}.json")))
+            |f| std::io::Write::write_all(f, &bytes),
+            |tmp| crate::store::replace_file(tmp, &folder.join(format!("{id}.json"))),
+        )
     }
 
     /// Adds `job` and its record **in memory only**: nothing is written (a surface that keeps no

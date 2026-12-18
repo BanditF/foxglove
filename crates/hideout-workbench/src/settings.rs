@@ -36,6 +36,7 @@
 //! the engine didn't start: <cause>; looked in <folder>, <source>`; the cause names the file or the
 //! pin that failed), and the turn's failure says which check failed (`EngineFilesWhy`).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hideout_acp::EngineSpec;
@@ -176,10 +177,12 @@ pub fn save_with(
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = data.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
-    let written = write_synced(&tmp, text.as_bytes())
-        .and_then(|()| crate::search::replace_retrying(&replace, &tmp, &file));
+    let written = hideout_acl::write_temp_then(
+        &tmp,
+        |f| f.write_all(text.as_bytes()),
+        |tmp| crate::search::replace_retrying(&replace, tmp, &file),
+    );
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
         if let Some(to) = &aside {
             // The old file is back where it was, so nothing is lost and nothing is half done.
             if let Err(back) = std::fs::rename(to, &file) {
@@ -196,18 +199,6 @@ pub fn save_with(
         Some(to) => Saved::SetAside(to),
         None => Saved::Written,
     })
-}
-
-/// Writes `bytes` to a new file at `to` (never through a link, never over a file) and flushes it,
-/// so a power loss can't leave an empty settings file after the move.
-pub(crate) fn write_synced(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)?;
-    f.write_all(bytes)?;
-    f.sync_all()
 }
 
 /// `workbench.toml.unreadable-<ms>` in `data`, a name nothing has.

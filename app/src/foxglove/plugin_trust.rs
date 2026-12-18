@@ -518,16 +518,26 @@ pub fn accept_download(set: &Signed) -> Result<u64, String> {
 fn write_all(dir: &Path, set: &Signed) -> std::io::Result<()> {
     let tmp = dir.with_extension("new");
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp)?;
+    let swapped = stage_and_swap(dir, &tmp, set);
+    if swapped.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    swapped
+}
+
+fn stage_and_swap(dir: &Path, tmp: &Path, set: &Signed) -> std::io::Result<()> {
+    std::fs::create_dir_all(tmp)?;
     for (name, bytes) in FILES.iter().zip(set.files()) {
-        std::fs::write(tmp.join(name), bytes)?;
+        hideout_acl::write_flushed(&tmp.join(name), bytes)?;
     }
     let old = dir.with_extension("old");
     let _ = std::fs::remove_dir_all(&old);
     if dir.exists() {
         std::fs::rename(dir, &old)?;
     }
-    std::fs::rename(&tmp, dir)?;
+    std::fs::rename(tmp, dir).inspect_err(|_| {
+        let _ = std::fs::rename(&old, dir);
+    })?;
     let _ = std::fs::remove_dir_all(&old);
     Ok(())
 }
@@ -776,6 +786,30 @@ pub mod tests {
             }],
         );
         assert!(entry_in(&yanked, b"zip").unwrap_err().contains("withdrawn"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file held open blocks the folder's rename: the old cache stays and no staging folder is
+    /// left.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_swap_keeps_the_old_cache_and_no_staging_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::scratch::temp_dir()
+            .join(format!("foxglove-catalog-held-{}", std::process::id()));
+        let set = |n: u8| Signed::from_files([vec![n], vec![n], vec![n], vec![n]]);
+        write_all(&dir, &set(1)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join(FILES[0]))
+            .unwrap();
+        assert!(write_all(&dir, &set(2)).is_err());
+        drop(held);
+        for name in FILES {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), vec![1]);
+        }
+        assert!(!dir.with_extension("new").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

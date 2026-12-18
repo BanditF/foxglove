@@ -21,6 +21,10 @@
 //!   streams into the temp file (the data is flushed after it returns).
 //! - [`write_temp`] / [`create_temp`]: a temp file written or opened the same safe way, for a
 //!   caller that does its own move. [`replace_file`] flushes `from` and moves it.
+//!   [`write_temp_then`]: the same two steps in one, for a caller with its own temp name or
+//!   move; the temp file goes when either fails.
+//! - [`write_flushed`] and [`copy_flushed`]: a file of a folder that is staged and then renamed
+//!   into place.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -83,6 +87,67 @@ pub fn write_temp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
         .map_err(|e| explain(e, "can't write", tmp, TEMP_HINT))
+}
+
+/// A temp file at `tmp` ([`create_temp`]) filled by `fill`, flushed, then handed to `then`,
+/// which moves it into place. When any step fails, `tmp` is removed. The errors of `fill`,
+/// the flush and `then` come back as they are.
+pub fn write_temp_then(
+    tmp: &Path,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    then: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let done = create_temp(tmp).and_then(|mut f| {
+        fill(&mut f)?;
+        f.sync_all()?;
+        drop(f);
+        then(tmp)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    done
+}
+
+/// [`std::fs::write`], flushed to the disk before it returns. Not atomic: for a file of a
+/// folder that is staged and then renamed into place.
+pub fn write_flushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// [`std::fs::copy`], with the copy flushed to the disk before it returns.
+pub fn copy_flushed(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::copy(from, to)?;
+    flush_copy(to)
+}
+
+/// A flush needs write access here, and a copy takes its source's read-only mark: the mark is
+/// lifted for the flush and put back.
+#[cfg(windows)]
+// Windows only here: clearing the mark does not make a file world writable.
+#[allow(clippy::permissions_set_readonly_false)]
+fn flush_copy(to: &Path) -> io::Result<()> {
+    let marked = std::fs::metadata(to)?.permissions();
+    if marked.readonly() {
+        let mut open = marked.clone();
+        open.set_readonly(false);
+        std::fs::set_permissions(to, open)?;
+    }
+    let done = OpenOptions::new()
+        .write(true)
+        .open(to)
+        .and_then(|f| f.sync_all());
+    if marked.readonly() {
+        std::fs::set_permissions(to, marked)?;
+    }
+    done
+}
+
+#[cfg(not(windows))]
+fn flush_copy(to: &Path) -> io::Result<()> {
+    File::open(to)?.sync_all()
 }
 
 const TEMP_HINT: &str =
@@ -351,6 +416,46 @@ mod tests {
 
     fn tmp_of(path: &Path) -> PathBuf {
         unique_tmp(path)
+    }
+
+    #[test]
+    fn a_failed_fill_or_move_keeps_the_old_file_and_leaves_no_temp() {
+        let dir = crate::scratch::temp_dir();
+        let (path, tmp) = (dir.join("a.json"), dir.join("a.json.tmp"));
+        std::fs::write(&path, b"old").unwrap();
+        for fail_fill in [true, false] {
+            let e = write_temp_then(
+                &tmp,
+                |f| {
+                    f.write_all(b"half")?;
+                    match fail_fill {
+                        true => Err(io::Error::from_raw_os_error(32)),
+                        false => Ok(()),
+                    }
+                },
+                |_| Err(io::Error::from_raw_os_error(32)),
+            )
+            .unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(32), "the error comes back as it was");
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            assert_eq!(names(&dir), ["a.json"]);
+        }
+        write_temp_then(&tmp, |f| f.write_all(b"new"), |t| replace_file(t, &path)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(&dir), ["a.json"]);
+    }
+
+    #[test]
+    fn flushed_writes_and_copies_keep_bytes_and_the_read_only_mark() {
+        let dir = crate::scratch::temp_dir();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        write_flushed(&from, b"bytes").unwrap();
+        let mut marked = std::fs::metadata(&from).unwrap().permissions();
+        marked.set_readonly(true);
+        std::fs::set_permissions(&from, marked).unwrap();
+        copy_flushed(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"bytes");
+        assert!(std::fs::metadata(&to).unwrap().permissions().readonly());
     }
 
     #[test]
