@@ -153,7 +153,10 @@ fn the_room_maps_preview_streams_from_its_appcontainer() {
     while drawn < 5 && Instant::now() < until {
         io.pump(&mut host.streams, Instant::now());
         drawn = host.streams.get(&rooms).map_or(0, |s| s.drawn);
-        let next = host.streams.next_wake(Instant::now()).map_or(until, |t| t.min(until));
+        let next = host
+            .streams
+            .next_wake(Instant::now())
+            .map_or(until, |t| t.min(until));
         let _ = wake.recv_timeout(next.saturating_duration_since(Instant::now()));
     }
     let profile = sandbox::profile_sid(ID);
