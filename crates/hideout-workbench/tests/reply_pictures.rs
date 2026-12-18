@@ -146,7 +146,11 @@ fn folded(lines: &[Value]) -> Conversation {
 fn make_all(c: &mut Conversation) -> BTreeMap<String, rp::Outcome> {
     let mut assets = BTreeMap::new();
     for job in c.take_jobs() {
-        let out = rp::make(job.kind, &job.data);
+        let out = match &job.link {
+            None => rp::make(job.kind, &job.data),
+            Some(uri) => linked_as(uri),
+        };
+        let mut show = None;
         let state = match &out {
             Outcome::Thumb { thumb, original } => {
                 assets.insert(thumb.hash.clone(), out.clone());
@@ -157,14 +161,179 @@ fn make_all(c: &mut Conversation) -> BTreeMap<String, rp::Outcome> {
                 })
             }
             Outcome::Refused(r) => PicState::Line(r.clone()),
+            Outcome::Unshown { why, show: at } => {
+                show = Some(at.clone());
+                PicState::Line(why.clone())
+            }
         };
-        c.pics
-            .get_mut(&job.key)
-            .filter(|p| p.id == job.id)
-            .unwrap()
-            .state = state;
+        let pic = c.pics.get_mut(&job.key).filter(|p| p.id == job.id).unwrap();
+        pic.state = state;
+        if let Some(l) = pic.link.as_mut() {
+            l.show = show;
+        }
     }
     assets
+}
+
+/// What the picture thread would answer for a linked file of the vectors' folder, with no disk
+/// looked at: the folder is made up (`linked`'s own tests read real ones).
+fn linked_as(uri: &str) -> Outcome {
+    let at = |name: &str| PathBuf::from(format!(r"{FOLDER}\{name}"));
+    match uri.rsplit('/').next().unwrap() {
+        "banner.png" => rp::of_bytes(banner(), &mut hideout_workbench::pictures::thumbnail),
+        "poster.png" => Outcome::Unshown {
+            why: Refusal::TooLarge(12_400_000),
+            show: at("poster.png"),
+        },
+        "gone.png" => Outcome::Refused(Refusal::Missing("gone.png".into(), FOLDER.into())),
+        name => Outcome::Refused(Refusal::Outside(name.into())),
+    }
+}
+
+fn link(uri: &str) -> Value {
+    json!({"type": "resource_link", "uri": uri, "name": "a name the page never takes"})
+}
+
+fn reply_link(uri: &str) -> Value {
+    update(json!({"sessionUpdate": "agent_message_chunk", "content": link(uri)}))
+}
+
+fn step_link(id: &str, title: &str, uri: &str) -> Value {
+    update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": "other",
+        "status": "completed", "content": [{"type": "content", "content": link(uri)}]}),
+    )
+}
+
+/// A step and a reply that link to files: one shown, and one for each line.
+fn linked_lines() -> Vec<Value> {
+    let mut lines = first("Save the banner and show me.");
+    lines.push(step_link(
+        "w",
+        "Saved banner.png",
+        "file:///C:/dev/fox-den/banner.png",
+    ));
+    lines.push(words("Saved. Here are the others."));
+    lines.push(reply_link("file:///C:/dev/fox-den/poster.png"));
+    lines.push(reply_link("file:///C:/dev/fox-den/gone.png"));
+    lines.push(reply_link("file://server/share/elsewhere.png"));
+    lines.push(reply_link("https://example.invalid/web.png"));
+    finished(lines)
+}
+
+#[test]
+fn a_linked_picture_is_captioned_by_its_name_and_a_refused_one_says_what_to_do() {
+    let mut c = folded(&linked_lines());
+    make_all(&mut c);
+    let tree = page(&c);
+    check_tree(&tree);
+    let img = find(&tree, "t0-0-p0-img").unwrap();
+    assert_eq!(img["props"]["label"], "banner.png, 640 by 480");
+    assert_eq!(
+        find(&tree, "t0-0-p0-cap").unwrap()["props"]["text"],
+        img["props"]["label"]
+    );
+    let line = |id: &str| find(&tree, id).unwrap()["props"]["text"].clone();
+    assert_eq!(
+        line("t0-2-line"),
+        "A picture was left out: it is 13\u{a0}MB, and Hideout shows pictures of up to \
+         10\u{a0}MB here. Ask Claude for a smaller picture, or for it as a JPEG."
+    );
+    let button = find(&tree, "t0-2-show").unwrap();
+    assert_eq!(button["type"], "button");
+    assert_eq!(button["props"]["label"], "Show file");
+    assert_eq!(
+        line("t0-3-line"),
+        r"Couldn't find the picture gone.png in C:\dev\fox-den. It may have been moved or deleted; search for it in File Explorer."
+    );
+    assert_eq!(
+        line("t0-4-line"),
+        "This picture can't be shown here, because its file isn't a plain file in this \
+         conversation's folder, or is too many folders down. Look for elsewhere.png in File \
+         Explorer."
+    );
+    assert!(find(&tree, "t0-3-show").is_none() && find(&tree, "t0-4-show").is_none());
+    // A web link stays words and nothing is made of it.
+    assert_eq!(c.pics.len(), 4);
+    assert_eq!(line("t0-5"), "https://example.invalid/web.png");
+}
+
+/// An app whose conversation's folder is `folder`.
+fn app_in(root: &Path, folder: &Path, lines: &[Value]) -> Service {
+    let data = root.join("data");
+    let (mut store, _) = Store::open(&data);
+    let mut e = entry(ID);
+    e.folder = folder.display().to_string();
+    store.put(e).unwrap();
+    for l in lines {
+        store.append(ID, l).unwrap();
+    }
+    drop(store);
+    Service::new(Store::open(&data).0, Engine::claude_local(MODEL), "i1")
+}
+
+#[test]
+fn a_linked_file_is_read_from_the_folder_and_show_file_checks_it_again() {
+    let root = scratch("linked");
+    let folder = root.join("project");
+    std::fs::create_dir_all(folder.join("shots")).unwrap();
+    std::fs::write(folder.join("shots").join("fox.png"), fox()).unwrap();
+    let big = folder.join("big.png");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(rp::MAX_PICTURE_BYTES as u64 + 1)
+        .unwrap();
+    let uri = |p: &Path| format!("file:///{}", p.display().to_string().replace('\\', "/"));
+    let mut lines = first("Show them.");
+    lines.push(reply_link(&uri(&folder.join("shots").join("fox.png"))));
+    lines.push(reply_link(&uri(&big)));
+    let mut app = app_in(&root, &folder, &finished(lines));
+    let revealed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let seen = revealed.clone();
+    app.set_reveal(std::sync::Arc::new(move |p: &Path| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    }));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    let out = flush(&mut app);
+    assert_eq!(puts(&out).len(), 1, "{out:?}");
+    let tree = last_tree(&out, &panel).unwrap();
+    check_tree(&tree);
+    assert_eq!(
+        find(&tree, "t0-0-img").unwrap()["props"]["label"],
+        "fox.png, 160 by 100"
+    );
+    assert!(find(&tree, "t0-1-show").is_some(), "{tree:#}");
+    let press = |id: u64| {
+        call(
+            id,
+            "ui.event",
+            json!({"panel": panel, "node": "t0-1-show", "kind": "click"}),
+        )
+    };
+    hub(&mut app, press(2));
+    made(&mut app);
+    assert_eq!(*revealed.lock().unwrap(), std::slice::from_ref(&big));
+    // Gone by the next press: nothing is shown, and the line says so.
+    std::fs::remove_file(&big).unwrap();
+    let mut out = hub(&mut app, press(3));
+    made(&mut app);
+    out.extend(flush(&mut app));
+    assert_eq!(revealed.lock().unwrap().len(), 1);
+    let tree = last_tree(&out, &panel).unwrap();
+    check_tree(&tree);
+    let line = find(&tree, "t0-1-line").unwrap()["props"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        line.starts_with("Couldn't find the picture big.png in "),
+        "{line}"
+    );
+    assert!(find(&tree, "t0-1-show").is_none());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
@@ -970,6 +1139,8 @@ fn the_states_are_kept_for_the_render_tests() {
     lines.push(reply_picture("image/png", &b64(&banner())));
     lines.push(words("That is the banner."));
     add("first", drawn(folded(&finished(lines)), &mut assets));
+
+    add("linked", drawn(folded(&linked_lines()), &mut assets));
 
     let v = json!({"pages": pages, "assets": assets, "engine": "Claude"});
     let text = serde_json::to_string_pretty(&v).unwrap() + "\n";

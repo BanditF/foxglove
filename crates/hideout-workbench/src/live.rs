@@ -45,6 +45,12 @@ use crate::route_local::{Loads, Short};
 
 /// Everything the app's loop hears, in one channel.
 pub enum Input {
+    /// Show file beside a linked picture ended (see `Service::picture_shown`).
+    PictureShown {
+        id: String,
+        key: hideout_acp::model::PictureKey,
+        outcome: Result<bool, crate::reply_pictures::Refusal>,
+    },
     /// A line from the hub; None when its pipe closed.
     Hub(Option<String>),
     /// A start's step, for the status line (plan A3 §4.2 E).

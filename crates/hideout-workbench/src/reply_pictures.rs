@@ -18,12 +18,16 @@
 //!    page is in sight, before the tree that names it. Nothing polls: the queue, the thread's
 //!    answer and the page's visibility drive everything.
 //!
+//! A linked picture file (PR 2) takes the same path with [`crate::linked`] in place of the
+//! base64: its path is checked and it is read on the picture thread.
+//!
 //! Logs: kind and size of a picture left out, never its bytes, caption or a path.
 //!
 //! Every user string is here ([`words`]): plain words, never module, plugin, hash, provider,
 //! runner, vendor, token, SDK, hub, base64, decode, thumbnail, block or bytes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,6 +66,30 @@ pub const WIDTH: u32 = 360;
 
 /// Every user string of a picture in a page.
 pub mod words {
+    /// A linked picture's caption: its file's name and how big.
+    pub fn caption_file(name: &str, size: Option<(u32, u32)>) -> String {
+        match size {
+            Some((w, h)) => format!("{name}, {w} by {h}"),
+            None => name.to_string(),
+        }
+    }
+    /// A linked file the checks refuse.
+    pub fn outside(name: &str) -> String {
+        format!(
+            "This picture can't be shown here, because its file isn't a plain file in this \
+             conversation's folder, or is too many folders down. Look for {name} in File \
+             Explorer."
+        )
+    }
+    /// A conversation whose folder is too broad to read a linked file from.
+    pub fn broad(name: &str) -> String {
+        format!(
+            "This picture can't be shown here, because this conversation works in a whole drive \
+             or your user folder. Look for {name} in File Explorer, or start a new conversation \
+             in a project folder."
+        )
+    }
+    pub const SHOW_FILE: &str = crate::earlier::words::SHOW_FILE;
     /// A picture waiting to be made.
     pub const GETTING: &str = crate::earlier::words::GETTING;
     /// Over the limit in bytes.
@@ -172,6 +200,12 @@ pub enum Refusal {
     InTime,
     /// More pictures on the page than it draws.
     Page,
+    /// A linked file (its name) that is not one the app may read.
+    Outside(String),
+    /// A linked file (its name) in a conversation whose folder is too broad.
+    Broad(String),
+    /// A linked file that is not there (its name, its folder).
+    Missing(String, String),
 }
 
 impl Refusal {
@@ -185,6 +219,12 @@ impl Refusal {
             Refusal::Unreadable => words::unreadable(engine),
             Refusal::InTime => words::IN_TIME.to_string(),
             Refusal::Page => words::page(engine),
+            Refusal::Outside(name) => words::outside(name),
+            Refusal::Broad(name) => words::broad(name),
+            Refusal::Missing(name, folder) => crate::earlier::words::missing(
+                name,
+                Some(folder.as_str()).filter(|f| !f.is_empty()),
+            ),
         }
     }
 
@@ -203,6 +243,9 @@ impl Refusal {
             Refusal::Unreadable => "unreadable",
             Refusal::InTime => "not ready in time",
             Refusal::Page => "too many",
+            Refusal::Outside(_) => "not allowed",
+            Refusal::Broad(_) => "folder too broad",
+            Refusal::Missing(..) => "missing",
         }
     }
 }
@@ -246,6 +289,19 @@ pub struct Pic {
     pub turn: usize,
     pub id: Ident,
     pub state: PicState,
+    /// Set for a linked picture file.
+    pub link: Option<Linked>,
+}
+
+/// What a page knows of a linked picture file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The file's name, ready to show.
+    pub name: String,
+    /// The file, when its line offers Show file (it passed the path checks).
+    pub show: Option<PathBuf>,
+    /// Show file couldn't open File Explorer: the line that says where the file is.
+    pub note: Option<String>,
 }
 
 /// A picture waiting to be made.
@@ -255,6 +311,10 @@ pub struct Job {
     pub kind: PictureKind,
     pub id: Ident,
     pub data: String,
+    /// A linked picture file's uri, instead of `data`.
+    pub link: Option<String>,
+    /// The folders a linked file may be in, set before it is queued.
+    pub roots: Option<crate::linked::Roots>,
 }
 
 impl std::fmt::Debug for Job {
@@ -264,6 +324,7 @@ impl std::fmt::Debug for Job {
             .field("key", &self.key)
             .field("kind", &self.kind)
             .field("chars", &self.data.len())
+            .field("linked", &self.link.is_some())
             .finish()
     }
 }
@@ -276,6 +337,11 @@ pub enum Outcome {
         original: Option<(u32, u32)>,
     },
     Refused(Refusal),
+    /// A linked file that passed the path checks and can't be shown: Show file is offered.
+    Unshown {
+        why: Refusal,
+        show: PathBuf,
+    },
 }
 
 /// The base64 of a picture: padded or not, never with spaces or line breaks.
@@ -312,6 +378,13 @@ pub fn make_with(
     let Some(bytes) = unbase64(data) else {
         return No(Refusal::Unreadable);
     };
+    of_bytes(bytes, decode)
+}
+
+/// The rest of [`make_with`], for a picture's own bytes (a linked file's too): the decoded
+/// length, the sniffed format, the header's size, then `decode`.
+pub fn of_bytes(bytes: Vec<u8>, decode: &mut dyn FnMut(Vec<u8>) -> Option<Thumb>) -> Outcome {
+    use Outcome::Refused as No;
     if bytes.len() > MAX_PICTURE_BYTES {
         return No(Refusal::TooLarge(bytes.len()));
     }
@@ -343,6 +416,16 @@ pub fn make_with(
             original: Some((w, h)),
         },
         None => No(Refusal::Unreadable),
+    }
+}
+
+/// What the picture thread does with `job`.
+pub fn make_job(job: &Job) -> Outcome {
+    match (&job.link, &job.roots) {
+        (Some(uri), Some(roots)) => crate::linked::make(job.kind, uri, roots),
+        // A linked file with nowhere it may be is read from nowhere.
+        (Some(uri), None) => Outcome::Refused(Refusal::Outside(crate::linked::name_of(uri))),
+        (None, _) => make(job.kind, &job.data),
     }
 }
 
@@ -561,10 +644,8 @@ impl Queue {
                 .into_iter()
                 .map(|q| {
                     let Queued { conv, job, .. } = q;
-                    let (key, kind, id) = (job.key, job.kind, job.id);
-                    let data = job.data;
-                    let outcome = make(kind, &data);
-                    (conv, key, id, outcome)
+                    let outcome = make_job(&job);
+                    (conv, job.key, job.id, outcome)
                 })
                 .collect();
             send(Made { batch, results });
@@ -748,11 +829,11 @@ pub fn to_loop(
 // The page
 
 /// The id of the hub's `image` node of a picture whose own node is `id`.
-fn kids_of(c: &Conversation, id: &str, s: &Shown, step: bool) -> Vec<Value> {
-    let caption = if step {
-        words::caption_step(&c.engine, s.original)
-    } else {
-        words::caption_reply(&c.engine, s.original)
+fn kids_of(c: &Conversation, id: &str, key: &PictureKey, s: &Shown, step: bool) -> Vec<Value> {
+    let caption = match c.pics.get(key).and_then(|p| p.link.as_ref()) {
+        Some(l) => words::caption_file(&l.name, s.original),
+        None if step => words::caption_step(&c.engine, s.original),
+        None => words::caption_reply(&c.engine, s.original),
     };
     let (tw, th) = s.thumb;
     let aspect = (f64::from(tw) / f64::from(th.max(1)) * 10_000.0).round() / 10_000.0;
@@ -788,9 +869,32 @@ pub fn picture_node(
     match c.pics.get(key).map(|p| &p.state) {
         Some(PicState::Over) => None,
         Some(PicState::Waiting) => Some(line(words::GETTING.to_string(), "off")),
-        Some(PicState::Ready(s)) if drawn.contains(key) => Some(captioned(kids_of(c, id, s, step))),
+        Some(PicState::Ready(s)) if drawn.contains(key) => {
+            Some(captioned(kids_of(c, id, key, s, step)))
+        }
         Some(PicState::Ready(_)) => Some(line(Refusal::Page.words(&c.engine), "off")),
-        Some(PicState::Line(r)) => Some(line(r.words(&c.engine), r.tone())),
+        Some(PicState::Line(r)) => {
+            let mut kids = vec![toned(format!("{id}-line"), r.words(&c.engine), r.tone())];
+            let link = c.pics.get(key).and_then(|p| p.link.as_ref());
+            if let Some(l) =
+                link.filter(|l| l.show.is_some() && !matches!(r, Refusal::InTime | Refusal::Page))
+            {
+                kids.extend(
+                    l.note
+                        .clone()
+                        .map(|n| toned(format!("{id}-note"), n, "attention")),
+                );
+                kids.push(with_children(
+                    node("row", format!("{id}-buttons"), json!({})),
+                    vec![node(
+                        "button",
+                        format!("{id}-show"),
+                        json!({"label": words::SHOW_FILE, "focus_after": format!("{id}-line")}),
+                    )],
+                ));
+            }
+            Some(column(kids))
+        }
         // Nothing said about it: it still says something.
         None => Some(line(
             Refusal::Unreadable.words(&c.engine),
@@ -923,7 +1027,7 @@ mod tests {
     fn refused(o: &Outcome) -> &Refusal {
         match o {
             Outcome::Refused(r) => r,
-            Outcome::Thumb { .. } => panic!("made"),
+            _ => panic!("made"),
         }
     }
 
@@ -1322,6 +1426,8 @@ mod tests {
             kind: PictureKind::Png,
             id: Ident { chars, sig: 0 },
             data: "A".repeat(chars),
+            link: None,
+            roots: None,
         }
     }
 
@@ -1369,6 +1475,8 @@ mod tests {
                         sig: 0,
                     },
                     data: good.clone(),
+                    link: None,
+                    roots: None,
                 },
                 t0,
             );
@@ -1402,6 +1510,8 @@ mod tests {
                     sig: 0,
                 },
                 data: good.clone(),
+                link: None,
+                roots: None,
             },
             t0,
         );
@@ -1415,6 +1525,8 @@ mod tests {
                     sig: 0,
                 },
                 data: good,
+                link: None,
+                roots: None,
             },
             t0,
         );
@@ -1474,6 +1586,7 @@ mod tests {
             sig: 1,
             data: Some("iVBORw0KGgoAAAANSUhEUg==".into()),
             ordinal: 0,
+            link: None,
         };
         for r in [
             Refusal::Svg,

@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::reply_pictures::{self as rp, Done, Outcome, PicState, Refusal};
+use hideout_acp::model::{Item, PictureKey};
 
 impl Service {
     /// Conversation `id`'s waiting pictures go to the picture queue. A conversation read from
@@ -20,7 +21,13 @@ impl Service {
             return;
         }
         let now = Instant::now();
-        for job in c.take_jobs() {
+        let roots = crate::linked::Roots {
+            folder: c.folder.clone(),
+            outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
+        };
+        for mut job in c.take_jobs() {
+            job.roots = job.link.is_some().then(|| roots.clone());
             let (key, ident, chars) = (job.key.clone(), job.id, job.data.len());
             // Made before (the page was closed and opened again): nothing to make.
             if self.pictures.cache.get(id, &key, ident).is_some() {
@@ -56,18 +63,27 @@ impl Service {
             outcome,
         } in done
         {
-            if let Outcome::Refused(r) = outcome {
-                log::info!(
-                    "workbench: a picture is left out: {}: {} characters",
-                    r.reason(),
-                    ident.chars
-                );
+            let refused = match outcome {
+                Outcome::Refused(r) => Some((r, None)),
+                Outcome::Unshown { why, show } => Some((why, Some(show))),
+                Outcome::Thumb { .. } => None,
+            };
+            if let Some((r, show)) = refused {
                 if let Some(p) = self
                     .convs
                     .get_mut(&conv)
                     .and_then(|c| c.pics.get_mut(&key))
                     .filter(|p| p.id == ident)
                 {
+                    // A linked file's line is logged where it is judged, without its path.
+                    match &mut p.link {
+                        Some(l) => l.show = show,
+                        None => log::info!(
+                            "workbench: a picture is left out: {}: {} characters",
+                            r.reason(),
+                            ident.chars
+                        ),
+                    }
                     p.state = PicState::Line(r);
                 }
             }
@@ -192,7 +208,13 @@ impl Service {
         transcript::fold(&mut scratch, &lines);
         let now = Instant::now();
         let mut found = Vec::new();
-        for job in scratch.take_jobs() {
+        let roots = crate::linked::Roots {
+            folder: PathBuf::from(&e.folder),
+            outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
+        };
+        for mut job in scratch.take_jobs() {
+            job.roots = job.link.is_some().then(|| roots.clone());
             if !which.iter().any(|(k, n)| *k == job.key && *n == job.id) {
                 continue;
             }
@@ -216,6 +238,81 @@ impl Service {
             }
         }
         self.pictures_pump();
+    }
+
+    /// Show file beside a linked picture: its path is checked again off the app's thread, then
+    /// shown in File Explorer; the outcome comes back as [`live::Input::PictureShown`].
+    pub(super) fn picture_show(
+        &mut self,
+        id: &str,
+        turn: usize,
+        item: usize,
+        k: Option<usize>,
+    ) -> Result<Value, RpcError> {
+        let no = || RpcError::new(code::UNSUPPORTED, "no such control");
+        let c = self.convs.get(id).ok_or_else(no)?;
+        let key = match (c.thread.turns.get(turn).and_then(|t| t.items.get(item)), k) {
+            (Some(Item::Picture(p)), None) => PictureKey::Reply(p.ordinal),
+            (Some(Item::Tool(t)), Some(k)) => PictureKey::Step(t.id.clone(), k),
+            _ => return Err(no()),
+        };
+        let (name, path) = c
+            .pics
+            .get(&key)
+            .and_then(|p| p.link.as_ref())
+            .and_then(|l| Some((l.name.clone(), l.show.clone()?)))
+            .ok_or_else(no)?;
+        let roots = crate::linked::Roots {
+            folder: c.folder.clone(),
+            outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
+        };
+        let (reveal, tx) = (self.reveal.clone(), self.tx.clone());
+        let (conv, pic) = (id.to_string(), key.clone());
+        let started = live::background("workbench-show", move || {
+            let outcome = crate::linked::check(&path, &name, &roots).map(|()| {
+                reveal(&path)
+                    .inspect_err(|e| log::warn!("workbench: Show file: {e}"))
+                    .is_ok()
+            });
+            let _ = tx.send(live::Input::PictureShown {
+                id: conv,
+                key: pic,
+                outcome,
+            });
+        });
+        if !started {
+            self.picture_shown(id, &key, Ok(false));
+        }
+        Ok(json!({}))
+    }
+
+    /// Show file ended: true File Explorer opened, false it didn't, or why the file isn't shown.
+    pub(super) fn picture_shown(
+        &mut self,
+        id: &str,
+        key: &PictureKey,
+        outcome: Result<bool, Refusal>,
+    ) {
+        let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) else {
+            return;
+        };
+        let Some(l) = p.link.as_mut() else {
+            return;
+        };
+        let Some(path) = l.show.clone() else {
+            return;
+        };
+        match outcome {
+            Ok(true) => l.note = None,
+            Ok(false) => l.note = Some(crate::linked::no_explorer(&path)),
+            Err(why) => {
+                l.show = None;
+                l.note = None;
+                p.state = PicState::Line(why);
+            }
+        }
+        self.changed(id);
     }
 
     /// Conversation page `id` came into sight or went out of it (`ui.visibility`).
