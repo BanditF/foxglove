@@ -422,6 +422,18 @@ fn ids(n: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The ids of the nodes that carry `focus_on_show`, in tree order.
+fn asking(n: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if !n["props"]["focus_on_show"].is_null() {
+        out.push(n["id"].as_str().unwrap_or_default().to_string());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.extend(asking(c));
+    }
+    out
+}
+
 fn buttons(n: &Value) -> Vec<String> {
     let mut out = Vec::new();
     fn walk(n: &Value, out: &mut Vec<String>) {
@@ -2162,6 +2174,14 @@ fn every_state_passes_the_contract_in_the_apps_words_and_is_kept() {
             }
         }
         controls(name, &b);
+        // The question of a card or of the online parts asks for the focus; nothing else does,
+        // and so no button.
+        let mut all = Vec::new();
+        ids(&b, &mut all);
+        all.retain(|i| {
+            i == "wb-setup-wheels-title" || (i.starts_with("wb-dl-") && i.ends_with("-title"))
+        });
+        assert_eq!(asking(&b), all, "{name}");
         // Two buttons of one name never sit side by side.
         let mut names = buttons(&b);
         let n = names.len();

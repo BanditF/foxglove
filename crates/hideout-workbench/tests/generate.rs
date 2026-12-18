@@ -3296,6 +3296,18 @@ fn sends(tree: &Value) -> Vec<String> {
     v
 }
 
+/// The ids of the nodes that carry `focus_on_show`, in tree order.
+fn asking(n: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if !n["props"]["focus_on_show"].is_null() {
+        out.push(n["id"].as_str().unwrap_or_default().to_string());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.extend(asking(c));
+    }
+    out
+}
+
 fn value_of(tree: &Value, id: &str) -> String {
     let n = find(tree, id).unwrap_or_else(|| panic!("no {id} in {tree:#}"));
     let v = text_of(n, "value");
@@ -4593,11 +4605,11 @@ fn kept(g: &G, id: &str) -> Value {
 
 /// The hub shows a refusal's words itself; the review picture stands them in as a line.
 fn with_refusal(mut page: Value, words: &str) -> Value {
-    page["tree"]["children"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"type": "label", "id": "wb-gen-refused",
-                     "props": {"text": words, "tone": "attention"}}));
+    page["tree"]["children"].as_array_mut().unwrap().push(
+        json!({"type": "value", "id": "wb-gen-refused",
+                     "props": {"value": words, "tone": "attention",
+                               "live": true, "focus_on_show": true}}),
+    );
     page
 }
 
@@ -4818,6 +4830,12 @@ fn the_generate_pages_are_kept_for_the_shell_and_the_review() {
     let failed_list = serde_json::to_value(f.app.children()).unwrap();
 
     let own = g.app.page_tree();
+    // Only the refusal line asks for the focus (`focus_on_show`), never a button.
+    for (name, page) in &pages {
+        let ids = asking(&page["tree"]);
+        assert!(ids.iter().all(|i| i == "wb-gen-refused"), "{name}: {ids:?}");
+    }
+    assert!(asking(&own).is_empty());
     let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": {"page": own},
                        "lists": {"list": list, "failed": failed_list},
                        "pages": Value::Object(pages)});
@@ -5039,6 +5057,14 @@ fn files_that_went_before_submit_keep_the_field_and_the_words_and_show_where_you
     let f = find(&t, &fid).expect("the field stays");
     assert_eq!(f["props"]["value"], "A fox runs through snow");
     assert_eq!(value_of(&t, "wb-gen-refused"), said);
+    let line = find(&t, "wb-gen-refused").unwrap();
+    assert_eq!(line["type"], "value");
+    assert_eq!(line["props"]["live"], true);
+    assert_eq!(
+        asking(&t),
+        ["wb-gen-refused"],
+        "V8 asks, and no button does"
+    );
     assert!(g.started().is_empty());
     // The files came back: the line goes, the words stay in the field.
     g.set_world(|w| w.models.iter_mut().for_each(|m| m.here = 3));

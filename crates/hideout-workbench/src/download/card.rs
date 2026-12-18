@@ -655,7 +655,11 @@ impl Card {
     }
 
     fn ask_lines(&self, kids: &mut Vec<Value>) {
-        kids.push(heading(self.id("title"), 3, &words::title(&self.title)));
+        // The question: the hub announces it when the card appears, and takes the focus to it
+        // when the keyboard is free (`focus_on_show`, #2059). Never a button.
+        let mut question = heading(self.id("title"), 3, &words::title(&self.title));
+        question["props"]["focus_on_show"] = json!(true);
+        kids.push(question);
         for (n, it) in self.items.iter().enumerate() {
             if it.on_pc {
                 kids.push(toned(

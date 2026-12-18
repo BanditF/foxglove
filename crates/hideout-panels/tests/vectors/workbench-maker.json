@@ -1681,7 +1681,8 @@
                       "type": "markdown",
                       "id": "wb-dl-comfyui-archive-title",
                       "props": {
-                        "text": "### Download the picture and video maker?"
+                        "text": "### Download the picture and video maker?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -2523,7 +2524,8 @@
                       "type": "markdown",
                       "id": "wb-setup-wheels-title",
                       "props": {
-                        "text": "### Download the parts it still needs?"
+                        "text": "### Download the parts it still needs?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -3051,7 +3053,8 @@
                       "type": "markdown",
                       "id": "wb-dl-model-minimax-h3-title",
                       "props": {
-                        "text": "### Download MiniMax H3?"
+                        "text": "### Download MiniMax H3?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -5326,7 +5329,8 @@
                       "type": "markdown",
                       "id": "wb-dl-model-minimax-h3-title",
                       "props": {
-                        "text": "### Download MiniMax H3?"
+                        "text": "### Download MiniMax H3?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -5756,7 +5760,8 @@
                       "type": "markdown",
                       "id": "wb-setup-wheels-title",
                       "props": {
-                        "text": "### Download the parts it still needs?"
+                        "text": "### Download the parts it still needs?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -12219,7 +12224,8 @@
                       "type": "markdown",
                       "id": "wb-dl-model-minimax-h3-title",
                       "props": {
-                        "text": "### Download MiniMax H3?"
+                        "text": "### Download MiniMax H3?",
+                        "focus_on_show": true
                       }
                     },
                     {
@@ -12641,7 +12647,8 @@
                       "type": "markdown",
                       "id": "wb-dl-model-minimax-h3-title",
                       "props": {
-                        "text": "### Download MiniMax H3?"
+                        "text": "### Download MiniMax H3?",
+                        "focus_on_show": true
                       }
                     },
                     {

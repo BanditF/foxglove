@@ -1602,8 +1602,10 @@ pub const NO_RUN: &str =
 
 /// The question for the online parts.
 fn parts_question(parts: usize, hosts: &[String], free: Option<u64>, drive: &str) -> Value {
+    let mut question = crate::page::heading(format!("{PARTS}-title"), 3, words::PARTS_TITLE);
+    question["props"]["focus_on_show"] = json!(true);
     let kids = vec![
-        crate::page::heading(format!("{PARTS}-title"), 3, words::PARTS_TITLE),
+        question,
         toned(format!("{PARTS}-why"), words::PARTS_WHY, ""),
         toned(format!("{PARTS}-from"), words::parts_from(hosts), ""),
         toned(format!("{PARTS}-size"), words::PARTS_SIZE, ""),

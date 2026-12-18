@@ -761,7 +761,12 @@ pub fn draft_tree(w: &World, d: &Draft) -> Value {
     // The note sits among the choices, after the line.
     kids.extend(line_nodes(&page));
     if let (Some(said), Code::M1 | Code::M2 | Code::M3) = (&d.refused, page.code) {
-        kids.push(toned(REFUSED, said.clone(), "attention"));
+        // A live value, not a label: a screen reader is told when it appears (#2059).
+        kids.push(node(
+            "value",
+            REFUSED,
+            json!({"value": said, "tone": "attention", "live": true, "focus_on_show": true}),
+        ));
     }
     kids.extend(form_nodes(&FormView {
         w,
