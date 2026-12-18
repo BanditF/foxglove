@@ -761,9 +761,13 @@ impl PanelFeed for HubFeed {
                 self.hub
                     .act(|r| r.host_answer(call, result.map(|()| json!({}))));
             }
-            Outbound::Event(e) => {
+            Outbound::Event(mut e) => {
                 let tag = self.tag(Tag::Event(e.seq));
                 let params = serde_json::to_value(&e.event).unwrap_or_default();
+                // A typed secret is not left in the event once it is serialised (#1835).
+                if e.event.kind == "submit" {
+                    foxglove_plugin::wipe::wipe_value(&mut e.event.value);
+                }
                 self.hub
                     .act(|r| r.call_module(&e.module, "ui.event", params, tag, now));
             }

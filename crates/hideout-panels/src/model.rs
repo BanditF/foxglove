@@ -3,9 +3,10 @@
 //! `ui.event`. Window-free: the renderer draws from it and reports input back.
 
 use crate::assets::Assets;
-use crate::secret::{secret_ids, SecretText};
+use crate::secret::{secret_ids, SecretText, Typed};
 use crate::tree;
 use crate::view::ViewState;
+use foxglove_plugin::wipe::WipeString;
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::error::{Error, ErrorId};
 use hideout_contract::messages::{
@@ -314,6 +315,13 @@ struct Pending {
     optimistic: bool,
 }
 
+/// Wipes the text of a `submit` the host is dropping.
+fn wipe_submit(kind: &str, value: &mut Value) {
+    if kind == "submit" {
+        foxglove_plugin::wipe::wipe_value(value);
+    }
+}
+
 /// Whether `node` is a field the hub draws a send button for (v1.32).
 pub(crate) fn has_send(node: &Node) -> bool {
     node.kind == "text_input" && send_words(&node.props).is_some()
@@ -470,7 +478,7 @@ pub enum HubCall {
     SetSecret {
         module: String,
         name: String,
-        value: Option<String>,
+        value: Option<WipeString>,
     },
 }
 
@@ -665,7 +673,7 @@ impl PanelHost {
 
     /// The user saved a secret in the form. Shown as saved at once; a refusal shows the reason
     /// and asks again. While the saved secrets couldn't be told, saving also asks again.
-    pub fn set_secret(&mut self, module: &str, name: &str, value: String) {
+    pub fn set_secret(&mut self, module: &str, name: &str, value: WipeString) {
         self.settings_notice.remove(module);
         self.secrets_saved
             .entry(module.into())
@@ -1510,7 +1518,7 @@ impl PanelHost {
         let name = self.module_name(module);
         self.forget_pending(module);
         self.drafts.retain(|_, d| d.key.module != module);
-        self.secrets_typed.drop_module(module);
+        self.secrets_typed.remove_module(module);
         self.panels.retain(|p| p.key.module != module);
         self.views.retain(|k, _| k.module != module);
         self.sent_visibility.retain(|k, _| k.module != module);
@@ -2030,13 +2038,12 @@ impl PanelHost {
 
     /// Input from the renderer becomes a `ui.event` for the owning module only (§5.3). An
     /// optimistic value draws at once and is reverted if the module refuses.
-    pub fn emit(&mut self, i: Interaction) {
-        let Some(idx) = self.index(&i.key) else {
+    pub fn emit(&mut self, mut i: Interaction) {
+        // An event dropped here may hold a typed secret: its text is wiped (#1835).
+        let Some(idx) = self.index(&i.key).filter(|idx| self.panels[*idx].live()) else {
+            wipe_submit(&i.kind, &mut i.value);
             return;
         };
-        if !self.panels[idx].live() {
-            return;
-        }
         // (#1806) A secret too long to be a key or password is refused here, so the app never has
         // to read a line it cannot. Nothing is sent; the field was emptied as it was submitted.
         if i.kind == "submit"
@@ -2044,6 +2051,7 @@ impl PanelHost {
             && tree::find(&self.panels[idx].tree, &i.node).is_some_and(crate::secret::is_secret)
         {
             self.panels[idx].notice = Some(SECRET_TOO_LONG.to_string());
+            wipe_submit(&i.kind, &mut i.value);
             return;
         }
         let send =
@@ -2055,6 +2063,7 @@ impl PanelHost {
                 "{}: too many ui.event calls in flight; input dropped",
                 i.key.module
             );
+            wipe_submit(&i.kind, &mut i.value);
             return;
         }
         self.panels[idx].notice = None;
@@ -2208,13 +2217,24 @@ impl PanelHost {
             .collect();
         self.pending.retain(|_, p| p.key.module != module);
         self.latest.retain(|(k, _), _| k.module != module);
-        self.outbox.retain(|o| o.module != module);
+        self.drop_events(|o| o.module == module);
         self.activity_out.retain(|(m, _)| m != module);
         for k in keys {
             if let Some(v) = self.views.get_mut(&k) {
                 v.optimistic.clear();
             }
         }
+    }
+
+    /// Drops the queued events `gone` accepts, wiping what a `submit` among them holds.
+    fn drop_events(&mut self, gone: impl Fn(&Outgoing) -> bool) {
+        self.outbox.retain_mut(|o| {
+            let gone = gone(o);
+            if gone {
+                wipe_submit(&o.event.kind, &mut o.event.value);
+            }
+            !gone
+        });
     }
 
     fn index(&self, key: &PanelKey) -> Option<usize> {
@@ -2263,6 +2283,15 @@ impl PanelHost {
     /// Whether something is typed in the `secret` field `node` of a panel (never what).
     pub fn holds_secret(&self, key: &PanelKey, node: &str) -> bool {
         self.secrets_typed.holds(key, node)
+    }
+
+    /// What is typed in the settings form's row for the secret `name` on the page `key`.
+    pub(crate) fn typed_setting(&self, key: &PanelKey, name: &str) -> Typed {
+        self.secrets_typed.setting(key, name)
+    }
+
+    pub(crate) fn keep_typed_setting(&mut self, key: &PanelKey, name: &str, text: Typed) {
+        self.secrets_typed.set_setting(key, name, text);
     }
 
     /// The hub's facts (for `when` clauses).

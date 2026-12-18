@@ -6,6 +6,7 @@
 use crate::model::{PanelHost, PanelKey};
 use crate::render::key_chip;
 use egui::{RichText, Ui};
+use foxglove_plugin::wipe::WipeString;
 use hideout_contract::capability::SecretsAccess;
 use hideout_contract::module::ModuleSettingKind;
 use serde_json::Value;
@@ -118,7 +119,7 @@ pub fn page_sections_ui(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey) {
                 ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
             }
             for s in &m.secrets {
-                if let Some(v) = secret_row(ui, host, module, &s.name, &s.label) {
+                if let Some(v) = secret_row(ui, host, key, module, &s.name, &s.label) {
                     host.set_secret(module, &s.name, v);
                 }
             }
@@ -329,10 +330,11 @@ fn withheld_label(ui: &mut Ui, line: String) {
 fn secret_row(
     ui: &mut Ui,
     host: &mut PanelHost,
+    page: &PanelKey,
     module: &str,
     name: &str,
     label: &str,
-) -> Option<String> {
+) -> Option<WipeString> {
     let id = egui::Id::new(("hideout.secret", module, name));
     let changing_id = id.with("changing");
     let saved = host.secret_saved(module, name);
@@ -359,9 +361,8 @@ fn secret_row(
         }
         return None;
     }
-    let mut text = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .unwrap_or_default();
+    // Held by the host, not in egui's memory, so it is wiped when let go (#1835).
+    let mut text = host.typed_setting(page, name);
     let (r, save, cancel) = ui
         .horizontal(|ui| {
             let r = crate::render::field_box(ui, |ui| {
@@ -373,7 +374,7 @@ fn secret_row(
                 )
             });
             let save = ui
-                .add_enabled(!text.is_empty(), egui::Button::new("Save"))
+                .add_enabled(!text.0.is_empty(), egui::Button::new("Save"))
                 .clicked();
             // After Change, Cancel keeps the saved value and drops what was typed (#991).
             let cancel = saved && ui.button("Cancel").clicked();
@@ -381,7 +382,8 @@ fn secret_row(
         })
         .inner;
     // Accessibility SetValue (#1755), as for a plain field.
-    let set = crate::render::accept_set_value(ui.ctx(), r.id, &mut text, false);
+    crate::render::accept_set_value(ui.ctx(), r.id, &mut text, false);
+    crate::render::forget_undo(ui.ctx(), r.id);
     let used_before = host.secret_used_before(module, name);
     let said: Vec<&str> = [
         used_before.then_some(SECRET_USED_BEFORE),
@@ -400,25 +402,19 @@ fn secret_row(
         withheld_label(ui, line);
     }
     if cancel {
-        ui.data_mut(|d| {
-            d.remove::<String>(id);
-            d.remove::<bool>(changing_id);
-        });
+        ui.data_mut(|d| d.remove::<bool>(changing_id));
+        host.keep_typed_setting(page, name, Default::default());
         return None;
     }
-    if r.changed() || set {
-        ui.data_mut(|d| d.insert_temp(id, text.clone()));
-    }
-    if !text.is_empty() {
+    if !text.0.is_empty() {
         crate::card::unsent(ui, &r);
     }
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if (save || enter) && !text.is_empty() {
-        ui.data_mut(|d| {
-            d.remove::<String>(id);
-            d.remove::<bool>(changing_id);
-        });
-        return Some(text);
+    if (save || enter) && !text.0.is_empty() {
+        ui.data_mut(|d| d.remove::<bool>(changing_id));
+        host.keep_typed_setting(page, name, Default::default());
+        return Some(text.0);
     }
+    host.keep_typed_setting(page, name, text);
     None
 }

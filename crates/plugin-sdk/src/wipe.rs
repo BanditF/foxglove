@@ -4,8 +4,9 @@
 //! The SDK reads the hub's lines and writes the module's calls through these, so a secret (the
 //! `submit` of a `secret` field, the `value` of `secrets.set` and `secrets.get`) is never left
 //! in a buffer the SDK made and let go of unzeroed: not the line, not the parsed copies of it,
-//! and not the smaller buffers a growing line was copied out of. No crate is added for this; it
-//! is the same volatile overwrite `hideout-acp`'s `Secret` uses.
+//! and not the smaller buffers a growing line was copied out of. No crate is added for this.
+//! [`wipe`] is the one overwrite: the hub's typed-secret fields, its Credential Manager buffers
+//! and `hideout-acp`'s `Secret` use it too (#1835).
 //!
 //! What this cannot reach: the reader's own buffer (a `BufReader` keeps the last bytes it read
 //! until they are overwritten), the operating system's pipe buffers, and serde_json's scratch
@@ -43,6 +44,77 @@ pub fn wipe_value(v: &mut Value) {
         _ => {}
     }
     *v = Value::Null;
+}
+
+/// Text that may be a secret: its whole buffer, spare room included, is wiped when it is let
+/// go, and editing it leaves no earlier copy behind. Its `Debug` shows nothing.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WipeString(String);
+
+impl WipeString {
+    /// Puts `text` in at the byte index `at` (a character boundary). A buffer it outgrows is
+    /// wiped before it is freed.
+    pub fn insert_str(&mut self, at: usize, text: &str) {
+        let need = self.0.len() + text.len();
+        if need > self.0.capacity() {
+            let mut bigger = String::with_capacity(need.max(self.0.capacity() * 2).max(64));
+            bigger.push_str(&self.0);
+            wipe_string(&mut self.0);
+            self.0 = bigger;
+        }
+        self.0.insert_str(at, text);
+    }
+
+    /// Takes the bytes in `range` (character boundaries) out, and wipes the room left over.
+    pub fn remove_range(&mut self, range: std::ops::Range<usize>) {
+        assert!(self.0.is_char_boundary(range.start) && self.0.is_char_boundary(range.end));
+        assert!(range.start <= range.end);
+        // SAFETY: whole characters move down over whole characters, what is left past them is
+        // zeroed (valid UTF-8) and then cut off.
+        let v = unsafe { self.0.as_mut_vec() };
+        let left = v.len() - range.len();
+        v.copy_within(range.end.., range.start);
+        wipe(&mut v[left..]);
+        v.truncate(left);
+    }
+}
+
+impl std::ops::Deref for WipeString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for WipeString {
+    /// Takes the buffer as it is: no copy.
+    fn from(s: String) -> Self {
+        Self(s)
+    }
+}
+
+impl From<&str> for WipeString {
+    fn from(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+}
+
+impl std::fmt::Debug for WipeString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WipeString(..)")
+    }
+}
+
+impl Drop for WipeString {
+    fn drop(&mut self) {
+        // SAFETY: zeros are valid UTF-8, and the vector is emptied after.
+        let v = unsafe { self.0.as_mut_vec() };
+        // Up to the capacity, so nothing is allocated.
+        v.resize(v.capacity(), 0);
+        wipe(v);
+        v.clear();
+    }
 }
 
 /// A parsed message that wipes the strings it still holds when it is dropped.
@@ -232,6 +304,25 @@ mod tests {
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].len(), 200 * FAKE.len());
         assert!(last[0].iter().all(|x| *x == 0));
+    }
+
+    #[test]
+    fn an_edited_secret_leaves_no_earlier_copy() {
+        let mut s = WipeString::from(FAKE);
+        seen::take();
+        s.insert_str(0, &"x".repeat(100));
+        let old = seen::take();
+        assert_eq!(old.len(), 1, "the outgrown buffer was wiped");
+        assert!(old[0].len() == FAKE.len() && old[0].iter().all(|b| *b == 0));
+        s.remove_range(0..100);
+        assert_eq!(&*s, FAKE);
+        let tail = seen::take();
+        assert!(tail[0].len() == 100 && tail[0].iter().all(|b| *b == 0));
+        assert!(!format!("{s:?}").contains(FAKE));
+        let room = s.0.capacity();
+        drop(s);
+        let last = seen::take();
+        assert!(last[0].len() == room && last[0].iter().all(|b| *b == 0));
     }
 
     #[test]

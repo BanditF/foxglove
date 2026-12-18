@@ -7,6 +7,8 @@ license = "MIT"
 
 [dependencies]
 base64 = "0.22"
+# The wiping text type for `secret` fields (#1835), and on Windows the channel ends below.
+foxglove-plugin = { path = "../plugin-sdk" }
 hideout-contract = { path = "../hideout-contract" }
 log = "0.4"
 serde_json = "1"
@@ -19,8 +21,6 @@ egui = { version = "0.33", default-features = false, features = ["accesskit"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(windows)'.dependencies]
-# The panel host's channel ends (stream_io, H2.9): the SDK's consumer connect and frame reader.
-foxglove-plugin = { path = "../plugin-sdk" }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]

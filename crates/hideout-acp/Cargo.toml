@@ -35,6 +35,8 @@ agent-client-protocol = "5"
 # into futures-io streams.
 blocking = "1"
 futures = { version = "0.3", default-features = false, features = ["std", "executor", "async-await"] }
+# The one wipe for buffers that held a secret (#1835).
+foxglove-plugin = { path = "../plugin-sdk" }
 hideout-contract = { path = "../hideout-contract" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

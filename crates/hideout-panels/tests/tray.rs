@@ -559,3 +559,80 @@ fn the_drawn_secret_form_says_when_the_app_isnt_given_what_is_saved() {
     let (said, described) = draw(&mut host);
     assert!(!shows(&said) && described.is_empty(), "{said:?}");
 }
+
+/// What must hold (#1835): what is typed in a secret row is held by the host; it is sent once
+/// on Enter, and is gone once its page leaves the screen.
+#[test]
+fn a_typed_secret_row_is_sent_once_or_dropped_with_its_page() {
+    use egui::accesskit::{Action, ActionData, ActionRequest};
+    let Some((mut host, _)) = secret_form() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let Some(fonts) = hideout_panels::render::test_fonts() else {
+        return;
+    };
+    ctx.set_fonts(fonts);
+    ctx.enable_accesskit();
+    let page = PanelKey::new("m.six", "page");
+    // Two frames with `events` in the first; answers the secret field's id and masked length.
+    let draw = |host: &mut PanelHost, events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        let mut field = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 600.0),
+                )),
+                events: events.take().unwrap_or_default(),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_sections_ui(host, ui, &page);
+                });
+            });
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            field = nodes
+                .iter()
+                .find(|(_, n)| n.supports_action(Action::SetValue))
+                .map(|(id, n)| (*id, n.value().unwrap_or_default().chars().count()));
+        }
+        field
+    };
+    let act = |target, action, data| {
+        egui::Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target,
+            data,
+        })
+    };
+    let typed = || Some(ActionData::Value("dummy".into()));
+    let (id, _) = draw(&mut host, Vec::new()).expect("the secret field");
+    host.take_hub_calls();
+    let set = act(id, Action::SetValue, typed());
+    assert_eq!(draw(&mut host, vec![set]).unwrap().1, 5);
+    // The page is on screen, then leaves it: nothing typed is left.
+    host.set_visible(std::slice::from_ref(&page));
+    host.set_visible(&[]);
+    assert_eq!(draw(&mut host, Vec::new()).unwrap().1, 0);
+    let set = act(id, Action::SetValue, typed());
+    draw(&mut host, vec![act(id, Action::Focus, None), set]);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(draw(&mut host, vec![enter]).is_none(), "it reads Saved");
+    assert_eq!(
+        host.take_hub_calls(),
+        [HubCall::SetSecret {
+            module: "m.six".into(),
+            name: "pw".into(),
+            value: Some("dummy".into())
+        }]
+    );
+}
