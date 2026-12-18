@@ -236,8 +236,15 @@ where
     Req: agent_client_protocol::JsonRpcRequest + DeserializeOwned,
     Req::Response: Serialize,
 {
-    let req: Req = from_value(params)?;
-    match cx.send_request(req).block_task().await {
+    answered(cx.send_request(from_value::<Req>(params)?)).await
+}
+
+/// The answer to a request that was sent, masked.
+async fn answered<R>(sent: agent_client_protocol::SentRequest<R, V1>) -> Result<Value, CallError>
+where
+    R: agent_client_protocol::JsonRpcResponse + Serialize,
+{
+    match sent.block_task().await {
         Ok(r) => {
             // What the engine answers (titles, model names, replayed text) is its text too.
             let mut v = to_value(&r);
@@ -533,9 +540,16 @@ fn handle(
             })
         }
         Cmd::Prompt { session, params } => {
-            let (cx2, ev) = (cx.clone(), events.clone());
+            let ev = events.clone();
+            // Sent here, in the command loop, and only the answer awaited in the task: sent from
+            // the task, a Stop right behind could reach the engine first and be lost (#2083).
+            let sent = from_value::<s::PromptRequest>(params).map(|r| cx.send_request(r));
             cx.spawn(async move {
-                let end = match typed::<s::PromptRequest>(&cx2, params).await {
+                let answer = match sent {
+                    Ok(sent) => answered(sent).await,
+                    Err(e) => Err(e),
+                };
+                let end = match answer {
                     Ok(r) => TurnEnd::Stopped(
                         r.get("stopReason")
                             .and_then(Value::as_str)

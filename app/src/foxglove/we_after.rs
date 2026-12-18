@@ -10,7 +10,6 @@
 //! refresh loop. [`Tracker`] is pure (the clock is given), so the fake-clock tests need no thread;
 //! the link arms one thread per new line that wakes the panels once at its end.
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::hub_panels::After;
@@ -20,24 +19,42 @@ pub const SHOW: Duration = Duration::from_secs(10);
 /// A stop hint older than this belongs to some other app's stop, not this transition.
 const HINT_LIVES: Duration = Duration::from_secs(5);
 
-/// When an app's connection closed with its pause live (told by the worker and by the hub's
-/// `lease.closed {reason: "disconnect"}`): the next "nothing holds it" is that app stopping.
-static HINT: Mutex<Option<Instant>> = Mutex::new(None);
+/// Runs `f` on the stop hint: when an app's connection closed with its pause live (told by the
+/// worker and by the hub's `lease.closed {reason: "disconnect"}`): the next "nothing holds it" is
+/// that app stopping.
+#[cfg(not(test))]
+fn hint<R>(f: impl FnOnce(&mut Option<Instant>) -> R) -> R {
+    static HINT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    f(&mut HINT.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// In tests each thread has a hint of its own, so a test running beside it can't take or clear
+/// the one a test left (#1919).
+#[cfg(test)]
+fn hint<R>(f: impl FnOnce(&mut Option<Instant>) -> R) -> R {
+    thread_local!(static HINT: std::cell::Cell<Option<Instant>> = Default::default());
+    HINT.with(|c| {
+        let mut at = c.get();
+        let r = f(&mut at);
+        c.set(at);
+        r
+    })
+}
 
 /// An app holding a pause stopped (its connection closed).
 pub fn holder_stopped(now: Instant) {
-    *HINT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    hint(|h| *h = Some(now));
 }
 
 /// Takes the stop hint when it is fresh at `now`; an old one is dropped.
 pub fn take_stop(now: Instant) -> bool {
-    let at = HINT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let at = hint(Option::take);
     at.is_some_and(|t| now.saturating_duration_since(t) <= HINT_LIVES)
 }
 
 /// Drops a stop hint (a holder stopped, but others still hold the pause: not the last).
 pub fn clear_stop() {
-    HINT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    hint(Option::take);
 }
 
 /// What the section showed when its line began; a change ends the line.

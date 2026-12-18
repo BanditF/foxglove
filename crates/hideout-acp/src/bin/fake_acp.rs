@@ -437,8 +437,11 @@ fn prompt(
         .filter_map(|b| b["text"].as_str())
         .collect();
     let (cx2, state2) = (cx.clone(), state.clone());
+    // Registered here, on the dispatcher, so a `session/cancel` that follows the prompt is kept
+    // even when the turn's task hasn't reached its stall yet (#2083).
+    let cancel = cancel_waiter(state, &id);
     cx.spawn(async move {
-        let r = turn(&cx2, &state2, &id, &cwd, &said, steps).await;
+        let r = turn(&cx2, &state2, &id, &cwd, &said, steps, cancel).await;
         respond(responder, r.map(|stop| json!({"stopReason": stop})))
     })
 }
@@ -570,6 +573,7 @@ async fn turn(
     cwd: &std::path::Path,
     said: &str,
     steps: Vec<Step>,
+    cancel: oneshot::Receiver<()>,
 ) -> Result<String, Error> {
     let send = |u: Value| -> Result<(), Error> {
         let n: s::SessionNotification = cast(json!({"sessionId": id, "update": u}))?;
@@ -597,7 +601,7 @@ async fn turn(
             Step::Stop(r) => return Ok(r),
             Step::Crash(code) => std::process::exit(code),
             Step::Stall => {
-                let _ = cancel_waiter(state, id).await;
+                let _ = cancel.await;
                 return Ok("cancelled".into());
             }
             Step::BigText(n) => send(text(&"x".repeat(n)))?,
@@ -618,7 +622,7 @@ async fn turn(
             }
             Step::Flood(n) => {
                 flood(n);
-                let _ = cancel_waiter(state, id).await;
+                let _ = cancel.await;
                 return Ok("cancelled".into());
             }
         }

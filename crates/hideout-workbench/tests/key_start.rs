@@ -544,10 +544,9 @@ impl Rig {
     fn settle(&mut self) {
         loop {
             self.app.flush(&mut self.s).unwrap();
-            let bytes = self.s.writer_mut().clone();
-            let fresh = &bytes[self.seen..];
-            self.seen = bytes.len();
-            let lines: Vec<Value> = String::from_utf8(fresh.to_vec())
+            let fresh = self.s.writer_mut()[self.seen..].to_vec();
+            self.seen += fresh.len();
+            let lines: Vec<Value> = String::from_utf8(fresh)
                 .unwrap()
                 .lines()
                 .map(|l| serde_json::from_str(l).unwrap())
@@ -614,10 +613,11 @@ impl Rig {
     fn msg(&mut self, msg: Value) -> Value {
         self.app.hub_line(&mut self.s, &msg.to_string()).unwrap();
         self.settle();
+        // The answer, not the app's own request: its ids count up from 1 and reach 7 too (#2083).
         self.sent
             .iter()
             .rev()
-            .find(|m| m["id"] == 7)
+            .find(|m| m["id"] == 7 && m.get("method").is_none())
             .cloned()
             .unwrap_or(Value::Null)
     }
@@ -693,15 +693,26 @@ impl Rig {
         id
     }
 
+    /// [`WAIT`] bounds silence, not the whole wait: a long reply on a loaded PC takes far longer
+    /// than on an idle one while it keeps arriving (#2083). A hang still fails, and so does input
+    /// that never stops: the whole wait is capped at ten times [`WAIT`].
     fn until(&mut self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
-        let end = Instant::now() + WAIT;
+        let mut end = Instant::now() + WAIT;
+        let hard = Instant::now() + 10 * WAIT;
         loop {
             self.settle();
             if done(self) {
                 return;
             }
             assert!(Instant::now() < end, "timed out waiting for {what}");
-            self.app.pump(Duration::from_millis(50));
+            assert!(
+                Instant::now() < hard,
+                "input kept coming for {:?} and still waiting for {what}",
+                10 * WAIT
+            );
+            if self.app.pump(Duration::from_millis(50)) {
+                end = Instant::now() + WAIT;
+            }
         }
     }
 
