@@ -57,6 +57,26 @@ function Find-Nextest {
     }
     $null
 }
+# No error dialog on the user's desktop from anything the gate starts (#2093): the gate's own error mode is
+# SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX, which every child (python, cargo,
+# nextest, each test exe and what it starts) inherits. A test exe that crashes, or can't find a DLL, then ends
+# with its code and shows no "stopped working" or "missing DLL" box that would take the focus from a game.
+# Bound through reflection: Add-Type would start csc.exe.
+function Set-QuietErrorMode {
+    $name = New-Object Reflection.AssemblyName 'GateErrorMode'
+    $asm = [AppDomain]::CurrentDomain.DefineDynamicAssembly($name, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $type = $asm.DefineDynamicModule('GateErrorMode').DefineType('GateErrorMode.Native', 'Public, Class')
+    $m = $type.DefinePInvokeMethod('SetErrorMode', 'kernel32.dll', [Reflection.MethodAttributes]'Public, Static, PinvokeImpl',
+        [Reflection.CallingConventions]::Standard, [uint32], [Type[]]@([uint32]),
+        [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Auto)
+    # Without PreserveSig the call is made with a COM-style signature and changes nothing.
+    $m.SetImplementationFlags('PreserveSig')
+    $native = $type.CreateType()
+    $quiet = [uint32]0x8003
+    $before = $native::SetErrorMode($quiet)
+    $null = $native::SetErrorMode([uint32]($before -bor $quiet))
+}
+try { Set-QuietErrorMode } catch { Write-Warning "could not set the quiet error mode: $_" }
 try {
     $start = Get-Date
     $rustRelevant = Test-RustRelevant
