@@ -51,6 +51,8 @@ pub const TEXT_QUIET: Duration = Duration::from_millis(1500);
 pub const ANNOUNCE_EVERY: Duration = Duration::from_secs(10);
 /// How long the announcement stays in the node's status (a change is what is read).
 pub const ANNOUNCE_HOLD: Duration = Duration::from_secs(2);
+/// A due announcement waits while the keyboard focus was inside its node this recently.
+pub const FOCUS_HOLD: Duration = Duration::from_millis(500);
 /// The first line of a trimmed text node (UX wording).
 pub const TRIMMED_LINE: &str = "Earlier text was trimmed.";
 
@@ -667,7 +669,7 @@ impl Streams {
             if let Some(due) = s.announce_due() {
                 let focused = s
                     .focus_at
-                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(500));
+                    .is_some_and(|t| now.saturating_duration_since(t) < FOCUS_HOLD);
                 if due <= now && !focused {
                     s.unannounced = false;
                     s.announced_at = Some(now);
@@ -680,31 +682,72 @@ impl Streams {
     }
 
     /// When the hub should look again (one repaint then, never a timer loop): the next frame
-    /// slot, a reopen, the 1 s "Connecting…" mark, the 2 s back-on-screen grace, or a stale gap.
-    pub fn next_wake(&self) -> Option<Instant> {
+    /// slot, a reopen, the 1 s "Connecting…" mark, the 2 s back-on-screen grace, a stale gap, or
+    /// the next change of a "Last seen" line.
+    ///
+    /// `now` is the frame that asks, which [`Streams::present`] and [`Streams::tick`] already
+    /// ran for: a mark at or before it is drawn by this frame, so only marks still ahead count
+    /// (#2093). A mark that has passed stays in the past for good (an idle reply's "Connecting"
+    /// mark, an announcement's end, a stale gap), and asking for it again meant a repaint at once
+    /// on every frame: the hub drew without end, over 1000 frames a second behind a game. Only a
+    /// waiting frame and a due reopen may be at or before `now`: the next frame takes them.
+    pub fn next_wake(&self, now: Instant) -> Option<Instant> {
         let every = self.interval();
-        let mut at: Option<Instant> = None;
-        let mut want = |t: Option<Instant>| {
-            if let Some(t) = t {
-                at = Some(at.map_or(t, |a| a.min(t)));
-            }
-        };
+        let mut marks: Vec<Instant> = Vec::new();
         for s in self.map.values() {
             if s.pending.is_some() {
-                want(Some(s.last_drawn.map_or_else(Instant::now, |t| t + every)));
+                marks.push(s.last_drawn.map_or(now, |t| t + every));
             }
-            want(s.reopen_at);
-            want(s.announce_due());
-            want(s.announcing_until);
-            if s.phase == Phase::Connecting && s.picture.is_none() {
-                want(s.opened_at.map(|t| t + CONNECTING_AFTER));
+            if s.phase == Phase::Reopening {
+                marks.extend(s.reopen_at);
             }
-            want(s.back_at.map(|t| t + BACK_GRACE));
-            if s.phase == Phase::Open && s.kind != StreamKind::Text {
-                want(s.stale_after.zip(s.last_frame).map(|(d, t)| t + d));
-            }
+            // A due announcement the focus held back is tried again when that hold ends: the
+            // focus leaving brings one frame, still inside the hold, and then nothing would.
+            let announce = s.announce_due().map(|due| {
+                let held = s.focus_at.map(|t| t + FOCUS_HOLD);
+                match held {
+                    Some(h) if due <= now && h > now => h,
+                    _ => due,
+                }
+            });
+            let ahead = [
+                announce,
+                s.announcing_until,
+                // A text node never shows "Connecting…" (`look`): no mark for it.
+                (s.phase == Phase::Connecting && s.picture.is_none() && s.kind != StreamKind::Text)
+                    .then_some(s.opened_at.map(|t| t + CONNECTING_AFTER))
+                    .flatten(),
+                s.back_at.map(|t| t + BACK_GRACE),
+                (s.phase == Phase::Open && s.kind != StreamKind::Text)
+                    .then_some(s.stale_after.zip(s.last_frame).map(|(d, t)| t + d))
+                    .flatten(),
+                Self::last_seen_tick(s, now),
+            ];
+            marks.extend(ahead.into_iter().flatten().filter(|t| *t > now));
         }
-        at
+        marks.into_iter().min()
+    }
+
+    /// When the "Last seen <n> s ago" line of an open picture stream that went quiet changes
+    /// next: the next whole second, past a minute the next whole minute. None while it is live.
+    fn last_seen_tick(s: &Stream, now: Instant) -> Option<Instant> {
+        if s.phase != Phase::Open || s.kind == StreamKind::Text || s.picture.is_none() {
+            return None;
+        }
+        let last = s.last_frame?;
+        let back = s.back_at.is_some_and(|b| now >= b + BACK_GRACE);
+        // At the stale mark itself too: a frame woken by that mark schedules the first tick.
+        let stale = s.stale_after.is_some_and(|d| now >= last + d);
+        if !back && !stale {
+            return None;
+        }
+        let secs = now.saturating_duration_since(last).as_secs();
+        let next = if secs < 60 {
+            secs + 1
+        } else {
+            (secs / 60 + 1) * 60
+        };
+        Some(last + Duration::from_secs(next))
     }
 
     /// The node's state as the hub draws it. `running`: the module's state is `running`.
@@ -742,7 +785,7 @@ impl Streams {
                     return Look::Live;
                 }
                 match (s.stale_after, s.last_frame) {
-                    (Some(d), Some(t)) if now.duration_since(t) > d => {
+                    (Some(d), Some(t)) if now.duration_since(t) >= d => {
                         Look::LastSeen(now.duration_since(t))
                     }
                     _ => Look::Live,

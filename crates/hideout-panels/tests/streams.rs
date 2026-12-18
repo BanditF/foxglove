@@ -11,7 +11,7 @@ use hideout_contract::messages::{PatchOp, PatchOpKind, UiPatch};
 use hideout_contract::panel::Register;
 use hideout_panels::streams::{
     accessible_description, look_words, Look, Phase, StreamAct, StreamCommand, StreamKey, Streams,
-    TRIMMED_LINE,
+    FOCUS_HOLD, TRIMMED_LINE,
 };
 use hideout_panels::{egui, page_ui, PanelHost, PanelKey};
 use serde_json::{json, Value};
@@ -675,7 +675,8 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     }
     let quiet = t0 + Duration::from_millis(900 + 1500);
     // The hub is woken for it (the other nodes' marks may come first).
-    assert!(h.streams.next_wake().is_some_and(|t| t <= quiet));
+    let last = t0 + Duration::from_millis(900);
+    assert!(h.streams.next_wake(last).is_some_and(|t| t <= quiet));
     h.streams.present(quiet - Duration::from_millis(1));
     assert!(
         !said(&h, quiet - Duration::from_millis(1)),
@@ -697,6 +698,169 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     h.streams.act(&StreamAct::FocusInside(l.clone()), later);
     h.streams.present(later);
     assert!(!said(&h, later + Duration::from_secs(3)));
+}
+
+/// The hub's loop for `span` of fake time from `t0`, woken only by `next_wake` (no input, no
+/// router event): each wake is a frame (`tick`, `present`, and `focus` when the keyboard focus is
+/// inside the text node). Returns the frames run; panics on a wake at or before the frame that
+/// asked, which a real loop runs at once, again and again (#2093).
+fn idle_frames(h: &mut PanelHost, t0: Instant, span: Duration, focus: Option<&StreamKey>) -> u32 {
+    let mut now = t0;
+    let mut frames = 0u32;
+    while now < t0 + span {
+        frames += 1;
+        assert!(
+            frames < 10_000,
+            "a wake loop: {frames} frames by {:?}",
+            now - t0
+        );
+        h.streams.tick(now);
+        h.streams.present(now);
+        if let Some(k) = focus {
+            h.streams.act(&StreamAct::FocusInside(k.clone()), now);
+        }
+        match h.streams.next_wake(now) {
+            Some(t) => {
+                assert!(t > now, "a passed mark at {:?}", now - t0);
+                now = t;
+            }
+            None => break,
+        }
+    }
+    frames
+}
+
+/// #2093: every mark that has passed is drawn once, never asked for again. An idle reply (text
+/// granted, nothing sent), a preview that never sent a frame, one that went quiet, one back on
+/// screen, and an announcement that ended: two minutes of an idle page are a few frames, not a
+/// repaint per frame.
+#[test]
+fn an_idle_page_with_streams_asks_for_no_frame_at_once() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    // Granted, and no frame on any channel: "Connecting…" once at 1 s, then nothing.
+    let n = idle_frames(&mut h, t0, Duration::from_secs(120), None);
+    assert!(n <= 3, "{n} frames for streams that never sent");
+    assert_eq!(
+        h.streams
+            .look(&key(&room, "map"), true, t0 + Duration::from_secs(5)),
+        Look::Connecting
+    );
+
+    // The preview sends one frame and goes quiet; the reply writes a line and is announced.
+    let m = key(&room, "map");
+    let l = key(&room, "log");
+    let t1 = t0 + Duration::from_secs(120);
+    h.streams.frame(&m, gen_of(&opened, &m), &canvas(1), t1);
+    h.streams
+        .frame(&l, gen_of(&opened, &l), &text("done\n"), t1);
+    let n = idle_frames(&mut h, t1, Duration::from_secs(600), None);
+    // The announcement (on and off), the stale mark, then "Last seen" once a second for a
+    // minute and once a minute after: under 100 frames in ten minutes.
+    assert!(n < 100, "{n} frames in 10 min of an idle page");
+    assert_eq!(
+        h.streams.look(&m, true, t1 + Duration::from_secs(90)),
+        Look::LastSeen(Duration::from_secs(90))
+    );
+
+    // Hidden and back: the old frame stays undimmed for 2 s, then reads "Last seen".
+    let t2 = t1 + Duration::from_secs(600);
+    h.set_visible(&[]);
+    h.sync_streams(t2);
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t2);
+    grant_all(&mut h);
+    let n = idle_frames(&mut h, t2, Duration::from_secs(30), None);
+    assert!(n <= 4, "{n} frames back on screen");
+}
+
+/// An announcement the focus held back is said once the focus has left, with no input after
+/// that: the hub is woken when the hold ends (#2093 review). The user reads the reply with the
+/// keyboard (a frame every 100 ms, the focus inside) past the time it was due, then Tabs out.
+#[test]
+fn an_announcement_held_by_the_focus_comes_after_the_focus_leaves() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    let l = key(&room, "log");
+    h.streams.frame(&l, gen_of(&opened, &l), &text("x\n"), t0);
+    let said = |h: &PanelHost, t: Instant| {
+        h.streams
+            .get(&l)
+            .unwrap()
+            .announcing_until
+            .is_some_and(|u| t < u)
+    };
+    // Frames with the focus inside, up to and past the due time (1.5 s of quiet).
+    let mut now = t0;
+    for i in 0..=20u64 {
+        now = t0 + Duration::from_millis(100 * i);
+        h.streams.tick(now);
+        h.streams.present(now);
+        h.streams.act(&StreamAct::FocusInside(l.clone()), now);
+        assert!(!said(&h, now), "said while the focus is inside, at {i}");
+    }
+    // The Tab out: one input frame, still inside the hold, with no focus in the node.
+    now += Duration::from_millis(100);
+    h.streams.tick(now);
+    h.streams.present(now);
+    assert!(!said(&h, now), "the hold still runs");
+    // From here only next_wake wakes the hub: the hold's end brings the announcement.
+    let at = h
+        .streams
+        .next_wake(now)
+        .expect("a wake for the held announcement");
+    assert!(at > now && at <= now + FOCUS_HOLD, "{:?}", at - now);
+    let n = idle_frames(&mut h, at, Duration::from_secs(1), None);
+    assert!(said(&h, at), "not said after the focus left ({n} frames)");
+}
+
+/// A quiet preview's "Last seen" line moves once a second for its first minute, woken by
+/// next_wake alone (#2093 review): a page whose only change is that line.
+#[test]
+fn a_quiet_previews_last_seen_line_moves_once_a_second() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    let m = key(&room, "map");
+    // The other previews send once too, so the map's line is the only thing left to change.
+    let s = key(&room, "shot");
+    h.streams.frame(&m, gen_of(&opened, &m), &canvas(1), t0);
+    let shot = encode(&Frame::Image {
+        seq: 0,
+        width: 2,
+        height: 1,
+        rgba: vec![[0, 0, 0, 255]; 2],
+    });
+    h.streams.frame(&s, gen_of(&opened, &s), &shot[4..], t0);
+    let mut now = t0;
+    let mut seen = Vec::new();
+    while now < t0 + Duration::from_secs(60) {
+        h.streams.tick(now);
+        h.streams.present(now);
+        seen.push(look_words(h.streams.look(&m, true, now)));
+        let next = h.streams.next_wake(now).expect("the line still moves");
+        assert!(next > now);
+        now = next;
+    }
+    let lines: Vec<String> = seen.iter().flatten().cloned().collect();
+    assert!(
+        lines.len() >= 55,
+        "{} wakes with a line: {lines:?}",
+        lines.len()
+    );
+    // Each wake past the first line shows a new second.
+    for w in lines.windows(2) {
+        assert_ne!(w[0], w[1], "a wake that changed nothing: {lines:?}");
+    }
+    assert_eq!(lines.last().map(String::as_str), Some("Last seen 59 s ago"));
 }
 
 /// A streamed `markdown` node reads while it is written as it will when it is done, with Copy at
