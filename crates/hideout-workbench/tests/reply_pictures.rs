@@ -77,6 +77,18 @@ fn mark() -> Vec<u8> {
     encoded(image::DynamicImage::ImageRgba8(im), image::ImageFormat::Png)
 }
 
+/// A white mark on a clear background, 120 by 120: hard to see on the light theme.
+fn white_mark() -> Vec<u8> {
+    let im = image::RgbaImage::from_fn(120, 120, |x, y| {
+        if (30..90).contains(&x) && (30..90).contains(&y) {
+            image::Rgba([255, 255, 255, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    encoded(image::DynamicImage::ImageRgba8(im), image::ImageFormat::Png)
+}
+
 fn update(u: Value) -> Value {
     json!({"dir": "in", "kind": "update", "session": "s1", "update": u})
 }
@@ -243,6 +255,7 @@ fn a_picture_waits_then_is_drawn_in_place_with_one_caption_that_names_it() {
     for id in ["t0-0-p0", "t0-2"] {
         let col = find(&tree, id).unwrap_or_else(|| panic!("{id}"));
         assert_eq!(col["type"], "column");
+        assert!(col["props"]["gap"].is_null(), "a lone line: {col}");
         let line = find(col, &format!("{id}-line")).unwrap();
         assert_eq!(line["props"]["text"], "Getting the picture ready\u{2026}");
         assert_eq!(line["props"]["tone"], "off");
@@ -261,6 +274,9 @@ fn a_picture_waits_then_is_drawn_in_place_with_one_caption_that_names_it() {
             .unwrap_or_else(|| panic!("{id}"))
     };
     assert!(at("t0-0") < at("t0-0-p0") && at("t0-0-p0") < at("t0-1") && at("t0-1") < at("t0-2"));
+    for id in ["t0-0-p0", "t0-2"] {
+        assert_eq!(find(&tree, id).unwrap()["props"]["gap"], "tight", "{id}");
+    }
     let img = find(&tree, "t0-0-p0-img").unwrap();
     assert_eq!(img["type"], "image");
     assert_eq!(
@@ -321,12 +337,14 @@ fn a_picture_the_page_cannot_show_says_why_and_what_to_do_never_an_empty_gap() {
     }
     // Over the limit: the size is said.
     let big = line("t0-4")["text"].as_str().unwrap().to_string();
-    assert!(
-        big.starts_with(
-            "A picture was left out: it is larger than Hideout shows here (11\u{a0}MB)"
-        ) && big.ends_with("Ask Claude for a smaller picture."),
-        "{big}"
+    assert_eq!(
+        big,
+        "A picture was left out: it is 11\u{a0}MB, and Hideout shows pictures of up to \
+         10\u{a0}MB here. Ask Claude for a smaller picture, or for it as a JPEG."
     );
+    for id in ["t0-0-p0", "t0-4"] {
+        assert!(find(&tree, id).unwrap()["props"]["gap"].is_null(), "{id}");
+    }
     for id in ["t0-0-p0", "t0-2-p0", "t0-4"] {
         assert_eq!(line(id)["tone"], "attention");
     }
@@ -366,7 +384,7 @@ fn a_picture_that_is_too_big_in_pixels_says_how_big() {
     let tree = page(&c);
     assert_eq!(
         find(&tree, "t0-0-line").unwrap()["props"]["text"],
-        "A picture was left out: it is too large to show here (40000 by 30000 pixels). Ask Claude for a smaller picture."
+        "A picture was left out: it is 40000 by 30000 pixels, more than Hideout shows here. Ask Claude for a smaller picture."
     );
 }
 
@@ -918,6 +936,11 @@ fn the_states_are_kept_for_the_render_tests() {
     lines.push(words("Done."));
     lines.push(reply_picture("image/png", &b64(&mark())));
     add("clear", drawn(folded(&finished(lines)), &mut assets));
+
+    let mut lines = first("Draw a white square on a clear background.");
+    lines.push(words("Done."));
+    lines.push(reply_picture("image/png", &b64(&white_mark())));
+    add("clear-white", drawn(folded(&finished(lines)), &mut assets));
 
     let svg = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>";
     let mut lines = first("Show me what you have.");

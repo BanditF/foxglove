@@ -2,15 +2,15 @@
 //! Pictures in a Workbench conversation (#1848 row 3, PR 1) as `hideout-workbench` builds the
 //! page (`hideout-panels/tests/vectors/workbench-reply-pictures.json`, written by that crate's
 //! `tests/reply_pictures.rs`): a picture Claude looked at in a step, a picture in a reply, the
-//! page before the picture is made, a black mark on a clear background, the lines for pictures
-//! that cannot be shown, and ten pictures in one reply. Through the real frame code with a mock
+//! page before the picture is made, a black and a white mark on a clear background, the lines for
+//! pictures that cannot be shown, and ten pictures in one reply. Through the real frame code with a mock
 //! feed, window-free; the review pictures at 100% and 150% in both themes, and in a narrow
 //! window, go to `HIDEOUT_REVIEW_DIR` (files `rp-*.png`).
 //!
 //! What must hold: every page says what it carries; each picture is drawn from its asset
 //! (its colour is on the screen, at the place the Image node says) and the Image's accessible
 //! name is its caption, word for word; no picture is left saying "Loading picture" or "didn't
-//! arrive".
+//! arrive"; stacked pictures each have their own caption close under them (contract 1.53).
 
 use super::*;
 use eframe::egui::accesskit::Role;
@@ -95,7 +95,7 @@ fn image_names(b: &Bench) -> Vec<String> {
 #[test]
 fn the_picture_pages_are_taken_and_each_picture_is_named_by_its_caption() {
     let pages = names();
-    assert_eq!(pages.len(), 7, "{pages:?}");
+    assert_eq!(pages.len(), 8, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -180,6 +180,55 @@ fn the_picture_is_drawn_from_its_asset_at_the_place_its_image_says() {
                 got.abs_diff(want) <= 6,
                 "{px:?} at {x},{y} ({ppp}) {theme:?}"
             );
+        }
+    }
+}
+
+/// The bounds of every node of `role` that reads `text`, top first, in points.
+fn rects_of(b: &Bench, role: Role, text: &str) -> Vec<egui::Rect> {
+    let mut out: Vec<egui::Rect> = b
+        .out
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .filter(|(_, n)| n.role() == role && n.label().or(n.value()) == Some(text))
+        .filter_map(|(_, n)| n.bounds())
+        .map(|r| {
+            egui::Rect::from_min_max(
+                egui::pos2(r.x0 as f32, r.y0 as f32),
+                egui::pos2(r.x1 as f32, r.y1 as f32),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    out
+}
+
+#[test]
+fn stacked_captions_sit_by_their_own_picture() {
+    let caption = "Picture from Claude, 160 by 100";
+    for ppp in [1.0, 1.5] {
+        let mut b = shown("more", TALL);
+        b.ctx.set_pixels_per_point(ppp);
+        b.frames();
+        b.frames();
+        let pictures = rects_of(&b, Role::Image, caption);
+        let captions = rects_of(&b, Role::Label, caption);
+        assert_eq!((pictures.len(), captions.len()), (8, 8), "{ppp}");
+        for k in 0..8 {
+            let own = captions[k].top() - pictures[k].bottom();
+            assert!(
+                (own - 4.0).abs() <= 1.0,
+                "picture {k} to its caption: {own} ({ppp})"
+            );
+            if let Some(next) = pictures.get(k + 1) {
+                let apart = next.top() - captions[k].bottom();
+                assert!(
+                    (apart - 16.0).abs() <= 1.0,
+                    "after caption {k}: {apart} ({ppp})"
+                );
+            }
         }
     }
 }

@@ -1047,6 +1047,9 @@ fn show_and_order_are_choices_and_a_kind_with_none_says_so() {
     // A video's tile is its poster; without one, only its caption.
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(2))).is_some());
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(4))).is_none());
+    // (contract 1.53) A tile with a picture keeps its caption close; a lone caption is plain.
+    let tile = |n| find(&page, &format!("wb-gen-t-{}", jid(n))).unwrap()["props"]["gap"].clone();
+    assert_eq!((tile(2), tile(4)), (json!("tight"), Value::Null));
     assert_eq!(
         text_of(
             find(&page, &format!("wb-gen-t-{}-cap", jid(2))).unwrap(),
