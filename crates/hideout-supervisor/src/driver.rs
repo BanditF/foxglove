@@ -4165,7 +4165,7 @@ impl Supervisor {
             // the hub made, given in the handle list, attached before it runs.
             let env = [("HIDEOUT_INSTANCE", instance.to_string())];
             let (s, to_child, from_child) = c
-                .spawn_stdio(&job, &exe, &run[1..], &cwd, &env, self.log_file(id))
+                .spawn_stdio(&job, &exe, &run[1..], &cwd, &env, self.piped_log(id))
                 .map_err(|e| format!("AppContainer start: {e}"))?;
             self.0.hub.attach_in(
                 hideout_router::Origin::Bridged(id.into()),
@@ -4197,7 +4197,9 @@ impl Supervisor {
             Child::Contained(p)
         } else if l.stdio {
             let mut cmd = Command::new(&exe);
-            cmd.args(&run[1..]).current_dir(&cwd).stderr(self.log(id));
+            cmd.args(&run[1..])
+                .current_dir(&cwd)
+                .stderr(or_null(self.piped_log(id)));
             // The legacy bridge (§8.2): stdin and stdout are the router connection.
             cmd.env("HIDEOUT_INSTANCE", instance.to_string());
             set_data_root(&mut cmd, None);
@@ -4212,7 +4214,9 @@ impl Supervisor {
                 Vec::new()
             });
             let mut cmd = Command::new(&exe);
-            cmd.args(&run[1..]).current_dir(&cwd).stderr(self.log(id));
+            cmd.args(&run[1..])
+                .current_dir(&cwd)
+                .stderr(or_null(self.log_file(id)));
             cmd.env("HIDEOUT_PIPE", self.0.hub.router_pipe())
                 .env("HIDEOUT_TOKEN", &token)
                 .env("HIDEOUT_INSTANCE", instance.to_string())
@@ -4507,14 +4511,22 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The module's log: stderr appended to `logs\<id>.log` (§7.7), rotated to `.log.1` at each
-    /// start once it holds `MODULE_LOG_CAP` (#1830).
-    fn log(&self, id: &str) -> Stdio {
-        self.log_file(id)
-            .map(Stdio::from)
-            .unwrap_or_else(Stdio::null)
+    /// A stdio module's stderr: a pipe drained into its log, held to the cap while it runs
+    /// (#1830, [`crate::stderr_cap`]). The log itself where no pipe or thread is to be had.
+    fn piped_log(&self, id: &str) -> Option<std::fs::File> {
+        let file = self.log_file(id)?;
+        let path = self.0.home.join("logs").join(format!("{id}.log"));
+        match crate::stderr_cap::start(path, crate::host::MODULE_LOG_CAP) {
+            Ok((pipe, _)) => Some(pipe),
+            Err(e) => {
+                log::warn!("supervisor: {id}: log not capped while it runs: {e}");
+                Some(file)
+            }
+        }
     }
 
+    /// The module's log: stderr appended to `logs\<id>.log` (§7.7), rotated to `.log.1` at each
+    /// start once it holds `MODULE_LOG_CAP` (#1830).
     fn log_file(&self, id: &str) -> Option<std::fs::File> {
         let dir = self.0.home.join("logs");
         let _ = std::fs::create_dir_all(&dir);
@@ -4736,6 +4748,11 @@ impl Drop for Launching<'_> {
             self.0.exit_seen(&self.1);
         }
     }
+}
+
+/// A child's stderr: `log`, or nowhere without one.
+fn or_null(log: Option<std::fs::File>) -> Stdio {
+    log.map(Stdio::from).unwrap_or_else(Stdio::null)
 }
 
 /// An instance's process ended: forget it, then tell the policy.
