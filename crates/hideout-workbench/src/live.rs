@@ -51,6 +51,8 @@ pub enum Input {
         key: hideout_acp::model::PictureKey,
         outcome: Result<bool, crate::reply_pictures::Refusal>,
     },
+    /// Show file beside a long conversation's left-out start ended.
+    RecordShown { id: String, opened: bool },
     /// A line from the hub; None when its pipe closed.
     Hub(Option<String>),
     /// A start's step, for the status line (plan A3 §4.2 E).

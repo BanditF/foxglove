@@ -194,7 +194,7 @@ impl Service {
         let Some(e) = self.store.get(id).cloned() else {
             return gone(self, which);
         };
-        let Ok(lines) = self.store.read_transcript(id) else {
+        let Ok(record) = self.store.read_record(id) else {
             return gone(self, which);
         };
         // Only these pictures get a job, with no budget to run out on the way.
@@ -205,7 +205,8 @@ impl Service {
         );
         scratch.session = self.convs.get(id).and_then(|c| c.session.clone());
         scratch.only = Some(which.to_vec());
-        transcript::fold(&mut scratch, &lines);
+        transcript::fold_record(&mut scratch, &record);
+        let cut = scratch.cut;
         let now = Instant::now();
         let mut found = Vec::new();
         let roots = crate::linked::Roots {
@@ -232,9 +233,11 @@ impl Service {
             .cloned()
             .collect();
         // Not in the record (as it stands): said as not made in time, never as unreadable.
+        // One from before where a long record is read from won't come back by opening again.
+        let why = if cut { Refusal::Page } else { Refusal::InTime };
         for (key, _) in &missing {
             if let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) {
-                p.state = PicState::Line(Refusal::InTime);
+                p.state = PicState::Line(why.clone());
             }
         }
         self.pictures_pump();
@@ -313,6 +316,35 @@ impl Service {
             }
         }
         self.changed(id);
+    }
+
+    /// Show file on the line about a long conversation's left-out start: its record is selected
+    /// in File Explorer (never opened), off the app's thread.
+    pub(super) fn record_show(&mut self, id: &str) -> Result<Value, RpcError> {
+        if !self.convs.get(id).is_some_and(|c| c.cut) {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        }
+        let path = self.store.transcript(id);
+        let (reveal, tx, conv) = (self.reveal.clone(), self.tx.clone(), id.to_string());
+        let started = live::background("workbench-show", move || {
+            let opened = reveal(&path)
+                .inspect_err(|e| log::warn!("workbench: Show file: {e}"))
+                .is_ok();
+            let _ = tx.send(live::Input::RecordShown { id: conv, opened });
+        });
+        if !started {
+            self.record_shown(id, false);
+        }
+        Ok(json!({}))
+    }
+
+    /// Show file of the record ended.
+    pub(super) fn record_shown(&mut self, id: &str, opened: bool) {
+        let path = self.store.transcript(id);
+        if let Some(c) = self.convs.get_mut(id) {
+            c.record_note = (!opened).then(|| crate::page::record_at(&path.display().to_string()));
+            self.changed(id);
+        }
     }
 
     /// Conversation page `id` came into sight or went out of it (`ui.visibility`).

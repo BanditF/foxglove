@@ -978,6 +978,171 @@ fn a_picture_let_go_from_the_cache_is_made_again_from_the_record_when_the_page_i
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Other pictures, enough that the hub is no longer taken to have the ones put before.
+fn flood(app: &Service) {
+    let ledger = app.sent_pictures();
+    let other = vec![0u8; 200 * 1024];
+    for n in 0..260 {
+        ledger.put(&format!("{n:064x}"), "image/png", &other);
+    }
+    ledger.take();
+}
+
+#[test]
+fn a_picture_the_hub_let_go_of_is_put_again_when_its_page_comes_back_into_sight() {
+    let root = scratch("evicted");
+    let mut app = app_with(&root, &fox_lines());
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    let first_puts: Vec<Value> = puts(&flush(&mut app)).into_iter().cloned().collect();
+    assert_eq!(first_puts.len(), 2);
+    hub(&mut app, visibility(&panel, "hidden"));
+    flood(&app);
+    let mut out = hub(&mut app, visibility(&panel, "visible"));
+    out.extend(flush(&mut app));
+    // From the cache: nothing is made again, and the same two go out.
+    assert_eq!(app.pictures_held(), 0);
+    let mut hashes: Vec<&str> = puts(&out)
+        .iter()
+        .map(|m| m["params"]["hash"].as_str().unwrap())
+        .collect();
+    let mut before: Vec<&str> = first_puts
+        .iter()
+        .map(|m| m["params"]["hash"].as_str().unwrap())
+        .collect();
+    hashes.sort_unstable();
+    before.sort_unstable();
+    assert_eq!(hashes, before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two turns, a picture in each.
+fn two_turns() -> Vec<Value> {
+    let mut lines = first("The banner, please.");
+    lines.push(reply_picture("image/png", &b64(&banner())));
+    lines.push(end_line(&TurnEnd::Stopped("end_turn".into())));
+    lines.push(prompt_line("Now the fox."));
+    lines.push(reply_picture("image/png", &b64(&fox())));
+    finished(lines)
+}
+
+#[test]
+fn show_file_under_a_left_out_start_selects_the_record_and_says_where_it_is_if_it_cannot() {
+    let root = scratch("record-show");
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = shown.clone();
+    let mut app = app_with(&root, &two_turns());
+    app.set_reveal(std::sync::Arc::new(move |p| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        Err(io::Error::other("no"))
+    }));
+    let file = root
+        .join("data")
+        .join("transcripts")
+        .join(format!("{ID}.jsonl"));
+    app.set_record_limit(last_turn_bytes(&file));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    flush(&mut app);
+    hub(
+        &mut app,
+        call(
+            2,
+            "ui.event",
+            json!({"panel": panel, "node": "wb-record-show", "kind": "click", "value": null}),
+        ),
+    );
+    let until = Instant::now() + Duration::from_secs(30);
+    while shown.lock().unwrap().is_empty() && Instant::now() < until {
+        app.pump(Duration::from_millis(100));
+    }
+    app.pump(Duration::from_millis(500));
+    let tree = last_tree(&flush(&mut app), &panel).unwrap();
+    check_tree(&tree);
+    assert_eq!(*shown.lock().unwrap(), std::slice::from_ref(&file));
+    assert!(find(&tree, "wb-record-note").is_some(), "{tree:#}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The bytes of the record from its last message of the user's on.
+fn last_turn_bytes(file: &Path) -> u64 {
+    let text = std::fs::read_to_string(file).unwrap();
+    let at = text.rfind("Now the fox.").unwrap();
+    (text.len() - text[..at].rfind('\n').unwrap() - 1) as u64
+}
+
+#[test]
+fn a_record_too_long_to_read_opens_from_a_later_message_and_says_so() {
+    let root = scratch("cut");
+    let mut app = app_with(&root, &two_turns());
+    let file = root
+        .join("data")
+        .join("transcripts")
+        .join(format!("{ID}.jsonl"));
+    let before = std::fs::read(&file).unwrap();
+    app.set_record_limit(last_turn_bytes(&file) + 5);
+    let panel = format!("{PANEL}.{ID}");
+    let out = hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    let tree = out[0]["result"]["tree"].clone();
+    check_tree(&tree);
+    assert_eq!(
+        find(&tree, "wb-earlier").unwrap()["props"]["text"],
+        hideout_workbench::page::CUT_RECORD
+    );
+    // The turn keeps its number in the whole record.
+    assert_eq!(
+        find(&tree, "t1-you").unwrap()["props"]["text"],
+        "Now the fox."
+    );
+    assert!(find(&tree, "t0-you").is_none());
+    assert!(find(&tree, hideout_workbench::page::RECORD_SHOW).is_some());
+    assert_eq!(std::fs::read(&file).unwrap(), before, "never rewritten");
+    // Read from partway into that turn, with no message of the user's: still a page.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let at = text.rfind("\"agent_message_chunk\"").unwrap();
+    let from = text[..at].rfind('\n').unwrap() + 1;
+    app.set_record_limit((text.len() - from) as u64);
+    hub(&mut app, visibility(&panel, "closed"));
+    let out = hub(&mut app, call(2, "ui.child.open", json!({"panel": panel})));
+    let tree = out[0]["result"]["tree"].clone();
+    check_tree(&tree);
+    assert!(find(&tree, "wb-earlier").is_some());
+    assert!(find(&tree, "t1-you").is_some(), "{tree:#}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_picture_of_a_record_read_from_partway_is_made_again_by_what_it_is() {
+    let root = scratch("cut-again");
+    let mut app = app_with(&root, &two_turns());
+    let file = root
+        .join("data")
+        .join("transcripts")
+        .join(format!("{ID}.jsonl"));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    assert_eq!(puts(&flush(&mut app)).len(), 2);
+    // The record has grown past what is read: the second picture is the first one read now.
+    app.set_record_limit(last_turn_bytes(&file));
+    app.picture_cache_clear();
+    hub(&mut app, visibility(&panel, "hidden"));
+    let mut out = hub(&mut app, visibility(&panel, "visible"));
+    made(&mut app);
+    out.extend(flush(&mut app));
+    assert_eq!(puts(&out).len(), 1, "{out:?}");
+    let tree = last_tree(&out, &panel).unwrap();
+    assert!(find(&tree, "t1-0-img").is_some(), "{tree:#}");
+    // The one from before it can't come back by opening again, and doesn't say it can.
+    assert_eq!(
+        find(&tree, "t0-0-line").unwrap()["props"]["text"],
+        Refusal::Page.words("Claude")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_newest_pictures_are_the_ones_kept_when_there_are_more_than_a_page_or_the_memory_holds() {
     // 60 pictures: the newest 48 have jobs, newest first; the oldest are past the page, with no

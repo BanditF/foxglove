@@ -91,6 +91,12 @@ pub struct Conversation {
     pub engine: String,
     pub session: Option<String>,
     pub thread: Thread,
+    /// The start of its record was too long to read ([`crate::store::Store::read_record`]).
+    pub cut: bool,
+    /// Turns from before the part that was read: empty, and never drawn.
+    pub turn_base: usize,
+    /// Show file on that start couldn't open File Explorer: the line that says where it is.
+    pub record_note: Option<String>,
     /// The engine's modes, current one as last known.
     pub modes: Option<Modes>,
     /// The models the route offers, current one set (from [`hideout_acp::Opened::models`]).
@@ -165,6 +171,9 @@ impl Conversation {
             engine: engine.to_string(),
             session: None,
             thread: Thread::default(),
+            cut: false,
+            turn_base: 0,
+            record_note: None,
             modes: None,
             models: None,
             safe_mode: safe_mode.to_string(),

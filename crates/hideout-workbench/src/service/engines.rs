@@ -77,7 +77,7 @@ impl Service {
         // A load replays the whole history: only what the transcript lacks is kept and drawn,
         // in the turn it belongs to (plan A3 §2.2.5; review 1764 S5).
         if !s.replayed.is_empty() {
-            let lines = self.store.read_transcript(id).unwrap_or_default();
+            let lines = self.store.replay_marks(id).unwrap_or_default();
             let missing = transcript::missing(&lines, &s.replayed);
             for u in &missing {
                 self.record(id, &transcript::recovered_line(u));

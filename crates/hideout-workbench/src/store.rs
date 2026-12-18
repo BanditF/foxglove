@@ -19,12 +19,14 @@
 //! they are shown.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::transcript::Carried;
 
 use crate::route_local::Memory;
 
@@ -32,6 +34,8 @@ use crate::route_local::Memory;
 pub const VERSION: u32 = 1;
 /// The index file.
 pub const INDEX: &str = "conversations.json";
+/// Bytes of one transcript read at once, at most ([`Store::read_record`]).
+pub const RECORD_BYTES: u64 = 96 * 1024 * 1024;
 /// The transcripts folder.
 pub const TRANSCRIPTS: &str = "transcripts";
 /// The most characters of a title kept in the index (the list shows 60).
@@ -209,6 +213,14 @@ impl Opened {
 /// The function that moves the written `.tmp` over the index; a test swaps it to tear a write.
 pub type Replace = fn(&Path, &Path) -> io::Result<()>;
 
+/// A transcript as it was read ([`Store::read_record`]).
+pub struct Record {
+    /// Its events, oldest first.
+    pub lines: Vec<Value>,
+    /// What came before them, when the record is too long to read in full.
+    pub before: Option<Box<Carried>>,
+}
+
 /// The store of one Workbench.
 pub struct Store {
     dir: PathBuf,
@@ -217,6 +229,8 @@ pub struct Store {
     last_good: Option<Vec<u8>>,
     opened: Opened,
     replace: Replace,
+    /// [`RECORD_BYTES`].
+    record_limit: u64,
     /// `conversations.lock`, held with no sharing while the store is open: one writer.
     _lock: Option<File>,
 }
@@ -527,6 +541,7 @@ impl Store {
             last_good: None,
             opened: why,
             replace,
+            record_limit: RECORD_BYTES,
             _lock: None,
         }
     }
@@ -545,6 +560,7 @@ impl Store {
             last_good: None,
             opened: Opened::Fresh,
             replace,
+            record_limit: RECORD_BYTES,
             _lock: None,
         };
         let main_bytes = read(&main);
@@ -783,21 +799,95 @@ impl Store {
         }
     }
 
+    /// The events of `id`'s transcript that are read, oldest first ([`Store::read_record`]).
+    pub fn read_transcript(&self, id: &str) -> io::Result<Vec<Value>> {
+        Ok(self.read_record(id)?.lines)
+    }
+
     /// The events of `id`'s transcript, oldest first; a line that doesn't read (a torn last
     /// one) is skipped. `NotFound` when there is no transcript.
-    pub fn read_transcript(&self, id: &str) -> io::Result<Vec<Value>> {
+    ///
+    /// At most the newest [`RECORD_BYTES`] are kept, from the first message of the user's in
+    /// them, so that a record of any size opens in bounded memory on the app's thread. What
+    /// came before is read a line at a time for the little a page needs of it
+    /// ([`Carried`]). The file is never changed.
+    pub fn read_record(&self, id: &str) -> io::Result<Record> {
+        let mut file = self.open_transcript(id)?;
+        let len = file.metadata()?.len();
+        let cut = len > self.record_limit;
+        // From one byte before, so that a line starting right at the limit is kept.
+        let mut at = if cut { len - self.record_limit - 1 } else { 0 };
+        file.seek(SeekFrom::Start(at))?;
+        let mut reader = io::BufReader::new(file);
+        if cut {
+            at += reader.skip_until(b'\n')? as u64;
+        }
+        let (mut lines, mut starts) = (Vec::new(), Vec::new());
+        each_line(reader, |raw| {
+            if let Some(v) = event(raw) {
+                lines.push(v);
+                starts.push(at);
+            }
+            at += raw.len() as u64;
+        })?;
+        if !cut {
+            return Ok(Record {
+                lines,
+                before: None,
+            });
+        }
+        let first = lines
+            .iter()
+            .position(|l| l["dir"] == "out" && l["kind"] == "prompt")
+            .unwrap_or(0);
+        let end = starts.get(first).copied().unwrap_or(at);
+        lines.drain(..first);
+        let mut before = Box::<Carried>::default();
+        let head = io::Read::take(self.open_transcript(id)?, end);
+        each_line(io::BufReader::new(head), |raw| before.line(raw))?;
+        Ok(Record {
+            lines,
+            before: Some(before),
+        })
+    }
+
+    /// What [`crate::transcript::missing`] compares a replayed history with, from the whole
+    /// record: of each update, only its kind, its text and its step's id, so that the record's
+    /// pictures are not held.
+    pub fn replay_marks(&self, id: &str) -> io::Result<Vec<Value>> {
+        let reader = io::BufReader::new(self.open_transcript(id)?);
+        let mut marks = Vec::new();
+        each_line(reader, |raw| {
+            let Some(mut v) = event(raw) else {
+                return;
+            };
+            if v["kind"] != "update" && v["kind"] != "recovered" {
+                return;
+            }
+            let u = &mut v["update"];
+            marks.push(json!({"kind": "update", "update": {
+                "sessionUpdate": u["sessionUpdate"].take(),
+                "content": {"text": u["content"]["text"].take()},
+                "toolCallId": u["toolCallId"].take(),
+            }}));
+        })?;
+        Ok(marks)
+    }
+
+    fn open_transcript(&self, id: &str) -> io::Result<std::fs::File> {
         if !id_ok(id) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "no such conversation",
             ));
         }
-        let text = std::fs::read_to_string(self.transcript(id))?;
-        Ok(text
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(Value::is_object)
-            .collect())
+        std::fs::File::open(self.transcript(id))
+    }
+
+    /// A smaller [`RECORD_BYTES`] (for tests).
+    #[doc(hidden)]
+    pub fn set_record_limit(&mut self, bytes: u64) {
+        self.record_limit = bytes;
     }
 
     /// Removes `id`'s transcript; for a conversation that was never saved.
@@ -809,6 +899,25 @@ impl Store {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+}
+
+/// A line of a transcript, if it reads as an event.
+fn event(raw: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(raw)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// The lines of a transcript, one held at a time.
+fn each_line(mut reader: impl io::BufRead, mut f: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        f(&line);
     }
 }
 
@@ -830,6 +939,52 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_transcript_past_the_limit_is_read_from_a_message_of_the_users() {
+        let root = scratch("record");
+        let mut st = Store::open(&root).0;
+        let id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        let events = [
+            json!({"dir": "out", "kind": "prompt", "text": "one"}),
+            json!({"dir": "in", "kind": "update", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "first answer"}}}),
+            json!({"dir": "out", "kind": "prompt", "text": "two"}),
+            json!({"dir": "in", "kind": "ended"}),
+        ];
+        for e in &events {
+            st.append(id, e).unwrap();
+        }
+        let text = std::fs::read_to_string(st.transcript(id)).unwrap();
+        let lens: Vec<u64> = text.split_inclusive('\n').map(|l| l.len() as u64).collect();
+        assert_eq!(lens.len(), 4);
+        let kinds = |st: &Store| {
+            let Record { lines, before } = st.read_record(id).unwrap();
+            let cut = before.is_some();
+            let kinds: Vec<String> = lines
+                .iter()
+                .map(|l| l["kind"].as_str().unwrap().to_string())
+                .collect();
+            (kinds, cut)
+        };
+        st.set_record_limit(text.len() as u64);
+        assert_eq!(kinds(&st).0.len(), 4);
+        assert!(!kinds(&st).1);
+        // A line that starts right at the limit is kept; one byte less, and it is not.
+        st.set_record_limit(lens[2] + lens[3]);
+        assert_eq!(kinds(&st), (vec!["prompt".into(), "ended".into()], true));
+        st.set_record_limit(lens[2] + lens[3] - 1);
+        assert_eq!(kinds(&st), (vec!["ended".into()], true));
+        // One line over the limit on its own: nothing, and said to be cut.
+        st.set_record_limit(1);
+        assert_eq!(kinds(&st), (Vec::new(), true));
+        // What a replay is compared with still covers the whole record.
+        let replayed = [events[1]["update"].clone()];
+        let marks = st.replay_marks(id).unwrap();
+        assert!(crate::transcript::missing(&marks, &replayed).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The index is saved from a folder deeper than the 260 characters `MoveFileExW` stops at.

@@ -1008,6 +1008,19 @@ fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
         "Showing 30 of 30."
     );
     assert_eq!(r.assets().len(), 30);
+    // Other pictures take the hub's room while the page is away: the tiles are put again.
+    r.hub.send(
+        &mut r.app,
+        note("ui.visibility", json!({"panel": PANEL, "state": "hidden"})),
+    );
+    let ledger = r.app.sent_pictures();
+    let other = vec![0u8; 200 * 1024];
+    for n in 0..260 {
+        ledger.put(&format!("{n:064x}"), "image/png", &other);
+    }
+    ledger.take();
+    r.visible();
+    assert_eq!(r.assets().len(), 60);
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
