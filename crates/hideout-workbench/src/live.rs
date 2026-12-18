@@ -38,10 +38,10 @@ use hideout_acp::{
 use crate::context::ContextSettings;
 use crate::route_local::ladder::short_words;
 use crate::route_local::warm::{Warm, Warmth};
-use crate::route_local::Short;
 use crate::route_local::{
-    step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload,
+    step_words, LocalRoute, Machine, Memory, NotPrepared, Prepared, Readiness, Reload, Step,
 };
+use crate::route_local::{Loads, Short};
 
 /// Everything the app's loop hears, in one channel.
 pub enum Input {
@@ -120,7 +120,17 @@ pub enum Input {
     /// (W3-3) A swap of the model's load asks the app to close the idle engines of every
     /// conversation but `except`'s, and waits for the answer (one event, with a limit).
     CloseIdle { except: String, ack: Sender<()> },
+    /// (#1848) The unload press asks the app which of `loads` another conversation than
+    /// `except`'s is starting or replying with, and waits for the answer (with a limit).
+    LoadsInUse {
+        except: String,
+        loads: Loads,
+        ack: Sender<Option<String>>,
+    },
 }
+
+/// The longest the unload press waits for the app's loop to say whether a load is in use.
+const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A started engine, its session open and safe.
 pub struct Started {
@@ -258,6 +268,9 @@ pub struct StartJob {
     /// (G2a) The role the conversation began with (its index entry's): the start walks only the
     /// models that serve it. None is the first role.
     pub role: Option<String>,
+    /// (#1848) What the user's press on this turn's card may unload before the start. None for
+    /// every start without that press.
+    pub unload: Option<Loads>,
 }
 
 /// Starts conversation `job.id`'s engine on a thread of its own; everything comes back on `tx`.
@@ -628,6 +641,47 @@ fn run(setup: &Setup, job: &StartJob, tx: &Sender<Input>) -> Result<Started, Not
     // pinned file still runs in `Engine::start`.
     let install = quick_look(setup, tx)?;
     stopped(&job.stop)?;
+    // (#1848) Only the user's press sets this: the other program's models go first, then the
+    // ordinary start.
+    if let Some(named) = &job.unload {
+        let mut on_step = |step: Step| {
+            let _ = tx.send(Input::Step {
+                id: job.id.clone(),
+                gen: job.gen,
+                words: step_words(&step),
+            });
+        };
+        // Asked of the app's loop just before each unload. No answer counts as in use.
+        let in_use = |loads: &[(String, String)]| {
+            let (ack, answer) = std::sync::mpsc::channel();
+            let asked = tx.send(Input::LoadsInUse {
+                except: job.id.clone(),
+                loads: loads.to_vec(),
+                ack,
+            });
+            match asked.ok().map(|()| answer.recv_timeout(IN_USE_WAIT)) {
+                Some(Ok(model)) => model,
+                _ => loads.first().map(|(m, _)| m.clone()),
+            }
+        };
+        let unloaded = match &job.warm {
+            Some(warm) => {
+                warm.unload_others(named, warm.turn_limit(), &job.stop, &mut on_step, &in_use)
+            }
+            None => setup.route().unload_others(
+                &*setup.machine,
+                named,
+                job.reserved,
+                &job.stop,
+                &mut on_step,
+                &in_use,
+            ),
+        };
+        unloaded.map_err(|e| match e {
+            NotPrepared::Refused(f) => refused(f),
+            NotPrepared::Stopped => NotStarted::Stopped,
+        })?;
+    }
     let (prepared, route_spec, _idle_s) = if let Some(warm) = &job.warm {
         // (SD3) A model that isn't ready is a wake: said once before the wait, so a first Send
         // never shows "Starting Claude…" for a minute. Gaming mode and the reservation win.

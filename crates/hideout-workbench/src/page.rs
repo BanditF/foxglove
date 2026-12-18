@@ -377,6 +377,64 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             need_mib,
             free_mib,
         } => no_fit_words(model, *need_mib, *free_mib),
+        Failure::OtherLoaded {
+            models,
+            can_unload,
+            server,
+            in_use,
+            ..
+        } => {
+            // Another conversation here is on one of them: that is what to wait for.
+            if let Some(model) = in_use {
+                let press = if *can_unload {
+                    format!("{} and try again", unload_verb(models.len()))
+                } else {
+                    "Retry".into()
+                };
+                return format!(
+                    "Another conversation here is using {}. Press {press} when its reply ends.",
+                    shown_name(model)
+                );
+            }
+            let names = names_words(models);
+            let (verb, them, stay) = if models.len() == 1 {
+                ("it's", "it", "The model stays")
+            } else {
+                ("they're", "them", "The models stay")
+            };
+            let head = format!(
+                "Another program on this PC has {names} loaded, and {verb} using the graphics \
+                 memory {engine} needs."
+            );
+            if *can_unload {
+                format!(
+                    "{head} Press {} and try again. {stay} on this PC.",
+                    unload_verb(models.len())
+                )
+            } else {
+                format!(
+                    "{head} Unload {them} in {}, then press Retry.",
+                    shown_name(server)
+                )
+            }
+        }
+        Failure::UnloadFailed {
+            model,
+            server,
+            unloaded,
+        } => {
+            let server = shown_name(server);
+            let failed = format!("couldn't unload {}", shown_name(model));
+            let next = format!("Unload it in {server}, then press Retry.");
+            if unloaded.is_empty() {
+                format!("{server} {failed}. {next}")
+            } else {
+                format!(
+                    "Unloaded {}, but {server} {failed}. {next}",
+                    names_words(unloaded)
+                )
+            }
+        }
         Failure::LoadFailed { model, server } => {
             let server = shown_name(server);
             format!(
@@ -424,6 +482,30 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             // Masked again at the draw: an older log may hold text from before the mask.
             visible::cut(&hideout_acp::env::mask_secrets(why), 300)
         ),
+    }
+}
+
+/// The names of another program's models, as one phrase: `A`, `A and B`, `A, B and C`, and past
+/// three `A, B, C and N more`.
+fn names_words(models: &[String]) -> String {
+    let mut names: Vec<String> = models.iter().take(3).map(|m| shown_name(m)).collect();
+    if models.len() > 3 {
+        names.push(format!("{} more", models.len() - 3));
+    }
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    }
+}
+
+/// "Unload it" or "Unload them": the button's start, and the card's words for it.
+fn unload_verb(models: usize) -> &'static str {
+    if models == 1 {
+        "Unload it"
+    } else {
+        "Unload them"
     }
 }
 
@@ -934,6 +1016,15 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         }
         kids.extend(crate::reply_pictures::more_node(c, n));
         if let Some(TurnEnd::Failed(f)) = &turn.end {
+            // (#1848) Only the newest turn's card may unload: an older one, read later, could name
+            // a model the user has since loaded again. It reads as the card with no press.
+            let mut older = f.clone();
+            if n + 1 < c.thread.turns.len() {
+                if let Failure::OtherLoaded { can_unload, .. } = &mut older {
+                    *can_unload = false;
+                }
+            }
+            let f = &older;
             let words = match (f, &c.gaming_turn) {
                 (Failure::Gaming, Some(w)) => w.clone(),
                 _ => failure_words_for(f, &c.engine, c.key_route),
@@ -942,9 +1033,20 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
             // Retry can't pick up a conversation the engine refused to resume: the words say
             // to start a new one instead.
             if *f != Failure::ResumeRefused {
+                let press = match f {
+                    Failure::OtherLoaded {
+                        models,
+                        can_unload: true,
+                        ..
+                    } => button(
+                        format!("{p}-unload"),
+                        format!("{} and try again", unload_verb(models.len())),
+                    ),
+                    _ => button(format!("{p}-retry"), "Retry"),
+                };
                 lines.push(with_children(
                     node("row", format!("{p}-failed-buttons"), json!({})),
-                    vec![button(format!("{p}-retry"), "Retry")],
+                    vec![press],
                 ));
             }
             kids.push(with_children(

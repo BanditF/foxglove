@@ -29,7 +29,14 @@ impl Service {
                 self.warm_turn_ended(id);
                 match why {
                     NotStarted::Refused(f) => {
-                        let f = self.during_hold(id, f, false);
+                        let mut f = self.during_hold(id, f, false);
+                        // (#1848) A named load another conversation here is using isn't
+                        // "another program's": the card says so.
+                        if let Failure::OtherLoaded { loads, in_use, .. } = &mut f {
+                            if in_use.is_none() {
+                                *in_use = self.loads_in_use(id, loads);
+                            }
+                        }
                         if let Some(c) = self.convs.get_mut(id) {
                             c.engine_live = false;
                         }

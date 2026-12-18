@@ -118,11 +118,69 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
             "refused_tool_missing",
             refused(Failure::ToolMissing { server: lm() }),
         ),
+        (
+            "unloading",
+            starting(Step::Unloading {
+                model: "unsloth/qwen3-coder-next".into(),
+            }),
+        ),
+        ("refused_other_loaded", refused(other(1, true))),
+        ("refused_others_loaded", refused(other(5, true))),
+        ("refused_other_loaded_no_tool", refused(other(1, false))),
+        ("refused_others_loaded_no_tool", refused(other(2, false))),
+        (
+            "refused_unload_failed",
+            refused(Failure::UnloadFailed {
+                model: "unsloth/qwen3-coder-next".into(),
+                server: lm(),
+                unloaded: vec![],
+            }),
+        ),
+        (
+            "refused_unload_partly",
+            refused(Failure::UnloadFailed {
+                model: "unsloth/qwen3-coder-next".into(),
+                server: lm(),
+                unloaded: vec!["google/gemma-4-12b-it-qat".into()],
+            }),
+        ),
+        ("refused_other_in_use", refused(in_use())),
         ("fallback_line", fallback),
         ("memory_short_ours", short(Cause::Memory, 131_072)),
         ("memory_short_floor", short(Cause::Memory, 32_768)),
         ("memory_short_other_app", short(Cause::Loaded, 32_768)),
     ]
+}
+
+/// Another program holds `n` models (made-up names) that leave no room.
+fn other(n: usize, can_unload: bool) -> Failure {
+    let models: Vec<String> = [
+        "unsloth/qwen3-coder-next",
+        "google/gemma-4-12b-it-qat",
+        "mistralai/devstral-small",
+        "openai/gpt-oss-20b",
+        "nvidia/nemotron-nano",
+    ]
+    .iter()
+    .take(n)
+    .map(|m| m.to_string())
+    .collect();
+    Failure::OtherLoaded {
+        loads: models.iter().map(|m| (m.clone(), m.clone())).collect(),
+        models,
+        can_unload,
+        server: "LM Studio".into(),
+        in_use: None,
+    }
+}
+
+/// The card when another conversation is replying with the model.
+fn in_use() -> Failure {
+    let mut f = other(1, true);
+    if let Failure::OtherLoaded { in_use, .. } = &mut f {
+        *in_use = Some("unsloth/qwen3-coder-next".into());
+    }
+    f
 }
 
 /// The Engines section on a stand-in for the Workbench page (S1 draws the real one).
@@ -366,11 +424,112 @@ fn every_refusal_has_retry_and_names_the_next_step() {
             "{name}"
         );
         assert_eq!(why["props"]["tone"], "attention");
-        assert_eq!(
-            find(&tree, "t0-retry").unwrap()["props"]["label"],
-            "Retry",
-            "{name}"
+        let (node, label) = match name {
+            "refused_other_loaded" | "refused_other_in_use" => {
+                ("t0-unload", "Unload it and try again")
+            }
+            "refused_others_loaded" => ("t0-unload", "Unload them and try again"),
+            _ => ("t0-retry", "Retry"),
+        };
+        let button = find(&tree, node).unwrap();
+        assert_eq!(button["props"]["label"], label, "{name}");
+        assert_eq!(button["props"]["focus_after"], "wb-state", "{name}");
+        // The press the words name is the button that is there.
+        assert!(
+            text.contains(&format!("press {}", label.to_lowercase())),
+            "{name}: {text}"
         );
+        let row = find(&tree, "t0-failed-buttons").unwrap();
+        assert_eq!(row["children"].as_array().unwrap().len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn the_cards_about_another_programs_model_say_exactly_what_the_plan_says() {
+    let why = |name: &str| {
+        let c = conversations()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .unwrap()
+            .1;
+        let tree = page(&c);
+        let node = if name == "unloading" {
+            "wb-state"
+        } else {
+            "t0-why"
+        };
+        let key = if name == "unloading" { "value" } else { "text" };
+        find(&tree, node).unwrap()["props"][key]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        why("refused_other_loaded"),
+        "Another program on this PC has unsloth/qwen3-coder-next loaded, and it's using the \
+         graphics memory Claude needs. Press Unload it and try again. The model stays on this PC."
+    );
+    assert_eq!(
+        why("refused_others_loaded"),
+        "Another program on this PC has unsloth/qwen3-coder-next, google/gemma-4-12b-it-qat, \
+         mistralai/devstral-small and 2 more loaded, and they're using the graphics memory Claude \
+         needs. Press Unload them and try again. The models stay on this PC."
+    );
+    assert_eq!(
+        why("refused_other_loaded_no_tool"),
+        "Another program on this PC has unsloth/qwen3-coder-next loaded, and it's using the \
+         graphics memory Claude needs. Unload it in LM Studio, then press Retry."
+    );
+    assert_eq!(
+        why("refused_others_loaded_no_tool"),
+        "Another program on this PC has unsloth/qwen3-coder-next and google/gemma-4-12b-it-qat \
+         loaded, and they're using the graphics memory Claude needs. Unload them in LM Studio, \
+         then press Retry."
+    );
+    assert_eq!(
+        why("refused_unload_failed"),
+        "LM Studio couldn't unload unsloth/qwen3-coder-next. Unload it in LM Studio, then press \
+         Retry."
+    );
+    assert_eq!(
+        why("unloading"),
+        "Unloading unsloth/qwen3-coder-next\u{2026}"
+    );
+    assert_eq!(
+        why("refused_other_in_use"),
+        "Another conversation here is using unsloth/qwen3-coder-next. Press Unload it and try \
+         again when its reply ends."
+    );
+    assert_eq!(
+        why("refused_unload_partly"),
+        "Unloaded google/gemma-4-12b-it-qat, but LM Studio couldn't unload \
+         unsloth/qwen3-coder-next. Unload it in LM Studio, then press Retry."
+    );
+    for name in [
+        "refused_other_loaded",
+        "refused_others_loaded",
+        "refused_other_loaded_no_tool",
+        "refused_others_loaded_no_tool",
+        "refused_unload_failed",
+        "refused_unload_partly",
+        "refused_other_in_use",
+        "unloading",
+    ] {
+        let text = why(name);
+        for banned in [
+            "vram",
+            "instance",
+            "identifier",
+            " gb",
+            "token",
+            "sdk",
+            "hub",
+        ] {
+            assert!(!text.to_lowercase().contains(banned), "{name}: {text}");
+        }
+        // Named only where the user must act in it.
+        let act_there = name.ends_with("no_tool") || name.starts_with("refused_unload");
+        assert_eq!(text.contains("LM Studio"), act_there, "{name}: {text}");
     }
 }
 

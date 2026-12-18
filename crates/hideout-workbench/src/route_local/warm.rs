@@ -1407,6 +1407,30 @@ impl Warm {
         failed.map_or(Ok(()), Err)
     }
 
+    /// (#1848) The user's press to unload another program's models, on the start's own thread
+    /// ([`LocalRoute::unload_others`]). A warm-up already running may have read the list before
+    /// the unload: it is waited for (at most `limit`), so its refusal is never this press's answer
+    /// (the start that follows begins a new one).
+    pub fn unload_others(
+        &self,
+        named: &[(String, String)],
+        limit: Duration,
+        stop: &AtomicBool,
+        on_step: &mut dyn FnMut(Step),
+        in_use: &super::InUse,
+    ) -> Result<(), NotPrepared> {
+        let fact = self.inner().reserved;
+        locked(&self.route).unload_others(&*self.machine, named, fact, stop, on_step, in_use)?;
+        let g = self.inner();
+        drop(
+            self.shared
+                .cv
+                .wait_timeout_while(g, limit, |i| i.warmth == Warmth::Starting)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        Ok(())
+    }
+
     /// What `for_turn` says when the warm-up isn't ready.
     fn not_ready(&self, warmth: Warmth, limit: Duration) -> Result<Prepared, NotPrepared> {
         match warmth {
