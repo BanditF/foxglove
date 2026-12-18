@@ -141,3 +141,106 @@ fn the_new_hub_starts_in_the_tray_and_is_told_whom_to_wait_for() {
     assert_eq!(old_pid(["--tray".to_string()]), None);
     assert_eq!(old_pid([AFTER_HANG_ARG.to_string(), "x".into()]), None);
 }
+
+/// Runs the probe step on its own flags: whether it recovered, and what `BUSY` ended as.
+fn probe(stopped: bool, hold: Hold, answers: bool, mark_meanwhile: bool) -> (bool, bool) {
+    let (beats, busy) = (AtomicU64::new(1), AtomicBool::new(true));
+    let stopped = AtomicBool::new(stopped);
+    let mut recovered = false;
+    probe_step(
+        &beats,
+        &busy,
+        &stopped,
+        || hold,
+        || {
+            if mark_meanwhile {
+                beats.fetch_add(1, SeqCst);
+            }
+            answers
+        },
+        || recovered = true,
+    );
+    (recovered, busy.load(SeqCst))
+}
+
+#[test]
+fn only_a_silent_window_with_nothing_else_happening_is_recovered() {
+    assert_eq!(probe(false, Hold::None, false, false), (true, true));
+    assert_eq!(probe(false, Hold::Modal, false, false), (true, true));
+    assert_eq!(
+        probe(false, Hold::None, true, false),
+        (false, false),
+        "answers"
+    );
+    assert_eq!(
+        probe(false, Hold::None, false, true),
+        (false, true),
+        "progress"
+    );
+    assert_eq!(
+        probe(false, Hold::None, true, true),
+        (false, true),
+        "progress"
+    );
+    assert_eq!(
+        probe(true, Hold::None, false, false),
+        (false, true),
+        "stopped"
+    );
+    assert_eq!(
+        probe(false, Hold::Full, false, false),
+        (false, true),
+        "held"
+    );
+}
+
+#[test]
+fn a_stop_during_the_probe_recovers_nothing() {
+    let (beats, busy, stopped) = (
+        AtomicU64::new(1),
+        AtomicBool::new(true),
+        AtomicBool::new(false),
+    );
+    probe_step(
+        &beats,
+        &busy,
+        &stopped,
+        || Hold::None,
+        || {
+            stopped.store(true, SeqCst);
+            false
+        },
+        || panic!("recovered a stopped watchdog"),
+    );
+}
+
+#[test]
+fn a_debugger_or_a_session_end_holds_the_count_whatever_else() {
+    assert_eq!(hold_of(true, false, 0, false, false), Hold::Full);
+    assert_eq!(hold_of(false, true, 1, true, true), Hold::Full);
+    assert_eq!(hold_of(false, false, 1, false, false), Hold::Modal);
+    assert_eq!(hold_of(false, false, 0, true, false), Hold::Modal);
+    assert_eq!(hold_of(false, false, 0, false, true), Hold::Modal);
+    assert_eq!(hold_of(false, false, 0, false, false), Hold::None);
+}
+
+#[test]
+fn only_a_timeout_is_no_answer() {
+    assert!(no_answer(0, 1460));
+    assert!(!no_answer(0, 0), "a failure without a reason");
+    assert!(!no_answer(0, 1400), "the window is gone");
+    assert!(!no_answer(1, 1460), "answered");
+}
+
+#[test]
+fn a_lab_folder_a_quit_or_a_shut_down_never_restarts() {
+    assert!(may_restart(false, false));
+    assert!(!may_restart(true, false));
+    assert!(may_restart(true, true), "the lab's forced hang");
+    assert!(restart_now(true, false, false));
+    assert!(!restart_now(false, false, false));
+    assert!(!restart_now(true, true, false));
+    assert!(!restart_now(true, false, true));
+    assert_eq!(parse_hang("60, 40"), Some((60, 40)));
+    assert_eq!(parse_hang("40"), None);
+}

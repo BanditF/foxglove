@@ -7,7 +7,7 @@
 //! per [`SLICE`] while a turn or a message is unfinished, and sleeps again: an idle hub has no
 //! poll. A turn that makes no mark for [`STALL_LIMIT`] is then confirmed with a bounded
 //! `SendMessageTimeoutW(WM_NULL)`: a window that answers (any modal loop: a file picker, a drag,
-//! a menu) is not hung. Only a silent one makes the hub log what it knows, hide its windows
+//! a menu) is not hung. Only one that times out ([`no_answer`]) makes the hub log what it knows, hide its windows
 //! without the UI thread, stop what stops with the app, start a new hub in the tray (once per
 //! [`RESTART_PERIOD`], see [`claim_restart`]) and end its own process.
 //!
@@ -33,6 +33,14 @@ pub const MODAL_LIMIT: Duration = Duration::from_secs(120);
 pub const SLICE: Duration = Duration::from_secs(1);
 /// How long the confirming message may take.
 const PROBE_MS: u32 = 5000;
+/// A quit that has not ended the process by then is ended ([`quitting`]).
+const QUIT_LIMIT: Duration = Duration::from_secs(60);
+/// The notification of a restarted hub.
+pub const RESTARTED: &str = "Hideout stopped responding and was restarted.";
+/// Lab builds only, on a lab folder only: `<after_s>,<block_s>` blocks the UI thread once, and
+/// lets that lab hub restart. The restarted hub inherits it, which forces the second hang.
+#[cfg(feature = "lab-switches")]
+pub const LAB_HANG: &str = "HIDEOUT_LAB_HANG";
 /// At most one restart per this long.
 pub const RESTART_PERIOD: Duration = Duration::from_secs(30 * 60);
 /// Turns a second above which the loop counts as spinning.
@@ -216,11 +224,27 @@ fn restart_command(exe: &Path, old_pid: u32) -> std::process::Command {
     c
 }
 
+/// Whether a hung hub may start a new one at all: never one on an overridden (lab or test)
+/// folder, unless a lab build's [`LAB_HANG`] asked for it.
+fn may_restart(overridden: bool, lab_hang: bool) -> bool {
+    !overridden || lab_hang
+}
+
+/// Looked at again right before a restart: not into a shut-down, not after a quit.
+fn restart_now(may: bool, session_ending: bool, stopped: bool) -> bool {
+    may && !session_ending && !stopped
+}
+
 /// The pid after [`AFTER_HANG_ARG`], if the command line has one.
 fn old_pid(args: impl IntoIterator<Item = String>) -> Option<u32> {
     let mut args = args.into_iter();
     args.find(|a| a == AFTER_HANG_ARG)?;
     args.next()?.parse().ok()
+}
+
+/// The pid of the hung hub this one replaces, when a hang restarted it.
+pub fn restarted_after() -> Option<u32> {
+    old_pid(std::env::args())
 }
 
 /// For a restarted hub, before it claims anything: waits (bounded) for the hung one to end, so
@@ -230,7 +254,7 @@ pub fn wait_for_old_hub() {
     use windows::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
-    let Some(pid) = old_pid(std::env::args()) else {
+    let Some(pid) = restarted_after() else {
         return;
     };
     // SAFETY: a handle opened for waiting only, closed below; a gone pid fails to open.
@@ -336,9 +360,19 @@ pub fn session_ending(on: bool) {
     SESSION_ENDING.store(on, SeqCst);
 }
 
-/// The hub is ending on purpose: the watchdog does nothing more.
-pub fn stop() {
-    STOPPED.store(true, SeqCst);
+/// The hub is ending on purpose: nothing is probed or restarted any more, and a quit that
+/// sticks still ends after [`QUIT_LIMIT`], so it cannot keep the single instance for good. Does
+/// nothing where no watchdog runs (tests, a second hub).
+pub fn quitting() {
+    if STOPPED.swap(true, SeqCst) || THREAD.get().is_none() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("hideout-quit-limit".into())
+        .spawn(|| {
+            std::thread::sleep(QUIT_LIMIT);
+            die();
+        });
 }
 
 /// Spaces the turns of a spinning loop (called by the loop at each turn's end).
@@ -356,6 +390,50 @@ pub fn pace(pacer: &mut Pacer) {
     }
 }
 
+// ---- The lab's forced hang -------------------------------------------------------------------
+
+static LAB_BLOCK_S: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(feature = "lab-switches", test))]
+fn parse_hang(value: &str) -> Option<(u64, u64)> {
+    let (after, block) = value.split_once(',')?;
+    Some((after.trim().parse().ok()?, block.trim().parse().ok()?))
+}
+
+#[cfg(feature = "lab-switches")]
+fn lab_hang() -> Option<(u64, u64)> {
+    parse_hang(&std::env::var(LAB_HANG).ok()?)
+}
+
+/// The installed build has no forced hang.
+#[cfg(not(feature = "lab-switches"))]
+fn lab_hang() -> Option<(u64, u64)> {
+    None
+}
+
+/// On a lab folder with [`LAB_HANG`]: after its delay, `wake` the loop so that [`lab_block`]
+/// runs. Nothing otherwise.
+pub fn arm_lab_hang(overridden: bool, wake: impl FnOnce() + Send + 'static) {
+    let Some((after, block)) = lab_hang().filter(|_| overridden) else {
+        return;
+    };
+    log::warn!("hang watchdog: lab hang of {block} s in {after} s");
+    let _ = std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(Duration::from_secs(after));
+        LAB_BLOCK_S.store(block, SeqCst);
+        wake();
+    });
+}
+
+/// Blocks the UI thread once when [`arm_lab_hang`] asked for it.
+pub fn lab_block() {
+    let block = LAB_BLOCK_S.swap(0, SeqCst);
+    if block > 0 {
+        log::warn!("hang watchdog: lab hang now, {block} s");
+        std::thread::sleep(Duration::from_secs(block));
+    }
+}
+
 // ---- The thread ------------------------------------------------------------------------------
 
 /// Awake time since boot: no sleep, no hibernation.
@@ -367,28 +445,51 @@ fn unbiased() -> Duration {
     Duration::from_nanos(t.saturating_mul(100))
 }
 
-fn sample() -> Sample {
-    // SAFETY: no arguments, reads a flag of this process.
-    let debugged = unsafe { windows::Win32::System::Diagnostics::Debug::IsDebuggerPresent() };
-    let hold = if debugged.as_bool() || SESSION_ENDING.load(SeqCst) {
+/// What holds or stretches the count, from the facts of one look.
+fn hold_of(debugged: bool, session_ending: bool, pickers: u32, moving: bool, menu: bool) -> Hold {
+    if debugged || session_ending {
         Hold::Full
-    } else if PICKERS.load(SeqCst) > 0 || MOVING.load(SeqCst) || IN_MENU.load(SeqCst) {
+    } else if pickers > 0 || moving || menu {
         Hold::Modal
     } else {
         Hold::None
-    };
-    Sample {
-        beats: BEATS.load(SeqCst),
-        busy: BUSY.load(SeqCst),
-        hold,
     }
 }
 
-/// Whether the main window still answers (true before there is one). Bounded, never blocking.
+fn hold() -> Hold {
+    // SAFETY: no arguments, reads a flag of this process.
+    let debugged = unsafe { windows::Win32::System::Diagnostics::Debug::IsDebuggerPresent() };
+    hold_of(
+        debugged.as_bool(),
+        SESSION_ENDING.load(SeqCst),
+        PICKERS.load(SeqCst),
+        MOVING.load(SeqCst),
+        IN_MENU.load(SeqCst),
+    )
+}
+
+fn sample() -> Sample {
+    Sample {
+        beats: BEATS.load(SeqCst),
+        busy: BUSY.load(SeqCst),
+        hold: hold(),
+    }
+}
+
+/// Only a timeout says the window did not answer; any other failure (a window destroyed
+/// meanwhile, say) must not end the hub.
+fn no_answer(sent: isize, error: u32) -> bool {
+    sent == 0 && error == windows::Win32::Foundation::ERROR_TIMEOUT.0
+}
+
+/// Whether the main window still answers (true before there is one). Waits [`PROBE_MS`] even
+/// for a thread Windows already calls hung (`SMTO_NORMAL`), on the watchdog's thread.
 fn window_answers() -> bool {
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Foundation::{
+        GetLastError, SetLastError, HWND, LPARAM, WIN32_ERROR, WPARAM,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL,
+        IsWindow, SendMessageTimeoutW, SMTO_NORMAL, WM_NULL,
     };
     let h = HWND(crate::platform::main_hwnd() as *mut _);
     // SAFETY: a window handle of this process (or none) and a message without pointers.
@@ -396,27 +497,56 @@ fn window_answers() -> bool {
         if h.0.is_null() || !IsWindow(Some(h)).as_bool() {
             return true;
         }
-        SendMessageTimeoutW(
+        SetLastError(WIN32_ERROR(0));
+        let sent = SendMessageTimeoutW(
             h,
             WM_NULL,
             WPARAM(0),
             LPARAM(0),
-            SMTO_ABORTIFHUNG,
+            SMTO_NORMAL,
             PROBE_MS,
             None,
-        )
-        .0 != 0
+        );
+        !no_answer(sent.0, GetLastError().0)
+    }
+}
+
+/// The step at the limit. `answers` asks the window; `recover` runs only when it did not, no
+/// mark came meanwhile, and nothing has stopped or held the watchdog since.
+fn probe_step(
+    beats: &AtomicU64,
+    busy: &AtomicBool,
+    stopped: &AtomicBool,
+    hold: impl Fn() -> Hold,
+    answers: impl FnOnce() -> bool,
+    recover: impl FnOnce(),
+) {
+    if stopped.load(SeqCst) {
+        return;
+    }
+    let before = beats.load(SeqCst);
+    let answered = answers();
+    if beats.load(SeqCst) != before || stopped.load(SeqCst) {
+        return;
+    }
+    if answered {
+        // A modal loop, or a mark with no turn to end it: the thread is fine.
+        busy.store(false, SeqCst);
+    } else if hold() != Hold::Full {
+        recover();
     }
 }
 
 /// Starts the watchdog. Call on the UI thread, once, by the hub that claimed the instance.
-/// `record` holds the last restart ([`claim_restart`]).
-pub fn start(record: PathBuf) {
+/// `record` holds the last restart ([`claim_restart`]); `overridden` is a lab or test folder,
+/// whose hub ends without a restart ([`may_restart`]).
+pub fn start(record: PathBuf, overridden: bool) {
+    let restarts = may_restart(overridden, overridden && lab_hang().is_some());
     // SAFETY: reads this thread's id.
     let ui = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
     let spawned = std::thread::Builder::new()
         .name("hideout-watchdog".into())
-        .spawn(move || watch(ui, record));
+        .spawn(move || watch(ui, record, restarts));
     match spawned {
         Ok(t) => {
             let _ = THREAD.set(t.thread().clone());
@@ -425,7 +555,7 @@ pub fn start(record: PathBuf) {
     }
 }
 
-fn watch(ui: u32, record: PathBuf) {
+fn watch(ui: u32, record: PathBuf, restarts: bool) {
     let mut stall = Stall::default();
     loop {
         if STOPPED.load(SeqCst) {
@@ -442,15 +572,24 @@ fn watch(ui: u32, record: PathBuf) {
                 ASLEEP.store(false, SeqCst);
             }
             Step::Probe => {
-                let beats = BEATS.load(SeqCst);
-                if window_answers() {
-                    // A modal loop, or a mark with no turn to end it: the thread is fine.
-                    if BEATS.load(SeqCst) == beats {
-                        BUSY.store(false, SeqCst);
-                    }
-                } else if BEATS.load(SeqCst) == beats && !STOPPED.load(SeqCst) {
-                    recover(ui, &record, stall.stalled());
-                }
+                let stalled = stall.stalled();
+                probe_step(
+                    &BEATS,
+                    &BUSY,
+                    &STOPPED,
+                    hold,
+                    || {
+                        let answered = window_answers();
+                        if answered {
+                            // Counted in a soak: an idle hub should see close to none.
+                            bounded(Duration::from_secs(2), || {
+                                log::info!("hang watchdog: probe answered");
+                            });
+                        }
+                        answered
+                    },
+                    || recover(ui, &record, stalled, restarts),
+                );
             }
         }
     }
@@ -500,7 +639,7 @@ fn hide_windows(ui: u32) {
     let _ = unsafe { EnumThreadWindows(ui, Some(each), LPARAM(0)) };
 }
 
-fn recover(ui: u32, record: &Path, stalled: Duration) {
+fn recover(ui: u32, record: &Path, stalled: Duration, restarts: bool) {
     // Whatever below gets stuck, the process still ends.
     let _ = std::thread::Builder::new().spawn(|| {
         std::thread::sleep(Duration::from_secs(30));
@@ -509,7 +648,8 @@ fn recover(ui: u32, record: &Path, stalled: Duration) {
     let msg = MESSAGE.load(SeqCst);
     say(format!(
         "hang watchdog: the window has not answered for {} s (last in {}, last message {msg:#06x} \
-         {}, {} marks, picker {}, moving {}, menu {}, frame cap {}): ending Hideout (#2093)",
+         {}, {} marks, picker {}, moving {}, menu {}, frame cap {}): ending Hideout; unsaved page \
+         edits are lost (#2093)",
         stalled.as_secs(),
         NAMES[usize::from(AT.load(SeqCst)).min(NAMES.len() - 1)],
         crate::platform::message_name(msg).unwrap_or("unnamed"),
@@ -520,26 +660,34 @@ fn recover(ui: u32, record: &Path, stalled: Duration) {
         CAPPED.load(SeqCst),
     ));
     hide_windows(ui);
-    // As a quit does: what stops with the app stops, and queued saves finish. Both bounded.
+    // The session's saves (a strip a failed save left, the window's place), then as a quit:
+    // what stops with the app stops, and queued saves finish. All bounded.
+    crate::session_end::save_now();
     crate::session_end::quit(crate::session_end::CONSOLE_WAIT);
     crate::settings_writer::Unfinished::process().wait(Duration::from_secs(3));
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    if claim_restart(record, now_ms) {
+    let go = || restart_now(restarts, SESSION_ENDING.load(SeqCst), STOPPED.load(SeqCst));
+    if !go() {
+        say("hang watchdog: not restarting (a lab or test folder, a quit or a shut-down)".into());
+    } else if !claim_restart(record, now_ms) {
+        say("hang watchdog: not restarting (one restart per 30 minutes)".into());
+    } else {
         // A restart is not an unclean close (`closes`, §7.10).
         bounded(Duration::from_secs(3), crate::exit_watch::clean_exit);
-        match std::env::current_exe()
-            .and_then(|exe| restart_command(&exe, std::process::id()).spawn())
-        {
-            Ok(child) => say(format!(
-                "hang watchdog: started a new hub in the tray, pid {}",
-                child.id()
-            )),
-            Err(e) => say(format!("hang watchdog: no new hub: {e}")),
+        // Again: a shut-down or a quit may have begun meanwhile.
+        if go() {
+            match std::env::current_exe()
+                .and_then(|exe| restart_command(&exe, std::process::id()).spawn())
+            {
+                Ok(child) => say(format!(
+                    "hang watchdog: started a new hub in the tray, pid {}",
+                    child.id()
+                )),
+                Err(e) => say(format!("hang watchdog: no new hub: {e}")),
+            }
         }
-    } else {
-        say("hang watchdog: not restarting (one restart per 30 minutes)".into());
     }
     die();
 }

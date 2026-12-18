@@ -94,6 +94,15 @@ pub fn on_save(s: Save) {
     SAVES.lock().unwrap_or_else(|e| e.into_inner()).push(s);
 }
 
+/// The session's saves on their own (a hung hub's end, #2093), waited for at most
+/// [`SAVE_WAIT`]; whether they came back.
+pub fn save_now() -> bool {
+    !matches!(
+        start_saves(saves()).done.recv_timeout(SAVE_WAIT),
+        Err(RecvTimeoutError::Timeout)
+    )
+}
+
 /// Adds a stop for the session's end (the hub's hosted programs).
 pub fn on_stop(s: Stop) {
     STOPS.lock().unwrap_or_else(|e| e.into_inner()).push(s);

@@ -684,6 +684,7 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
         }
         event_loop.set_control_flow(flow);
         watchdog::pace(&mut self.pacer);
+        watchdog::lab_block();
         watchdog::turn_done();
     }
 
@@ -693,7 +694,7 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
 
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         // Ending on purpose; the windows go now.
-        watchdog::stop();
+        watchdog::quitting();
         self.app.exiting(event_loop);
     }
 
