@@ -281,7 +281,15 @@ fn a_stdio_module_runs_contained() {
     // The probe wrote its lines and its file before it connected.
     let data = installed(&lab.home, id).map(|d| d.join("data").join("probe.txt"));
     let wrote = data.as_ref().is_some_and(|d| d.is_file());
-    let log = lab.log(id);
+    // The lines go through the drain thread (#1830): they may land a moment after `Ready`.
+    let t = Instant::now();
+    let mut log = lab.log(id);
+    while !(log.contains("probe: outside file:") && log.contains("probe: data write:"))
+        && t.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+        log = lab.log(id);
+    }
     lab.finish();
     let _ = std::fs::remove_file(&outside);
     assert!(up, "the bridged module never got ready; its log: {log}");

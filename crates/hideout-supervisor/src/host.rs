@@ -100,7 +100,8 @@ pub(crate) fn log_path(home: &Path, id: &str, entry: &str) -> PathBuf {
 
 /// Opens an app's own log (`logs\<id>.log`) for append, first moving it to `<name>.1` (the one
 /// earlier file kept, an older one replaced) when it already holds `cap` bytes or more (#1830).
-/// The child writes to the handle itself, so the cap is applied at each start. Over-cap logs
+/// A stdio module's run is held to the cap by [`crate::stderr_cap`]. Every other child writes to
+/// the handle itself, so here the cap is applied at each start. Over-cap logs
 /// are also rolled by the hub's log watcher ([`crate::log_watch`]) at hub start, when a
 /// module's last handle closes and when a module flushes; growth that is never flushed is not
 /// noticed, so one run is not bounded by this. Where the full file can't be moved aside it is
@@ -217,7 +218,7 @@ pub(crate) fn roll_in_place(path: &Path, cap: u64) -> io::Result<bool> {
     Ok(true)
 }
 
-fn earlier(path: &Path) -> PathBuf {
+pub(crate) fn earlier(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".1");
     p.into()

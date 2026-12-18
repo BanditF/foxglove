@@ -36,6 +36,8 @@ pub mod policy;
 #[cfg(windows)]
 pub mod sandbox;
 #[cfg(windows)]
+mod stderr_cap;
+#[cfg(windows)]
 pub mod win;
 pub mod words;
 
