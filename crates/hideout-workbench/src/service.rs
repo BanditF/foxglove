@@ -721,6 +721,18 @@ fn undo_button(node: &str) -> Option<(usize, usize, UndoButton)> {
     Some((turn.parse().ok()?, item.parse().ok()?, what))
 }
 
+/// A linked picture's Show file node id, `t{turn}-{item}-show` (a reply's) or
+/// `t{turn}-{item}-p{k}-show` (a step's), read.
+fn picture_button(node: &str) -> Option<(usize, usize, Option<usize>)> {
+    let rest = node.strip_prefix('t')?.strip_suffix("-show")?;
+    let (turn, rest) = rest.split_once('-')?;
+    let (item, k) = match rest.split_once("-p") {
+        Some((item, k)) => (item, Some(k.parse().ok()?)),
+        None => (rest, None),
+    };
+    Some((turn.parse().ok()?, item.parse().ok()?, k))
+}
+
 /// Opens a file's folder in Explorer with the file selected (Show file, A3 S4); tests pass a
 /// recorder instead, so no window opens.
 pub type Reveal = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
@@ -3443,6 +3455,7 @@ impl Service {
                 self.earlier_effects();
             }
             Input::Pictures(made) => self.pictures_made(made),
+            Input::PictureShown { id, key, outcome } => self.picture_shown(&id, &key, outcome),
             Input::Generate(made) => {
                 self.sync_generate(false);
                 self.generate.made(made);
@@ -4951,6 +4964,9 @@ impl Service {
             (n, "click") => {
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);
+                }
+                if let Some((turn, item, k)) = picture_button(n) {
+                    return self.picture_show(&id, turn, item, k);
                 }
                 if let Some((turn, item, option)) = card_button(n) {
                     return self.answer(&id, turn, item, option);

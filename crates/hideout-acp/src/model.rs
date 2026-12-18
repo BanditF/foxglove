@@ -294,14 +294,18 @@ impl ToolCall {
                         new_text: str_of(c, "newText"),
                     }),
                     Some("content") => {
-                        if let Some(t) = c.get("content").and_then(block_text) {
-                            self.text.push(t);
-                        } else if let Some(p) = c.get("content").and_then(picture_block) {
+                        // A link to a picture file is a picture, not the words of its uri.
+                        let block = c.get("content");
+                        let picture =
+                            block.and_then(|b| picture_block(b).or_else(|| linked_picture(b)));
+                        if let Some(p) = picture {
                             if self.pictures.len() < MAX_STEP_PICTURES {
                                 self.pictures.push(p);
                             } else {
                                 log::info!("workbench: a step's picture is left out: too many");
                             }
+                        } else if let Some(t) = block.and_then(block_text) {
+                            self.text.push(t);
                         }
                     }
                     _ => {}
@@ -439,6 +443,12 @@ pub fn block_text(b: &Value) -> Option<String> {
     match b.get("type").and_then(Value::as_str) {
         Some("text") => b.get("text").and_then(Value::as_str).map(str::to_string),
         Some("resource_link") => b.get("uri").and_then(Value::as_str).map(str::to_string),
+        // A picture that is only a web address is that address, as words: never fetched.
+        Some("image") if b.get("data").is_none_or(Value::is_null) => b
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|u| has_scheme(u, "http:") || has_scheme(u, "https:"))
+            .map(str::to_string),
         _ => None,
     }
 }
@@ -526,6 +536,59 @@ impl PictureKind {
     }
 }
 
+/// The longest uri of a linked picture file that is read as one; a longer one stays words.
+pub const MAX_LINK_BYTES: usize = 2048;
+
+fn has_scheme(uri: &str, scheme: &str) -> bool {
+    uri.get(..scheme.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// The picture a link to a picture file is: a `resource_link`, or an `image` with a `uri` and no
+/// `data`, whose uri is `file:` and whose `mimeType` or extension says it is a picture. None for
+/// any other block (a web link stays words and is never fetched). Nothing is opened here: the
+/// Workbench checks the path before it reads it.
+pub fn linked_picture(b: &Value) -> Option<PictureBlock> {
+    match b.get("type").and_then(Value::as_str)? {
+        "resource_link" => {}
+        "image" if b.get("data").is_none_or(Value::is_null) => {}
+        _ => return None,
+    }
+    let uri = b.get("uri").and_then(Value::as_str)?;
+    if uri.len() > MAX_LINK_BYTES || !has_scheme(uri, "file:") {
+        return None;
+    }
+    let mime = b.get("mimeType");
+    let says_picture = mime
+        .and_then(Value::as_str)
+        .is_some_and(|m| has_scheme(m.trim_start(), "image/"));
+    let ext = uri
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase());
+    let by_name = match ext.as_deref() {
+        Some("png") => Some(PictureKind::Png),
+        Some("jpg" | "jpeg") => Some(PictureKind::Jpeg),
+        Some("gif") => Some(PictureKind::Gif),
+        Some("webp") => Some(PictureKind::WebP),
+        _ => None,
+    };
+    let kind = if says_picture {
+        PictureKind::claimed(mime)
+    } else {
+        by_name?
+    };
+    Some(PictureBlock {
+        kind,
+        chars: uri.len(),
+        sig: sig_of(uri),
+        data: None,
+        ordinal: 0,
+        link: Some(uri.to_string()),
+    })
+}
+
 /// An inline picture of a reply or a step's result. The base64 `data` is kept only for a
 /// shown kind within [`MAX_PICTURE_CHARS`], only until the Workbench takes it
 /// ([`Thread::take_pictures`]); it is never serialised, so a thread holds sizes and kinds only.
@@ -544,6 +607,10 @@ pub struct PictureBlock {
     /// reply's picture only; a step's picture is named by its step and place).
     #[serde(default)]
     pub ordinal: u32,
+    /// The `file:` uri of a linked picture file ([`linked_picture`]); `chars` and `sig` are then
+    /// the uri's. Taken with the bytes, never serialised and never printed.
+    #[serde(skip)]
+    pub link: Option<String>,
 }
 
 impl std::fmt::Debug for PictureBlock {
@@ -553,6 +620,7 @@ impl std::fmt::Debug for PictureBlock {
             .field("kind", &self.kind)
             .field("chars", &self.chars)
             .field("kept", &self.data.is_some())
+            .field("linked", &self.link.is_some())
             .field("ordinal", &self.ordinal)
             .finish()
     }
@@ -586,6 +654,8 @@ pub struct TakenPicture {
     pub chars: usize,
     pub sig: u64,
     pub data: Option<String>,
+    /// A linked picture file's uri, handed over once.
+    pub link: Option<String>,
 }
 
 impl std::fmt::Debug for TakenPicture {
@@ -597,6 +667,7 @@ impl std::fmt::Debug for TakenPicture {
             .field("kind", &self.kind)
             .field("chars", &self.chars)
             .field("kept", &self.data.is_some())
+            .field("linked", &self.link.is_some())
             .finish()
     }
 }
@@ -634,6 +705,7 @@ pub fn picture_block(b: &Value) -> Option<PictureBlock> {
         sig: data.as_deref().map_or(0, sig_of),
         data,
         ordinal: 0,
+        link: None,
     })
 }
 
@@ -677,7 +749,10 @@ impl Update {
         };
         match kind {
             "user_message_chunk" => Update::UserText(text()),
-            "agent_message_chunk" => match update.get("content").and_then(picture_block) {
+            "agent_message_chunk" => match update
+                .get("content")
+                .and_then(|b| picture_block(b).or_else(|| linked_picture(b)))
+            {
                 Some(p) => Update::AgentPicture(p),
                 None => Update::AgentText(text()),
             },
@@ -814,6 +889,7 @@ impl Approval {
         // A card holds no picture's bytes: the step's own result is drawn from the thread.
         for p in &mut tool.pictures {
             p.data = None;
+            p.link = None;
         }
         let options = params
             .get("options")?
@@ -1358,6 +1434,7 @@ impl Thread {
                         chars: p.chars,
                         sig: p.sig,
                         data: p.data.take(),
+                        link: p.link.take(),
                     }],
                     _ => vec![],
                 }
@@ -1386,6 +1463,7 @@ impl Thread {
                         chars: p.chars,
                         sig: p.sig,
                         data: p.data.take(),
+                        link: p.link.take(),
                     })
                     .collect()
             }
@@ -1937,10 +2015,10 @@ mod tests {
         assert_eq!(u, Update::Thought(String::new()));
         let u = Update::parse(&json!({"sessionUpdate": "user_message_chunk", "content": img}));
         assert_eq!(u, Update::UserText(String::new()));
-        // A picture that is only a link is not drawn by this (a file is a later step).
+        // A link to a picture file is a picture; the Workbench checks its path.
         let linked = json!({"type": "image", "mimeType": "image/png", "uri": "file:///a.png"});
         let u = Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": linked}));
-        assert_eq!(u, Update::AgentText(String::new()));
+        assert!(matches!(u, Update::AgentPicture(_)), "{u:?}");
         assert!(skipped_picture(&linked)
             .unwrap()
             .starts_with("image/png, 0 characters"));
@@ -1949,6 +2027,61 @@ mod tests {
         t.apply(&json!({"content": [{"type": "content", "content": img}]}));
         assert!(t.shown_text().is_empty());
         assert_eq!(t.pictures.len(), 1);
+    }
+
+    #[test]
+    fn only_a_file_link_to_a_picture_is_a_linked_picture() {
+        let link = |uri: &str, mime: Option<&str>| {
+            let mut b = json!({"type": "resource_link", "uri": uri});
+            if let Some(m) = mime {
+                b["mimeType"] = json!(m);
+            }
+            b
+        };
+        for (uri, mime, kind) in [
+            ("file:///C:/a/fox.png", None, PictureKind::Png),
+            ("FILE:///C:/a/fox.JPG", None, PictureKind::Jpeg),
+            ("file:///C:/a/fox", Some("image/webp"), PictureKind::WebP),
+            (
+                "file:///C:/a/fox.svg",
+                Some("image/svg+xml"),
+                PictureKind::Svg,
+            ),
+            ("file://server/share/fox.gif", None, PictureKind::Gif),
+        ] {
+            let p = linked_picture(&link(uri, mime)).unwrap_or_else(|| panic!("{uri}"));
+            assert_eq!((p.kind, p.chars), (kind, uri.len()), "{uri}");
+            assert_eq!(p.link.as_deref(), Some(uri));
+            assert!(!format!("{p:?}").contains("fox"));
+            assert!(!serde_json::to_string(&p).unwrap().contains("fox"));
+        }
+        let long = format!("file:///C:/{}.png", "a".repeat(MAX_LINK_BYTES));
+        for (uri, mime) in [
+            ("https://example.invalid/fox.png", Some("image/png")),
+            ("http://example.invalid/fox.png", None),
+            ("data:image/png;base64,AAAA", Some("image/png")),
+            ("C:\\a\\fox.png", None),
+            ("file:///C:/a/notes.txt", None),
+            ("file:///C:/a/fox.svg", None),
+            (long.as_str(), None),
+        ] {
+            assert_eq!(linked_picture(&link(uri, mime)), None, "{uri}");
+            assert_eq!(block_text(&link(uri, mime)).as_deref(), Some(uri));
+        }
+        // A picture that is only a web address is that address as words, not an empty gap.
+        let web = json!({"type": "image", "mimeType": "image/png",
+            "uri": "https://example.invalid/fox.png"});
+        assert_eq!(
+            block_text(&web).as_deref(),
+            Some("https://example.invalid/fox.png")
+        );
+        // In a step's result a picture link is a picture; another link stays words.
+        let mut t = ToolCall::new("r");
+        t.apply(&json!({"content": [
+            {"type": "content", "content": link("file:///C:/a/fox.png", None)},
+            {"type": "content", "content": link("https://example.invalid/a.png", None)}]}));
+        assert_eq!(t.pictures.len(), 1);
+        assert_eq!(t.text, ["https://example.invalid/a.png"]);
     }
 
     #[test]

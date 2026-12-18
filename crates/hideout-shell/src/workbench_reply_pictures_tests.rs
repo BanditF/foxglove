@@ -3,7 +3,8 @@
 //! page (`hideout-panels/tests/vectors/workbench-reply-pictures.json`, written by that crate's
 //! `tests/reply_pictures.rs`): a picture Claude looked at in a step, a picture in a reply, the
 //! page before the picture is made, a black and a white mark on a clear background, the lines for
-//! pictures that cannot be shown, and ten pictures in one reply. Through the real frame code with a mock
+//! pictures that cannot be shown, ten pictures in one reply, and linked picture files (one shown,
+//! the others with their lines and Show file). Through the real frame code with a mock
 //! feed, window-free; the review pictures at 100% and 150% in both themes, and in a narrow
 //! window, go to `HIDEOUT_REVIEW_DIR` (files `rp-*.png`).
 //!
@@ -95,7 +96,7 @@ fn image_names(b: &Bench) -> Vec<String> {
 #[test]
 fn the_picture_pages_are_taken_and_each_picture_is_named_by_its_caption() {
     let pages = names();
-    assert_eq!(pages.len(), 8, "{pages:?}");
+    assert_eq!(pages.len(), 9, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -304,12 +305,12 @@ fn renders_the_pictures_for_review() {
         }
     }
     // A narrow window: the column of the page shrinks, the caption wraps.
-    for page in ["step", "reply", "refused", "more", "first"] {
+    for page in ["step", "reply", "refused", "more", "first", "linked"] {
         if !draw(&format!("rp-narrow-{page}"), page, NARROW) {
             return;
         }
     }
-    for page in ["reply", "refused"] {
+    for page in ["reply", "refused", "linked"] {
         if !draw(&format!("rp-tiny-{page}"), page, TINY) {
             return;
         }

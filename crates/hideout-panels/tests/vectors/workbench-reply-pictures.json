@@ -1133,6 +1133,191 @@
           }
         ]
       }
+    },
+    "linked": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Save the banner and show me."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-0",
+            "props": {
+              "text": "Saved banner.png"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0-p0",
+            "props": {
+              "gap": "tight"
+            },
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-0-p0-img",
+                "props": {
+                  "hash": "71eb2ef8330833f919f882afa135fb25dd8524fa21e48241c6b237431ff417a3",
+                  "aspect": 1.3333,
+                  "width": 360,
+                  "label": "banner.png, 640 by 480"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-0-p0-cap",
+                "props": {
+                  "text": "banner.png, 640 by 480",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-1",
+            "props": {
+              "text": "Saved. Here are the others."
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-2",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-2-line",
+                "props": {
+                  "text": "A picture was left out: it is 13 MB, and Hideout shows pictures of up to 10 MB here. Ask Claude for a smaller picture, or for it as a JPEG.",
+                  "tone": "attention"
+                }
+              },
+              {
+                "type": "row",
+                "id": "t0-2-buttons",
+                "props": {},
+                "children": [
+                  {
+                    "type": "button",
+                    "id": "t0-2-show",
+                    "props": {
+                      "label": "Show file",
+                      "focus_after": "t0-2-line"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-3-line",
+                "props": {
+                  "text": "Couldn't find the picture gone.png in C:\\dev\\fox-den. It may have been moved or deleted; search for it in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-4",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-4-line",
+                "props": {
+                  "text": "This picture can't be shown here, because its file is a link or isn't in this conversation's folder. Look for elsewhere.png in File Explorer.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "markdown",
+            "id": "t0-5",
+            "props": {
+              "text": "https://example.invalid/web.png"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
     }
   },
   "assets": {

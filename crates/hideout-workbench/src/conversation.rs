@@ -211,7 +211,11 @@ impl Conversation {
         };
         // The same result sent again is the same picture; other bytes under the same name
         // replace it (a step's id reused, a result with its pictures in another order).
-        if self.pics.get(&t.key).is_some_and(|p| p.id == id) {
+        // (A linked file that was not there yet is looked for again when its link comes again.)
+        if self.pics.get(&t.key).is_some_and(|p| {
+            p.id == id
+                && !(t.link.is_some() && matches!(p.state, PicState::Line(Refusal::Missing(..))))
+        }) {
             return;
         }
         if let Some(old) = self.pics.remove(&t.key) {
@@ -227,10 +231,16 @@ impl Conversation {
                 *n = n.saturating_sub(1);
             }
         }
+        let link = t.link.as_deref().map(|uri| rp::Linked {
+            name: crate::linked::name_of(uri),
+            show: None,
+            note: None,
+        });
         let pic = |state| Pic {
             turn: t.turn,
             id,
             state,
+            link: link.clone(),
         };
         if self.pic_made.get(&t.turn).copied().unwrap_or(0) >= rp::PER_TURN {
             *self.pic_more.entry(t.turn).or_default() += 1;
@@ -245,7 +255,10 @@ impl Conversation {
             return;
         }
         *self.pic_made.entry(t.turn).or_default() += 1;
-        let refusal = if t.kind == hideout_acp::model::PictureKind::Svg {
+        // A linked file is judged whole on the picture thread.
+        let refusal = if t.link.is_some() {
+            None
+        } else if t.kind == hideout_acp::model::PictureKind::Svg {
             Some(Refusal::Svg)
         } else if !t.kind.shown() {
             Some(Refusal::Kind)
@@ -257,7 +270,9 @@ impl Conversation {
             None
         };
         let mut pushed = false;
-        let state = match (refusal, t.data) {
+        // A linked file's job carries its uri and no text.
+        let data = t.data.or_else(|| t.link.as_ref().map(|_| String::new()));
+        let state = match (refusal, data) {
             (Some(r), _) => {
                 if self.only.is_none() {
                     log::info!(
@@ -283,6 +298,8 @@ impl Conversation {
                         kind: t.kind,
                         id,
                         data,
+                        link: t.link,
+                        roots: None,
                     });
                     pushed = true;
                 }

@@ -68,6 +68,7 @@ pub mod generate;
 pub mod key;
 pub mod keyroute;
 pub mod library;
+pub mod linked;
 pub mod live;
 pub mod long;
 pub mod maker;

@@ -155,6 +155,35 @@ enum Shape<'a> {
     Conversation(&'a str),
     /// (G5a) A file of one of `exts` straight in `root`, the app's own outputs folder.
     In { root: &'a Path, exts: &'a [&'a str] },
+    /// A linked picture file in `root` (a conversation's folder) or at most [`LINK_DEPTH`]
+    /// folders under it. Where it is is judged by [`inside`], not here.
+    Under { root: &'a Path },
+}
+
+/// How many folders under a conversation's folder a linked picture may be.
+pub const LINK_DEPTH: usize = 8;
+
+/// Whether the file at `path` is in folder `root` or at most [`LINK_DEPTH`] folders under it,
+/// as the two are written. Only ASCII case is folded: a name that differs in another letter's
+/// case is refused rather than guessed at.
+fn inside(path: &Path, root: &Path) -> bool {
+    let norm = |p: &Path| {
+        hideout_contract::path::strip_verbatim(&p.display().to_string())
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let (folder, root) = (norm(folder), norm(root));
+    match folder.strip_prefix(&root) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('\\')
+            .is_some_and(|r| r.split('\\').count() <= LINK_DEPTH),
+        None => false,
+    }
 }
 
 /// Whether `path` is in the shape asked: for a conversation, one of Thicket's shapes (an upload
@@ -182,6 +211,13 @@ fn shaped_as(path: &Path, shape: Shape) -> Result<(), Refused> {
                 Ok(())
             } else {
                 Err(Refused::Outside)
+            };
+        }
+        Shape::Under { root } => {
+            plain(&root.join("x"))?;
+            return match ext.as_deref() {
+                Some(e) if EXTENSIONS.contains(&e) => Ok(()),
+                _ => Err(Refused::Outside),
             };
         }
     };
@@ -405,6 +441,109 @@ fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
         return Err(Refused::Outside);
     }
     Ok(f)
+}
+
+/// Refuses a path with a link or junction among the folders above the file, looked at from the
+/// drive down, so that nothing behind one is ever asked about (a link may lead to another PC).
+fn no_links_above(path: &Path) -> Result<(), Refused> {
+    let mut above: Vec<&Path> = path.ancestors().skip(1).collect();
+    above.pop(); // The drive itself.
+    for folder in above.into_iter().rev() {
+        let meta = std::fs::symlink_metadata(folder).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Refused::Missing,
+            _ => Refused::Unreadable,
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(Refused::Outside);
+        }
+    }
+    Ok(())
+}
+
+/// Opens the linked picture file at `path`: a picture file straight in the outputs folder
+/// `outputs`, or in the conversation's folder `folder` or at most [`LINK_DEPTH`] folders under
+/// it. In order: the text alone (a plain local path, a picture's extension, the place), the drive
+/// ([`fixed_drive`]), the folders above (no link or junction), then [`open`]'s checks on the file
+/// itself and on the handle it opened. What is read is read from that handle.
+pub fn open_linked(path: &Path, folder: &Path, outputs: &Path) -> Result<std::fs::File, Refused> {
+    let out = Shape::In {
+        root: outputs,
+        exts: &EXTENSIONS,
+    };
+    // An 8.3 short name (`~`) can't be placed by its text: it is placed after the open.
+    let short = |p: &Path| p.to_str().is_some_and(|s| s.contains('~'));
+    let shape = if shaped_as(path, out).is_ok() {
+        out
+    } else {
+        let under = Shape::Under { root: folder };
+        shaped_as(path, under)?;
+        if !(inside(path, folder) || short(path) || short(folder)) {
+            return Err(Refused::Outside);
+        }
+        under
+    };
+    if !fixed_drive(path) {
+        return Err(Refused::Outside);
+    }
+    no_links_above(path)?;
+    let file = open(path, shape)?;
+    if let Shape::Under { root } = shape {
+        // Placed again by the path Windows says it opened.
+        if !fixed_drive(root) {
+            return Err(Refused::Outside);
+        }
+        let at = opened_at(&file, path).ok_or(Refused::Unreadable)?;
+        if !inside(&at, &long_form(root)) {
+            return Err(Refused::Outside);
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn opened_at(file: &std::fs::File, _: &Path) -> Option<std::path::PathBuf> {
+    final_path(file)
+}
+
+#[cfg(not(windows))]
+fn opened_at(_: &std::fs::File, path: &Path) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(path).ok()
+}
+
+#[cfg(windows)]
+fn long_form(path: &Path) -> std::path::PathBuf {
+    long_names(path)
+}
+
+#[cfg(not(windows))]
+fn long_form(path: &Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
+/// Why a file is not read by [`read_capped`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capped {
+    /// Larger than the cap (its size).
+    TooLarge(u64),
+    Unreadable,
+}
+
+/// The bytes of the open file `f`, at most `cap`: a larger one is refused by its size before
+/// anything is read.
+pub fn read_capped(f: std::fs::File, cap: usize) -> Result<Vec<u8>, Capped> {
+    let len = f.metadata().map_err(|_| Capped::Unreadable)?.len();
+    if len > cap as u64 {
+        return Err(Capped::TooLarge(len));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    f.take(cap as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Capped::Unreadable)?;
+    // Grown while it was read.
+    if bytes.len() > cap {
+        return Err(Capped::TooLarge(bytes.len() as u64));
+    }
+    Ok(bytes)
 }
 
 /// Whether `path` is a picture of conversation `conv` the app may show or open:
