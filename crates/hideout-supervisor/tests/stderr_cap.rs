@@ -57,7 +57,13 @@ fn a_stdio_modules_log_is_capped_during_the_run() {
     let old = home.join("logs").join(format!("{id}.log.1"));
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     let t = Instant::now();
-    while !(read(&log).contains("\n30000 ") || read(&old).contains("\n30000 ")) {
+    // By line starts, over both: a roll can put the line first in the new file.
+    let last = || {
+        format!("{}{}", read(&old), read(&log))
+            .lines()
+            .any(|l| l.starts_with("30000 "))
+    };
+    while !last() {
         assert!(
             t.elapsed() < Duration::from_secs(120),
             "the last line never came"

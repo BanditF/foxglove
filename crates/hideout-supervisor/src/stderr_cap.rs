@@ -12,15 +12,28 @@
 //! module started can put off for as long as it lives. A write that fails drops those bytes
 //! and the pipe is still read, so the module is never blocked. What a module writes after the
 //! hub has quit is not kept.
+//!
+//! A follower that doesn't share delete (`Get-Content -Wait`, many readers) blocks the move to
+//! `.1`: the file is then copied over `.1` and emptied in place.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-/// One write at a time: two starts of a module can have a drain each for a while.
-static WRITING: Mutex<()> = Mutex::new(());
+/// Windows' `ERROR_SHARING_VIOLATION`.
+const HELD: i32 = 32;
+
+/// One write at a time per log: two starts of a module can have a drain each for a while.
+/// Modules don't wait on each other.
+static WRITING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn lock_of(path: &Path) -> Arc<Mutex<()>> {
+    let mut locks = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    locks.entry(path.to_path_buf()).or_default().clone()
+}
 
 /// A started drain. The receiver disconnects when its thread has read the end of the pipe
 /// (the tests wait on it; nothing else does).
@@ -34,6 +47,7 @@ pub(crate) struct Drain {
 pub(crate) fn start(path: PathBuf, cap: u64) -> io::Result<(File, Drain)> {
     let (mut read, write) = crate::sandbox::anonymous_pipe()?;
     let (end, done) = mpsc::channel::<()>();
+    let writing = lock_of(&path);
     std::thread::Builder::new()
         .name("module-stderr".into())
         .spawn(move || {
@@ -43,7 +57,7 @@ pub(crate) fn start(path: PathBuf, cap: u64) -> io::Result<(File, Drain)> {
                 match read.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+                        let _one = writing.lock().unwrap_or_else(|e| e.into_inner());
                         if let Err(e) = append(&path, cap, &buf[..n]) {
                             log::debug!("supervisor: {}: not written: {e}", path.display());
                         }
@@ -56,8 +70,30 @@ pub(crate) fn start(path: PathBuf, cap: u64) -> io::Result<(File, Drain)> {
     Ok((write, Drain { done }))
 }
 
-/// Appends `bytes` to `path`, never taking it past `cap`: the file moves to `.1` first (or is
-/// emptied where it can't move), at a line end where the bytes have one that fits. The file is
+/// Moves `path` to `.1` and leaves `path` empty or gone. Where it can't move, it is copied over
+/// `.1` and emptied in place. `Err`, with the log as it was, while someone holds `.1` against
+/// writing; emptied with nothing kept only where `.1` can't be a file at all.
+fn roll(path: &Path) -> io::Result<()> {
+    let earlier = crate::host::earlier(path);
+    if std::fs::rename(path, &earlier).is_ok() {
+        return Ok(());
+    }
+    // A link is not written through.
+    let link = std::fs::symlink_metadata(&earlier).is_ok() && crate::host::is_link(&earlier);
+    if !link {
+        let copied =
+            File::open(path).and_then(|mut from| io::copy(&mut from, &mut File::create(&earlier)?));
+        match copied {
+            Err(e) if e.raw_os_error() == Some(HELD) => return Err(e),
+            _ => {}
+        }
+    }
+    OpenOptions::new().write(true).truncate(true).open(path)?;
+    Ok(())
+}
+
+/// Appends `bytes` to `path`, never taking it past `cap`: the file is rolled first
+/// ([`roll`]), at a line end where the bytes have one that fits. The file is
 /// opened for each call, so a roll or a restart by someone else never leaves this writing to
 /// the old file.
 fn append(path: &Path, cap: u64, mut bytes: &[u8]) -> io::Result<()> {
@@ -79,9 +115,7 @@ fn append(path: &Path, cap: u64, mut bytes: &[u8]) -> io::Result<()> {
         };
         if fits == 0 {
             drop(file);
-            if std::fs::rename(path, crate::host::earlier(path)).is_err() {
-                OpenOptions::new().write(true).truncate(true).open(path)?;
-            }
+            roll(path)?;
             // A file that is still not empty keeps its size: the bytes are dropped.
             if open()?.metadata()?.len() >= len && len > 0 {
                 return Err(io::Error::other("the log could not be rolled"));
@@ -250,5 +284,31 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"abc\n");
         append(&path, 10, &[b'z'; 25]).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), [b'z'; 5]);
+    }
+
+    #[test]
+    fn a_follower_that_blocks_the_move_loses_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch::Scratch::new("hideout-stderrcap", "follower");
+        let path = dir.join("m.log");
+        append(&path, 10, b"12345678\n").unwrap();
+        std::fs::write(earlier(&path), "older\n").unwrap();
+        // Read and write shared, delete not.
+        let follow = |p: &Path| OpenOptions::new().read(true).share_mode(3).open(p).unwrap();
+        let held = (follow(&path), follow(&earlier(&path)));
+        append(&path, 10, b"abc\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc\n");
+        assert_eq!(std::fs::read(earlier(&path)).unwrap(), b"12345678\n");
+        drop(held);
+        // Held against writing too: the log stays as it is.
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(earlier(&path))
+            .unwrap();
+        assert!(append(&path, 10, b"defghijk\n").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc\n");
+        assert_eq!(std::fs::read(earlier(&path)).unwrap(), b"12345678\n");
+        drop(held);
     }
 }

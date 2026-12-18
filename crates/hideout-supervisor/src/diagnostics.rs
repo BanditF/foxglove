@@ -165,9 +165,27 @@ pub fn report(i: &Input) -> String {
     out
 }
 
-/// The last [`LOG_LINES`] lines of a log file, from at most its last 32 KiB. `None` without the
-/// file.
+/// The last [`LOG_LINES`] lines of a log, from at most the last 32 KiB of the file and, where
+/// that has fewer (it just rolled), of the earlier `.1`. `None` without either.
 pub fn log_tail(path: &Path) -> Option<String> {
+    let live = last_lines(path);
+    let have = live.as_ref().map_or(0, Vec::len);
+    let earlier = (have < LOG_LINES)
+        .then(|| last_lines(&crate::host::earlier(path)))
+        .flatten();
+    if live.is_none() && earlier.is_none() {
+        return None;
+    }
+    let mut lines = earlier.unwrap_or_default();
+    lines.drain(..lines.len().saturating_sub(LOG_LINES - have.min(LOG_LINES)));
+    lines.extend(live.unwrap_or_default());
+    let mut out = lines.join("\n");
+    out.push('\n');
+    Some(out)
+}
+
+/// The last [`LOG_LINES`] lines of one file, from at most its last 32 KiB.
+fn last_lines(path: &Path) -> Option<Vec<String>> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(LOG_READ);
@@ -180,9 +198,7 @@ pub fn log_tail(path: &Path) -> Option<String> {
         lines.remove(0); // cut mid-line
     }
     let from = lines.len().saturating_sub(LOG_LINES);
-    let mut out = lines[from..].join("\n");
-    out.push('\n');
-    Some(out)
+    Some(lines[from..].iter().map(|l| l.to_string()).collect())
 }
 
 /// Paths and names first, then secrets, then other processes' pids.
@@ -640,6 +656,12 @@ mod tests {
         assert_eq!(tail.lines().count(), LOG_LINES);
         assert!(tail.starts_with("l30\n") && tail.ends_with("l79\n"));
         assert!(log_tail(&dir.join("none.log")).is_none());
+        // Just rolled: the lines before are in `.1`.
+        std::fs::rename(&f, dir.join("m.log.1")).unwrap();
+        std::fs::write(&f, "new\n").unwrap();
+        let tail = log_tail(&f).unwrap();
+        assert_eq!(tail.lines().count(), LOG_LINES);
+        assert!(tail.starts_with("l31\n") && tail.ends_with("l79\nnew\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

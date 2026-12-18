@@ -2,8 +2,8 @@
 //! Rolls the modules' own logs (`logs\<id>.log`) that are over their cap, on the file system's
 //! notice (#1830).
 //!
-//! A module's stderr (a stdio module's aside, [`crate::stderr_cap`]) stays the plain file handle it always was (opened for append), so it
-//! works the same for a module the hub started and for one a later hub adopts. What is new is
+//! A module's stderr stays the plain file handle it always was, opened for append (a stdio
+//! module's is a pipe instead, [`crate::stderr_cap`]), so it works the same for a module the hub started and for one a later hub adopts. What is new is
 //! one thread for the hub's life that blocks on a directory change notification for the `logs`
 //! folder (size and last-write changes) and, when a `*.log` name is reported, looks at the
 //! module logs there and rolls any over the cap with [`crate::host::roll_in_place`]. Nothing
