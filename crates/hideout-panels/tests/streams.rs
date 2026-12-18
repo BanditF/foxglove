@@ -11,7 +11,7 @@ use hideout_contract::messages::{PatchOp, PatchOpKind, UiPatch};
 use hideout_contract::panel::Register;
 use hideout_panels::streams::{
     accessible_description, look_words, Look, Phase, StreamAct, StreamCommand, StreamKey, Streams,
-    TRIMMED_LINE,
+    FOCUS_HOLD, TRIMMED_LINE,
 };
 use hideout_panels::{egui, page_ui, PanelHost, PanelKey};
 use serde_json::{json, Value};
@@ -775,16 +775,92 @@ fn an_idle_page_with_streams_asks_for_no_frame_at_once() {
     grant_all(&mut h);
     let n = idle_frames(&mut h, t2, Duration::from_secs(30), None);
     assert!(n <= 4, "{n} frames back on screen");
+}
 
-    // Text arrives while the focus is inside the reply: the announcement waits, with no frame.
+/// An announcement the focus held back is said once the focus has left, with no input after
+/// that: the hub is woken when the hold ends (#2093 review). The user reads the reply with the
+/// keyboard (a frame every 100 ms, the focus inside) past the time it was due, then Tabs out.
+#[test]
+fn an_announcement_held_by_the_focus_comes_after_the_focus_leaves() {
     let (mut h, room) = host();
+    let t0 = Instant::now();
     h.set_visible(std::slice::from_ref(&room));
     h.sync_streams(t0);
     let opened = grant_all(&mut h);
     let l = key(&room, "log");
     h.streams.frame(&l, gen_of(&opened, &l), &text("x\n"), t0);
-    let n = idle_frames(&mut h, t0, Duration::from_secs(60), Some(&l));
-    assert!(n <= 4, "{n} frames with the focus in the reply");
+    let said = |h: &PanelHost, t: Instant| {
+        h.streams
+            .get(&l)
+            .unwrap()
+            .announcing_until
+            .is_some_and(|u| t < u)
+    };
+    // Frames with the focus inside, up to and past the due time (1.5 s of quiet).
+    let mut now = t0;
+    for i in 0..=20u64 {
+        now = t0 + Duration::from_millis(100 * i);
+        h.streams.tick(now);
+        h.streams.present(now);
+        h.streams.act(&StreamAct::FocusInside(l.clone()), now);
+        assert!(!said(&h, now), "said while the focus is inside, at {i}");
+    }
+    // The Tab out: one input frame, still inside the hold, with no focus in the node.
+    now += Duration::from_millis(100);
+    h.streams.tick(now);
+    h.streams.present(now);
+    assert!(!said(&h, now), "the hold still runs");
+    // From here only next_wake wakes the hub: the hold's end brings the announcement.
+    let at = h
+        .streams
+        .next_wake(now)
+        .expect("a wake for the held announcement");
+    assert!(at > now && at <= now + FOCUS_HOLD, "{:?}", at - now);
+    let n = idle_frames(&mut h, at, Duration::from_secs(1), None);
+    assert!(said(&h, at), "not said after the focus left ({n} frames)");
+}
+
+/// A quiet preview's "Last seen" line moves once a second for its first minute, woken by
+/// next_wake alone (#2093 review): a page whose only change is that line.
+#[test]
+fn a_quiet_previews_last_seen_line_moves_once_a_second() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    let m = key(&room, "map");
+    // The other previews send once too, so the map's line is the only thing left to change.
+    let s = key(&room, "shot");
+    h.streams.frame(&m, gen_of(&opened, &m), &canvas(1), t0);
+    let shot = encode(&Frame::Image {
+        seq: 0,
+        width: 2,
+        height: 1,
+        rgba: vec![[0, 0, 0, 255]; 2],
+    });
+    h.streams.frame(&s, gen_of(&opened, &s), &shot[4..], t0);
+    let mut now = t0;
+    let mut seen = Vec::new();
+    while now < t0 + Duration::from_secs(60) {
+        h.streams.tick(now);
+        h.streams.present(now);
+        seen.push(look_words(h.streams.look(&m, true, now)));
+        let next = h.streams.next_wake(now).expect("the line still moves");
+        assert!(next > now);
+        now = next;
+    }
+    let lines: Vec<String> = seen.iter().flatten().cloned().collect();
+    assert!(
+        lines.len() >= 55,
+        "{} wakes with a line: {lines:?}",
+        lines.len()
+    );
+    // Each wake past the first line shows a new second.
+    for w in lines.windows(2) {
+        assert_ne!(w[0], w[1], "a wake that changed nothing: {lines:?}");
+    }
+    assert_eq!(lines.last().map(String::as_str), Some("Last seen 59 s ago"));
 }
 
 /// A streamed `markdown` node reads while it is written as it will when it is done, with Copy at

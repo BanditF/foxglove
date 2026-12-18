@@ -14,10 +14,17 @@ use std::time::{Duration, Instant};
 /// The span the frames are counted over.
 pub const SPAN: Duration = Duration::from_secs(10);
 
-/// Frames in one [`SPAN`] that count as drawing without rest: 60 a second, kept up for the whole
-/// span. A live preview (30 a second) stays under it; a held drag or a scroll may pass it, and
-/// then costs one line.
-pub const HIGH: u32 = 600;
+/// Frames in one [`SPAN`] that count as drawing without rest: 45 a second, kept up for the whole
+/// span, so a window held to a 59.94 Hz display (about 599 frames) trips it too. A live preview
+/// (30 a second) stays under it; a held drag or a scroll may pass it, and then costs one line.
+pub const HIGH: u32 = 450;
+
+/// One repaint cause as the line says it: the source file's name only (an egui caller's path is
+/// the build machine's, under the user's folder), its line and egui's reason.
+pub fn cause_words(file: &str, line: u32, reason: &str) -> String {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    format!("{name}:{line} {reason}")
+}
 
 /// The shortest gap between two lines.
 pub const LOG_EVERY: Duration = Duration::from_secs(600);
@@ -93,12 +100,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cause_names_only_the_file_its_line_and_why() {
+        let home = r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\egui-0.33.3\src\animation_manager.rs";
+        let w = cause_words(home, 42, "animation");
+        assert_eq!(w, "animation_manager.rs:42 animation");
+        let w = cause_words("/home/someone/src/egui/context.rs", 7, "request_repaint");
+        assert_eq!(w, "context.rs:7 request_repaint");
+        for w in [cause_words(home, 1, "x"), w] {
+            assert!(!w.contains("Users") && !w.contains("someone"), "{w}");
+            assert!(
+                !w.contains("C:") && !w.contains('\\') && !w.contains('/'),
+                "{w}"
+            );
+        }
+        assert_eq!(cause_words("shell.rs", 3, "why"), "shell.rs:3 why");
+    }
+
+    #[test]
     fn a_live_preview_and_an_idle_hub_say_nothing() {
         let t0 = Instant::now();
         let mut r = FrameRate::default();
         assert!(run(&mut r, t0, 30, 120).is_empty());
         let mut r = FrameRate::default();
         assert!(run(&mut r, t0, 1, 3600).is_empty());
+        // A window held to a 59.94 Hz display, drawing every frame: it says so.
+        let mut r = FrameRate::default();
+        let lines = run(&mut r, t0, 60, 11);
+        assert_eq!(lines.len(), 1, "{lines:?}");
         // The causes are read only for the line.
         let mut r = FrameRate::default();
         for i in 0..100u64 {

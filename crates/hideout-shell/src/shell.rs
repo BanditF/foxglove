@@ -3798,7 +3798,12 @@ impl Hub {
     fn frame(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx.theme() == egui::Theme::Dark);
         // Drawing without rest is logged once, naming the calls that asked for the frame.
-        let causes = || ctx.repaint_causes().iter().map(|c| c.to_string()).collect();
+        let causes = || {
+            ctx.repaint_causes()
+                .iter()
+                .map(|c| crate::frame_rate::cause_words(c.file, c.line, &c.reason))
+                .collect()
+        };
         if let Some(line) = self.frame_rate.frame(std::time::Instant::now(), causes) {
             log::warn!("{line}");
         }
