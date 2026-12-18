@@ -152,7 +152,7 @@ impl Bench {
 }
 
 /// (own page, list) of each Workbench page case.
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     ("g5-wb-not-set-up", "page_not_set_up", "list_not_set_up"),
     ("g5-wb-empty", "page_empty", "list_empty"),
     ("g5-wb-gallery", "page_gallery", "list_gallery"),
@@ -168,6 +168,7 @@ const PAGES: [(&str, &str, &str); 8] = [
         "list_gallery",
     ),
     ("g5-wb-making", "page_making", "list_making"),
+    ("g5-wb-waiting", "page_waiting", "list_waiting"),
     ("g5-list-marks", "page_marks", "list_marks"),
 ];
 
