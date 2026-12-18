@@ -203,6 +203,17 @@ pub fn tab_pairs(t: &Tokens) -> Vec<(&'static str, Rgb, Rgb)> {
 mod tests {
     use super::*;
 
+    /// The picture plates of `hideout-panels` (#2063), which cannot depend on the shell, are
+    /// the two themes' page colours.
+    #[cfg(windows)]
+    #[test]
+    fn the_picture_plates_are_the_page_colours() {
+        use crate::hideout_panels::{PLATE_DARK, PLATE_LIGHT};
+        for (plate, t) in [(PLATE_LIGHT, LIGHT), (PLATE_DARK, DARK)] {
+            assert_eq!([plate.r(), plate.g(), plate.b()], [t.bg.0, t.bg.1, t.bg.2]);
+        }
+    }
+
     #[test]
     fn keyboard_grant_state_words_are_readable() {
         for t in [LIGHT, DARK] {

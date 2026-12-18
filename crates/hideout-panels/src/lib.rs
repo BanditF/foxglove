@@ -25,6 +25,7 @@
 //! in `crates/`. It knows no module ids and no device code.
 
 mod asset_view;
+pub use asset_view::{PLATE_DARK, PLATE_LIGHT};
 pub mod assets;
 mod card;
 mod diff;

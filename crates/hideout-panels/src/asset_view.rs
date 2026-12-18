@@ -3,7 +3,9 @@
 //! `ui.asset.put`). Each asset is decoded once, in bounds ([`MAX_SIDE`], [`MAX_DECODED_BYTES`]),
 //! at most one a frame so a page of pictures never stalls, and kept as one egui texture per hash
 //! and scaling. A texture goes when its asset leaves the store, or past [`MAX_CACHE_BYTES`] when
-//! it was not drawn this frame. An asset that does not decode shows its box with what went wrong
+//! it was not drawn this frame. A picture with see-through parts whose marks would not read on
+//! the surface gets a [`PLATE_LIGHT`] or [`PLATE_DARK`] plate behind it (#2063, [`marks`],
+//! [`plate`]). An asset that does not decode shows its box with what went wrong
 //! and what to do ([`UNREADABLE`], [`TOO_BIG`]), one that never arrives says so after
 //! [`MISSING_AFTER`] ([`MISSING`]); nothing here panics on a module's bytes. A picture in the
 //! page is at most [`MAX_INLINE_HEIGHT`] tall (or 60% of the window); the larger view is not.
@@ -20,7 +22,7 @@ use egui::{
 use hideout_contract::panel::Node;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// The longest side a decoded picture may have.
 pub const MAX_SIDE: u32 = 4096;
@@ -48,6 +50,14 @@ const SHORT_BELOW: f32 = 160.0;
 const MAX_UPSCALE: f32 = 2.0;
 /// The accessible name of a picture without a `label`.
 pub const NO_LABEL: &str = "Picture";
+/// The plate behind dark marks: the light theme's page colour (the shell checks it).
+pub const PLATE_LIGHT: Color32 = Color32::from_rgb(0xfa, 0xf8, 0xf6);
+/// The plate behind light marks: the dark theme's page colour (the shell checks it).
+pub const PLATE_DARK: Color32 = Color32::from_rgb(0x17, 0x15, 0x14);
+/// The mark luminance at which both plates give the same contrast: below it the light plate.
+const SPLIT: f32 = 0.189;
+/// The most pixels [`marks`] reads.
+const MARK_SAMPLES: usize = 1 << 20;
 /// A gallery thumbnail's box.
 const THUMB: f32 = 96.0;
 /// An image's width before its asset arrived, when the node gives none.
@@ -64,9 +74,96 @@ pub(crate) enum Refused {
     TooBig,
 }
 
+/// sRGB channel to linear light, one entry a byte.
+static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let s = i as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+
+/// WCAG relative luminance, 0 to 1.
+fn luminance(r: u8, g: u8, b: u8) -> f32 {
+    let l = &*LINEAR;
+    0.2126 * l[usize::from(r)] + 0.7152 * l[usize::from(g)] + 0.0722 * l[usize::from(b)]
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+/// The mean luminance of the visible marks of a picture of unmultiplied RGBA that is at least
+/// 5% see-through. `None` when it never needs a plate: under 5% see-through, or no pixel to see.
+/// Reads at most [`MARK_SAMPLES`] pixels, evenly spread.
+fn marks(rgba: &[u8], w: u32, h: u32) -> Option<f32> {
+    let w = w as usize;
+    let n = w.saturating_mul(h as usize).min(rgba.len() / 4);
+    let mut step = n.div_ceil(MARK_SAMPLES).max(1);
+    // A stride that shares no factor with the width, so no column is always skipped.
+    while step > 1 && gcd(step, w) > 1 {
+        step += 1;
+    }
+    let (mut sampled, mut clear) = (0usize, 0usize);
+    let (mut sum, mut weight) = (0.0_f64, 0.0_f64);
+    for p in rgba.as_chunks::<4>().0.iter().take(n).step_by(step) {
+        sampled += 1;
+        let a = p[3];
+        if a < 250 {
+            clear += 1;
+        }
+        // A faint fringe is no mark.
+        if a >= 32 {
+            let k = f64::from(a) / 255.0;
+            sum += k * f64::from(luminance(p[0], p[1], p[2]));
+            weight += k;
+        }
+    }
+    if clear * 20 < sampled || weight == 0.0 {
+        return None;
+    }
+    Some((sum / weight) as f32)
+}
+
+/// The plate for marks of mean luminance `marks` drawn on `surface`: none when they already
+/// stand at 3:1 or more, else the page colour that carries them.
+fn plate(marks: f32, surface: Color32) -> Option<Color32> {
+    let s = luminance(surface.r(), surface.g(), surface.b());
+    let ratio = (marks.max(s) + 0.05) / (marks.min(s) + 0.05);
+    if ratio >= 3.0 {
+        return None;
+    }
+    Some(if marks < SPLIT {
+        PLATE_LIGHT
+    } else {
+        PLATE_DARK
+    })
+}
+
+/// Draws the picture at `at`, on its plate when its `marks` need one against `surface`.
+fn draw(
+    painter: &egui::Painter,
+    tex: &TextureHandle,
+    at: Rect,
+    marks: Option<f32>,
+    surface: Color32,
+) {
+    if let Some(c) = marks.and_then(|y| plate(y, surface)) {
+        painter.rect_filled(at, 0.0, c);
+    }
+    painter.image(tex.id(), at, UV, Color32::WHITE);
+}
+
 /// Decodes PNG, JPEG, WebP or GIF (its first frame) in bounds. The bytes' own signature wins
 /// over `mime`; `mime` names the format only when the bytes have none.
-pub(crate) fn decode(mime: &str, bytes: &[u8]) -> Result<egui::ColorImage, Refused> {
+pub(crate) fn decode(mime: &str, bytes: &[u8]) -> Result<(egui::ColorImage, Option<f32>), Refused> {
     use image::{ImageError, ImageFormat, ImageReader, Limits};
     let named = match mime.split(';').next().unwrap_or("").trim() {
         m if m.eq_ignore_ascii_case("image/png") => Some(ImageFormat::Png),
@@ -102,10 +199,9 @@ pub(crate) fn decode(mime: &str, bytes: &[u8]) -> Result<egui::ColorImage, Refus
         return Err(Refused::TooBig);
     }
     let rgba = img.into_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        rgba.as_raw(),
-    ))
+    let marks = marks(rgba.as_raw(), w, h);
+    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+    Ok((img, marks))
 }
 
 /// One asset as the renderer has it.
@@ -115,14 +211,15 @@ pub(crate) enum Picture {
     Waiting,
     /// Not arrived after [`MISSING_AFTER`].
     Missing,
-    Ready(TextureHandle, Vec2),
+    /// The texture, its size and its [`marks`].
+    Ready(TextureHandle, Vec2, Option<f32>),
     Bad(Refused),
 }
 
 impl Picture {
     fn size(&self) -> Option<Vec2> {
         match self {
-            Self::Ready(_, s) => Some(*s),
+            Self::Ready(_, s, _) => Some(*s),
             _ => None,
         }
     }
@@ -227,7 +324,7 @@ pub(crate) fn picture(ctx: &Context, assets: &Assets, hash: &str, pixel: bool) -
     }
     c.decoded_at = Some(frame);
     let (picture, bytes) = match decode(&asset.mime, &asset.bytes) {
-        Ok(img) => {
+        Ok((img, marks)) => {
             let size = Vec2::new(img.size[0] as f32, img.size[1] as f32);
             let bytes = img.pixels.len() * 4;
             let opts = if pixel {
@@ -237,7 +334,7 @@ pub(crate) fn picture(ctx: &Context, assets: &Assets, hash: &str, pixel: bool) -
             };
             let name = format!("asset-{}", &key.0[..key.0.len().min(16)]);
             (
-                Picture::Ready(ctx.load_texture(name, img, opts), size),
+                Picture::Ready(ctx.load_texture(name, img, opts), size, marks),
                 bytes,
             )
         }
@@ -429,7 +526,7 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look, opens: bool)
         return pressed && opens;
     }
     let close = match pic {
-        Picture::Ready(tex, natural) => enlarged(&ctx, tex, *natural, look, fresh),
+        Picture::Ready(tex, natural, marks) => enlarged(&ctx, tex, *natural, *marks, look, fresh),
         _ => true,
     };
     ctx.data_mut(|d| {
@@ -451,9 +548,9 @@ fn one(ui: &mut Ui, id: Id, size: Vec2, pic: &Picture, look: &Look, opens: bool)
 fn paint(ui: &Ui, rect: Rect, pic: &Picture, pixel: bool) -> bool {
     let weak = ui.visuals().weak_text_color();
     match pic {
-        Picture::Ready(tex, size) => {
-            ui.painter()
-                .image(tex.id(), fit(rect, *size, pixel), UV, Color32::WHITE);
+        Picture::Ready(tex, size, marks) => {
+            let at = fit(rect, *size, pixel);
+            draw(ui.painter(), tex, at, *marks, ui.visuals().panel_fill);
             false
         }
         Picture::Waiting => {
@@ -500,7 +597,14 @@ fn frame(ui: &Ui, rect: Rect) {
 
 /// The enlarged view: a modal over the page, fitted to the window, titled with the label.
 /// True when it should close (Close, Escape or a click outside).
-fn enlarged(ctx: &Context, tex: &TextureHandle, natural: Vec2, look: &Look, fresh: bool) -> bool {
+fn enlarged(
+    ctx: &Context,
+    tex: &TextureHandle,
+    natural: Vec2,
+    marks: Option<f32>,
+    look: &Look,
+    fresh: bool,
+) -> bool {
     let screen = ctx.content_rect();
     let room = (screen.size() * 0.9 - Vec2::new(32.0, 96.0)).max(Vec2::splat(32.0));
     let mut shown = fit(Rect::from_min_size(Pos2::ZERO, room), natural, look.pixel).size();
@@ -530,7 +634,9 @@ fn enlarged(ctx: &Context, tex: &TextureHandle, natural: Vec2, look: &Look, fres
         });
         ui.add_space(6.0);
         let (r, _) = ui.allocate_exact_size(shown, Sense::hover());
-        ui.painter().image(tex.id(), r, UV, Color32::WHITE);
+        // The view's own fill is the surface, not the page.
+        let surface = ui.ctx().style().visuals.window_fill;
+        draw(ui.painter(), tex, r, marks, surface);
     });
     ctx.accesskit_node_builder(modal.response.id, |n| {
         n.set_role(egui::accesskit::Role::Dialog);
