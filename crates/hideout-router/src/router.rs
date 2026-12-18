@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The routing logic, with no I/O (§8.1 to §8.8).
 
+use foxglove_plugin::wipe::WipeString;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -1245,7 +1246,7 @@ impl Router {
         &mut self,
         module: &str,
         name: &str,
-        value: Option<String>,
+        value: Option<WipeString>,
         tag: u64,
     ) -> Vec<Out> {
         let result = self.store_secret(module, name, value.as_deref());
@@ -3415,7 +3416,7 @@ impl Router {
             let value = params
                 .get("value")
                 .and_then(Value::as_str)
-                .map(String::from);
+                .map(WipeString::from);
             let target = self.connected_target(conn, m, name);
             match self.write_secret(m, name, target, value.as_deref()) {
                 Ok(()) => ok(id, json!({})),

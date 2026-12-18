@@ -1156,8 +1156,7 @@ impl PanelHost {
         self.give_back_where(|d| &d.key == key);
         self.pending.retain(|_, p| &p.key != key);
         self.latest.retain(|(k, _), _| k != key);
-        self.outbox
-            .retain(|o| o.module != key.module || o.event.panel != key.panel);
+        self.drop_events(|o| o.module == key.module && o.event.panel == key.panel);
         self.secrets_typed.drop_panel(key);
         // `ui.activity` stamps and reports of a page that goes (v1.46).
         self.activity_sent.retain(|(k, _), _| k != key);

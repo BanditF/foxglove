@@ -619,8 +619,7 @@ fn each_name(p: &str, mut each: impl FnMut(*const u16, &str)) -> Result<(), Stri
     Ok(())
 }
 
-/// Overwrites `len` bytes at `blob` with zeros, in writes the compiler may not drop. A null
-/// `blob` is left alone.
+/// [`foxglove_plugin::wipe::wipe`] over `len` bytes at `blob`. A null `blob` is left alone.
 ///
 /// # Safety
 /// `blob` is null or valid for writes of `len` bytes.
@@ -629,11 +628,8 @@ unsafe fn wipe(blob: *mut u8, len: usize) {
     if blob.is_null() {
         return;
     }
-    for i in 0..len {
-        // SAFETY: `i` is below `len`, so inside what the caller vouched for.
-        unsafe { std::ptr::write_volatile(blob.add(i), 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: not null, and valid for writes of `len` bytes as the caller vouched.
+    foxglove_plugin::wipe::wipe(unsafe { std::slice::from_raw_parts_mut(blob, len) });
 }
 
 /// The user's own store, which the running hub gives its router: Credential Manager on

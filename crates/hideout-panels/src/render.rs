@@ -15,6 +15,7 @@ use crate::stream_view::{self, StreamDraw};
 use crate::streams::{StreamAct, StreamKey, Streams};
 use crate::view::ViewState;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use foxglove_plugin::wipe::WipeString;
 use hideout_contract::messages::ActivityKind;
 use hideout_contract::module::Slot;
 use hideout_contract::panel::Node;
@@ -661,7 +662,7 @@ pub const MAX_SET_VALUE_BYTES: usize = hideout_contract::panel::MAX_FRAME_BYTES 
 pub(crate) fn accept_set_value(
     ctx: &egui::Context,
     id: egui::Id,
-    text: &mut String,
+    text: &mut impl egui::TextBuffer,
     multiline: bool,
 ) -> bool {
     ctx.accesskit_node_builder(id, |a| a.add_action(egui::accesskit::Action::SetValue));
@@ -670,7 +671,7 @@ pub(crate) fn accept_set_value(
         i.consume_accesskit_action_requests(id, |r| {
             if r.action == egui::accesskit::Action::SetValue {
                 if let Some(egui::accesskit::ActionData::Value(v)) = &r.data {
-                    value = Some(v.to_string());
+                    value = Some(WipeString::from(&**v));
                 }
                 true
             } else {
@@ -690,11 +691,11 @@ pub(crate) fn accept_set_value(
         return false;
     }
     if !multiline {
-        value = value.replace(['\r', '\n'], " ");
+        value = value.replace(['\r', '\n'], " ").into();
     }
-    *text = value;
+    text.replace_with(&value);
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
-        let end = egui::text::CCursor::new(text.chars().count());
+        let end = egui::text::CCursor::new(text.as_str().chars().count());
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
@@ -2238,6 +2239,15 @@ fn one_line<'a>(ui: &Ui, edit: egui::TextEdit<'a>) -> egui::TextEdit<'a> {
         .vertical_align(egui::Align::Center)
 }
 
+/// Drops egui's undo history of a masked field, which would hold copies of the text (egui
+/// frees them without wiping them).
+pub(crate) fn forget_undo(ctx: &egui::Context, id: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.clear_undoer();
+        state.store(ctx, id);
+    }
+}
+
 /// Width of a `secret` field, as the settings form's secret rows draw theirs.
 const SECRET_WIDTH: f32 = 240.0;
 
@@ -2263,18 +2273,14 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
             if let Some(name) = named {
                 r = r.labelled_by(name);
             }
-            let save = ui.add_enabled(!text.is_empty(), egui::Button::new("Save"));
+            let save = ui.add_enabled(!text.0.is_empty(), egui::Button::new("Save"));
             (r, save)
         })
         .inner;
     // Accessibility SetValue (#1755), as for a plain field; the Save button was drawn from the
     // text before it, so it lights a frame later.
     accept_set_value(ui.ctx(), r.id, &mut text, false);
-    // egui's undo history would hold copies of the text: a secret field has none.
-    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-        state.clear_undoer();
-        state.store(ui.ctx(), r.id);
-    }
+    forget_undo(ui.ctx(), r.id);
     if let Some(words) = s(p, "description") {
         ui.ctx()
             .accesskit_node_builder(r.id, |a| a.set_description(words));
@@ -2283,17 +2289,18 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
     d.rects.insert(format!("{}#field", n.id), r.rect);
     d.rects.insert(format!("{}#save", n.id), save.rect);
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if (save.clicked() || enter) && !text.is_empty() {
+    if (save.clicked() || enter) && !text.0.is_empty() {
         // Only a keyboard send moves the focus, as with a button's `focus_after`.
         if let Some(to) = s(p, "focus_after").filter(|_| enter || save.has_focus()) {
             d.view.refocus = Some(to.to_string());
             d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
             d.view.show.pressed = Some(save.id);
         }
-        d.secrets.set(d.key, &n.id, String::new());
-        d.emit(&n.id, "submit", Value::String(text), false);
+        d.secrets.set(d.key, &n.id, Default::default());
+        // The event's copy: the host wipes it (see [`PanelHost::emit`]).
+        d.emit(&n.id, "submit", Value::String(text.0.to_string()), false);
     } else {
-        if !text.is_empty() {
+        if !text.0.is_empty() {
             crate::card::unsent(ui, &r);
         }
         d.secrets.set(d.key, &n.id, text);

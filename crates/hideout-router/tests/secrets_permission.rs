@@ -108,7 +108,7 @@ fn all_refused(router: &mut Router, conn: ConnId) {
 
 fn saves(router: &mut Router, value: Option<&str>) {
     assert_eq!(
-        router.set_secret(ID, "pw", value.map(String::from), 1),
+        router.set_secret(ID, "pw", value.map(Into::into), 1),
         [Out::HubResult {
             tag: 1,
             result: Ok(json!({}))

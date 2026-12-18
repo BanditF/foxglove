@@ -196,11 +196,7 @@ pub fn check_api_key(text: &str) -> Result<(), KeyProblem> {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // SAFETY: a valid, aligned pointer into our own buffer; volatile so the store stays.
-            unsafe { std::ptr::write_volatile(b, 0) };
-        }
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        foxglove_plugin::wipe::wipe(&mut self.0);
     }
 }
 
