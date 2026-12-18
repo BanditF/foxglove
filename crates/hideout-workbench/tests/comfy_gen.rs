@@ -298,6 +298,7 @@ fn rig() -> Rig {
         gate.clone(),
         time.clock(),
         Arc::new(move |l: &str| sink_lines.lock().unwrap().push(l.to_string())),
+        Arc::new(|| Verdict::Ok),
     ));
     Rig {
         gen,
@@ -995,6 +996,7 @@ fn gen_with_the_stand_in_gate_holds_the_card_across_the_job() {
         Arc::new(gate(&card)),
         time.clock(),
         Arc::new(|_: &str| {}),
+        Arc::new(|| Verdict::Ok),
     );
     hub.start(Ok(answer("running", true)));
     gen.begin_job(Need::default()).unwrap();
@@ -1024,8 +1026,8 @@ fn gen_checked(verdict: Verdict) -> Checked {
         gate.clone(),
         time.clock(),
         Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_string())),
-    )
-    .with_install_check(Arc::new(move || verdict.clone()));
+        Arc::new(move || verdict.clone()),
+    );
     (gen, hub, gate, lines)
 }
 

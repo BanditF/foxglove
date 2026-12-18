@@ -2622,3 +2622,58 @@ fn a_card_paused_for_a_game_ends_the_run_where_the_page_does_not_hold_it() {
     assert_eq!((press.pressed, press.held), (1, 1));
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn a_game_that_begins_between_the_check_and_the_start_still_stops_the_download() {
+    let w = World::new("game_after_check");
+    let control = Control::new();
+    // The check (`gaming()` before Start) reads false; the first redraw after it reads true.
+    struct Flip(std::sync::atomic::AtomicUsize);
+    let flip = Flip(std::sync::atomic::AtomicUsize::new(0));
+    struct P<'a> {
+        flip: &'a Flip,
+        pressed: usize,
+    }
+    impl Press for P<'_> {
+        fn press(&mut self, card: &Card) -> Option<String> {
+            self.pressed += 1;
+            matches!(card.state(), State::Asking).then(|| card.control_id(Button::Download))
+        }
+        fn held(&mut self, _card: &Card) -> bool {
+            false
+        }
+        fn gaming(&self) -> bool {
+            // The first read is the check before the start: no game yet. Every later read: a game.
+            self.flip.0.fetch_add(1, Ordering::SeqCst) > 0
+        }
+    }
+    let mut press = P {
+        flip: &flip,
+        pressed: 0,
+    };
+    let log = |_: &str| {};
+    let now = || 1_800_000_000_000u64;
+    let mut fetch = CardFetch {
+        net: &w.net,
+        disk: &w.disk,
+        control: &control,
+        press: &mut press,
+        log: &log,
+        now_ms: &now,
+        limits: Default::default(),
+    };
+    let req = hideout_workbench::route_comfy::setup::archive_request(&w.pin);
+    let to = hideout_workbench::download::Destination::under(&w.data).unwrap();
+    let got = fetch.fetch_many(
+        &req.title,
+        std::slice::from_ref(&req),
+        &to,
+        "comfyui-archive",
+        &mut |_, _, _| {},
+    );
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fetched::Stopped(hideout_workbench::download::Why::Gaming)),
+        "the file must not download during a game"
+    );
+}

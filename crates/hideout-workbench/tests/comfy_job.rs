@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::RpcError;
 use hideout_workbench::route_comfy::gen::{answer, Admit, Gen, GenFailure, GpuGate, Hub, Need};
-use hideout_workbench::route_comfy::install::{Fs, Stat};
+use hideout_workbench::route_comfy::install::{Fs, Stat, Verdict};
 use hideout_workbench::route_comfy::job::{
     self, Cancel, Done, JobFailure, Outcome, Runner, Settings, Spec, Update,
 };
@@ -671,6 +671,7 @@ fn rig_with(
         gate.clone(),
         clock,
         sink.clone(),
+        Arc::new(|| Verdict::Ok),
     ));
     let shelf = Arc::new(Shelf(Mutex::new(
         [
@@ -1718,6 +1719,7 @@ fn a_known_need_goes_to_the_card_and_an_unknown_one_does_not() {
         Arc::new(Spy(seen.clone())),
         clock,
         sink.clone(),
+        Arc::new(|| Verdict::Ok),
     ));
     let runner = Runner::new(
         r.pin.clone(),

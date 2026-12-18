@@ -700,13 +700,15 @@ pub fn job_failure(f: &JobFailure, video: bool, job_max_s: u64) -> String {
     }
 }
 
-/// A download that couldn't start at all (its place can't be used): nothing was downloaded, and the
-/// button that is drawn next (Carry on for the maker, Get for a model) is the way to try again.
-pub fn download_unusable(archive: bool, can_run: bool) -> String {
-    let base = "This download can't start, so nothing was downloaded.";
-    match (archive, can_run) {
-        (true, true) => format!("{base} Press Carry on to try again."),
-        (false, true) => format!("{base} Press Get to try again."),
-        (_, false) => base.to_string(),
-    }
+/// A press before Hideout has heard whether a game is running: it starts by itself in a moment.
+pub fn game_not_known() -> String {
+    "Setting up starts in a moment: Hideout is still finding out whether a game is running."
+        .to_string()
+}
+
+/// A download that couldn't start at all (the folder it goes in can't be used). Trying again
+/// meets the same refusal, so the line says what is true and what to do: nothing was changed, and a
+/// newer Hideout is the way on.
+pub fn download_unusable() -> String {
+    "This download can't start here: the folder it goes in can't be used. Nothing was downloaded and nothing was changed. Update Hideout when a newer version is out.".to_string()
 }

@@ -161,6 +161,8 @@ pub struct Setting {
     pub ask: Ask,
     /// Paused for Gaming mode, with the words' cause.
     pub paused: Option<Cause>,
+    /// The hold is "not known yet whether a game runs", not a game.
+    pub unheard: bool,
 }
 
 impl Setting {
@@ -172,6 +174,7 @@ impl Setting {
             model: None,
             ask: Ask::None,
             paused: None,
+            unheard: false,
         }
     }
 
@@ -360,6 +363,9 @@ struct Live {
     wheels: Option<WheelsAsk>,
     /// `hub.gaming` holds, as last told.
     gaming: bool,
+    /// The hub has answered "is a game running?" at least once. Until then the answer is not
+    /// known, and not known holds like a game does: a press waits for the first answer.
+    told: bool,
     /// A run waits for Gaming mode to end: the model files it asks for, and the yes to the online
     /// parts when one was given.
     resume: Option<(Vec<String>, Option<WheelsYes>)>,
@@ -426,6 +432,7 @@ impl Maker {
                 card_key: None,
                 wheels: None,
                 gaming: false,
+                told: false,
                 resume: None,
                 asked: Vec::new(),
             }),
@@ -658,14 +665,17 @@ impl Maker {
         let Some(l) = &mut self.live else { return };
         l.landing = None;
         l.wheels = None;
-        if l.gaming {
-            // The press was the user's go: nothing starts now, and it starts when the hold ends.
+        if l.gaming || !l.told {
+            // The press was the user's go: nothing starts now, and it starts when the hold ends
+            // (or when the hub first says no game runs).
             l.setting = None;
             l.asked = models.clone();
-            l.landing = Some(Landing::at(
-                Land::Paused(Cause::Unnamed),
-                Cause::Unnamed.setup(),
-            ));
+            let line = if l.gaming {
+                Cause::Unnamed.setup()
+            } else {
+                words::game_not_known()
+            };
+            l.landing = Some(Landing::at(Land::Paused(Cause::Unnamed), line));
             l.resume = Some((models, yes));
             return;
         }
@@ -707,15 +717,30 @@ impl Maker {
         }
     }
 
+    /// The question's two buttons answer only while the pre-check still passes: the reading is
+    /// done, finds no refusal, and nothing runs or waits.
+    fn parts_open(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| {
+            l.engine.is_some()
+                && l.run.is_none()
+                && l.resume.is_none()
+                && l.probe == ProbeState::Done
+                && l.found.as_ref().is_some_and(|f| f.cant.is_none())
+        })
+    }
+
     /// The online parts were said yes to: a new run, with that yes only.
     fn parts_yes(&mut self, id: &str) -> Press {
         let Some(l) = &mut self.live else {
             return Press::None;
         };
         let asking = matches!(l.setting.as_ref().map(|s| &s.ask), Some(Ask::Parts { .. }));
-        if !asking || l.run.is_some() || l.engine.is_none() {
+        if !asking || !self.parts_open() {
             return Press::Stale;
         }
+        let Some(l) = &mut self.live else {
+            return Press::Stale;
+        };
         let Some(yes) = l.wheels.as_ref().and_then(|a| a.on_control(id)) else {
             return Press::Stale;
         };
@@ -732,9 +757,12 @@ impl Maker {
             return Press::None;
         };
         let asking = matches!(l.setting.as_ref().map(|s| &s.ask), Some(Ask::Parts { .. }));
-        if !asking || l.run.is_some() {
+        if !asking || !self.parts_open() {
             return Press::Stale;
         }
+        let Some(l) = &mut self.live else {
+            return Press::Stale;
+        };
         l.wheels = None;
         l.setting = None;
         if let Some(f) = &mut l.found {
@@ -769,7 +797,9 @@ impl Maker {
         let Some(l) = &mut self.live else {
             return false;
         };
-        if l.gaming == on {
+        let first = !l.told;
+        l.told = true;
+        if l.gaming == on && !first {
             return false;
         }
         l.gaming = on;
@@ -940,6 +970,11 @@ impl Maker {
                         tone: "attention",
                     });
                 }
+                if found.cant.is_some() {
+                    // A question that was drawn is no more: nothing is asked of a PC that refuses.
+                    l.setting = None;
+                    l.wheels = None;
+                }
                 l.found = Some(found);
                 l.said = said;
                 true
@@ -1024,16 +1059,9 @@ impl Maker {
         }
         // A download that can't be used: the card's own line, and the way back.
         if matches!(landing.land, Land::Card) {
-            let archive = matches!(
-                f,
-                Failure::Fetch {
-                    what: crate::route_comfy::setup::What::Archive,
-                    ..
-                }
-            );
             l.said = Some(Said {
                 label: words::SET_UP.into(),
-                text: words::download_unusable(archive, l.runs && l.engine.is_some()),
+                text: words::download_unusable(),
                 tone: "attention",
             });
             if let (
@@ -1213,6 +1241,7 @@ fn phase_of_landing(land: &Landing, l: &Live) -> Option<Phase> {
         },
         Land::Paused(c) => Phase::Setting(Setting {
             paused: Some(c.clone()),
+            unheard: !l.told,
             ..Setting::new()
         }),
         Land::ModelDeclined => Phase::Declined {
@@ -1430,6 +1459,7 @@ pub fn tree(view: &View, around: &Around) -> Value {
                 // One gaming line: a card paused for the game says it itself.
                 let card_says = matches!(&s.ask, Ask::Card { .. }) && s.paused.is_some();
                 line = match (&s.paused, card_says) {
+                    (Some(_), false) if s.unheard => Some((words::game_not_known(), "attention")),
                     // The game or the toggle as the page knows it now, else the run's own cause.
                     (Some(c), false) => Some((
                         if around.gaming { &around.cause } else { c }.setup(),
@@ -1438,6 +1468,15 @@ pub fn tree(view: &View, around: &Around) -> Value {
                     _ => None,
                 };
                 note = None;
+                // "Getting {model}" is said once the user has said yes, not while the card asks.
+                let asking = matches!(s.ask, Ask::Card { waits: true, .. });
+                let model_words = |m: &str, i: usize, total: usize| {
+                    if asking {
+                        String::new()
+                    } else {
+                        words::getting(m, i, total)
+                    }
+                };
                 if let Some((n, of, st)) = s.step {
                     step = Some((
                         node(
@@ -1446,12 +1485,12 @@ pub fn tree(view: &View, around: &Around) -> Value {
                             json!({"label": words::meter(n, of), "value": n, "max": of}),
                         ),
                         match &s.model {
-                            Some((m, i, total)) => words::getting(m, *i, *total),
+                            Some((m, i, total)) => model_words(m, *i, *total),
                             None => words::step(st, s.online).to_string(),
                         },
                     ));
                 } else if let Some((m, i, total)) = &s.model {
-                    step = Some((Value::Null, words::getting(m, *i, *total)));
+                    step = Some((Value::Null, model_words(m, *i, *total)));
                 }
                 match &s.ask {
                     Ask::None => {}
@@ -1506,7 +1545,9 @@ pub fn tree(view: &View, around: &Around) -> Value {
         if !meter.is_null() {
             kids.push(meter);
         }
-        kids.push(toned(STEP, words, "off"));
+        if !words.is_empty() {
+            kids.push(toned(STEP, words, "off"));
+        }
     }
     // A card or the question is drawn alone: the block's own buttons wait until it is gone.
     if let Some(a) = ask {

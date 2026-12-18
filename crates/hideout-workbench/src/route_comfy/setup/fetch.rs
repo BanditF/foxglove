@@ -206,8 +206,15 @@ impl CardFetch<'_> {
                         }
                     };
                     tell(&card);
+                    let control = self.control;
                     card::run(&mut card, &dl, start, self.control, &mut |c| {
                         tell(c);
+                        // `card::run` clears every stop before it starts: a game that began between
+                        // the check above and that clear is met here, at the first event, and the
+                        // download stops between pieces.
+                        if press.gaming() {
+                            control.stop(Why::Gaming);
+                        }
                         press.redraw(c)
                     });
                 }

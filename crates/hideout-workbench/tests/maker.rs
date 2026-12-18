@@ -309,6 +309,14 @@ impl Hub {
 }
 
 fn app(maker: Maker) -> Service {
+    let mut a = app_unheard(maker);
+    // The hub has answered: no game runs.
+    a.set_gaming(false);
+    a
+}
+
+/// A service the hub has not yet answered "is a game running?" for.
+fn app_unheard(maker: Maker) -> Service {
     // The data folder is a fixed fake: nothing is stored, nothing is read.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let data = std::env::current_exe()
@@ -598,6 +606,7 @@ fn setting(step: Option<(usize, usize, Step)>, ask: Ask) -> Phase {
         model: None,
         ask,
         paused: None,
+        unheard: false,
     })
 }
 
@@ -709,6 +718,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             model: None,
             ask: Ask::None,
             paused: None,
+            unheard: false,
         }))),
     ));
     out.push((
@@ -719,6 +729,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             model: Some((mm.title.clone(), 1, 4)),
             ask: Ask::card(&model_card(1)),
             paused: None,
+            unheard: false,
         }))),
     ));
     out.push((
@@ -729,6 +740,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             model: None,
             ask: Ask::None,
             paused: Some(Cause::Games(vec!["Escape from Tarkov".into()])),
+            unheard: false,
         }))),
     ));
     out.push((
@@ -795,6 +807,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             model: Some((mm.title.clone(), 1, 4)),
             ask: Ask::card(&model_card(1)),
             paused: None,
+            unheard: false,
         }))),
     ));
     out.push((
@@ -921,6 +934,7 @@ fn cases() -> Vec<(&'static str, Case)> {
     let pressed_in_a_game = || {
         plain(v(Phase::Setting(Setting {
             paused: Some(Cause::Unnamed),
+            unheard: false,
             ..Setting::new()
         })))
     };
@@ -934,6 +948,7 @@ fn cases() -> Vec<(&'static str, Case)> {
             model: Some((mm.title.clone(), 1, 4)),
             ask: Ask::card(&model_card(1)),
             paused: None,
+            unheard: false,
         })))
     };
     out.push(("g4-eng-run-model-card-waiting", model_waits()));
@@ -1451,6 +1466,7 @@ fn view_of(l: &words::Landing) -> View {
         },
         Land::Paused(c) => Phase::Setting(Setting {
             paused: Some(c.clone()),
+            unheard: false,
             ..Setting::new()
         }),
         Land::Card => setting(
@@ -2075,6 +2091,7 @@ fn only_the_value_and_the_answer_are_live_and_a_fresh_setup_announces_at_most_ei
             model: Some((mm.title.clone(), 1, 5)),
             ask: Ask::card(&model_card(0)),
             paused: None,
+            unheard: false,
         }),
         None,
     );
@@ -3016,10 +3033,8 @@ fn set_up_asks_for_the_used_models_missing_files_and_each_download_is_one_card_f
     });
     let b = block(&app.page_tree());
     assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Needs your yes");
-    assert_eq!(
-        prop(&b, "wb-engine-gen-step", "text"),
-        words::getting(&mm.title, 1, 4)
-    );
+    // "Getting {model}" is not said while the card still asks for the yes.
+    assert!(find(&b, "wb-engine-gen-step").is_none(), "{}", texts_of(&b));
     // One card for the model, not one per file.
     let mut all = Vec::new();
     ids(&b, &mut all);
@@ -3283,4 +3298,87 @@ fn a_press_during_a_game_is_no_go_a_check_waits_for_the_run_and_pause_reaches_th
         find(p, "wb-engine-gen-said").is_some()
     });
     assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+#[test]
+fn until_the_hub_says_whether_a_game_runs_a_press_waits_and_then_goes_by_itself() {
+    let pc = Pc::fine();
+    let (m, rig) = with_engine(&pc, |_, _| done_set_up());
+    let mut app = app_unheard(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 90, "wb-engine-gen-setup");
+    // Not known is held like a game: nothing starts, and the page says why in true words.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.calls(), 0);
+    assert!(!app.maker().running());
+    let b = block(&app.page_tree());
+    assert_eq!(prop(&b, "wb-engine-gen-state", "value"), "Paused");
+    assert_eq!(
+        prop(&b, "wb-engine-gen-line", "text"),
+        words::game_not_known()
+    );
+    assert!(buttons(&b).is_empty());
+    // The first answer is "no game": the press the user made now starts.
+    app.set_gaming(false);
+    wait_for(&mut app, &mut hub, "the run", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Ready, asleep"
+    });
+    assert_eq!(rig.calls(), 1);
+    // And an answer of "a game runs" keeps it held the same way.
+    let (m, rig) = with_engine(&pc, |_, _| done_set_up());
+    let mut app = app_unheard(m);
+    let mut hub = self::hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 91, "wb-engine-gen-setup");
+    app.set_gaming(true);
+    assert_eq!(rig.calls(), 0);
+    assert_eq!(
+        prop(&block(&app.page_tree()), "wb-engine-gen-state", "value"),
+        "Paused"
+    );
+}
+
+#[test]
+fn the_parts_question_answers_only_while_the_precheck_still_passes() {
+    let pc = Pc::fine();
+    let lock =
+        hideout_workbench::route_comfy::pin::Lock::parse(hideout_workbench::route_comfy::LOCK_TXT)
+            .unwrap();
+    let ask = WheelsAsk::for_pin(&pin(), &lock);
+    let (m, rig) = with_engine(&pc, move |_, mut job| {
+        step_to(&mut job, 9, Step::Requirements);
+        if job.asked.wheels.is_none() {
+            return Err(Failure::NeedsWheels(ask.clone()));
+        }
+        done_set_up()
+    });
+    let mut app = app(m);
+    let mut hub = hub();
+    visible(&mut app, &mut hub);
+    press(&mut app, &mut hub, 100, "wb-engine-gen-setup");
+    wait_for(&mut app, &mut hub, "the question", |p| {
+        find(p, "wb-setup-wheels-yes").is_some()
+    });
+    assert_eq!(rig.calls(), 1);
+    // Other accounts can now change the install folder: a check finds it.
+    let this = Pc::this_pc();
+    *pc.world.root.lock().unwrap() = this.world.root.lock().unwrap().clone();
+    press(&mut app, &mut hub, 101, "wb-engine-gen-recheck");
+    wait_for(&mut app, &mut hub, "the check", |p| {
+        prop(&block(p), "wb-engine-gen-state", "value") == "Can't be set up here yet"
+    });
+    // The question is gone, and both of its buttons are a page that is no more.
+    for (n, id) in [WHEELS_YES_ID, "wb-setup-wheels-no"].iter().enumerate() {
+        let got = press(&mut app, &mut hub, 102 + n as u64, id);
+        assert!(refused(&got), "{id}: {got:?}");
+    }
+    assert_eq!(rig.calls(), 1);
+    assert!(!app.maker().running());
+}
+
+fn texts_of(n: &Value) -> String {
+    let mut out = Vec::new();
+    texts(n, &mut out);
+    out.join(" | ")
 }

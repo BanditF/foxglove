@@ -3043,14 +3043,6 @@
                   }
                 },
                 {
-                  "type": "label",
-                  "id": "wb-engine-gen-step",
-                  "props": {
-                    "text": "Getting MiniMax H3: 1 of 4 files…",
-                    "tone": "off"
-                  }
-                },
-                {
                   "type": "column",
                   "id": "wb-dl-model-minimax-h3",
                   "props": {},
@@ -5323,14 +5315,6 @@
                     "value": "Needs your yes",
                     "tone": "attention",
                     "live": true
-                  }
-                },
-                {
-                  "type": "label",
-                  "id": "wb-engine-gen-step",
-                  "props": {
-                    "text": "Getting MiniMax H3: 1 of 4 files…",
-                    "tone": "off"
                   }
                 },
                 {
@@ -12227,14 +12211,6 @@
                   }
                 },
                 {
-                  "type": "label",
-                  "id": "wb-engine-gen-step",
-                  "props": {
-                    "text": "Getting MiniMax H3: 1 of 4 files…",
-                    "tone": "off"
-                  }
-                },
-                {
                   "type": "column",
                   "id": "wb-dl-model-minimax-h3",
                   "props": {},
@@ -12654,14 +12630,6 @@
                     "label": "Step 12 of 12",
                     "value": 12,
                     "max": 12
-                  }
-                },
-                {
-                  "type": "label",
-                  "id": "wb-engine-gen-step",
-                  "props": {
-                    "text": "Getting MiniMax H3: 1 of 4 files…",
-                    "tone": "off"
                   }
                 },
                 {

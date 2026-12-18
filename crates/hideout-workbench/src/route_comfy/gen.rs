@@ -235,9 +235,9 @@ pub struct Gen {
     clock: Clock,
     sink: Sink,
     idle: Duration,
-    /// The start check of the pinned copy (G4f), read before every start; none in a test that
-    /// does not care.
-    check: Option<InstallCheck>,
+    /// The start check of the pinned copy (G4f): read before every start. It is part of
+    /// construction, so no `Gen` starts a service for a copy nobody checked.
+    check: InstallCheck,
     inner: Mutex<Inner>,
 }
 
@@ -257,6 +257,7 @@ impl Gen {
         gate: Arc<dyn GpuGate>,
         clock: Clock,
         sink: Sink,
+        check: InstallCheck,
     ) -> Gen {
         Gen {
             hub,
@@ -264,7 +265,7 @@ impl Gen {
             clock,
             sink,
             idle: Duration::from_secs(pin.generator_idle_s),
-            check: None,
+            check,
             inner: Mutex::new(Inner {
                 ours: false,
                 running: false,
@@ -276,14 +277,6 @@ impl Gen {
                 deadline: None,
             }),
         }
-    }
-
-    /// Reads the pinned copy against its record before every start (G4f): a start of a copy that
-    /// is missing or doesn't match its record is refused before the card is taken or the hub
-    /// asked, and nothing of it is marked ours.
-    pub fn with_install_check(mut self, check: InstallCheck) -> Gen {
-        self.check = Some(check);
-        self
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -423,10 +416,7 @@ impl Gen {
     /// are read). Only the log hears which way it didn't; the verdict's first-difference text is
     /// never said.
     fn install_ok(&self) -> Result<(), GenFailure> {
-        let Some(check) = &self.check else {
-            return Ok(());
-        };
-        match check() {
+        match (self.check)() {
             Verdict::Ok => Ok(()),
             Verdict::NotInstalled => {
                 self.say("job not started: no copy of the maker is set up");

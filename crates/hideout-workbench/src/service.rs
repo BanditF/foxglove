@@ -439,6 +439,8 @@ pub struct Service {
     reserved: bool,
     /// The `hub.gaming` fact as last told: while on, no model load is issued by any path.
     gaming: bool,
+    /// The hub has said, at least once, whether a game runs.
+    gaming_told: bool,
     /// The request id of the app's own `facts.get hub.gaming`, so its answer isn't taken for
     /// the reservation's.
     gaming_get: Option<i64>,
@@ -799,6 +801,7 @@ impl Service {
             gen: 0,
             reserved: false,
             gaming: false,
+            gaming_told: false,
             gaming_get: None,
             reading: Default::default(),
             why_get: None,
@@ -875,7 +878,10 @@ impl Service {
     /// shipped one, the tests and renders their own.
     pub fn with_maker(mut self, mut maker: crate::maker::Maker) -> Service {
         maker.attach(self.tx.clone());
-        maker.set_gaming(self.gaming);
+        // Until the hub has answered once, the maker holds (an unknown game counts as a game).
+        if self.gaming_told {
+            maker.set_gaming(self.gaming);
+        }
         self.maker = maker;
         // The Pictures and videos section follows the maker's state, not an event.
         self.sync_generate(false);
@@ -3788,6 +3794,12 @@ impl Service {
         // The route's flag, read live by every load, is set even when nothing else changes.
         if let Some(setup) = &self.setup {
             setup.machine.set_gaming(on);
+        }
+        // The first answer reaches the maker even when it equals the default: it ends the hold of
+        // "not known yet".
+        let first = !std::mem::replace(&mut self.gaming_told, true);
+        if first && self.maker.set_gaming(on) {
+            self.page_changed();
         }
         if on == self.gaming {
             return;
