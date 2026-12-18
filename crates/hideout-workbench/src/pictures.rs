@@ -462,6 +462,27 @@ fn no_links_above(path: &Path) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Whether `folder` is a plain path on a fixed drive with no link or junction at it or above it,
+/// asked from the drive down so that nothing is looked at through one. What isn't there yet is
+/// no link. Asked before a folder is made or written to: a link may lead to a network share.
+pub fn no_link_on_the_way(folder: &Path) -> Result<(), Refused> {
+    plain(&folder.join("x"))?;
+    if !fixed_drive(folder) {
+        return Err(Refused::Outside);
+    }
+    let mut on_the_way: Vec<&Path> = folder.ancestors().collect();
+    on_the_way.pop(); // The drive itself.
+    for at in on_the_way.into_iter().rev() {
+        match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(Refused::Outside),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Refused::Unreadable),
+        }
+    }
+    Ok(())
+}
+
 /// Whether `path` is a picture file straight in the outputs folder `outputs`, by its text.
 pub fn in_outputs(path: &Path, outputs: &Path) -> bool {
     shaped_as(

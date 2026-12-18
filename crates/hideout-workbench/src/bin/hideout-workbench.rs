@@ -77,6 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let mut root_lock = None;
     let mut folder_note = None;
+    let lab = source == store::Source::Lab;
     let dir = match source {
         store::Source::Lab => dir,
         store::Source::OlderHub => {
@@ -193,6 +194,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let warm = Warm::shared(shared_route, machine, wake, Arc::new(Instant::now));
     let adopting = warm.clone();
     let mut app = app.with_local(warm, Alarm::default());
+    // (#1848 row 3) Save a copy writes into the user's Pictures folder; a lab run, into its own
+    // data folder.
+    app.set_pictures_folder(if lab {
+        Some(dir.join("Pictures"))
+    } else {
+        hideout_workbench::saved::user_pictures()
+    });
     // (SD2) Takes over a dead Workbench's leftover loads; one list read, off the loop's thread.
     // The page doesn't say "asleep" until it has finished.
     adopting.adopting(true);

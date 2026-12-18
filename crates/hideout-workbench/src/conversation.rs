@@ -242,6 +242,7 @@ impl Conversation {
         }
         let link = t.link.as_deref().map(|uri| rp::Linked {
             name: crate::linked::name_of(uri),
+            path: crate::linked::path_of(uri),
             show: None,
             note: None,
         });
@@ -250,6 +251,7 @@ impl Conversation {
             id,
             state,
             link: link.clone(),
+            acts: Default::default(),
         };
         if self.pic_made.get(&t.turn).copied().unwrap_or(0) >= rp::PER_TURN {
             *self.pic_more.entry(t.turn).or_default() += 1;

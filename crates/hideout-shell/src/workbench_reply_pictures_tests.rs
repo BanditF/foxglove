@@ -96,7 +96,7 @@ fn image_names(b: &Bench) -> Vec<String> {
 #[test]
 fn the_picture_pages_are_taken_and_each_picture_is_named_by_its_caption() {
     let pages = names();
-    assert_eq!(pages.len(), 9, "{pages:?}");
+    assert_eq!(pages.len(), 10, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -272,21 +272,38 @@ fn stacked_captions_sit_by_their_own_picture() {
         b.frames();
         let pictures = rects_of(&b, Role::Image, caption);
         let captions = rects_of(&b, Role::Label, caption);
+        let buttons = rects_of(&b, Role::Button, "Save a copy");
         assert_eq!((pictures.len(), captions.len()), (8, 8), "{ppp}");
+        assert_eq!(buttons.len(), 8, "{ppp}");
         for k in 0..8 {
             let own = captions[k].top() - pictures[k].bottom();
             assert!(
                 (own - 4.0).abs() <= 1.0,
                 "picture {k} to its caption: {own} ({ppp})"
             );
+            let under = buttons[k].top() - captions[k].bottom();
+            assert!(
+                (under - 4.0).abs() <= 1.0,
+                "caption {k} to its button: {under} ({ppp})"
+            );
             if let Some(next) = pictures.get(k + 1) {
-                let apart = next.top() - captions[k].bottom();
+                let apart = next.top() - buttons[k].bottom();
                 assert!(
                     (apart - 16.0).abs() <= 1.0,
-                    "after caption {k}: {apart} ({ppp})"
+                    "after button {k}: {apart} ({ppp})"
                 );
             }
         }
+    }
+}
+
+/// A picture's buttons don't make it a card that asks: the page stays at its end.
+#[test]
+fn pictures_with_buttons_leave_the_page_at_its_end() {
+    // "linked" has a refused picture's line with Show file under it.
+    for page in ["more", "saved", "step", "reply", "linked"] {
+        let b = shown(page, REVIEW);
+        assert!(!b.says("Jump to latest"), "{page}: {:?}", b.said());
     }
 }
 
@@ -305,12 +322,14 @@ fn renders_the_pictures_for_review() {
         }
     }
     // A narrow window: the column of the page shrinks, the caption wraps.
-    for page in ["step", "reply", "refused", "more", "first", "linked"] {
+    for page in [
+        "step", "reply", "refused", "more", "first", "linked", "saved",
+    ] {
         if !draw(&format!("rp-narrow-{page}"), page, NARROW) {
             return;
         }
     }
-    for page in ["reply", "refused", "linked"] {
+    for page in ["reply", "refused", "linked", "saved"] {
         if !draw(&format!("rp-tiny-{page}"), page, TINY) {
             return;
         }

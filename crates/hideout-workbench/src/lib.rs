@@ -81,6 +81,7 @@ pub mod recall;
 pub mod reply_pictures;
 pub mod route_comfy;
 pub mod route_local;
+pub mod saved;
 pub mod search;
 pub mod sent;
 pub mod service;
