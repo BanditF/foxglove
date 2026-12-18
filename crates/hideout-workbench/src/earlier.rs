@@ -39,6 +39,7 @@ use hideout_contract::children::{ASK_BYTES, REASON_BYTES};
 use serde_json::{json, Value};
 
 use crate::pictures::{self, Refused, Thumb};
+use crate::sent::Sent;
 
 /// Thicket's methods.
 pub const LIST: &str = "vulpes.conversations.list";
@@ -72,9 +73,6 @@ pub const PICTURES_SHOWN: usize = 8;
 pub const THUMBS: usize = 48;
 /// Thumbnails made per run of the picture thread.
 pub const BATCH: usize = 6;
-/// Thumbnails remembered as sent, in bytes: below the hub's 64 MiB asset store, so a picture
-/// the hub has let go of (oldest out first) is sent again when its page opens again.
-const SENT_BYTES: usize = 48 * 1024 * 1024;
 /// A batch of thumbnails not made by then is let go: its pictures offer Show file.
 pub const THUMB_WITHIN: Duration = Duration::from_secs(30);
 /// Batches let go before the app stops making thumbnails for this run.
@@ -717,9 +715,8 @@ pub struct Earlier {
     showing: usize,
     /// The list was empty with nothing more: the page coming into sight doesn't ask again.
     nothing: bool,
-    assets: Vec<UiAssetPut>,
-    /// Hashes sent, oldest first, with their sizes ([`SENT_BYTES`] in all at most).
-    sent: VecDeque<(String, usize)>,
+    /// What was put to the hub (the Workbench's sets share one, [`Earlier::share`]).
+    sent: Sent,
     effects: Vec<Effect>,
 }
 
@@ -748,8 +745,7 @@ impl Earlier {
             stuck: 0,
             showing: 0,
             nothing: false,
-            assets: Vec::new(),
-            sent: VecDeque::new(),
+            sent: Sent::default(),
             effects: Vec::new(),
         }
     }
@@ -784,7 +780,31 @@ impl Earlier {
 
     /// The thumbnails to send now (`ui.asset.put`), each once.
     pub fn take_assets(&mut self) -> Vec<UiAssetPut> {
-        std::mem::take(&mut self.assets)
+        self.sent.take()
+    }
+
+    /// One ledger of what the hub holds, for every set of the Workbench.
+    pub fn share(&mut self, sent: Sent) {
+        self.sent = sent;
+    }
+
+    /// The page of `id` came into sight: a picture it names that the hub has let go of is made
+    /// and put again.
+    pub fn visible(&mut self, id: &str) {
+        let Some(p) = self.pages.get_mut(id) else {
+            return;
+        };
+        let mut gone = false;
+        for state in p.msgs.iter_mut().flat_map(|(_, s)| s.iter_mut()) {
+            if matches!(state, PicState::Shown { hash, .. } if !self.sent.has(hash)) {
+                *state = PicState::Waiting;
+                gone = true;
+            }
+        }
+        if gone {
+            self.queue_pictures(id);
+            self.set(id);
+        }
     }
 
     /// Call `ask` went out as request `id`.
@@ -1115,6 +1135,13 @@ impl Earlier {
             .iter()
             .filter(|j| j.page == id)
             .map(|j| (j.index, j.k))
+            .chain(
+                self.thumbing
+                    .iter()
+                    .flat_map(|(_, which, _)| which)
+                    .filter(|w| w.0 == id && w.1 == p.gen)
+                    .map(|w| (w.2, w.3)),
+            )
             .collect();
         for (m, states) in p.msgs.iter_mut() {
             for (k, (pic, state)) in m.pictures.iter().zip(states.iter_mut()).enumerate() {
@@ -1271,14 +1298,7 @@ impl Earlier {
                         width: t.width,
                         height: t.height,
                     };
-                    if to_send(&mut self.sent, &t.hash, t.data.len()) {
-                        use base64::Engine as _;
-                        self.assets.push(UiAssetPut {
-                            hash: t.hash,
-                            mime: t.mime.into(),
-                            data: base64::engine::general_purpose::STANDARD.encode(&t.data),
-                        });
-                    }
+                    self.sent.put(&t.hash, t.mime, &t.data);
                     shown
                 }
                 Got::NotShown | Got::Refused(Refused::Unreadable) => PicState::Line {
@@ -1588,36 +1608,6 @@ pub fn ask(title: &str, folder: Option<&str>) -> String {
             t -= 1;
         }
     }
-}
-
-/// Asset `hash` (of `size` bytes) is to be on the hub: true when it must be sent, false when
-/// it was sent lately (the hub still has it). `sent` keeps [`SENT_BYTES`] at most, oldest out.
-fn to_send(sent: &mut VecDeque<(String, usize)>, hash: &str, size: usize) -> bool {
-    to_send_within(sent, hash, size, SENT_BYTES)
-}
-
-/// [`to_send`] keeping `limit` bytes of names at most.
-pub(crate) fn to_send_within(
-    sent: &mut VecDeque<(String, usize)>,
-    hash: &str,
-    size: usize,
-    limit: usize,
-) -> bool {
-    if let Some(i) = sent.iter().position(|(h, _)| h == hash) {
-        if let Some(e) = sent.remove(i) {
-            sent.push_back(e);
-        }
-        return false;
-    }
-    sent.push_back((hash.to_string(), size));
-    let mut total: usize = sent.iter().map(|(_, n)| n).sum();
-    while total > limit {
-        match sent.pop_front() {
-            Some((_, n)) => total -= n,
-            None => break,
-        }
-    }
-    true
 }
 
 /// The folder of a picture's path, on one line, to say where it was.

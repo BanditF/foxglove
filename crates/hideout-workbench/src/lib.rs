@@ -82,6 +82,7 @@ pub mod reply_pictures;
 pub mod route_comfy;
 pub mod route_local;
 pub mod search;
+pub mod sent;
 pub mod service;
 pub mod settings;
 pub mod sleep;

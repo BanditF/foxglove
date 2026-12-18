@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 
 use crate::pictures::{Refused, Thumb};
 use crate::route_comfy::options::Options;
+use crate::sent::Sent;
 use files::{Got, Open, Opener, Outcome};
 use page::{JobView, SectionView, Setup, Shown};
 use store::{Job, Kind, State, Store};
@@ -59,9 +60,6 @@ pub const NOTE_CHARS: usize = 120;
 pub const SHIPPED: &str = include_str!("../../generate.toml");
 /// Thumbnails made in one batch on the picture thread.
 const BATCH: usize = 8;
-/// What the app remembers having put on the hub, in bytes: well under the hub's 64 MiB, which
-/// every app shares.
-const SENT_BYTES: usize = 12 * 1024 * 1024;
 
 /// What a surface may do (plan §7). The app's own is [`Surface::NORMAL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,8 +259,8 @@ pub struct Generate {
     batch: u64,
     thumbing: Option<u64>,
     opening: usize,
-    sent: VecDeque<(String, usize)>,
-    assets: Vec<UiAssetPut>,
+    /// What was put to the hub (the Workbench's sets share one, [`Generate::share`]).
+    sent: Sent,
     in_sight: bool,
     fx: Vec<Fx>,
     // ---- G5b ----
@@ -335,8 +333,7 @@ impl Generate {
             batch: 0,
             thumbing: None,
             opening: 0,
-            sent: VecDeque::new(),
-            assets: Vec::new(),
+            sent: Sent::default(),
             in_sight: false,
             fx: Vec::new(),
             world: draft::World::default(),
@@ -468,7 +465,7 @@ impl Generate {
 
     /// The thumbnails to put on the hub now, before the page that names them.
     pub fn take_assets(&mut self) -> Vec<UiAssetPut> {
-        std::mem::take(&mut self.assets)
+        self.sent.take()
     }
 
     /// Whether a thumbnail or an open is still being made (tests wait for none).
@@ -490,7 +487,7 @@ impl Generate {
             _ => return None,
         };
         // A tree names only what the hub already has.
-        self.sent.iter().any(|(h, _)| *h == t.hash).then(|| Shown {
+        self.sent.has(&t.hash).then(|| Shown {
             hash: t.hash.clone(),
             width: t.width,
             height: t.height,
@@ -686,6 +683,11 @@ impl Generate {
             title,
             tree,
         })
+    }
+
+    /// One ledger of what the hub holds, for every set of the Workbench.
+    pub fn share(&mut self, sent: Sent) {
+        self.sent = sent;
     }
 
     /// A page's visibility: closed forgets what it held.
@@ -926,13 +928,7 @@ impl Generate {
             }
         }
         for t in want {
-            if to_send(&mut self.sent, &t.hash, t.data.len()) {
-                use base64::Engine as _;
-                self.assets.push(UiAssetPut {
-                    hash: t.hash.clone(),
-                    mime: t.mime.into(),
-                    data: base64::engine::general_purpose::STANDARD.encode(&t.data),
-                });
+            if self.sent.put(&t.hash, t.mime, &t.data) {
                 // A tree that named it before is drawn again with it.
                 self.push(Fx::Page);
                 for (id, _) in self.pages.iter().filter(|(_, p)| p.visible) {
@@ -1151,24 +1147,4 @@ use store::Detail;
 
 fn refused(reason: &str) -> RpcError {
     RpcError::refused(code::DENIED, "refused", reason)
-}
-
-/// Asset `hash` (of `size` bytes) is to be on the hub: true when it must be sent, false when it
-/// was sent lately. `sent` keeps [`SENT_BYTES`] at most, the oldest out.
-fn to_send(sent: &mut VecDeque<(String, usize)>, hash: &str, size: usize) -> bool {
-    if let Some(i) = sent.iter().position(|(h, _)| h == hash) {
-        if let Some(e) = sent.remove(i) {
-            sent.push_back(e);
-        }
-        return false;
-    }
-    sent.push_back((hash.to_string(), size));
-    let mut total: usize = sent.iter().map(|(_, n)| n).sum();
-    while total > SENT_BYTES {
-        match sent.pop_front() {
-            Some((_, n)) => total -= n,
-            None => break,
-        }
-    }
-    true
 }

@@ -514,6 +514,8 @@ pub struct Service {
     reveal: Reveal,
     /// (A3 S7) Thicket's conversations, read through its methods.
     earlier: Earlier,
+    /// The pictures put to the hub, shared by the sets that send them.
+    sent: crate::sent::Sent,
     /// (W3-3) Which Long sizes are offered, read without the route's lock. None: no local route
     /// with a model file, so no Memory choice is drawn.
     offering: Option<Offering>,
@@ -799,6 +801,13 @@ impl Service {
         } else {
             crate::key::Row::new()
         };
+        // One budget for all the pictures put to the hub (its store is one).
+        let sent = crate::sent::Sent::default();
+        let mut earlier = Earlier::new();
+        earlier.share(sent.clone());
+        let mut pictures = crate::reply_pictures::Queue::new();
+        pictures.share(sent.clone());
+        generate.share(sent.clone());
         Service {
             saved_role: std::sync::Mutex::new(None),
             key_gen: 0,
@@ -852,9 +861,10 @@ impl Service {
             in_use: Arc::default(),
             leftovers: Vec::new(),
             delete_status: None,
-            earlier: Earlier::new(),
+            earlier,
+            sent,
             in_sight: HashSet::new(),
-            pictures: crate::reply_pictures::Queue::new(),
+            pictures,
             offering: None,
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
             key,
@@ -923,6 +933,7 @@ impl Service {
     /// app's own is [`Generate::shipped`], which draws nothing.
     pub fn with_generate(mut self, mut generate: Generate) -> Service {
         generate.attach(self.tx.clone());
+        generate.share(self.sent.clone());
         self.generate = generate;
         // The Models section reads this PC's disk: a test's or render's page has none of it
         // unless it gives one ([`Service::with_library`]).
@@ -2231,8 +2242,11 @@ impl Service {
         // (W3-4b) The engine it began with: its title says so, and the cost so far is shown.
         c.key_route = Route::of(&e.route) == Route::Key;
         c.show_cost = c.key_route;
-        let lines = match self.store.read_transcript(&e.id) {
-            Ok(l) => l,
+        let lines = match self.store.read_record(&e.id) {
+            Ok((l, cut)) => {
+                c.cut = cut;
+                l
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(err),
         };
@@ -4085,30 +4099,9 @@ impl Service {
     ) -> Result<(), SessionError> {
         self.wake(Instant::now());
         self.local_flush(session)?;
-        // (#1848) The pictures of replies and steps, before the trees that name them.
-        for asset in self.pictures.take_assets() {
-            match session.asset_put(&asset) {
-                Err(SessionError::Protocol(e)) => {
-                    log::warn!("workbench: a picture wasn't sent: {e}")
-                }
-                r => {
-                    r?;
-                }
-            }
-        }
-        // (A3 S7) Thumbnails first, so a page that names one finds it; then the calls.
-        for asset in self.earlier.take_assets() {
-            match session.asset_put(&asset) {
-                Err(SessionError::Protocol(e)) => {
-                    log::warn!("workbench: a picture wasn't sent: {e}")
-                }
-                r => {
-                    r?;
-                }
-            }
-        }
-        // (G5a) Pictures and videos: their thumbnails, only for pages in sight.
-        for asset in self.generate.take_assets() {
+        // Pictures first (replies and steps, earlier conversations, Generate, in the order
+        // they were asked for), so a page that names one finds it; then the calls.
+        for asset in self.sent.take() {
             match session.asset_put(&asset) {
                 Err(SessionError::Protocol(e)) => {
                     log::warn!("workbench: a picture wasn't sent: {e}")
@@ -4666,6 +4659,18 @@ impl Service {
     #[doc(hidden)]
     pub fn pictures_held(&self) -> usize {
         self.pictures.held_chars()
+    }
+
+    /// The ledger of the pictures put to the hub (for tests).
+    #[doc(hidden)]
+    pub fn sent_pictures(&self) -> crate::sent::Sent {
+        self.sent.clone()
+    }
+
+    /// A smaller limit on how much of a record is read (for tests).
+    #[doc(hidden)]
+    pub fn set_record_limit(&mut self, bytes: u64) {
+        self.store.set_record_limit(bytes);
     }
 
     /// Lets go of every thumbnail, here and in what the hub is known to hold (for tests).

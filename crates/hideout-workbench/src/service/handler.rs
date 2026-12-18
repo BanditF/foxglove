@@ -282,6 +282,11 @@ impl Handler for Service {
                 if let Some(id) = Self::earlier_of(panel) {
                     self.earlier.close(id);
                 }
+            } else if params["state"] == "visible" {
+                if let Some(id) = Self::earlier_of(panel) {
+                    self.earlier.visible(id);
+                    self.earlier_effects();
+                }
             }
         }
         // (W3-4a) Whether a key is saved: asked again when the Workbench page comes into sight and

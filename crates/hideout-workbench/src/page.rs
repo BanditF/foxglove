@@ -928,12 +928,19 @@ pub fn page(c: &Conversation) -> Value {
 pub const EARLIER: &str = "Earlier messages aren't shown here to keep the page quick. They are \
                            kept in the conversation.";
 
+/// The words in place of the start of a record too long to read in full.
+pub const CUT_RECORD: &str = "This conversation has grown too long to show in full, so its \
+                              start is left out here. It is still kept on this PC. For a page \
+                              that shows everything, start a new conversation.";
+
 /// The conversation's page from turn `first` on (a long conversation's page stays under the
 /// hub's caps). Nodes keep their turn's own number, so a card's buttons mean the same card
 /// whichever turns are drawn.
 pub fn page_from(c: &Conversation, first: usize) -> Value {
     let mut kids = header(c);
-    if first > 0 {
+    if c.cut {
+        kids.push(toned("wb-earlier", CUT_RECORD, "off"));
+    } else if first > 0 {
         kids.push(toned("wb-earlier", EARLIER, "off"));
     }
     // (#1848) The pictures the page draws as pictures: the newest few that are made.

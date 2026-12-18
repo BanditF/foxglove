@@ -194,7 +194,7 @@ impl Service {
         let Some(e) = self.store.get(id).cloned() else {
             return gone(self, which);
         };
-        let Ok(lines) = self.store.read_transcript(id) else {
+        let Ok((lines, cut)) = self.store.read_record(id) else {
             return gone(self, which);
         };
         // Only these pictures get a job, with no budget to run out on the way.
@@ -205,19 +205,35 @@ impl Service {
         );
         scratch.session = self.convs.get(id).and_then(|c| c.session.clone());
         scratch.only = Some(which.to_vec());
+        scratch.cut = cut;
         transcript::fold(&mut scratch, &lines);
         let now = Instant::now();
-        let mut found = Vec::new();
+        let mut found: Vec<PictureKey> = Vec::new();
         let roots = crate::linked::Roots {
             folder: PathBuf::from(&e.folder),
             outputs: self.generate.outputs().to_path_buf(),
             home: crate::search::user_home(),
         };
-        for mut job in scratch.take_jobs() {
+        let mut jobs = scratch.take_jobs();
+        // Under their own names first. A record read from partway numbers its reply pictures
+        // from there, so the rest are told by the picture itself.
+        jobs.sort_by_key(|j| !which.iter().any(|(k, n)| *k == j.key && *n == j.id));
+        for mut job in jobs {
             job.roots = job.link.is_some().then(|| roots.clone());
-            if !which.iter().any(|(k, n)| *k == job.key && *n == job.id) {
+            let named = which
+                .iter()
+                .find(|(k, n)| *k == job.key && *n == job.id)
+                .or_else(|| {
+                    which.iter().find(|(k, n)| {
+                        cut && *n == job.id
+                            && !found.contains(k)
+                            && std::mem::discriminant(k) == std::mem::discriminant(&job.key)
+                    })
+                });
+            let Some((key, _)) = named.filter(|(k, _)| !found.contains(k)) else {
                 continue;
-            }
+            };
+            job.key = key.clone();
             found.push(job.key.clone());
             let key = job.key.clone();
             if !self.pictures.add(id, job, now) {
@@ -232,9 +248,11 @@ impl Service {
             .cloned()
             .collect();
         // Not in the record (as it stands): said as not made in time, never as unreadable.
+        // One from before where a long record is read from won't come back by opening again.
+        let why = if cut { Refusal::Page } else { Refusal::InTime };
         for (key, _) in &missing {
             if let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) {
-                p.state = PicState::Line(Refusal::InTime);
+                p.state = PicState::Line(why.clone());
             }
         }
         self.pictures_pump();

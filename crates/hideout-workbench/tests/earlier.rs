@@ -271,6 +271,16 @@ impl Hub {
     }
 }
 
+/// Other pictures, enough that the hub is no longer taken to have the ones put before.
+fn flood(app: &Service) {
+    let ledger = app.sent_pictures();
+    let other = vec![0u8; 200 * 1024];
+    for n in 0..260 {
+        ledger.put(&format!("{n:064x}"), "image/png", &other);
+    }
+    ledger.take();
+}
+
 /// Everything the app sends until Thicket has answered all it will and the thumbnails are made.
 fn settle(app: &mut Service, hub: &mut Hub, t: &mut Thicket) -> Vec<Value> {
     let mut all = Vec::new();
@@ -669,6 +679,25 @@ fn an_earlier_conversation_opens_read_only_with_its_pictures() {
         find(&last_tree(&out, &panel(GARDEN)), "m0-p0").unwrap()["type"],
         "image"
     );
+
+    // Out of sight while other pictures take the hub's room: made and put again.
+    hub.send(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+               "params": {"panel": panel(GARDEN), "state": "hidden"}}),
+    );
+    flood(&a);
+    hub.send(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+               "params": {"panel": panel(GARDEN), "state": "visible"}}),
+    );
+    let out = settle(&mut a, &mut hub, &mut t);
+    assert_eq!(of(&out, "ui.asset.put").len(), 2, "{out:?}");
+    let tree = last_tree(&out, &panel(GARDEN));
+    check_tree(&tree);
+    assert_eq!(find(&tree, "m0-p0").unwrap()["type"], "image");
+    assert_eq!(find(&tree, "m1-p0").unwrap()["type"], "image");
 
     // A conversation Thicket is writing in says so.
     hub.send(

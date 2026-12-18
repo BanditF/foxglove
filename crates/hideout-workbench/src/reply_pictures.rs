@@ -41,6 +41,7 @@ use crate::conversation::Conversation;
 use crate::earlier::{PICTURES_SHOWN, THUMBS, THUMB_WITHIN};
 use crate::page::{node, toned, with_children};
 use crate::pictures::{self, Thumb};
+use crate::sent::Sent;
 
 pub use hideout_acp::model::{MAX_PICTURE_BYTES, MAX_PICTURE_CHARS};
 
@@ -52,9 +53,6 @@ pub const PER_PAGE: usize = THUMBS;
 pub const PENDING_CHARS: usize = 64 * 1024 * 1024;
 /// Thumbnails kept, in all; the oldest go first and are made again when a page needs them.
 pub const CACHE_BYTES: usize = 32 * 1024 * 1024;
-/// Thumbnails remembered as put to the hub, kept below the hub's 64 MiB store beside Earlier
-/// conversations' own.
-const SENT_BYTES: usize = 12 * 1024 * 1024;
 /// A picture not made in this long is let go.
 pub const WITHIN: std::time::Duration = THUMB_WITHIN;
 /// Pictures one run of the picture thread makes.
@@ -570,9 +568,8 @@ pub struct Queue {
     run: Option<Run>,
     batch: u64,
     pub cache: Cache,
-    /// Names put to the hub, oldest first, with their sizes ([`SENT_BYTES`] at most).
-    sent: VecDeque<(String, usize)>,
-    assets: Vec<UiAssetPut>,
+    /// What was put to the hub (the Workbench's sets share one, [`Queue::share`]).
+    sent: Sent,
     threads: Arc<AtomicUsize>,
     /// Conversations deleted while the batch being made had a picture of theirs: its answer
     /// for them is let go, not kept.
@@ -582,6 +579,11 @@ pub struct Queue {
 impl Queue {
     pub fn new() -> Queue {
         Queue::default()
+    }
+
+    /// One ledger of what the hub holds, for every set of the Workbench.
+    pub fn share(&mut self, sent: Sent) {
+        self.sent = sent;
     }
 
     /// Text waiting or being made.
@@ -777,26 +779,15 @@ impl Queue {
     /// lately, and named for the page. With `put` false only one the hub has already. None when
     /// it is not made (or was let go from the cache).
     pub fn show(&mut self, conv: &str, key: &PictureKey, id: Ident, put: bool) -> Option<Shown> {
-        let Queue {
-            cache,
-            sent,
-            assets,
-            ..
-        } = self;
+        let Queue { cache, sent, .. } = self;
         let e = cache
             .map
             .get(&(conv.to_string(), key.clone()))
             .filter(|e| e.id == id)?;
-        let had = sent.iter().any(|(h, _)| *h == e.thumb.hash);
-        if !put && !had {
+        if put {
+            sent.put(&e.thumb.hash, e.thumb.mime, &e.thumb.data);
+        } else if !sent.has(&e.thumb.hash) {
             return None;
-        }
-        if crate::earlier::to_send_within(sent, &e.thumb.hash, e.thumb.data.len(), SENT_BYTES) {
-            assets.push(UiAssetPut {
-                hash: e.thumb.hash.clone(),
-                mime: e.thumb.mime.into(),
-                data: base64::engine::general_purpose::STANDARD.encode(&e.thumb.data),
-            });
         }
         Some(Shown {
             hash: e.thumb.hash.clone(),
@@ -807,12 +798,12 @@ impl Queue {
 
     /// Whether the hub still has thumbnail `hash` as far as this app knows.
     pub fn is_sent(&self, hash: &str) -> bool {
-        self.sent.iter().any(|(h, _)| h == hash)
+        self.sent.has(hash)
     }
 
     /// The thumbnails to put now (`ui.asset.put`), each once.
     pub fn take_assets(&mut self) -> Vec<UiAssetPut> {
-        std::mem::take(&mut self.assets)
+        self.sent.take()
     }
 }
 
