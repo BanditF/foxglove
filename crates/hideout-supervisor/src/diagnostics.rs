@@ -56,7 +56,7 @@ pub struct Input {
     /// sequence and when this hub accepted it, or that none is accepted yet. `None` for a
     /// sideload or a lab module.
     pub catalog: Option<String>,
-    /// What the hub's active error codes say (`foxglove_link::diag`, docs/error-codes.toml),
+    /// What the hub's active error codes say (`hideout_diag`, docs/error-codes.toml),
     /// where the trouble starts first.
     pub codes: Vec<String>,
 }
@@ -498,10 +498,10 @@ mod tests {
     fn the_error_codes_are_printed_and_cleaned_like_the_rest() {
         let mut i = sample();
         assert!(!report(&i).contains("Error codes"));
-        let mut board = foxglove_link::diag::Board::new();
+        let mut board = hideout_diag::Board::new();
         board.raise(
-            foxglove_link::diag::Code::HubUi001,
-            foxglove_link::diag::Because::Input("dialog_close"),
+            hideout_diag::Code::HubUi001,
+            hideout_diag::Because::Input("dialog_close"),
             "ticket=Zq81xyAbCdEfGhIjKlMnOp12 in C:\\Users\\Fuchs\\Documents\\x.txt",
         );
         i.codes = board.report_lines();

@@ -20,7 +20,8 @@
 pub mod art;
 #[cfg(feature = "devices")]
 pub mod devices;
-pub mod diag;
+/// The layered error codes, in a crate of their own so the hub needs no keyboard crate (#1836).
+pub use hideout_diag as diag;
 pub mod health;
 pub mod hello_v2;
 #[cfg(feature = "hid")]

@@ -15,7 +15,7 @@ pub fn is_off(row: &Row) -> Option<bool> {
 /// HUB-START-001 (docs/error-codes.toml), from a read of the switch the hub made anyway: at
 /// its start, from Settings, or after Windows said the shortcut changed.
 pub fn note_code(row: &Row) {
-    use foxglove_link::diag::{self, Because, Code};
+    use hideout_diag::{self as diag, Because, Code};
     let line = match is_off(row) {
         Some(true) => diag::raise(
             Code::HubStart001,

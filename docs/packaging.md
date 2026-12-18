@@ -343,8 +343,9 @@ cargo run -p foxglove-update --bin foxglove-update-sign -- keygen
 
 Store the printed private seed as the repository Actions secret
 `FOXGLOVE_UPDATE_KEY`. Put only the printed base64 public key in
-`app/resources/update-key.pub` before building the app. Never commit the private
-key. Existing installations trust their embedded key; changing it requires a
+`app/resources/update-key.pub` before building the app, and copy that file to
+`crates/hideout-supervisor/resources/update-key.pub` for the hub (a test fails
+while they differ). Never commit the private key. Existing installations trust their embedded key; changing it requires a
 release signed by the previous key and a coordinated key transition.
 
 The release job requires the secret and produces `foxglove.exe`,

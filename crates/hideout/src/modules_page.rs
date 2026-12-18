@@ -1124,7 +1124,7 @@ impl ModulesPage {
     /// docs/error-codes.toml). A difference notes the code and is read again; a later close
     /// that matches clears it.
     fn compare_with_saved(&mut self) {
-        use foxglove_link::diag::{self, Because, Code};
+        use hideout_diag::{self as diag, Because, Code};
         let mut what = Vec::new();
         if self.grant.as_ref().is_some_and(|g| g.differs()) {
             what.push("keyboard access".to_string());

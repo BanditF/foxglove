@@ -17,8 +17,10 @@ anyhow = "1"
 crc32fast = "1.4"
 embedded-graphics = "0.8"
 hidapi = { version = "2.6", optional = true }
-# The error code registry (diag), docs/error-codes.toml.
+# The keyboard health thresholds, data/health.toml.
 toml = "0.9"
+# The error codes, re-exported as `diag`.
+hideout-diag = { path = "../hideout-diag" }
 # Always: what this run may reach of the real keyboard (foxglove_devices::reach, #1528).
 foxglove-devices = { path = "../devices" }
 

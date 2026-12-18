@@ -455,3 +455,12 @@ fn a_signed_newer_release_without_exe_sha256_is_refused() {
     drop(sup);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }
+
+#[test]
+fn the_hubs_update_key_is_the_apps() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hub = std::fs::read(here.join("resources/update-key.pub")).unwrap();
+    let app = std::fs::read(here.join("../../app/resources/update-key.pub")).unwrap();
+    // `assert!`, so a failure never prints either file.
+    assert!(hub == app, "the hub's update key differs from the app's");
+}

@@ -1,0 +1,10 @@
+[package]
+name = "hideout-diag"
+version = "0.1.0"
+edition = "2021"
+description = "Layered error codes (docs/error-codes.toml), shared by the Hideout hub and Foxglove (#1836)."
+license = "MIT"
+
+[dependencies]
+# The registry is built in from docs/error-codes.toml.
+toml = "0.9"

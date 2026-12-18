@@ -1,5 +1,5 @@
 # Layered error codes. The words here are what Copy diagnostics, `health.read` and the hub's
-# diagnostics print; `foxglove_link::diag` reads this file, and a test checks that it and the
+# diagnostics print; the `hideout-diag` crate reads this file, and a test checks that it and the
 # source name the same codes.
 #
 # - A code is <LAYER>-<AREA>-<NNN> and keeps its meaning for good: retire it, never reuse it.

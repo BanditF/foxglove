@@ -100,9 +100,10 @@ fn version_floor(reg: &Registry, id: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// The update key the app's updater checks with; the hub checks the same release signature.
+/// The hub's copy of `app/resources/update-key.pub`; a test keeps the two equal.
 /// A build without the real key (a placeholder) can't attest, and says so in the log.
 pub fn update_key() -> Option<foxglove_update::PublicKey> {
-    foxglove_update::public_key(include_str!("../../../app/resources/update-key.pub")).ok()
+    foxglove_update::public_key(include_str!("../resources/update-key.pub")).ok()
 }
 
 /// After the legacy Foxglove module's planned exit for an update install (#1179): takes the
