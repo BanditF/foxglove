@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use hideout_acp::model::{
-    shown_plan, Answer, Approval, Card, EngineFilesWhy, Failure, Item, LineKind, PlanStatus,
-    ToolCall, TurnEnd,
+    shown_plan, Answer, Approval, Card, EngineFilesWhy, Failure, Item, LineKind, PictureKey,
+    PlanStatus, ToolCall, TurnEnd,
 };
 use hideout_acp::visible;
 use serde_json::{json, Value};
@@ -854,6 +854,8 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
     if first > 0 {
         kids.push(toned("wb-earlier", EARLIER, "off"));
     }
+    // (#1848) The pictures the page draws as pictures: the newest few that are made.
+    let drawn = crate::reply_pictures::drawn(c, first);
     for (n, turn) in c.thread.turns.iter().enumerate().skip(first) {
         let p = format!("t{n}");
         kids.push(label(format!("{p}-who"), "You"));
@@ -891,8 +893,35 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                     );
                     kids.push(node("markdown", id.clone(), json!({"text": text})));
                 }
+                Item::Picture(pic) => {
+                    let node = crate::reply_pictures::picture_node(
+                        c,
+                        &id,
+                        &PictureKey::Reply(pic.ordinal),
+                        false,
+                        &drawn,
+                    );
+                    // A reply that starts with a picture is still Claude's.
+                    if node.is_some() && !said {
+                        kids.push(label(format!("{p}-engine"), c.engine.clone()));
+                        said = true;
+                    }
+                    kids.extend(node);
+                }
                 Item::Thought(_) => {}
-                Item::Tool(t) => kids.push(label(id.clone(), step_words(t))),
+                Item::Tool(t) => {
+                    kids.push(label(id.clone(), step_words(t)));
+                    // A step's pictures, right under its line (its Undo rows come after).
+                    for k in 0..t.pictures.len() {
+                        kids.extend(crate::reply_pictures::picture_node(
+                            c,
+                            &format!("{id}-p{k}"),
+                            &PictureKey::Step(t.id.clone(), k),
+                            true,
+                            &drawn,
+                        ));
+                    }
+                }
                 Item::Plan(entries) => kids.push(plan_block(&id, entries)),
                 Item::Approval { approval, answer } => {
                     kids.push(card(&id, approval, answer.as_ref(), closed, c))
@@ -903,6 +932,7 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 kids.extend(undo_rows(&id, v, &c.engine));
             }
         }
+        kids.extend(crate::reply_pictures::more_node(c, n));
         if let Some(TurnEnd::Failed(f)) = &turn.end {
             let words = match (f, &c.gaming_turn) {
                 (Failure::Gaming, Some(w)) => w.clone(),

@@ -108,6 +108,8 @@ pub enum Input {
     },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
+    /// (#1848) A batch of the pictures of replies and steps is made.
+    Pictures(crate::reply_pictures::Made),
     /// (G5a) A batch of a picture's or video's thumbnails is made, or a press that opens a file or
     /// folder ended.
     Generate(crate::generate::Made),

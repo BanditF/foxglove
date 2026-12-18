@@ -160,7 +160,7 @@ pub fn recover(c: &mut Conversation, updates: &[Value]) {
     // would take them as a new turn's.
     let end = c.thread.turns.last_mut().and_then(|t| t.end.take());
     for u in updates {
-        c.thread.update(&Update::parse(u));
+        c.apply_update(&Update::parse(u));
     }
     if let Some(t) = c.thread.turns.last_mut() {
         t.end = end;

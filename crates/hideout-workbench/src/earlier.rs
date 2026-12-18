@@ -1593,6 +1593,16 @@ pub fn ask(title: &str, folder: Option<&str>) -> String {
 /// Asset `hash` (of `size` bytes) is to be on the hub: true when it must be sent, false when
 /// it was sent lately (the hub still has it). `sent` keeps [`SENT_BYTES`] at most, oldest out.
 fn to_send(sent: &mut VecDeque<(String, usize)>, hash: &str, size: usize) -> bool {
+    to_send_within(sent, hash, size, SENT_BYTES)
+}
+
+/// [`to_send`] keeping `limit` bytes of names at most.
+pub(crate) fn to_send_within(
+    sent: &mut VecDeque<(String, usize)>,
+    hash: &str,
+    size: usize,
+    limit: usize,
+) -> bool {
     if let Some(i) = sent.iter().position(|(h, _)| h == hash) {
         if let Some(e) = sent.remove(i) {
             sent.push_back(e);
@@ -1601,7 +1611,7 @@ fn to_send(sent: &mut VecDeque<(String, usize)>, hash: &str, size: usize) -> boo
     }
     sent.push_back((hash.to_string(), size));
     let mut total: usize = sent.iter().map(|(_, n)| n).sum();
-    while total > SENT_BYTES {
+    while total > limit {
         match sent.pop_front() {
             Some((_, n)) => total -= n,
             None => break,

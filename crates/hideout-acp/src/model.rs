@@ -245,6 +245,10 @@ pub struct ToolCall {
     /// `Read`, `Bash`, `compact`).
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// The pictures in the step's result, in the order they came. The bytes are never kept here
+    /// (see [`PictureBlock`]).
+    #[serde(default)]
+    pub pictures: Vec<PictureBlock>,
 }
 
 impl ToolCall {
@@ -259,6 +263,7 @@ impl ToolCall {
             locations: vec![],
             raw_input: None,
             tool_name: None,
+            pictures: vec![],
         }
     }
 
@@ -280,6 +285,7 @@ impl ToolCall {
         if let Some(items) = v.get("content").and_then(Value::as_array) {
             self.diffs.clear();
             self.text.clear();
+            self.pictures.clear();
             for c in items {
                 match c.get("type").and_then(Value::as_str) {
                     Some("diff") => self.diffs.push(Diff {
@@ -290,8 +296,12 @@ impl ToolCall {
                     Some("content") => {
                         if let Some(t) = c.get("content").and_then(block_text) {
                             self.text.push(t);
-                        } else if let Some(why) = c.get("content").and_then(skipped_picture) {
-                            log::info!("workbench: a step's picture is not shown: {why}");
+                        } else if let Some(p) = c.get("content").and_then(picture_block) {
+                            if self.pictures.len() < MAX_STEP_PICTURES {
+                                self.pictures.push(p);
+                            } else {
+                                log::info!("workbench: a step's picture is left out: too many");
+                            }
                         }
                     }
                     _ => {}
@@ -433,9 +443,9 @@ pub fn block_text(b: &Value) -> Option<String> {
     }
 }
 
-/// Why a content block that is a picture is not drawn, or None for any other block. A reply or
-/// a step is drawn as words only, so a picture block is left out; this says so once per block
-/// (its kind and size, never its bytes).
+/// Why a picture block that is not drawn is left out, or None for any other block: for the
+/// pictures still dropped after inline pictures (a user's or a thought's, and a picture that is
+/// only a link). Its kind and size, never its bytes.
 pub fn skipped_picture(b: &Value) -> Option<String> {
     if b.get("type").and_then(Value::as_str) != Some("image") {
         return None;
@@ -446,9 +456,185 @@ pub fn skipped_picture(b: &Value) -> Option<String> {
         .filter(|m| m.len() <= 40 && m.bytes().all(|c| c.is_ascii_graphic()))
         .unwrap_or("unknown type");
     let size = b.get("data").and_then(Value::as_str).map_or(0, str::len);
-    Some(format!(
-        "{kind}, {size} characters of data; pictures in replies are not drawn"
-    ))
+    Some(format!("{kind}, {size} characters of data"))
+}
+
+/// The most base64 characters of one picture the model keeps: 10 MiB of picture, as text.
+pub const MAX_PICTURE_BYTES: usize = 10 * 1024 * 1024;
+/// Checked on the string's length before anything is decoded.
+pub const MAX_PICTURE_CHARS: usize = MAX_PICTURE_BYTES.div_ceil(3) * 4 + 4;
+/// The most pictures one step's result keeps.
+pub const MAX_STEP_PICTURES: usize = 64;
+
+/// The kind of picture a block says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PictureKind {
+    Png,
+    Jpeg,
+    Gif,
+    WebP,
+    /// A drawing in text: never shown (it can carry scripts and links).
+    Svg,
+    /// Anything else, or nothing said.
+    Other,
+}
+
+impl PictureKind {
+    /// The kind a `mimeType` claims: lower case, parameters after `;` dropped. A missing,
+    /// non-text, long (over 40 bytes) or control-character value is [`PictureKind::Other`].
+    pub fn claimed(mime: Option<&Value>) -> PictureKind {
+        let Some(m) = mime
+            .and_then(Value::as_str)
+            .filter(|m| m.len() <= 40 && m.bytes().all(|c| c.is_ascii_graphic() || c == b' '))
+        else {
+            return PictureKind::Other;
+        };
+        let m = m
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        match m.as_str() {
+            "image/png" => PictureKind::Png,
+            "image/jpeg" | "image/jpg" => PictureKind::Jpeg,
+            "image/gif" => PictureKind::Gif,
+            "image/webp" => PictureKind::WebP,
+            "image/svg+xml" => PictureKind::Svg,
+            _ => PictureKind::Other,
+        }
+    }
+
+    /// One of the four kinds that may be decoded.
+    pub fn shown(self) -> bool {
+        matches!(
+            self,
+            PictureKind::Png | PictureKind::Jpeg | PictureKind::Gif | PictureKind::WebP
+        )
+    }
+
+    /// A word for the log (never a user string).
+    pub fn word(self) -> &'static str {
+        match self {
+            PictureKind::Png => "png",
+            PictureKind::Jpeg => "jpeg",
+            PictureKind::Gif => "gif",
+            PictureKind::WebP => "webp",
+            PictureKind::Svg => "svg",
+            PictureKind::Other => "other kind",
+        }
+    }
+}
+
+/// An inline picture of a reply or a step's result. The base64 `data` is kept only for a
+/// shown kind within [`MAX_PICTURE_CHARS`], only until the Workbench takes it
+/// ([`Thread::take_pictures`]); it is never serialised, so a thread holds sizes and kinds only.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct PictureBlock {
+    pub kind: PictureKind,
+    /// The characters of `data` as sent (0 when it was missing or not text).
+    pub chars: usize,
+    /// A fingerprint of `data` as sent ([`sig_of`]), 0 when no bytes were kept: another picture
+    /// of the same size is told apart by it.
+    #[serde(skip)]
+    pub sig: u64,
+    #[serde(skip)]
+    pub data: Option<String>,
+    /// The n-th picture of a reply in this conversation, counted in the order they came (a
+    /// reply's picture only; a step's picture is named by its step and place).
+    #[serde(default)]
+    pub ordinal: u32,
+}
+
+impl std::fmt::Debug for PictureBlock {
+    /// Never the bytes: their size only.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PictureBlock")
+            .field("kind", &self.kind)
+            .field("chars", &self.chars)
+            .field("kept", &self.data.is_some())
+            .field("ordinal", &self.ordinal)
+            .finish()
+    }
+}
+
+/// A fingerprint of a picture's text: it tells two pictures of one size apart. Not a security
+/// measure, and never logged.
+pub fn sig_of(data: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    h.finish()
+}
+
+/// What names one picture of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PictureKey {
+    /// A reply's picture by its ordinal.
+    Reply(u32),
+    /// A step's picture: the tool call's id and its place in the result.
+    Step(String, usize),
+}
+
+/// A picture the thread has just taken in, with its bytes (if kept) handed over.
+#[derive(Clone, PartialEq)]
+pub struct TakenPicture {
+    /// The turn it was said in.
+    pub turn: usize,
+    pub key: PictureKey,
+    pub kind: PictureKind,
+    pub chars: usize,
+    pub sig: u64,
+    pub data: Option<String>,
+}
+
+impl std::fmt::Debug for TakenPicture {
+    /// Never the bytes: their size only.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TakenPicture")
+            .field("turn", &self.turn)
+            .field("key", &self.key)
+            .field("kind", &self.kind)
+            .field("chars", &self.chars)
+            .field("kept", &self.data.is_some())
+            .finish()
+    }
+}
+
+/// The picture a content block is, or None for any other block (a linked picture file, a
+/// `resource_link` or an `image` with a `uri` and no `data`, is not an inline picture).
+pub fn picture_block(b: &Value) -> Option<PictureBlock> {
+    let (mime, data) = match b.get("type").and_then(Value::as_str)? {
+        "image" => {
+            let data = b.get("data");
+            if data.is_none_or(Value::is_null) && b.get("uri").is_some() {
+                return None;
+            }
+            (b.get("mimeType"), data)
+        }
+        "resource" => {
+            let r = b.get("resource")?;
+            let blob = r.get("blob")?;
+            let m = r.get("mimeType")?;
+            let says = m.as_str()?.trim().to_ascii_lowercase();
+            says.starts_with("image/").then_some(())?;
+            (Some(m), Some(blob))
+        }
+        _ => return None,
+    };
+    let kind = PictureKind::claimed(mime);
+    let text = data.and_then(Value::as_str);
+    let chars = text.map_or(0, str::len);
+    let data = text
+        .filter(|_| kind.shown() && chars > 0 && chars <= MAX_PICTURE_CHARS)
+        .map(str::to_string);
+    Some(PictureBlock {
+        kind,
+        chars,
+        sig: data.as_deref().map_or(0, sig_of),
+        data,
+        ordinal: 0,
+    })
 }
 
 /// One `session/update`, read.
@@ -456,6 +642,8 @@ pub fn skipped_picture(b: &Value) -> Option<String> {
 pub enum Update {
     UserText(String),
     AgentText(String),
+    /// A picture in the reply (an `image` block of an `agent_message_chunk`).
+    AgentPicture(PictureBlock),
     Thought(String),
     /// A new tool call (full body).
     ToolCall(Value),
@@ -489,7 +677,10 @@ impl Update {
         };
         match kind {
             "user_message_chunk" => Update::UserText(text()),
-            "agent_message_chunk" => Update::AgentText(text()),
+            "agent_message_chunk" => match update.get("content").and_then(picture_block) {
+                Some(p) => Update::AgentPicture(p),
+                None => Update::AgentText(text()),
+            },
             "agent_thought_chunk" => Update::Thought(text()),
             "tool_call" => Update::ToolCall(update.clone()),
             "tool_call_update" => Update::ToolUpdate(update.clone()),
@@ -620,6 +811,10 @@ impl Approval {
         let id = tc.get("toolCallId").and_then(Value::as_str)?;
         let mut tool = known.cloned().unwrap_or_else(|| ToolCall::new(id));
         tool.apply(tc);
+        // A card holds no picture's bytes: the step's own result is drawn from the thread.
+        for p in &mut tool.pictures {
+            p.data = None;
+        }
         let options = params
             .get("options")?
             .as_array()?
@@ -1051,6 +1246,8 @@ fn has_status(m: &str, n: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Text(String),
+    /// A picture in the reply, between the words before and after it.
+    Picture(PictureBlock),
     Thought(String),
     Tool(ToolCall),
     Plan(Vec<PlanEntry>),
@@ -1087,6 +1284,9 @@ pub struct Thread {
     /// The current engine run's own latest cost figure.
     #[serde(default)]
     pub cost_run: f64,
+    /// The reply pictures met so far: the next one's ordinal.
+    #[serde(default)]
+    pub pictures_seen: u32,
 }
 
 impl Thread {
@@ -1123,6 +1323,56 @@ impl Thread {
             })
     }
 
+    /// The pictures update `u` brought in, each with its bytes handed over (the thread keeps
+    /// sizes and kinds only). Call right after [`Thread::update`] with the same update. A step's
+    /// pictures are all named again whenever its result is, those already taken with no bytes.
+    pub fn take_pictures(&mut self, u: &Update) -> Vec<TakenPicture> {
+        match u {
+            Update::AgentPicture(_) => {
+                let turn = self.turns.len().saturating_sub(1);
+                match self.turns.last_mut().and_then(|t| t.items.last_mut()) {
+                    Some(Item::Picture(p)) => vec![TakenPicture {
+                        turn,
+                        key: PictureKey::Reply(p.ordinal),
+                        kind: p.kind,
+                        chars: p.chars,
+                        sig: p.sig,
+                        data: p.data.take(),
+                    }],
+                    _ => vec![],
+                }
+            }
+            Update::ToolCall(v) | Update::ToolUpdate(v) => {
+                let Some(id) = v.get("toolCallId").and_then(Value::as_str) else {
+                    return vec![];
+                };
+                let found = self.turns.iter_mut().enumerate().rev().find_map(|(n, t)| {
+                    t.items.iter_mut().rev().find_map(|i| match i {
+                        Item::Tool(c) if c.id == id => Some((n, c)),
+                        _ => None,
+                    })
+                });
+                let Some((turn, tool)) = found else {
+                    return vec![];
+                };
+                let id = tool.id.clone();
+                tool.pictures
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(k, p)| TakenPicture {
+                        turn,
+                        key: PictureKey::Step(id.clone(), k),
+                        kind: p.kind,
+                        chars: p.chars,
+                        sig: p.sig,
+                        data: p.data.take(),
+                    })
+                    .collect()
+            }
+            _ => vec![],
+        }
+    }
+
     fn tool_mut(&mut self, id: &str) -> Option<&mut ToolCall> {
         self.turns
             .iter_mut()
@@ -1147,6 +1397,13 @@ impl Thread {
                     Some(Item::Text(s)) => s.push_str(t),
                     _ => turn.items.push(Item::Text(t.clone())),
                 }
+            }
+            Update::AgentPicture(p) => {
+                let n = self.pictures_seen;
+                self.pictures_seen = n.saturating_add(1);
+                let mut p = p.clone();
+                p.ordinal = n;
+                self.turn().items.push(Item::Picture(p));
             }
             Update::Thought(t) => {
                 let turn = self.turn();
@@ -1461,6 +1718,185 @@ mod tests {
         assert!(!th.compacting(), "an ended turn compacts no more");
     }
 
+    fn img(mime: &str, data: &str) -> Value {
+        json!({"type": "image", "mimeType": mime, "data": data})
+    }
+
+    #[test]
+    fn a_picture_block_is_read_by_its_claimed_kind_and_keeps_its_bytes_only_when_shown() {
+        let p = picture_block(&img("image/png", "iVBORw0KGgo=")).unwrap();
+        assert_eq!(p.kind, PictureKind::Png);
+        assert_eq!((p.chars, p.data.as_deref()), (12, Some("iVBORw0KGgo=")));
+        // Case and parameters of the claim are dropped; jpg is jpeg.
+        let j = picture_block(&img(" IMAGE/JPG ; q=1", "AAAA")).unwrap();
+        assert_eq!(j.kind, PictureKind::Jpeg);
+        // A drawing in text is never kept for decoding; its size is.
+        let svg = picture_block(&img("image/svg+xml", "PHN2Zz48L3N2Zz4=")).unwrap();
+        assert_eq!(
+            (svg.kind, svg.chars, svg.data),
+            (PictureKind::Svg, 16, None)
+        );
+        // Other kinds, a missing claim, a long or control-character claim.
+        for m in [
+            "image/bmp",
+            "",
+            "text/plain",
+            "image/png\u{1b}[31m",
+            &"image/png".repeat(9),
+        ] {
+            assert_eq!(
+                picture_block(&img(m, "AAAA")).unwrap().kind,
+                PictureKind::Other,
+                "{m:?}"
+            );
+        }
+        let none = picture_block(&json!({"type": "image", "data": "AAAA"})).unwrap();
+        assert_eq!((none.kind, none.data), (PictureKind::Other, None));
+        // Data that is not text is a picture with no bytes and no size.
+        for d in [json!(7), json!({"a": 1}), json!(null), json!("")] {
+            let b = json!({"type": "image", "mimeType": "image/png", "data": d});
+            let p = picture_block(&b).unwrap();
+            assert_eq!((p.chars, p.data), (0, None), "{d}");
+        }
+        // Over the limit: the size is said, the bytes are not kept.
+        let big = "A".repeat(MAX_PICTURE_CHARS + 1);
+        let p = picture_block(&img("image/png", &big)).unwrap();
+        assert_eq!((p.chars, p.data), (MAX_PICTURE_CHARS + 1, None));
+        let edge = "A".repeat(MAX_PICTURE_CHARS);
+        assert!(picture_block(&img("image/png", &edge))
+            .unwrap()
+            .data
+            .is_some());
+        // An embedded picture file, and not an embedded text one.
+        let r = json!({"type": "resource", "resource": {"uri": "file:///x.png",
+            "mimeType": "image/png", "blob": "iVBORw0KGgo="}});
+        assert_eq!(picture_block(&r).unwrap().kind, PictureKind::Png);
+        let t = json!({"type": "resource", "resource": {"uri": "file:///x.txt",
+            "mimeType": "text/plain", "text": "hi"}});
+        assert_eq!(picture_block(&t), None);
+        let blob_text = json!({"type": "resource", "resource": {"mimeType": "text/plain",
+            "blob": "AAAA"}});
+        assert_eq!(picture_block(&blob_text), None);
+        // Words and linked files are not inline pictures.
+        assert_eq!(picture_block(&json!({"type": "text", "text": "hi"})), None);
+        let link = json!({"type": "resource_link", "uri": "file:///C:/x.png"});
+        assert_eq!(picture_block(&link), None);
+        assert_eq!(block_text(&link).as_deref(), Some("file:///C:/x.png"));
+        let by_uri = json!({"type": "image", "mimeType": "image/png", "uri": "file:///C:/x.png"});
+        assert_eq!(picture_block(&by_uri), None);
+        assert_eq!(block_text(&img("image/png", "AAAA")), None);
+    }
+
+    #[test]
+    fn a_reply_picture_keeps_its_place_between_the_words_and_never_serialises_its_bytes() {
+        let chunk = |c: Value| {
+            Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": c}))
+        };
+        let words = |t: &str| chunk(json!({"type": "text", "text": t}));
+        let mut th = Thread::default();
+        th.send("look");
+        th.update(&words("Here it is."));
+        let pic = chunk(img("image/png", "iVBORw0KGgo="));
+        assert!(matches!(pic, Update::AgentPicture(_)));
+        th.update(&pic);
+        th.update(&words("And another."));
+        th.update(&pic);
+        let items = &th.turns[0].items;
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0], Item::Text("Here it is.".into()));
+        assert!(matches!(&items[1], Item::Picture(p) if p.ordinal == 0));
+        assert_eq!(items[2], Item::Text("And another.".into()));
+        assert!(matches!(&items[3], Item::Picture(p) if p.ordinal == 1));
+        // The bytes go to the one that takes them, once.
+        let got = th.take_pictures(&pic);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].key, PictureKey::Reply(1));
+        assert_eq!(got[0].data.as_deref(), Some("iVBORw0KGgo="));
+        assert_eq!(th.take_pictures(&pic)[0].data, None);
+        let text = serde_json::to_string(&th).unwrap();
+        assert!(!text.contains("iVBOR"), "{text}");
+    }
+
+    #[test]
+    fn a_steps_pictures_are_replaced_with_its_result_and_named_by_place() {
+        let mut th = Thread::default();
+        th.send("read it");
+        let step = |content: Value| {
+            Update::ToolCall(
+                json!({"toolCallId": "r1", "title": "Read fox.png", "kind": "read",
+                "status": "completed", "content": content}),
+            )
+        };
+        let words = json!({"type": "content", "content": {"type": "text", "text": "ok"}});
+        let one = json!({"type": "content", "content": img("image/png", "iVBORw0KGgo=")});
+        let two = json!({"type": "content", "content": img("image/jpeg", "/9j/4AAQ")});
+        let u = step(json!([words, one, two]));
+        th.update(&u);
+        let t = th.tool("r1").unwrap();
+        assert_eq!(t.text, ["ok"]);
+        assert_eq!(t.pictures.len(), 2);
+        let got = th.take_pictures(&u);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].key, PictureKey::Step("r1".into(), 0));
+        assert_eq!(got[1].key, PictureKey::Step("r1".into(), 1));
+        assert_eq!(got[1].kind, PictureKind::Jpeg);
+        assert!(got.iter().all(|g| g.data.is_some() && g.turn == 0));
+        // An update with no content leaves the pictures (and their taken bytes) alone.
+        let status = Update::ToolUpdate(json!({"toolCallId": "r1", "status": "completed"}));
+        th.update(&status);
+        let again = th.take_pictures(&status);
+        assert_eq!(again.len(), 2);
+        assert!(again.iter().all(|g| g.data.is_none()));
+        // A new result replaces the list.
+        let u = Update::ToolUpdate(json!({"toolCallId": "r1", "content": [one]}));
+        th.update(&u);
+        assert_eq!(th.tool("r1").unwrap().pictures.len(), 1);
+        // No more than the model keeps.
+        let many: Vec<Value> = (0..MAX_STEP_PICTURES + 5).map(|_| one.clone()).collect();
+        th.update(&Update::ToolUpdate(
+            json!({"toolCallId": "r1", "content": many}),
+        ));
+        assert_eq!(th.tool("r1").unwrap().pictures.len(), MAX_STEP_PICTURES);
+        // Pictures in thoughts and the user's words stay out of the words.
+        let thought = Update::parse(&json!({"sessionUpdate": "agent_thought_chunk",
+            "content": img("image/png", "AAAA")}));
+        assert_eq!(thought, Update::Thought(String::new()));
+    }
+
+    #[test]
+    fn a_card_holds_no_picture_bytes() {
+        let params = json!({"sessionId": "s", "toolCall": {"toolCallId": "t1", "title": "Write a.png",
+            "kind": "edit", "content": [{"type": "content",
+                "content": img("image/png", "iVBORw0KGgo=")}]},
+            "options": [{"optionId": "a", "name": "Allow", "kind": "allow_once"}]});
+        let a = Approval::parse(&params, None).unwrap();
+        assert_eq!(a.tool.pictures.len(), 1);
+        assert_eq!(
+            (a.tool.pictures[0].chars, a.tool.pictures[0].data.as_deref()),
+            (12, None)
+        );
+        let text = format!("{a:?}");
+        assert!(!text.contains("iVBOR"), "{text}");
+    }
+
+    #[test]
+    fn a_picture_block_names_its_size_and_never_its_bytes_when_printed() {
+        let p = picture_block(&img("image/png", "iVBORw0KGgo=")).unwrap();
+        let text = format!("{p:?}");
+        assert!(
+            text.contains("chars: 12") && !text.contains("iVBOR"),
+            "{text}"
+        );
+        let q = picture_block(&img("image/png", "iVBORw0KGgp=")).unwrap();
+        assert_ne!(p.sig, q.sig, "the same size, another picture");
+        assert_eq!(
+            p.sig,
+            picture_block(&img("image/png", "iVBORw0KGgo="))
+                .unwrap()
+                .sig
+        );
+    }
+
     #[test]
     fn a_picture_block_is_left_out_of_the_words_and_named_without_its_bytes() {
         let img = json!({"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="});
@@ -1474,11 +1910,25 @@ mod tests {
         );
         let odd = json!({"type": "image", "mimeType": "x\u{1b}[31m"});
         assert!(skipped_picture(&odd).unwrap().starts_with("unknown type"));
+        // A reply's picture is a picture now; one in a thought is still left out (and logged).
         let u = Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": img}));
+        assert!(matches!(u, Update::AgentPicture(_)), "{u:?}");
+        let u = Update::parse(&json!({"sessionUpdate": "agent_thought_chunk", "content": img}));
+        assert_eq!(u, Update::Thought(String::new()));
+        let u = Update::parse(&json!({"sessionUpdate": "user_message_chunk", "content": img}));
+        assert_eq!(u, Update::UserText(String::new()));
+        // A picture that is only a link is not drawn by this (a file is a later step).
+        let linked = json!({"type": "image", "mimeType": "image/png", "uri": "file:///a.png"});
+        let u = Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": linked}));
         assert_eq!(u, Update::AgentText(String::new()));
+        assert!(skipped_picture(&linked)
+            .unwrap()
+            .starts_with("image/png, 0 characters"));
+        // A step's picture is kept on the step, and is no words.
         let mut t = ToolCall::new("r");
         t.apply(&json!({"content": [{"type": "content", "content": img}]}));
         assert!(t.shown_text().is_empty());
+        assert_eq!(t.pictures.len(), 1);
     }
 
     #[test]

@@ -495,6 +495,22 @@ fn sha256(data: &[u8]) -> String {
         .collect()
 }
 
+/// The size in pixels the header of picture `bytes` says, read before any pixel is made, or None
+/// when the header can't be read. The limits are the caller's to judge: a size over
+/// [`MAX_SIDE`] is still said, so that a refusal can name it.
+pub fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::{ImageReader, Limits};
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    // The size is the caller's to judge (a picture of 40 000 pixels is still named), but the
+    // header's own memory is bounded like a decode's.
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    reader.into_dimensions().ok()
+}
+
 /// A thumbnail of the picture `bytes` that fits [`ASSET_BYTES`], or None when it can't be read
 /// or made small enough.
 pub fn thumbnail(bytes: Vec<u8>) -> Option<Thumb> {

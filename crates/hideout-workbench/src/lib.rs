@@ -77,6 +77,7 @@ pub mod page;
 pub mod pictures;
 pub mod quiet;
 pub mod recall;
+pub mod reply_pictures;
 pub mod route_comfy;
 pub mod route_local;
 pub mod search;

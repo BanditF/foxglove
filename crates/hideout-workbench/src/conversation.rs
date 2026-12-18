@@ -17,8 +17,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hideout_acp::model::{Answer, Approval, Failure, Item, Modes, Thread, TurnEnd, Update};
+use hideout_acp::model::{
+    Answer, Approval, Failure, Item, Modes, PictureKey, Thread, TurnEnd, Update,
+};
 use hideout_acp::{CallError, EngineEvent};
+
+use crate::reply_pictures::{self as rp, Job, Pic, PicState, Refusal};
 
 /// What the conversation asks of its engine when the engine moves by itself. The live
 /// [`hideout_acp::Engine`] in the app; a recorder in tests.
@@ -136,6 +140,20 @@ pub struct Conversation {
     /// (A3 S4) The Undo row of each completed step that changed files, by tool call id: the
     /// Workbench service sets it from the conversation's undo journal.
     pub undo: HashMap<String, crate::undo::StepView>,
+    /// (#1848) The pictures of replies and steps, as this conversation knows them: set from the
+    /// updates, and by the service as they are made.
+    pub pics: HashMap<PictureKey, Pic>,
+    /// Pictures past [`rp::PER_TURN`] in a turn, by turn: the turn's "more pictures" line.
+    pub pic_more: HashMap<usize, usize>,
+    /// Pictures made or refused in a turn (those not counted in `pic_more`).
+    pic_made: HashMap<usize, usize>,
+    /// Set on a scratch conversation made to make some pictures again from the record: only
+    /// these get a job (no budget, no limit on how many), and nothing is logged.
+    pub only: Option<Vec<(PictureKey, rp::Ident)>>,
+    /// Pictures taken from the updates and not yet handed to the picture queue
+    /// ([`Conversation::take_jobs`]): [`rp::PENDING_CHARS`] of text at most.
+    jobs: Vec<Job>,
+    jobs_chars: usize,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
 }
@@ -167,8 +185,158 @@ impl Conversation {
             still_waiting: false,
             model_name: None,
             undo: HashMap::new(),
+            pics: HashMap::new(),
+            pic_more: HashMap::new(),
+            pic_made: HashMap::new(),
+            only: None,
+            jobs: Vec::new(),
+            jobs_chars: 0,
             tickets: HashMap::new(),
         }
+    }
+
+    /// Folds `u` into the thread and takes the bytes of any picture in it out of the thread:
+    /// each is filed as a job, or as the line that says why it is left out.
+    pub fn apply_update(&mut self, u: &Update) {
+        self.thread.update(u);
+        for t in self.thread.take_pictures(u) {
+            self.note_picture(t);
+        }
+    }
+
+    fn note_picture(&mut self, t: hideout_acp::model::TakenPicture) {
+        let id = rp::Ident {
+            chars: t.chars,
+            sig: t.sig,
+        };
+        // The same result sent again is the same picture; other bytes under the same name
+        // replace it (a step's id reused, a result with its pictures in another order).
+        if self.pics.get(&t.key).is_some_and(|p| p.id == id) {
+            return;
+        }
+        if let Some(old) = self.pics.remove(&t.key) {
+            let keep = |j: &Job| j.key != t.key;
+            self.jobs.retain(keep);
+            self.jobs_chars = self.jobs.iter().map(|j| j.data.len()).sum();
+            let count = if old.state == PicState::Over {
+                &mut self.pic_more
+            } else {
+                &mut self.pic_made
+            };
+            if let Some(n) = count.get_mut(&old.turn) {
+                *n = n.saturating_sub(1);
+            }
+        }
+        let pic = |state| Pic {
+            turn: t.turn,
+            id,
+            state,
+        };
+        if self.pic_made.get(&t.turn).copied().unwrap_or(0) >= rp::PER_TURN {
+            *self.pic_more.entry(t.turn).or_default() += 1;
+            if self.only.is_none() {
+                log::info!(
+                    "workbench: a picture is left out: too many: {}, {} characters",
+                    t.kind.word(),
+                    t.chars
+                );
+            }
+            self.pics.insert(t.key, pic(PicState::Over));
+            return;
+        }
+        *self.pic_made.entry(t.turn).or_default() += 1;
+        let refusal = if t.kind == hideout_acp::model::PictureKind::Svg {
+            Some(Refusal::Svg)
+        } else if !t.kind.shown() {
+            Some(Refusal::Kind)
+        } else if t.chars > rp::MAX_PICTURE_CHARS {
+            Some(Refusal::TooLarge(t.chars / 4 * 3))
+        } else if t.data.is_none() {
+            Some(Refusal::Unreadable)
+        } else {
+            None
+        };
+        let mut pushed = false;
+        let state = match (refusal, t.data) {
+            (Some(r), _) => {
+                if self.only.is_none() {
+                    log::info!(
+                        "workbench: a picture is left out: {}: {}, {} characters",
+                        r.reason(),
+                        t.kind.word(),
+                        t.chars
+                    );
+                }
+                PicState::Line(r)
+            }
+            (None, Some(data)) => {
+                let wanted = self
+                    .only
+                    .as_ref()
+                    .map(|o| o.iter().any(|(k, i)| *k == t.key && *i == id));
+                if wanted != Some(false) {
+                    if wanted.is_none() {
+                        self.jobs_chars += data.len();
+                    }
+                    self.jobs.push(Job {
+                        key: t.key.clone(),
+                        kind: t.kind,
+                        id,
+                        data,
+                    });
+                    pushed = true;
+                }
+                PicState::Waiting
+            }
+            (None, None) => PicState::Line(Refusal::Unreadable),
+        };
+        self.pics.insert(t.key, pic(state));
+        if pushed && self.only.is_none() {
+            self.trim_jobs();
+        }
+    }
+
+    /// The newest pictures win: the oldest waiting ones are let go past what a page draws and
+    /// past what can be held at once (newest first is what the page needs).
+    fn trim_jobs(&mut self) {
+        while self.jobs.len() > rp::PER_PAGE {
+            self.let_go(Refusal::Page);
+        }
+        while self.jobs_chars > rp::PENDING_CHARS && self.jobs.len() > 1 {
+            self.let_go(Refusal::InTime);
+        }
+    }
+
+    fn let_go(&mut self, why: Refusal) {
+        let j = self.jobs.remove(0);
+        self.jobs_chars = self.jobs_chars.saturating_sub(j.data.len());
+        log::info!(
+            "workbench: a picture is left out: {}: {} characters",
+            why.reason(),
+            j.id.chars
+        );
+        if let Some(p) = self.pics.get_mut(&j.key) {
+            p.state = PicState::Line(why);
+        }
+    }
+
+    /// The pictures waiting to be made, handed over (their text goes with them), the newest
+    /// first.
+    pub fn take_jobs(&mut self) -> Vec<Job> {
+        self.jobs_chars = 0;
+        let mut jobs = std::mem::take(&mut self.jobs);
+        jobs.reverse();
+        jobs
+    }
+
+    /// The pictures whose jobs wait to be handed to the picture queue.
+    pub fn job_keys(&self) -> Vec<PictureKey> {
+        self.jobs.iter().map(|j| j.key.clone()).collect()
+    }
+
+    /// Whether pictures wait to be handed to the picture queue.
+    pub fn has_jobs(&self) -> bool {
+        !self.jobs.is_empty()
     }
 
     /// The session opened (new, resumed or loaded) on an engine whose route says `show_cost`.
@@ -305,7 +473,7 @@ impl Conversation {
                         self.set_current_mode(&m.current);
                     }
                 }
-                self.thread.update(&u);
+                self.apply_update(&u);
             }
             EngineEvent::Permission {
                 session,

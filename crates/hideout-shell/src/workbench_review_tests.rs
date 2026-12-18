@@ -505,6 +505,8 @@ mod models;
 mod plugins;
 #[path = "workbench_projects_tests.rs"]
 mod projects;
+#[path = "workbench_reply_pictures_tests.rs"]
+mod reply_pictures;
 #[path = "workbench_roles_tests.rs"]
 mod roles;
 #[path = "workbench_service_tests.rs"]
