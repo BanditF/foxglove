@@ -1,0 +1,901 @@
+{
+  "pages": {
+    "step": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Look at fox.png and tell me what it is."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-0",
+            "props": {
+              "text": "Read fox.png"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0-p0",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-0-p0-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture Claude looked at, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-0-p0-cap",
+                "props": {
+                  "text": "Picture Claude looked at, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-1",
+            "props": {
+              "text": "It's a flat orange-red rectangle, 160 by 100."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "getting": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Look at fox.png and tell me what it is."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-0",
+            "props": {
+              "text": "Read fox.png"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0-p0",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-0-p0-line",
+                "props": {
+                  "text": "Getting the picture ready…",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-1",
+            "props": {
+              "text": "It's a flat orange-red rectangle, 160 by 100."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "reply": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Draw me a banner."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-0",
+            "props": {
+              "text": "Here is the banner."
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-1",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-1-img",
+                "props": {
+                  "hash": "71eb2ef8330833f919f882afa135fb25dd8524fa21e48241c6b237431ff417a3",
+                  "aspect": 1.3333,
+                  "width": 360,
+                  "label": "Picture from Claude, 640 by 480"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-1-cap",
+                "props": {
+                  "text": "Picture from Claude, 640 by 480",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "markdown",
+            "id": "t0-2",
+            "props": {
+              "text": "The orange band is where the title goes."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "clear": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Draw a black square on a clear background."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-0",
+            "props": {
+              "text": "Done."
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-1",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-1-img",
+                "props": {
+                  "hash": "f2c72f295c55cd7df0cc51b4a5cade3dbc9f5871e22785c05221900bf93d496e",
+                  "aspect": 1.0,
+                  "width": 120,
+                  "label": "Picture from Claude, 120 by 120"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-1-cap",
+                "props": {
+                  "text": "Picture from Claude, 120 by 120",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "refused": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Show me what you have."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-0",
+            "props": {
+              "text": "Read logo.svg"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0-p0",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-0-p0-line",
+                "props": {
+                  "text": "A picture was left out: Hideout doesn't show SVG drawings. Ask Claude for it as a PNG or JPEG.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-1",
+            "props": {
+              "text": "Read scan.bmp"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-1-p0",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-1-p0-line",
+                "props": {
+                  "text": "A picture was left out: Hideout can't show this kind of picture. Ask Claude for it as a PNG or JPEG.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-2",
+            "props": {
+              "text": "Read broken.png"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-2-p0",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-2-p0-line",
+                "props": {
+                  "text": "A picture was left out: Hideout couldn't read it. Ask Claude to send it again as a PNG or JPEG.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-3",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-3-line",
+                "props": {
+                  "text": "A picture was left out: it is larger than Hideout shows here (11 MB). Ask Claude for a smaller picture.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "more": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Show all of them."
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-0-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-0-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-1",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-1-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-1-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-2",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-2-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-2-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-3",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-3-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-3-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-4",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-4-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-4-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-5",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-5-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-5-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-6",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-6-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-6-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "id": "t0-7",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-7-img",
+                "props": {
+                  "hash": "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c",
+                  "aspect": 1.6,
+                  "width": 160,
+                  "label": "Picture from Claude, 160 by 100"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-7-cap",
+                "props": {
+                  "text": "Picture from Claude, 160 by 100",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "label",
+            "id": "t0-more",
+            "props": {
+              "text": "2 more pictures in this reply aren't shown here. Ask Claude to show them one at a time.",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "assets": {
+    "71eb2ef8330833f919f882afa135fb25dd8524fa21e48241c6b237431ff417a3": {
+      "mime": "image/png",
+      "width": 512,
+      "height": 384,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAGACAIAAABUQk3oAAAOuElEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/e8uqfzFVXXXXVVf/vULnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/CN311o/mqquuuuqq/3eoXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9EfeVzb81VV1111VX/71C56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4jKVVddddVV/x9Rueqqq6666v8jKlddddVVV/1/ROWqq6666qr/j6hcddVVV131/xGVq6666qqr/j+ictVVV1111f9HVK666qqrrvr/iMpVV1111VX/H1G56qqrrrrq/yMqV1111VVX/X9E5aqrrrrqqv+PqFx11VVXXfX/EZWrrrrqqqv+P6Jy1VVXXXXV/0dUrrrqqquu+v+IylVXXXXVVf8fUbnqqquuuur/IypXXXXVVVf9f0Tlqquuuuqq/4+oXHXVVVdd9f8Rlauuuuqqq/4/onLVVVddddX/R1Suuuqqq676/4h/BFMMCaLS6rtGAAAAAElFTkSuQmCC"
+    },
+    "a749f51680bbf3e535203d3f9c744eeed14bd0a72e2b6c2d9abb066ee291421c": {
+      "mime": "image/png",
+      "width": 160,
+      "height": 100,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAACDklEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a/e9daP5qr/s6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9l/CP1QQLvHSU8+QAAAABJRU5ErkJggg=="
+    },
+    "f2c72f295c55cd7df0cc51b4a5cade3dbc9f5871e22785c05221900bf93d496e": {
+      "mime": "image/png",
+      "width": 120,
+      "height": 120,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAYAAAA5ZDbSAAACa0lEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a9y1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uo/Pcx/7+I/3pUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zLEVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i+jctX/ZVSu+r+MylX/l1G56v8yKlf9X0blqv/LqFz1fxmVq/4vo3LV/2VUrvq/jMpV/5dRuer/MipX/V9G5ar/y6hc9X8Zlav+L6Ny1f9lVK76v4zKVf+XUbnq/zIqV/1fRuWq/8uoXPV/GZWr/i/jHwEPQALeBKvyeAAAAABJRU5ErkJggg=="
+    }
+  },
+  "engine": "Claude"
+}

@@ -75,10 +75,19 @@ impl Handler for Service {
         }
         self.refresh_undo(&id);
         self.sync_turn_words(&id);
-        let tree = conversation_tree(&self.convs[&id]);
+        // (#1848) An opened page is in sight. Its pictures: the made ones the hub has are drawn
+        // now; the rest are put, and the tree that names them follows.
         self.visible.insert(id.clone());
+        self.in_sight.insert(id.clone());
+        self.queue_pictures(&id);
+        self.show_pictures(&id, false);
+        let tree = conversation_tree(&self.convs[&id]);
         self.sent_at.insert(id.clone(), Instant::now());
         self.held.remove(&id);
+        if self.show_pictures(&id, true) {
+            // The pictures just put are drawn by the next page, at once.
+            self.held.insert(id.clone(), Instant::now());
+        }
         Ok(ChildOpened {
             child: None,
             title: Self::row_title(&entry),
@@ -230,6 +239,13 @@ impl Handler for Service {
                     w.on_reserved(params["value"] == true);
                 }
                 _ => {}
+            }
+        }
+        // (#1848) A conversation page in sight is put its pictures; out of sight, nothing.
+        if method == "ui.visibility" {
+            if let Some(id) = params["panel"].as_str().and_then(Self::child_of) {
+                let id = id.to_string();
+                self.pictures_sight(&id, params["state"].as_str().unwrap_or_default());
             }
         }
         // (G5a) What is in sight is sent thumbnails; a page closed lets go of its own.

@@ -47,6 +47,7 @@
 
 mod engines;
 mod handler;
+mod pictures;
 mod undo;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -416,6 +417,11 @@ pub struct Service {
     convs: HashMap<String, Conversation>,
     /// Child pages the hub has open (answered and not closed): only these get trees.
     visible: HashSet<String>,
+    /// (#1848) The conversation pages in sight now (`ui.visibility`): only these are put
+    /// pictures.
+    in_sight: HashSet<String>,
+    /// (#1848) The pictures of replies and steps: queued, made, kept and put to the hub.
+    pictures: crate::reply_pictures::Queue,
     marks: HashMap<String, RowMark>,
     /// The folder last picked this run; else the newest conversation's.
     last_folder: Option<String>,
@@ -829,6 +835,8 @@ impl Service {
             leftovers: Vec::new(),
             delete_status: None,
             earlier: Earlier::new(),
+            in_sight: HashSet::new(),
+            pictures: crate::reply_pictures::Queue::new(),
             offering: None,
             last_memory_default: std::cell::Cell::new(Memory::Everyday),
             key,
@@ -2372,6 +2380,7 @@ impl Service {
 
     /// The row's mark follows the conversation, and its page is drawn again.
     fn changed(&mut self, id: &str) {
+        self.queue_pictures(id);
         self.refresh_undo(id);
         self.refresh_memory(id);
         if let Some(c) = self.convs.get(id) {
@@ -2395,9 +2404,11 @@ impl Service {
         let warm = self.warm().and_then(Warm::deadline);
         // (A3 S7) A call to the earlier Workbench not answered, a Delete the hub waits on.
         let earlier = self.earlier.deadline();
+        // (#1848) A picture not made in time is let go.
+        let pictures = self.pictures.deadline();
         // (W3-4e) A key conversation's quiet time, one deadline each.
         let quiet = self.quiet.next();
-        [page, idle, warm, earlier, quiet]
+        [page, idle, warm, earlier, quiet, pictures]
             .into_iter()
             .flatten()
             .min()
@@ -2484,6 +2495,9 @@ impl Service {
         if self.earlier.deadline().is_some_and(|at| at <= now) {
             self.earlier.expire(now);
             self.earlier_effects();
+        }
+        if self.pictures.deadline().is_some_and(|at| at <= now) {
+            self.pictures_expire(now);
         }
         if self.setup.is_some() {
             for id in self.lifecycle.due(now) {
@@ -3416,6 +3430,7 @@ impl Service {
                 self.earlier.made(made);
                 self.earlier_effects();
             }
+            Input::Pictures(made) => self.pictures_made(made),
             Input::Generate(made) => {
                 self.sync_generate(false);
                 self.generate.made(made);
@@ -3979,6 +3994,17 @@ impl Service {
     ) -> Result<(), SessionError> {
         self.wake(Instant::now());
         self.local_flush(session)?;
+        // (#1848) The pictures of replies and steps, before the trees that name them.
+        for asset in self.pictures.take_assets() {
+            match session.asset_put(&asset) {
+                Err(SessionError::Protocol(e)) => {
+                    log::warn!("workbench: a picture wasn't sent: {e}")
+                }
+                r => {
+                    r?;
+                }
+            }
+        }
         // (A3 S7) Thumbnails first, so a page that names one finds it; then the calls.
         for asset in self.earlier.take_assets() {
             match session.asset_put(&asset) {
@@ -4549,6 +4575,9 @@ impl Service {
         self.quiet.clear(id);
         self.convs.remove(id);
         self.visible.remove(id);
+        self.in_sight.remove(id);
+        // (#1848) A deleted conversation's pictures go with it.
+        self.pictures.forget(id);
         self.held.remove(id);
         self.sent_at.remove(id);
         self.marks.remove(id);
