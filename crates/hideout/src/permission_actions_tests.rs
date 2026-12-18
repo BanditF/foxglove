@@ -517,6 +517,83 @@ fn a_list_that_changed_while_the_dialog_was_open_is_refused_and_reopens() {
     assert_eq!(view(&f).granted.len(), 3);
 }
 
+/// The Workbench after an update (2026-12-18): the app file changed and the open of its page was
+/// refused for the missing OK, which leaves the old grants recorded as allowed (only Turn on and
+/// the Allow send them back to waiting). The dialog then showed "0 asked", its Allow was refused
+/// as "the list changed", and a second dialog asked for everything. The dialog must show the
+/// whole list at once, and its one Allow must record it and turn the app on.
+#[test]
+fn a_changed_app_whose_start_was_refused_shows_its_whole_list_and_one_allow_records_it() {
+    let mut f = fx("voidopen", &["hub.notify", "screens.write", "net"]);
+    f.ui.open(ID, Opener::TurnOn);
+    let d = f.ui.dialog.clone().unwrap();
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    let before = view(&f).granted.len();
+    assert!(before >= 2, "{before}");
+    // The program file changes; nothing runs the check that voids (a refused start doesn't).
+    unkey(&f);
+    std::fs::write(&f.exe, b"program v2").unwrap();
+    assert!(view(&f).void.is_some());
+    assert_eq!(view(&f).granted.len(), before, "still recorded as allowed");
+    f.ui.refresh();
+    f.ui.open(ID, Opener::Header);
+    let d = f.ui.dialog.clone().expect("the dialog opens");
+    let asked = d.items.iter().filter(|i| i.allowable).count();
+    assert_eq!(asked, 3, "the dialog must show everything the Allow covers");
+    // One press: recorded, no "list changed", and what follows turns the app on.
+    let a = d.allowed();
+    let chosen = a.chosen.clone();
+    let done =
+        f.ui.answer(PermAnswer::Allow(a))
+            .expect("one Allow records it");
+    assert_eq!(done.then, Then::TurnOn);
+    assert!(f.ui.dialog.is_none(), "no second dialog");
+    let v = view(&f);
+    assert!(v.void.is_none() && v.pending.is_empty(), "{:?}", v.pending);
+    let mut granted: Vec<String> = v.granted.iter().map(|g| g.raw.clone()).collect();
+    granted.sort();
+    let mut chosen = chosen;
+    chosen.sort();
+    assert_eq!(granted, chosen, "exactly what was checked");
+}
+
+/// Not now on that dialog allows nothing: the grants it sent back to waiting stay waiting, and
+/// the app still needs the OK (Turn on still leads to the dialog).
+#[test]
+fn not_now_on_a_changed_apps_dialog_allows_nothing() {
+    let mut f = fx("voidnotnow", &["hub.notify", "screens.write"]);
+    allow_all(&mut f, Opener::TurnOn).unwrap();
+    unkey(&f);
+    std::fs::write(&f.exe, b"program v2").unwrap();
+    f.ui.refresh();
+    f.ui.open(ID, Opener::Header);
+    assert!(f.ui.answer(PermAnswer::NotNow).is_none());
+    let v = view(&f);
+    assert!(v.granted.is_empty(), "{:?}", v.granted);
+    assert_eq!(v.pending.len(), 2);
+    assert!(f.ui.needs_ok(ID));
+}
+
+/// Review 2060 S2: the look that only reads a dialog (the keyboard dialog's "Nothing leaves
+/// this PC.") writes nothing, also for a changed app; only a dialog the user will answer runs
+/// the narrowing check.
+#[test]
+fn reading_a_changed_apps_dialog_without_showing_it_writes_nothing() {
+    let mut f = fx("voidlook", &["hub.notify", "screens.write"]);
+    allow_all(&mut f, Opener::TurnOn).unwrap();
+    unkey(&f);
+    std::fs::write(&f.exe, b"program v2").unwrap();
+    let inv = f.home.join("inventory.json");
+    let before = std::fs::read(&inv).unwrap();
+    build_dialog(&f.home, ID, None).unwrap();
+    assert_eq!(
+        std::fs::read(&inv).unwrap(),
+        before,
+        "a look wrote the file"
+    );
+    assert_eq!(view(&f).granted.len(), 2);
+}
+
 #[test]
 fn a_voided_grant_goes_back_through_review_then_allow() {
     let mut f = fx("void", &["hub.notify", "screens.write"]);
