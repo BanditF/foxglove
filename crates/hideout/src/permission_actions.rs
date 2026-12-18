@@ -331,24 +331,46 @@ fn present_first_run(
 /// checked and marked "Allowed before"; all else starts unchecked. Display only: Allow decides.
 /// An item with no switch has no box and no mark: `checked` is its untouched answer (#1534).
 pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<PermDialog, String> {
+    let reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
+    let v = reg.permission_view(id).map_err(|e| format!("{e:?}"))?;
+    dialog_from(home, &reg, &v, id, reason)
+}
+
+/// [`build_dialog`] for a dialog the user is about to see and answer (only `PermUi`'s opens). A
+/// changed program whose grants are still recorded as allowed (its start was refused, and nothing
+/// has run the check that sends them back to waiting) would show a list without them, and the
+/// Allow would then be refused as "the list changed" (the Workbench after an update, 2026-12-18:
+/// "0 asked", then the list again). The same check Turn on and the Allow run is run first, so the
+/// dialog shows what the Allow is checked against. It only narrows: grants go back to waiting,
+/// nothing is allowed. A failure leaves it to the Allow's own check. Other callers (the keyboard
+/// dialog's "Nothing leaves this PC." look) use [`build_dialog`], which writes nothing.
+pub fn build_dialog_to_answer(
+    home: &Path,
+    id: &str,
+    reason: Option<Reason>,
+) -> Result<PermDialog, String> {
     let mut reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
-    // A changed program whose grants are still recorded as allowed (its start was refused, and
-    // nothing has run the check that sends them back to waiting) would show a list without them,
-    // and the Allow would then be refused as "the list changed" (the Workbench after an update,
-    // 2026-12-18: "0 asked", then the list again). The same check Turn on and the Allow run is
-    // run first, so the dialog shows what the Allow is checked against. It only narrows: grants go
-    // back to waiting, nothing is allowed. A failure leaves it to the Allow's own check.
     if reg.binding_void(id).is_some() {
         if let Err(e) = reg.void_if_changed(id, &hideout_registry::catalogs::now_utc()) {
             log::warn!("permissions: {id}: the changed app's grants were not checked ({e:?})");
         }
     }
     let v = reg.permission_view(id).map_err(|e| format!("{e:?}"))?;
+    dialog_from(home, &reg, &v, id, reason)
+}
+
+fn dialog_from(
+    home: &Path,
+    reg: &Registry,
+    v: &View,
+    id: &str,
+    reason: Option<Reason>,
+) -> Result<PermDialog, String> {
     let after_void = v.void.is_some() || !v.last_choice.is_empty();
     // #1465: the app file changed under "Keep my OK": the Sensitive items that waited are shown
     // pre-checked as allowed before (still unconfirmed, so Allow counts them only after the user
     // confirms them).
-    let kept = matches!(reason, None | Some(Reason::Kept)) && kept_changed(&v);
+    let kept = matches!(reason, None | Some(Reason::Kept)) && kept_changed(v);
     let items: Vec<ListItem> = v
         .listing
         .items
@@ -407,10 +429,10 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
         on: false,
         expanded: false,
     });
-    let keep = keep_choice(&v);
+    let keep = keep_choice(v);
     // A kept grant whose update asked for more: only what was never answered is New.
     let more =
-        reason.is_none() && v.void.is_none() && v.bound.is_some() && !asked_pending(&v).is_empty();
+        reason.is_none() && v.void.is_none() && v.bound.is_some() && !asked_pending(v).is_empty();
     // A one-run app that asks again at a start did not change: no "changed" reason for it.
     let reason = reason
         .or(v.void.filter(|_| !v.asks_again).map(|_| Reason::Void))
@@ -425,7 +447,7 @@ pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<Per
     items.sort_by_key(|i| (i.group, i.raw.clone()));
     // #1529: what the dialog may promise, from the setting, what is allowed now and how the
     // app runs now.
-    let reach = reach_of(reg.hub.appcontainer(), running_as(home, id), &v);
+    let reach = reach_of(reg.hub.appcontainer(), running_as(home, id), v);
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -1452,7 +1474,7 @@ impl PermUi {
         reason: Option<Reason>,
         prev: Option<&PermDialog>,
     ) {
-        match build_dialog(&self.home, id, reason) {
+        match build_dialog_to_answer(&self.home, id, reason) {
             Ok(mut d) => {
                 if let Some(p) = prev {
                     d.mark_changes(p);
@@ -1601,7 +1623,7 @@ impl PermUi {
         let ids = self.first_run_ids();
         let sections: Vec<PermDialog> = ids
             .iter()
-            .filter_map(|id| build_dialog(&self.home, id, None).ok())
+            .filter_map(|id| build_dialog_to_answer(&self.home, id, None).ok())
             .map(|mut d| {
                 let copy = self.copy_open(&d.id);
                 let cannot_close = copy && self.cannot_close(&d.id);
@@ -1681,7 +1703,7 @@ impl PermUi {
                         "permissions: {}: not allowed: list changed (shown {code})",
                         d.id
                     );
-                    match build_dialog(&self.home, &d.id, Some(Reason::ListChanged)) {
+                    match build_dialog_to_answer(&self.home, &d.id, Some(Reason::ListChanged)) {
                         Ok(mut n) => {
                             n.mark_changes(&d);
                             left.push(n);

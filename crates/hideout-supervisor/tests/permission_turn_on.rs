@@ -421,7 +421,7 @@ fn an_open_after_the_allow_starts_an_app_whose_start_waited_for_the_ok() {
     let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
     std::fs::write(
         folder.join("module.toml"),
-        format!("{text}[activation]\non = [\"open\"]\n"),
+        format!("{text}\n[activation]\non = [\"open\"]\n"),
     )
     .unwrap();
     Registry::open(&home, true)
@@ -460,6 +460,84 @@ fn an_open_after_the_allow_starts_an_app_whose_start_waited_for_the_ok() {
     assert!(
         sup.pid(id).is_some(),
         "the open after the Allow did not start it: {state:?}"
+    );
+    drop(sup);
+}
+
+/// Review 2060 M2: the app file changes again after the Allow and before the start the Allow
+/// leads to. The Turn on and the next open use the file as it is now, checked against what was
+/// allowed: nothing starts, it reads "Waits for your OK" again, and the router keeps exactly what
+/// the Allow granted.
+#[test]
+fn an_app_file_changed_after_the_allow_is_not_started_by_the_turn_on_or_an_open() {
+    let (base, home, exe, id) = adopted_home("swapafter");
+    let id = id.as_str();
+    let folder = base.join("manifest");
+    let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
+    std::fs::write(
+        folder.join("module.toml"),
+        format!("{text}\n[activation]\non = [\"open\"]\n"),
+    )
+    .unwrap();
+    Registry::open(&home, true)
+        .unwrap()
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    let hub = hub();
+    let sup = common::start(&home, hub.clone());
+    let code = || {
+        Registry::open_from_env(&home)
+            .unwrap()
+            .permission_list(id)
+            .unwrap()
+            .code()
+            .to_string()
+    };
+    let all = strs(&["hub.notify", "ui.window"]);
+    sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
+    Registry::open_from_env(&home)
+        .unwrap()
+        .stop_keeping(id)
+        .unwrap();
+    sup.turn_on(id).unwrap();
+    let write = |tail: &[u8]| {
+        let mut bytes = std::fs::read(&exe).unwrap();
+        bytes.extend_from_slice(tail);
+        std::fs::write(&exe, &bytes).unwrap();
+    };
+    // Changed: the open is refused, the user allows the new file.
+    write(b"updated");
+    sup.feed(Ev::Activate { id: id.into() });
+    assert!(sup.pid(id).is_none());
+    let _ = sup.grant_listed(id, &code(), &[], &[], "dialog");
+    sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
+    let held = hub.read(|r| r.module_grants(id));
+    assert_eq!(held, all);
+    // The OK tied to this build only (as the Workbench's is: no "Keep my OK for new builds").
+    // A kept OK takes a new build at the same place by design; that rule has its own tests.
+    Registry::open_from_env(&home)
+        .unwrap()
+        .stop_keeping(id)
+        .unwrap();
+    // Changed again before the start.
+    write(b"again");
+    let fact = |k: &str| hub.read(|r| r.fact(&format!("module.{id}.{k}")).cloned());
+    let _ = sup.turn_on(id);
+    assert!(sup.pid(id).is_none(), "started a file nobody allowed");
+    sup.feed(Ev::Activate { id: id.into() });
+    assert!(
+        sup.pid(id).is_none(),
+        "an open started a file nobody allowed"
+    );
+    assert_eq!(fact("failed"), Some(serde_json::json!("ok")));
+    assert_eq!(
+        fact("reason"),
+        Some(serde_json::json!(hideout_supervisor::words::WAITS_FOR_OK))
+    );
+    let after = hub.read(|r| r.module_grants(id));
+    assert!(
+        after.iter().all(|g| all.contains(g)),
+        "the router was widened: {after:?}"
     );
     drop(sup);
 }

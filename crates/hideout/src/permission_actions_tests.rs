@@ -574,6 +574,26 @@ fn not_now_on_a_changed_apps_dialog_allows_nothing() {
     assert!(f.ui.needs_ok(ID));
 }
 
+/// Review 2060 S2: the look that only reads a dialog (the keyboard dialog's "Nothing leaves
+/// this PC.") writes nothing, also for a changed app; only a dialog the user will answer runs
+/// the narrowing check.
+#[test]
+fn reading_a_changed_apps_dialog_without_showing_it_writes_nothing() {
+    let mut f = fx("voidlook", &["hub.notify", "screens.write"]);
+    allow_all(&mut f, Opener::TurnOn).unwrap();
+    unkey(&f);
+    std::fs::write(&f.exe, b"program v2").unwrap();
+    let inv = f.home.join("inventory.json");
+    let before = std::fs::read(&inv).unwrap();
+    build_dialog(&f.home, ID, None).unwrap();
+    assert_eq!(
+        std::fs::read(&inv).unwrap(),
+        before,
+        "a look wrote the file"
+    );
+    assert_eq!(view(&f).granted.len(), 2);
+}
+
 #[test]
 fn a_voided_grant_goes_back_through_review_then_allow() {
     let mut f = fx("void", &["hub.notify", "screens.write"]);

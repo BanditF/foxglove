@@ -1494,8 +1494,12 @@ impl Policy {
                     let line = words::WAITS_FOR_OK.to_string();
                     self.set_state(&id, State::InstallFailed, Some(line), &mut out);
                     publish(&mut out, format!("module.{id}.failed"), json!("ok"));
+                    // A refusal that lands after a quarantine, a withdrawal or a needs-hub (the
+                    // launch runs outside the lock) marks nothing: only Start again or Go back
+                    // clears those, never the OK's follow-up start.
+                    let may = self.may_run(&id);
                     if let Some(s) = self.slots.get_mut(&id) {
-                        s.waits_ok = true;
+                        s.waits_ok = may;
                     }
                 }
             }
@@ -1676,12 +1680,14 @@ impl Policy {
                 if let Some(s) = self.slots.get(&id) {
                     if s.enabled && s.state == State::Idle {
                         self.launch(&id, &mut out);
-                    } else if s.enabled && s.waits_ok {
+                    } else if s.waits_ok && self.may_run(&id) {
                         // A start that waited only for the user's OK is tried again by the next
-                        // open (the OK may have come from Change... or the command line, which
-                        // turn nothing on). The launch checks the OK again: still missing, it
-                        // only reads "Waits for your OK" once more.
-                        self.start_by_hand(&id, false, &mut out);
+                        // activation (an open, a call, a key or a fact: the event does not say
+                        // which, and a call needs it as much as an open). The OK may have come
+                        // from Change... or the command line, which turn nothing on. The launch
+                        // checks the OK again: still missing, it only reads "Waits for your OK"
+                        // once more (one log line; no loop, as a refusal sends nothing).
+                        self.start_after_ok(&id, "activated", now, &mut out);
                     }
                 }
             }
@@ -1838,16 +1844,18 @@ impl Policy {
                             self.set_state(&id, State::Idle, None, &mut out);
                         }
                     } else if !held
-                        && ((s.at_enable
-                            && matches!(s.state, State::InstallFailed | State::CrashStopped))
-                            || s.waits_ok)
+                        && s.at_enable
+                        && matches!(s.state, State::InstallFailed | State::CrashStopped)
                     {
                         // The user's OK was given and the module turned on: it starts as Start
                         // again does. Safe mode, a withdrawn or blocked module start nothing.
+                        self.start_by_hand(&id, false, &mut out);
+                    } else if !held && s.waits_ok && self.may_run(&id) {
                         // A module that starts on demand starts here only when the start it was
                         // asked for (an open, a call) waited for this OK; otherwise it waits to
-                        // be needed, as before.
-                        self.start_by_hand(&id, false, &mut out);
+                        // be needed, as before. Never one that is quarantined, needs a newer hub
+                        // or was withdrawn: only Start again or Go back clears those.
+                        self.start_after_ok(&id, "turned on", now, &mut out);
                     }
                 }
                 self.clear_off_unsaved(&id, &mut out);
@@ -2332,6 +2340,14 @@ impl Policy {
         }
         s.quarantined = false;
         self.fresh_start(id, defaults, out);
+    }
+
+    /// The start that waited for the user's OK goes ahead (`how`: what asked for it now). Its own
+    /// line in the history and the hub log, so a reader can tell it from an ordinary start.
+    fn start_after_ok(&mut self, id: &str, how: &str, now: Instant, out: &mut Vec<Cmd>) {
+        log::info!("supervisor: {id}: starting after the OK it waited for ({how})");
+        self.note(id, now, format!("start after the OK it waited for ({how})"));
+        self.start_by_hand(id, false, out);
     }
 
     /// Starts `id` with a fresh count, after its instance is gone.

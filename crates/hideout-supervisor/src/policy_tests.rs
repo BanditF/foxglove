@@ -925,6 +925,96 @@ mod withdrawn_tests {
         assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 1);
     }
 
+    /// Review 2060 M1: a quarantine that arrives while the launch runs, with the missing-OK
+    /// refusal landing after it, marks nothing. No later open or Turn on clears the quarantine;
+    /// Start again still does, as before.
+    #[test]
+    fn a_late_missing_ok_after_a_quarantine_never_lets_an_open_clear_it() {
+        let t = Instant::now();
+        let launches = |cmds: &[Cmd]| count(cmds, |c| matches!(c, Cmd::Launch { .. }));
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 1);
+        p.handle(Ev::Quarantine { id: ID.into() }, t);
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        // Needs a newer hub, the same way.
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        p.handle(Ev::Activate { id: ID.into() }, t);
+        p.handle(Ev::NeedsHub { id: ID.into() }, t);
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        // The quarantine's own way out is unchanged: Start again.
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        p.handle(Ev::Activate { id: ID.into() }, t);
+        p.handle(Ev::Quarantine { id: ID.into() }, t);
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(launches(&p.handle(Ev::StartAgain { id: ID.into() }, t)), 1);
+    }
+
+    /// Review 2060 S4: turned off after it waited, opened: nothing starts. Turn on pressed twice,
+    /// or a Turn on and an open together: one start. Another refusal after the missing OK
+    /// (not installed, another version) ends the wait. The start after the OK has its own line.
+    #[test]
+    fn the_start_after_the_ok_happens_once_and_only_while_it_waits() {
+        let t = Instant::now();
+        let launches = |cmds: &[Cmd]| count(cmds, |c| matches!(c, Cmd::Launch { .. }));
+        let waiting = |p: &mut Policy| {
+            known_slot(p, ID, false, t);
+            p.handle(Ev::Activate { id: ID.into() }, t);
+            p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        };
+        // Turned off, then opened.
+        let mut p = Policy::new();
+        waiting(&mut p);
+        p.handle(Ev::Disable { id: ID.into() }, t);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        // Turn on twice.
+        let mut p = Policy::new();
+        waiting(&mut p);
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 1);
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        let h: Vec<String> = p.history(ID).into_iter().map(|(_, l)| l).collect();
+        assert!(
+            h.iter()
+                .any(|l| l == "start after the OK it waited for (turned on)"),
+            "{h:?}"
+        );
+        // A Turn on and an open together.
+        let mut p = Policy::new();
+        waiting(&mut p);
+        let mut n = launches(&p.handle(Ev::Enable { id: ID.into() }, t));
+        n += launches(&p.handle(Ev::Activate { id: ID.into() }, t));
+        assert_eq!(n, 1);
+        // Another refusal after the missing OK ends the wait.
+        let mut p = Policy::new();
+        waiting(&mut p);
+        p.handle(
+            Ev::NotInstalled {
+                id: ID.into(),
+                path: "C:/gone/app.exe".into(),
+            },
+            t,
+        );
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        let mut p = Policy::new();
+        waiting(&mut p);
+        p.handle(
+            Ev::VersionMismatch {
+                id: ID.into(),
+                said: Some("9.9.9".into()),
+                registered: "1.0.0".into(),
+            },
+            t,
+        );
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+    }
+
     /// What does not change: an on-demand module whose start never waited for the OK is not
     /// launched by Turn on (it starts when it is needed); one that failed for another reason
     /// is not started again by an open; safe mode holds every start.
