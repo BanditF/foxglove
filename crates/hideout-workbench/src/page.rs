@@ -381,8 +381,21 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             models,
             can_unload,
             server,
+            in_use,
             ..
         } => {
+            // Another conversation here is on one of them: that is what to wait for.
+            if let Some(model) = in_use {
+                let press = if *can_unload {
+                    format!("{} and try again", unload_verb(models.len()))
+                } else {
+                    "Retry".into()
+                };
+                return format!(
+                    "Another conversation here is using {}. Press {press} when its reply ends.",
+                    shown_name(model)
+                );
+            }
             let names = names_words(models);
             let (verb, them, stay) = if models.len() == 1 {
                 ("it's", "it", "The model stays")
@@ -394,7 +407,10 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
                  memory {engine} needs."
             );
             if *can_unload {
-                format!("{head} Press {} and try again. {stay} on this PC.", unload_verb(models.len()))
+                format!(
+                    "{head} Press {} and try again. {stay} on this PC.",
+                    unload_verb(models.len())
+                )
             } else {
                 format!(
                     "{head} Unload {them} in {}, then press Retry.",
@@ -402,12 +418,22 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
                 )
             }
         }
-        Failure::UnloadFailed { model, server } => {
+        Failure::UnloadFailed {
+            model,
+            server,
+            unloaded,
+        } => {
             let server = shown_name(server);
-            format!(
-                "{server} couldn't unload {}. Unload it in {server}, then press Retry.",
-                shown_name(model)
-            )
+            let failed = format!("couldn't unload {}", shown_name(model));
+            let next = format!("Unload it in {server}, then press Retry.");
+            if unloaded.is_empty() {
+                format!("{server} {failed}. {next}")
+            } else {
+                format!(
+                    "Unloaded {}, but {server} {failed}. {next}",
+                    names_words(unloaded)
+                )
+            }
         }
         Failure::LoadFailed { model, server } => {
             let server = shown_name(server);

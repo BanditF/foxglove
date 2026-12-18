@@ -133,8 +133,18 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
             refused(Failure::UnloadFailed {
                 model: "unsloth/qwen3-coder-next".into(),
                 server: lm(),
+                unloaded: vec![],
             }),
         ),
+        (
+            "refused_unload_partly",
+            refused(Failure::UnloadFailed {
+                model: "unsloth/qwen3-coder-next".into(),
+                server: lm(),
+                unloaded: vec!["google/gemma-4-12b-it-qat".into()],
+            }),
+        ),
+        ("refused_other_in_use", refused(in_use())),
         ("fallback_line", fallback),
         ("memory_short_ours", short(Cause::Memory, 131_072)),
         ("memory_short_floor", short(Cause::Memory, 32_768)),
@@ -156,11 +166,21 @@ fn other(n: usize, can_unload: bool) -> Failure {
     .map(|m| m.to_string())
     .collect();
     Failure::OtherLoaded {
-        instances: models.clone(),
+        loads: models.iter().map(|m| (m.clone(), m.clone())).collect(),
         models,
         can_unload,
         server: "LM Studio".into(),
+        in_use: None,
     }
+}
+
+/// The card when another conversation is replying with the model.
+fn in_use() -> Failure {
+    let mut f = other(1, true);
+    if let Failure::OtherLoaded { in_use, .. } = &mut f {
+        *in_use = Some("unsloth/qwen3-coder-next".into());
+    }
+    f
 }
 
 /// The Engines section on a stand-in for the Workbench page (S1 draws the real one).
@@ -405,7 +425,9 @@ fn every_refusal_has_retry_and_names_the_next_step() {
         );
         assert_eq!(why["props"]["tone"], "attention");
         let (node, label) = match name {
-            "refused_other_loaded" => ("t0-unload", "Unload it and try again"),
+            "refused_other_loaded" | "refused_other_in_use" => {
+                ("t0-unload", "Unload it and try again")
+            }
             "refused_others_loaded" => ("t0-unload", "Unload them and try again"),
             _ => ("t0-retry", "Retry"),
         };
@@ -473,12 +495,24 @@ fn the_cards_about_another_programs_model_say_exactly_what_the_plan_says() {
         why("unloading"),
         "Unloading unsloth/qwen3-coder-next\u{2026}"
     );
+    assert_eq!(
+        why("refused_other_in_use"),
+        "Another conversation here is using unsloth/qwen3-coder-next. Press Unload it and try \
+         again when its reply ends."
+    );
+    assert_eq!(
+        why("refused_unload_partly"),
+        "Unloaded google/gemma-4-12b-it-qat, but LM Studio couldn't unload \
+         unsloth/qwen3-coder-next. Unload it in LM Studio, then press Retry."
+    );
     for name in [
         "refused_other_loaded",
         "refused_others_loaded",
         "refused_other_loaded_no_tool",
         "refused_others_loaded_no_tool",
         "refused_unload_failed",
+        "refused_unload_partly",
+        "refused_other_in_use",
         "unloading",
     ] {
         let text = why(name);
@@ -494,7 +528,7 @@ fn the_cards_about_another_programs_model_say_exactly_what_the_plan_says() {
             assert!(!text.to_lowercase().contains(banned), "{name}: {text}");
         }
         // Named only where the user must act in it.
-        let act_there = name.ends_with("no_tool") || name == "refused_unload_failed";
+        let act_there = name.ends_with("no_tool") || name.starts_with("refused_unload");
         assert_eq!(text.contains("LM Studio"), act_there, "{name}: {text}");
     }
 }

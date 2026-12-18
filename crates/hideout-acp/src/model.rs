@@ -1128,17 +1128,25 @@ pub enum Failure {
         free_mib: u64,
     },
     /// The local route: another program's models are loaded and ours doesn't fit beside them (or
-    /// the free reading is unknown). `models`: listed ids, for the words; `instances`: what the
-    /// user's press may unload (checked ids); `can_unload`: the server's tool was on this PC;
-    /// `server`: the server's name from the route's data (said only where the user must act).
+    /// the free reading is unknown). `models`: listed ids, for the words; `loads`: what the
+    /// user's press may unload, as (model, instance id) pairs with checked ids; `can_unload`:
+    /// the server's tool was on this PC; `server`: the server's name from the route's data (said
+    /// only where the user must act); `in_use`: the named model another conversation of this app
+    /// is starting or replying with, so the press unloads nothing until that ends.
     OtherLoaded {
         models: Vec<String>,
-        instances: Vec<String>,
+        loads: Vec<(String, String)>,
         can_unload: bool,
         server: String,
+        in_use: Option<String>,
     },
-    /// The local route: the user's press to unload another program's model failed.
-    UnloadFailed { model: String, server: String },
+    /// The local route: the user's press to unload another program's model failed; `unloaded`:
+    /// the models that press had already unloaded.
+    UnloadFailed {
+        model: String,
+        server: String,
+        unloaded: Vec<String>,
+    },
     /// The local route: the server refused to load the model.
     LoadFailed { model: String, server: String },
     /// The local route: the load didn't finish within its time limit.

@@ -15,7 +15,7 @@ use std::time::Duration;
 use hideout_acp::model::Failure;
 use hideout_workbench::route_local::ladder::{Cause, Short};
 use hideout_workbench::route_local::{
-    Held, LocalRoute, LocalSpec, Machine, Named, NotPrepared, Prepared, Ran, Step,
+    Held, Loads, LocalRoute, LocalSpec, Machine, NotPrepared, Prepared, Ran, Step,
 };
 use serde_json::{json, Value};
 
@@ -34,6 +34,8 @@ struct Fake {
     tool: Cell<bool>,
     lock_free: Cell<bool>,
     unload: Cell<Ran>,
+    /// The one instance whose unload fails.
+    fails: RefCell<Option<String>>,
 }
 
 impl Fake {
@@ -47,6 +49,7 @@ impl Fake {
             tool: Cell::new(true),
             lock_free: Cell::new(true),
             unload: Cell::new(Ran::Exited(0)),
+            fails: RefCell::new(None),
         }
     }
 
@@ -87,6 +90,9 @@ impl Machine for Fake {
             }
             _ => {
                 self.log.borrow_mut().push(args.join(" "));
+                if self.fails.borrow().as_deref() == Some(args[1].as_str()) {
+                    return Ran::Exited(1);
+                }
                 if self.unload.get() == Ran::Exited(0) {
                     for m in self.models.borrow_mut().iter_mut() {
                         m["loaded_instances"]
@@ -146,15 +152,62 @@ fn named(r: Result<Prepared, NotPrepared>) -> (Vec<String>, Vec<String>, bool) {
     match r {
         Err(NotPrepared::Refused(Failure::OtherLoaded {
             models,
-            instances,
+            loads,
             can_unload,
             server,
+            in_use,
         })) => {
-            assert_eq!(server, "LM Studio");
-            (models, instances, can_unload)
+            assert_eq!((server.as_str(), in_use), ("LM Studio", None));
+            (
+                models,
+                loads.into_iter().map(|(_, i)| i).collect(),
+                can_unload,
+            )
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The card's pairs for these instance ids: each under the model that holds it now, else the
+/// other model (and, in a doctored transcript, ours).
+fn pairs(m: &Fake, instances: &[&str]) -> Loads {
+    instances
+        .iter()
+        .map(|i| {
+            let model = m
+                .models
+                .borrow()
+                .iter()
+                .find(|l| {
+                    l["loaded_instances"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x["id"] == *i))
+                })
+                .map_or(OTHER.to_string(), |l| {
+                    l["key"].as_str().unwrap().to_string()
+                });
+            (model, i.to_string())
+        })
+        .collect()
+}
+
+fn press_pairs(
+    r: &mut LocalRoute,
+    m: &Fake,
+    named: &Loads,
+    stop: bool,
+    in_use: Option<&str>,
+) -> (Result<(), NotPrepared>, Vec<Step>) {
+    let mut steps = vec![];
+    let got = r.unload_others(
+        m,
+        named,
+        false,
+        &AtomicBool::new(stop),
+        &mut |s| steps.push(s),
+        &|_| in_use.map(str::to_string),
+    );
+    (got, steps)
 }
 
 fn press(
@@ -163,16 +216,8 @@ fn press(
     named: &[&str],
     stop: bool,
 ) -> (Result<(), NotPrepared>, Vec<Step>) {
-    // The card named the other model (and, in a doctored transcript, ours).
-    let named = Named {
-        models: vec![OTHER.into(), QWEN.into()],
-        instances: named.iter().map(|s| s.to_string()).collect(),
-    };
-    let mut steps = vec![];
-    let got = r.unload_others(m, &named, false, &AtomicBool::new(stop), &mut |s| {
-        steps.push(s)
-    });
-    (got, steps)
+    let named = pairs(m, named);
+    press_pairs(r, m, &named, stop, None)
 }
 
 #[test]
@@ -259,7 +304,7 @@ fn at_most_eight_models_are_named_and_only_their_loads_offered() {
     let keys: Vec<String> = (0..10).map(|n| format!("acme/m{n}")).collect();
     let mut list = vec![model(QWEN, &[])];
     list.extend(keys.iter().map(|k| model(k, &[k])));
-    let m = Fake::new(list, Some(100));
+    let m = Fake::new(list, Some(8_300));
     let (models, instances, _) = named(start(&mut route(), &m));
     assert_eq!(models, keys[..8]);
     assert_eq!(instances, keys[..8]);
@@ -317,7 +362,8 @@ fn an_unload_that_fails_or_runs_out_of_time_says_so_and_stops_there() {
             got,
             Err(NotPrepared::Refused(Failure::UnloadFailed {
                 model: OTHER.into(),
-                server: "LM Studio".into()
+                server: "LM Studio".into(),
+                unloaded: vec![],
             }))
         );
         assert_eq!(m.runs(), ["unload one"], "no second try");
@@ -362,13 +408,86 @@ fn gaming_the_reservation_a_held_lock_no_tool_and_stop_unload_nothing() {
 }
 
 #[test]
-fn the_same_instance_id_on_a_model_the_card_did_not_name_is_left_alone() {
+fn an_instance_id_under_another_model_than_the_card_named_it_is_left_alone() {
     let m = Fake::new(
-        vec![model(QWEN, &[]), model("acme/unnamed", &["work"])],
+        vec![
+            model(QWEN, &[]),
+            model(OTHER, &["a"]),
+            model("acme/second", &["work"]),
+        ],
         Some(8_300),
     );
-    press(&mut route(), &m, &["work"], false).0.unwrap();
+    // Both models and the id are on the card, but not this pair.
+    let card: Loads = vec![
+        (OTHER.into(), "work".into()),
+        ("acme/second".into(), "gone".into()),
+    ];
+    press_pairs(&mut route(), &m, &card, false, None).0.unwrap();
     assert!(m.runs().is_empty(), "{:?}", m.runs());
+}
+
+#[test]
+fn a_load_another_conversation_is_using_unloads_nothing() {
+    let m = crowded();
+    let card = pairs(&m, &[OTHER]);
+    let (got, steps) = press_pairs(&mut route(), &m, &card, false, Some(OTHER));
+    assert_eq!(
+        got,
+        Err(NotPrepared::Refused(Failure::OtherLoaded {
+            models: vec![OTHER.into()],
+            loads: card,
+            can_unload: true,
+            server: "LM Studio".into(),
+            in_use: Some(OTHER.into()),
+        }))
+    );
+    assert!(steps.is_empty());
+    assert!(m.runs().is_empty(), "{:?}", m.runs());
+}
+
+#[test]
+fn a_failure_part_way_says_which_models_did_unload() {
+    let m = Fake::new(
+        vec![
+            model(QWEN, &[]),
+            model(OTHER, &["a"]),
+            model("acme/second", &["b"]),
+        ],
+        Some(8_300),
+    );
+    *m.fails.borrow_mut() = Some("b".into());
+    assert_eq!(
+        press(&mut route(), &m, &["a", "b"], false).0,
+        Err(NotPrepared::Refused(Failure::UnloadFailed {
+            model: "acme/second".into(),
+            server: "LM Studio".into(),
+            unloaded: vec![OTHER.into()],
+        }))
+    );
+}
+
+#[test]
+fn a_load_too_small_to_make_room_is_never_blamed() {
+    // 300 MiB of another program's beside 1,000 MiB free: unloading it can't help.
+    let mut small = model("acme/embed", &["acme/embed"]);
+    small["size_bytes"] = json!(314572800u64);
+    let m = Fake::new(vec![model(QWEN, &[]), small.clone()], Some(1_000));
+    let mut r = route();
+    assert!(
+        matches!(
+            start(&mut r, &m),
+            Err(NotPrepared::Refused(Failure::NoFit {
+                free_mib: 1_000,
+                ..
+            }))
+        ),
+        "no card about it"
+    );
+    // A size the server doesn't say counts as one that could help.
+    small.as_object_mut().unwrap().remove("size_bytes");
+    let m = Fake::new(vec![model(QWEN, &[]), small], Some(1_000));
+    assert_eq!(named(start(&mut route(), &m)).0, ["acme/embed"]);
+    assert!(m.log().is_empty(), "{:?}", m.log());
 }
 
 #[test]

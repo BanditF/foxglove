@@ -79,7 +79,7 @@ use crate::live::{self, Input, NotStarted, Setup, StartJob, Started};
 use crate::memory::{self, Offer, Offering};
 use crate::page::{folder_name, heading, page_from, COMPOSER};
 use crate::route_local::warm::{self, Alarm, Server, Warm, Warmth};
-use crate::route_local::Named;
+use crate::route_local::Loads;
 use crate::route_local::{during_reservation, Readiness};
 use crate::route_local::{Cause, Memory, NotPrepared, Prepared, Reload, Short};
 use crate::store::{self, Entry, ModelPin, Pending, Store, TitleFrom};
@@ -459,9 +459,10 @@ pub struct Service {
     /// Starts asked for before that answer: they begin (or are refused) when it arrives, so a
     /// page opened during a game never loads a model in the first moments.
     deferred_starts: Vec<(Arc<Setup>, StartJob)>,
-    /// (#1848) The unload press being sent: taken by the start it makes, and dropped when that
-    /// press made none.
-    unload_press: Option<(String, Named)>,
+    /// (#1848) Unload presses whose start hasn't begun, by conversation: taken by that start
+    /// (at once, or when room frees), and dropped when the turn ends first (Stop) or the
+    /// conversation is deleted.
+    unload_press: HashMap<String, Loads>,
     readiness: Readiness,
     /// Conversations whose message waits for room (the live limit), oldest first.
     room: VecDeque<String>,
@@ -817,7 +818,7 @@ impl Service {
             why_get: None,
             games_get: None,
             deferred_starts: Vec::new(),
-            unload_press: None,
+            unload_press: HashMap::new(),
             readiness: Readiness::NotChecked,
             room: VecDeque::new(),
             held: HashMap::new(),
@@ -3040,10 +3041,7 @@ impl Service {
             warm: if key { None } else { self.warm().cloned() },
             key,
             role: entry.role.clone(),
-            unload: self
-                .unload_press
-                .take_if(|(c, _)| c == id && !key)
-                .map(|(_, named)| named),
+            unload: self.unload_press.remove(id).filter(|_| !key),
         };
         if key {
             // The key is read from the hub for this start (its answer begins the start); the
@@ -3165,6 +3163,8 @@ impl Service {
 
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
+        // (#1848) A press still waiting for its start goes with the turn.
+        self.unload_press.remove(id);
         self.warm_turn_ended(id);
         self.quiet.clear(id);
         let Some(c) = self.convs.get_mut(id) else {
@@ -3363,6 +3363,9 @@ impl Service {
     pub fn on_input(&mut self, input: Input) {
         match input {
             Input::Hub(_) | Input::Wake => {}
+            Input::LoadsInUse { except, loads, ack } => {
+                let _ = ack.send(self.loads_in_use(&except, &loads));
+            }
             Input::CloseIdle { except, ack } => {
                 self.close_idle_engines(&except);
                 let _ = ack.send(());
@@ -3776,23 +3779,58 @@ impl Service {
             .and_then(|c| c.thread.turns.get(turn))
             .and_then(|t| match &t.end {
                 Some(TurnEnd::Failed(Failure::OtherLoaded {
-                    models,
-                    instances,
+                    loads,
                     can_unload: true,
                     ..
-                })) => Some(Named {
-                    models: models.clone(),
-                    instances: instances.clone(),
-                }),
+                })) => Some(loads.clone()),
                 _ => None,
             })
             .ok_or_else(|| RpcError::new(code::UNSUPPORTED, "no such control"))?;
-        self.unload_press = Some((id.to_string(), named));
+        self.unload_press.insert(id.to_string(), named);
         let sent = self.retry_turn(id, turn);
-        // A start that didn't begin now (refused, or waiting for room) takes no press with it:
-        // the card comes back and the user presses again.
-        self.unload_press = None;
+        // The press stays with a start that waits for room; one that was refused, or that made
+        // no start, takes none with it.
+        if sent.is_err() || !self.room.iter().any(|r| r == id) {
+            self.unload_press.remove(id);
+        }
         sent
+    }
+
+    /// (#1848) The model of `loads` that another conversation than `except`'s is starting or
+    /// replying with on this PC, if any. An idle conversation holds nothing: its next Send
+    /// checks its model and loads it again (SD1). One waiting for room uses nothing yet.
+    fn loads_in_use(&self, except: &str, loads: &[(String, String)]) -> Option<String> {
+        let spec = self.warm()?.roles().spec();
+        for (id, r) in &self.runners {
+            if id == except || r.key {
+                continue;
+            }
+            let busy = self.warm_turns.contains_key(id)
+                || self.reloading.contains_key(id)
+                || self
+                    .convs
+                    .get(id)
+                    .is_some_and(|c| matches!(c.phase, Phase::Starting | Phase::Working));
+            if !busy {
+                continue;
+            }
+            let used = match &r.prepared {
+                Some(p) => loads
+                    .iter()
+                    .find(|(m, i)| *i == p.api_id || (!p.own && *m == p.model)),
+                // Still starting: a loaded model of its role is the one it would use.
+                None => {
+                    let role = self.role_of(id);
+                    loads.iter().find(|(m, _)| {
+                        spec.entry_for(m).is_some() && spec.serves(m, role.as_deref())
+                    })
+                }
+            };
+            if let Some((model, _)) = used {
+                return Some(model.clone());
+            }
+        }
+        None
     }
 
     /// Retry on the paused line: the mode or the model is set back.
@@ -4147,6 +4185,7 @@ impl Service {
         // Its engine ends first: a message waiting for room is let go, a start is stopped,
         // and an engine still closing or starting is waited for (review 1767 S1).
         self.room.retain(|r| r != &id);
+        self.unload_press.remove(&id);
         let key = Route::of(&entry.route) == Route::Key;
         let runner = self.runners.remove(&id);
         self.lifecycle.closed(&id);

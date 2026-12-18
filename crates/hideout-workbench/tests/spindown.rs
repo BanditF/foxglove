@@ -888,7 +888,7 @@ fn crowded(w: &World) {
         .models
         .lock()
         .unwrap()
-        .push(json!({"key": "acme/other", "size_bytes": 20u64 << 30,
+        .push(json!({"key": "acme/other", "size_bytes": 30u64 << 30,
         "loaded_instances": [{"id": "acme/other", "config": {"context_length": 8192}}]}));
     *w.machine.free.lock().unwrap() = Some(2_000);
     *w.machine.free_after_unload.lock().unwrap() = Some(30_000);
@@ -903,10 +903,14 @@ fn refused_as_other_loaded(app: &mut Service, id: &str, turn: usize) {
     until(app, "the card", |a| end_of(a, id, turn).is_some());
     match end_of(app, id, turn) {
         Some(TurnEnd::Failed(Failure::OtherLoaded {
-            instances,
+            loads,
             can_unload: true,
+            in_use: None,
             ..
-        })) => assert_eq!(instances, ["acme/other"]),
+        })) => assert_eq!(
+            loads,
+            [("acme/other".to_string(), "acme/other".to_string())]
+        ),
         other => panic!("{other:?}"),
     }
 }
@@ -971,4 +975,156 @@ fn a_press_while_gaming_unloads_nothing() {
     until(&mut app, "the refusal", |a| end_of(a, &id, 1).is_some());
     assert_eq!(end_of(&app, &id, 1), Some(TurnEnd::Failed(Failure::Gaming)));
     assert!(w.machine.runs().is_empty(), "{:?}", w.machine.runs());
+}
+
+/// The words of the newest turn's card, as the page draws them.
+fn card(app: &Service, id: &str) -> String {
+    let c = app.conversation(id).unwrap();
+    match c.thread.turns.last().and_then(|t| t.end.clone()) {
+        Some(TurnEnd::Failed(f)) => hideout_workbench::page::failure_words_for(&f, "Claude", false),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A second conversation, on the quick helper.
+fn send_quick(app: &mut Service, w: &World, text: &str) -> String {
+    let out = hub(
+        app,
+        call("ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let id = answer(&out)["result"]["child"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let option = hideout_workbench::keyroute::role_option(Some("quick helper"), QUICK);
+    let out = hub(app, event(&id, "wb-route", "change", json!(option)));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    let out = hub(
+        app,
+        event(&id, "wb-pick", "picked", json!(w.den.display().to_string())),
+    );
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    send(app, &id, text);
+    id
+}
+
+const QUICK: &str = "inkling-2-mini";
+
+/// Another app holds the deep thinker; the quick helper is on disk; no room for both.
+fn held_by_another_app(w: &World) {
+    w.machine
+        .models
+        .lock()
+        .unwrap()
+        .push(json!({"key": QUICK, "size_bytes": 17u64 << 30, "loaded_instances": []}));
+    w.machine.other_app_loads(MODEL, "theirs");
+    *w.machine.free.lock().unwrap() = Some(2_000);
+    *w.machine.free_after_unload.lock().unwrap() = Some(30_000);
+}
+
+#[test]
+fn a_load_another_conversation_replies_on_is_not_unloaded_until_that_reply_ends() {
+    let w = world("unload-inuse");
+    held_by_another_app(&w);
+    let sc = scenario(vec![vec![Step::Stall], vec![chunk("Two.")]]);
+    let (mut app, _) = app(&w, &sc);
+    visible(&mut app);
+    let first = send_new(&mut app, &w, "hold on");
+    until(&mut app, "the first reply to run", |a| {
+        a.conversation(&first)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Working)
+    });
+    let second = send_quick(&mut app, &w, "hello");
+    until(&mut app, "the card", |a| end_of(a, &second, 0).is_some());
+    let in_use = "Another conversation here is using qwen/qwen4-35b-a3b. Press Unload it and \
+                  try again when its reply ends.";
+    assert_eq!(card(&app, &second), in_use);
+    // Pressed all the same: nothing is unloaded, the card stays with its press.
+    assert!(press(&mut app, &second, "t0-unload").get("error").is_none());
+    until(&mut app, "the card again", |a| {
+        end_of(a, &second, 1).is_some()
+    });
+    assert_eq!(card(&app, &second), in_use);
+    assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
+    // The reply ends: the same press now unloads it.
+    assert!(press(&mut app, &first, "wb-stop").get("error").is_none());
+    until(&mut app, "the stop", |a| {
+        a.conversation(&first)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Ready)
+    });
+    assert!(press(&mut app, &second, "t1-unload").get("error").is_none());
+    // Pumped, not waited for: the start asks the app before it unloads.
+    until(&mut app, "the load", |_| !w.machine.of("load").is_empty());
+    until(&mut app, "the press's reply", |a| {
+        a.conversation(&second)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Working)
+    });
+    assert_eq!(
+        w.machine.of("unload"),
+        [["unload".to_string(), "theirs".to_string()]]
+    );
+}
+
+#[test]
+fn a_press_that_waits_for_room_is_kept_and_checked_again_when_it_runs() {
+    let w = world("unload-room");
+    crowded(&w);
+    let sc = scenario(vec![vec![Step::Stall]]);
+    // One engine at a time.
+    let (mut app, _) = app_with(&w, &sc, Some(Lifecycle::new(Duration::from_secs(3600), 1)));
+    let waiting = send_new(&mut app, &w, "hello");
+    refused_as_other_loaded(&mut app, &waiting, 0);
+    // Another conversation takes the only place (on the key-free local route, with room).
+    let free = w.machine.free.lock().unwrap().replace(40_000);
+    let busy = send_new(&mut app, &w, "hold on");
+    until(&mut app, "the other reply to run", |a| {
+        a.conversation(&busy)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Working)
+    });
+    *w.machine.free.lock().unwrap() = free;
+    assert!(press(&mut app, &waiting, "t0-unload")
+        .get("error")
+        .is_none());
+    assert!(app.conversation(&waiting).unwrap().waiting_room);
+    assert!(w.machine.of("unload").is_empty());
+    assert!(press(&mut app, &busy, "wb-stop").get("error").is_none());
+    // Pumped, not waited for: the start asks the app before it unloads.
+    until(&mut app, "the unload", |_| {
+        !w.machine.of("unload").is_empty()
+    });
+    until(&mut app, "the press's reply", |a| {
+        a.conversation(&waiting)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Working)
+    });
+    // Ours may be released too (the stopped conversation's load): only theirs is counted.
+    let theirs: Vec<_> = w
+        .machine
+        .of("unload")
+        .into_iter()
+        .filter(|r| !r[1].starts_with("hideout-workbench-"))
+        .collect();
+    assert_eq!(theirs, [["unload".to_string(), "acme/other".to_string()]]);
+}
+
+#[test]
+fn stop_on_a_waiting_press_drops_it() {
+    let w = world("unload-dropped");
+    crowded(&w);
+    let sc = scenario(vec![vec![Step::Stall]]);
+    let (mut app, _) = app_with(&w, &sc, Some(Lifecycle::new(Duration::from_secs(3600), 1)));
+    let waiting = send_new(&mut app, &w, "hello");
+    refused_as_other_loaded(&mut app, &waiting, 0);
+    let free = w.machine.free.lock().unwrap().replace(40_000);
+    let busy = send_new(&mut app, &w, "hold on");
+    until(&mut app, "the other reply to run", |a| {
+        a.conversation(&busy)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Working)
+    });
+    *w.machine.free.lock().unwrap() = free;
+    assert!(press(&mut app, &waiting, "t0-unload")
+        .get("error")
+        .is_none());
+    assert!(press(&mut app, &waiting, "wb-stop").get("error").is_none());
+    assert!(press(&mut app, &busy, "wb-stop").get("error").is_none());
+    assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
 }

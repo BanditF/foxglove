@@ -1132,46 +1132,58 @@ static LOADS: AtomicU64 = AtomicU64::new(0);
 
 /// Why a model wasn't used.
 enum Miss {
-    Missing { name: String },
-    NoFit { name: String, need: u64, free: u64 },
+    Missing {
+        name: String,
+    },
+    /// `least`: what the smallest size it could be loaded at needs.
+    NoFit {
+        name: String,
+        need: u64,
+        least: u64,
+        free: u64,
+    },
 }
 
-/// What one card about another program's loads named, and so all its press may unload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Named {
-    /// The listed ids of the models.
-    pub models: Vec<String>,
-    /// Their loads' instance ids.
-    pub instances: Vec<String>,
+/// Loads as (listed model id, instance id) pairs: what a card about another program's loads
+/// named, and so all its press may unload.
+pub type Loads = Vec<(String, String)>;
+
+/// Asked with loads about to be unloaded: the model among them another conversation of this app
+/// is using, if any.
+pub type InUse<'a> = dyn Fn(&[(String, String)]) -> Option<String> + 'a;
+
+/// The models of `loads`, each once, in order.
+fn models_of_loads(loads: &[(String, String)]) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for (m, _) in loads {
+        if !models.contains(m) {
+            models.push(m.clone());
+        }
+    }
+    models
 }
 
 /// The most models the card about another program's loads names (and the press unloads).
 const MAX_OTHERS: usize = 8;
 
-/// The loads on the list that aren't ours and that the user's press could unload: the listed ids
-/// (in list order, each once) and their instance ids that pass [`id_ok`]. A model whose every
-/// other instance id fails is left out of both.
-fn others<'a>(list: &'a [Listed], ours: &BTreeSet<String>) -> (Vec<&'a str>, Vec<&'a str>) {
-    let (mut models, mut instances) = (Vec::new(), Vec::new());
+/// The loads on the list that aren't ours and that the user's press could unload: of at most
+/// [`MAX_OTHERS`] models in list order, the instances whose ids pass [`id_ok`].
+fn others(list: &[Listed], ours: &BTreeSet<String>) -> Loads {
+    let mut loads = Loads::new();
+    let mut models = 0;
     for l in list {
-        let theirs: Vec<&str> = l
+        let theirs: Vec<&String> = l
             .instances
             .iter()
             .filter(|i| !ours.contains(*i) && id_ok(i))
-            .map(String::as_str)
             .collect();
-        if theirs.is_empty() {
+        if theirs.is_empty() || models == MAX_OTHERS {
             continue;
         }
-        if !models.contains(&l.id.as_str()) {
-            if models.len() == MAX_OTHERS {
-                continue;
-            }
-            models.push(l.id.as_str());
-        }
-        instances.extend(theirs);
+        models += 1;
+        loads.extend(theirs.into_iter().map(|i| (l.id.clone(), i.clone())));
     }
-    (models, instances)
+    loads
 }
 
 /// What [`LocalRoute::pick`] chose.
@@ -1621,6 +1633,27 @@ impl LocalRoute {
         })
     }
 
+    /// About what unloading `loads` gives back, in MiB: each load at its data entry's need for
+    /// its context, and never less than its file's size. None when any of them can't be told.
+    fn freed_by(&self, list: &[Listed], loads: &[(String, String)]) -> Option<u64> {
+        loads
+            .iter()
+            .map(|(model, instance)| {
+                let l = list.iter().find(|l| l.id == *model)?;
+                let needs = self.spec.entry_for(model).and_then(|rs| {
+                    let ctx = l
+                        .contexts
+                        .iter()
+                        .find(|(i, _)| i == instance)
+                        .and_then(|(_, c)| *c)
+                        .unwrap_or(rs.everyday_context);
+                    self.spec.need_at(rs, l.size_mib, ctx)
+                });
+                needs.max(l.size_mib)
+            })
+            .try_fold(0u64, |sum, one| one.map(|o| sum.saturating_add(o)))
+    }
+
     /// The model and the context size to use from the server's list: the first route model of
     /// the asked role (G2: only that role's entries; none asked is the first role) on this PC
     /// that fits (or is loaded) at some step of the ladder, largest step first, with the fallback
@@ -1641,7 +1674,7 @@ impl LocalRoute {
     ) -> Result<Picked<'a>, Failure> {
         let mut misses = Vec::new();
         let mut free_read: Option<Option<u64>> = None;
-        let (other_models, other_instances) = others(list, &self.ours);
+        let theirs = others(list, &self.ours);
         // Another program has something loaded, whether or not its id could be unloaded.
         let others_loaded = list
             .iter()
@@ -1770,9 +1803,17 @@ impl LocalRoute {
                         // Not even its floor fits: the numbers said are for the everyday size.
                         let need = self.spec.need_mib(spec, e.size_mib);
                         if let (Some(need), Some(free)) = (need, free) {
+                            let least = self
+                                .spec
+                                .rungs_with(spec, None)
+                                .into_iter()
+                                .filter_map(|r| self.spec.need_at(spec, e.size_mib, r))
+                                .min()
+                                .map_or(need, |l| l.min(need));
                             misses.push(Miss::NoFit {
                                 name: e.id.clone(),
                                 need,
+                                least,
                                 free,
                             });
                         }
@@ -1804,20 +1845,34 @@ impl LocalRoute {
             });
         }
         let no_fit = misses.iter().find_map(|m| match m {
-            Miss::NoFit { name, need, free } => Some(Failure::NoFit {
+            Miss::NoFit {
+                name, need, free, ..
+            } => Some(Failure::NoFit {
                 model: name.clone(),
                 need_mib: *need,
                 free_mib: *free,
             }),
             Miss::Missing { .. } => None,
         });
-        // (#1848) Another program's model is in the way: say which, and offer to unload it.
-        if (no_fit.is_some() || crowded) && !other_instances.is_empty() {
+        // (#1848) Another program's model is in the way: say which, and offer to unload it. With
+        // a known reading only when giving its memory back could make room; else the numbers
+        // are the honest answer and nothing of another program's is put forward.
+        let could_help = || {
+            let freed = self.freed_by(list, &theirs);
+            misses.iter().any(|m| match m {
+                Miss::NoFit { least, free, .. } => {
+                    freed.is_none_or(|f| *least <= free.saturating_add(f))
+                }
+                Miss::Missing { .. } => false,
+            })
+        };
+        if !theirs.is_empty() && (crowded || could_help()) {
             return Err(Failure::OtherLoaded {
-                models: other_models.iter().map(|m| m.to_string()).collect(),
-                instances: other_instances.iter().map(|i| i.to_string()).collect(),
+                models: models_of_loads(&theirs),
+                loads: theirs,
                 can_unload: false,
                 server: self.spec.name.clone(),
+                in_use: None,
             });
         }
         // An unknown reading with no instance id the tool could be given: never "isn't on this
@@ -1830,9 +1885,10 @@ impl LocalRoute {
                     .map(|l| l.id.clone())
                     .take(MAX_OTHERS)
                     .collect(),
-                instances: vec![],
+                loads: vec![],
                 can_unload: false,
                 server: self.spec.name.clone(),
+                in_use: None,
             });
         }
         Err(no_fit.unwrap_or_else(|| Failure::ModelMissing {
@@ -1941,14 +1997,16 @@ impl LocalRoute {
                 .map_err(|f| match f {
                     Failure::OtherLoaded {
                         models,
-                        instances,
+                        loads,
                         server,
+                        in_use,
                         ..
                     } => Failure::OtherLoaded {
-                        can_unload: !instances.is_empty() && m.tool_present(),
+                        can_unload: !loads.is_empty() && m.tool_present(),
                         models,
-                        instances,
+                        loads,
                         server,
+                        in_use,
                     },
                     f => f,
                 })?;
@@ -2115,20 +2173,22 @@ impl LocalRoute {
     }
 
     /// (#1848) The user's press on the card that named another program's models: unloads the
-    /// loads in `named` (what that card held) and nothing else. Only ever called for
-    /// that press. Gaming mode, the reservation, a missing tool and Stop refuse it before anything
-    /// is unloaded; the list is read again under the GPU lock, and an instance is unloaded only if
-    /// it is named, still listed under a named model, not ours and passes [`id_ok`]. One that is
-    /// gone is skipped; a
-    /// load that appeared since is left alone. A server that stopped answering is left to the
-    /// ordinary start that follows, which says so.
+    /// loads in `named` (the pairs that card held) and nothing else. Only ever called for that
+    /// press. Gaming mode, the reservation, a missing tool and Stop refuse it before anything is
+    /// unloaded; the list is read again under the GPU lock, and an instance is unloaded only if
+    /// it is named with the model it is still listed under, is not ours and passes [`id_ok`].
+    /// One that is gone is skipped; a load that appeared since is left alone. `in_use` says
+    /// which of these another conversation of this app is starting or replying with: then
+    /// nothing is unloaded and the card comes back saying so. A server that stopped answering is
+    /// left to the ordinary start that follows, which says so.
     pub fn unload_others(
         &mut self,
         m: &dyn Machine,
-        named: &Named,
+        named: &[(String, String)],
         reserved_fact: bool,
         stop: &AtomicBool,
         on_step: &mut dyn FnMut(Step),
+        in_use: &InUse,
     ) -> Result<(), NotPrepared> {
         let held_off = |m: &dyn Machine| -> Option<Failure> {
             if m.gaming() {
@@ -2168,24 +2228,35 @@ impl LocalRoute {
         else {
             return Ok(());
         };
-        let theirs: Vec<(String, String)> = listed(&self.spec.list, &body)
+        let theirs: Loads = listed(&self.spec.list, &body)
             .into_iter()
-            .filter(|e| named.models.contains(&e.id))
             .flat_map(|e| {
                 let id = e.id;
                 e.instances
                     .into_iter()
-                    .filter(|i| named.instances.contains(i) && !self.ours.contains(i) && id_ok(i))
                     .map(move |i| (id.clone(), i))
+                    .filter(|p| named.contains(p))
             })
+            .filter(|(_, i)| !self.ours.contains(i) && id_ok(i))
             .collect();
-        for (id, instance) in &theirs {
+        let mut unloaded: Loads = Vec::new();
+        for (n, (id, instance)) in theirs.iter().enumerate() {
             // Gaming may begin while an earlier one unloads: nothing more is touched.
             if let Some(f) = held_off(m) {
                 return Err(f.into());
             }
             if stop.load(Ordering::SeqCst) {
                 return Err(NotPrepared::Stopped);
+            }
+            if let Some(model) = in_use(&theirs[n..]) {
+                return Err(Failure::OtherLoaded {
+                    models: models_of_loads(&theirs[n..]),
+                    loads: theirs[n..].to_vec(),
+                    can_unload: true,
+                    server,
+                    in_use: Some(model),
+                }
+                .into());
             }
             on_step(Step::Unloading { model: id.clone() });
             // The instance id is another program's: it is put in last, so nothing in it is ever
@@ -2201,9 +2272,14 @@ impl LocalRoute {
                 return Err(Failure::UnloadFailed {
                     model: id.clone(),
                     server,
+                    unloaded: models_of_loads(&unloaded)
+                        .into_iter()
+                        .filter(|u| u != id)
+                        .collect(),
                 }
                 .into());
             }
+            unloaded.push((id.clone(), instance.clone()));
             // The Workbench has no logger: stderr reaches its log file.
             eprintln!(
                 "workbench: unloaded another program's model on the user's press: {id} ({instance})"
