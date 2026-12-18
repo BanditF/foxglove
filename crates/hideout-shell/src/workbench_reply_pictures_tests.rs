@@ -272,7 +272,7 @@ fn stacked_captions_sit_by_their_own_picture() {
         b.frames();
         let pictures = rects_of(&b, Role::Image, caption);
         let captions = rects_of(&b, Role::Label, caption);
-        let buttons = rects_of(&b, Role::Button, "Save a copy\u{2026}");
+        let buttons = rects_of(&b, Role::Button, "Save a copy");
         assert_eq!((pictures.len(), captions.len()), (8, 8), "{ppp}");
         assert_eq!(buttons.len(), 8, "{ppp}");
         for k in 0..8 {
@@ -300,7 +300,8 @@ fn stacked_captions_sit_by_their_own_picture() {
 /// A picture's buttons don't make it a card that asks: the page stays at its end.
 #[test]
 fn pictures_with_buttons_leave_the_page_at_its_end() {
-    for page in ["more", "saved", "step", "reply"] {
+    // "linked" has a refused picture's line with Show file under it.
+    for page in ["more", "saved", "step", "reply", "linked"] {
         let b = shown(page, REVIEW);
         assert!(!b.says("Jump to latest"), "{page}: {:?}", b.said());
     }

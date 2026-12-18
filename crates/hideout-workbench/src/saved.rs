@@ -5,7 +5,8 @@
 //! - The bytes come from the conversation's record and pass the same checks as a shown picture
 //!   before anything is written.
 //! - The folder is fixed; it must pass [`pictures::check_folder`] (a plain folder on a fixed
-//!   drive, not a link).
+//!   drive, not a link), with no link or junction above it either
+//!   ([`pictures::no_link_on_the_way`]).
 //! - The name is the app's own words and the engine's shown name cleaned to letters, digits and a
 //!   few marks; the extension is the one of the format the bytes are, never one anybody said.
 //! - A file that is there is never written over: the next free `name (2)` is taken.
@@ -155,6 +156,7 @@ pub fn save(
         let bytes = checked(kind, data).ok_or(Failed::Picture)?;
         let ext = extension(&bytes).ok_or(Failed::Picture)?;
         let folder = pictures_root.ok_or(Failed::Folder)?.join(FOLDER);
+        pictures::no_link_on_the_way(&folder).map_err(|_| Failed::Folder)?;
         pictures::check_folder(&folder, true).map_err(|_| Failed::Folder)?;
         write_new(&folder, &stem(engine), ext, &bytes)
     })
@@ -165,6 +167,7 @@ pub fn save(
 pub fn check(path: &Path, name: &str, pictures_root: Option<&Path>) -> Result<(), Refusal> {
     let outside = || Refusal::Outside(name.to_string());
     let folder = pictures_root.ok_or_else(outside)?.join(FOLDER);
+    pictures::no_link_on_the_way(&folder).map_err(|_| outside())?;
     pictures::check_in(path, &folder, &EXTS).map_err(|why| match why {
         pictures::Refused::Missing => Refusal::Missing(name.to_string(), FOLDER_WORDS.to_string()),
         _ => outside(),
@@ -336,6 +339,34 @@ mod tests {
             Err(Failed::Folder)
         );
         assert_eq!(std::fs::read_dir(s.0.join("elsewhere")).unwrap().count(), 0);
+        // Removed first, so removing the scratch folder can't follow it.
+        let _ = std::fs::remove_dir(&link);
+    }
+
+    /// A junction above `Hideout` (it could lead to a network share): nothing is made or
+    /// written through it, and Show file asks nothing of what is behind it.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_above_the_folder_is_refused() {
+        let s = Scratch::new("above");
+        let real = s.0.join("elsewhere");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = s.0.join("Pictures");
+        crate::undo::tests::junction(&link, &real);
+        let png = b64(&picture(image::ImageFormat::Png));
+        for root in [link.clone(), link.join("deeper")] {
+            assert_eq!(
+                save(Some(&root), "Claude", PictureKind::Png, &png),
+                Err(Failed::Folder)
+            );
+        }
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        let there = save(Some(&real), "Claude", PictureKind::Png, &png).unwrap();
+        let through = link.join(FOLDER).join(there.file_name().unwrap());
+        assert!(matches!(
+            check(&through, "a", Some(&link)),
+            Err(Refusal::Outside(_))
+        ));
         // Removed first, so removing the scratch folder can't follow it.
         let _ = std::fs::remove_dir(&link);
     }

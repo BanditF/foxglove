@@ -83,7 +83,7 @@
                         "type": "button",
                         "id": "t0-0-p0-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-0-p0-cap"
                         }
                       }
@@ -336,7 +336,7 @@
                         "type": "button",
                         "id": "t0-1-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-1-cap"
                         }
                       }
@@ -476,7 +476,7 @@
                         "type": "button",
                         "id": "t0-1-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-1-cap"
                         }
                       }
@@ -609,7 +609,7 @@
                         "type": "button",
                         "id": "t0-1-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-1-cap"
                         }
                       }
@@ -893,7 +893,7 @@
                         "type": "button",
                         "id": "t0-0-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-0-cap"
                         }
                       }
@@ -942,7 +942,7 @@
                         "type": "button",
                         "id": "t0-1-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-1-cap"
                         }
                       }
@@ -991,7 +991,7 @@
                         "type": "button",
                         "id": "t0-2-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-2-cap"
                         }
                       }
@@ -1040,7 +1040,7 @@
                         "type": "button",
                         "id": "t0-3-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-3-cap"
                         }
                       }
@@ -1089,7 +1089,7 @@
                         "type": "button",
                         "id": "t0-4-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-4-cap"
                         }
                       }
@@ -1138,7 +1138,7 @@
                         "type": "button",
                         "id": "t0-5-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-5-cap"
                         }
                       }
@@ -1187,7 +1187,7 @@
                         "type": "button",
                         "id": "t0-6-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-6-cap"
                         }
                       }
@@ -1236,7 +1236,7 @@
                         "type": "button",
                         "id": "t0-7-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-7-cap"
                         }
                       }
@@ -1370,7 +1370,7 @@
                         "type": "button",
                         "id": "t0-0-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-0-cap"
                         }
                       }
@@ -1541,17 +1541,24 @@
                 }
               },
               {
-                "type": "row",
-                "id": "t0-2-buttons",
+                "type": "column",
+                "id": "t0-2-acts",
                 "props": {},
                 "children": [
                   {
-                    "type": "button",
-                    "id": "t0-2-show",
-                    "props": {
-                      "label": "Show file",
-                      "focus_after": "t0-2-line"
-                    }
+                    "type": "row",
+                    "id": "t0-2-buttons",
+                    "props": {},
+                    "children": [
+                      {
+                        "type": "button",
+                        "id": "t0-2-show",
+                        "props": {
+                          "label": "Show file",
+                          "focus_after": "t0-2-line"
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -1697,11 +1704,12 @@
                 }
               },
               {
-                "type": "label",
+                "type": "value",
                 "id": "t0-0-p0-saved",
                 "props": {
-                  "text": "Saved as Picture from Claude.png in Pictures\\Hideout.",
-                  "tone": "off"
+                  "value": "Saved as Picture from Claude.png in Pictures\\Hideout.",
+                  "tone": "off",
+                  "live": true
                 }
               },
               {
@@ -1718,7 +1726,7 @@
                         "type": "button",
                         "id": "t0-0-p0-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-0-p0-cap"
                         }
                       },
@@ -1769,11 +1777,12 @@
                 }
               },
               {
-                "type": "label",
+                "type": "value",
                 "id": "t0-1-note",
                 "props": {
-                  "text": "Couldn't save this picture. Check that this PC has free space and that you may add files to Pictures\\Hideout, then press Save a copy… again.",
-                  "tone": "attention"
+                  "value": "Couldn't save this picture. Check that this PC has free space and that you may add files to Pictures\\Hideout, then press Save a copy again.",
+                  "tone": "attention",
+                  "live": true
                 }
               },
               {
@@ -1790,7 +1799,7 @@
                         "type": "button",
                         "id": "t0-1-save",
                         "props": {
-                          "label": "Save a copy…",
+                          "label": "Save a copy",
                           "focus_after": "t0-1-cap"
                         }
                       }

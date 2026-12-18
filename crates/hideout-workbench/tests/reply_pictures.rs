@@ -355,7 +355,7 @@ fn ids(n: &Value, out: &mut Vec<String>) {
 }
 
 fn texts(n: &Value, out: &mut Vec<String>) {
-    for key in ["text", "label"] {
+    for key in ["text", "label", "value"] {
         if let Some(t) = n["props"][key].as_str() {
             out.push(t.to_string());
         }
@@ -1246,7 +1246,8 @@ fn press(app: &mut Service, panel: &str, node: &str) -> Value {
 
 fn text_of(tree: &Value, id: &str) -> String {
     let n = find(tree, id).unwrap_or_else(|| panic!("{id}: {tree:#}"));
-    n["props"]["text"].as_str().unwrap().to_string()
+    assert_eq!(n["props"]["live"], true, "said when it arrives: {n}");
+    n["props"]["value"].as_str().unwrap().to_string()
 }
 
 #[test]
@@ -1266,7 +1267,7 @@ fn save_a_copy_writes_the_pictures_bytes_and_show_file_selects_that_copy() {
     made(&mut app);
     let tree = last_tree(&flush(&mut app), &panel).unwrap();
     let save = find(&tree, "t0-0-p0-save").unwrap();
-    assert_eq!(save["props"]["label"], "Save a copy\u{2026}");
+    assert_eq!(save["props"]["label"], "Save a copy");
     assert_eq!(save["props"]["focus_after"], "t0-0-p0-cap");
     assert!(find(&tree, "t0-0-p0-show").is_none(), "nothing saved yet");
     assert!(!pictures.exists(), "nothing is written without a press");
@@ -1339,8 +1340,8 @@ fn a_copy_that_cannot_be_written_says_what_to_do() {
         assert_eq!(
             text_of(&tree, "t0-0-p0-note"),
             "Couldn't save this picture, because Hideout can't use the folder \
-             Pictures\\Hideout. Check that your Pictures folder is on this PC and that Hideout \
-             in it is an ordinary folder, then press Save a copy\u{2026} again."
+             Pictures\\Hideout. Check that your Pictures folder is on this PC and that neither \
+             it nor Hideout in it is a link to another place, then press Save a copy again."
         );
         assert!(find(&tree, "t0-0-p0-saved").is_none());
     }

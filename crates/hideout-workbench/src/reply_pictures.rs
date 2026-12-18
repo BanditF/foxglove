@@ -88,7 +88,7 @@ pub mod words {
         )
     }
     pub const SHOW_FILE: &str = crate::earlier::words::SHOW_FILE;
-    pub const SAVE: &str = "Save a copy\u{2026}";
+    pub const SAVE: &str = "Save a copy";
     /// A copy was written.
     pub fn saved(name: &str) -> String {
         format!("Saved as {name} in {}.", crate::saved::FOLDER_WORDS)
@@ -103,8 +103,8 @@ pub mod words {
             ),
             Failed::Folder => format!(
                 "Couldn't save this picture, because Hideout can't use the folder \
-                 {FOLDER_WORDS}. Check that your Pictures folder is on this PC and that Hideout \
-                 in it is an ordinary folder, then press {SAVE} again."
+                 {FOLDER_WORDS}. Check that your Pictures folder is on this PC and that neither \
+                 it nor Hideout in it is a link to another place, then press {SAVE} again."
             ),
             Failed::Write => format!(
                 "Couldn't save this picture. Check that this PC has free space and that you \
@@ -909,10 +909,10 @@ fn actions(id: &str, p: &Pic) -> Vec<Value> {
     let saved = p.acts.saved.as_ref().and_then(|f| f.file_name());
     if let Some(name) = saved {
         let line = words::saved(&name.to_string_lossy());
-        kids.push(toned(format!("{id}-saved"), line, "off"));
+        kids.push(said(format!("{id}-saved"), line, "off"));
     }
     if let Some(note) = &p.acts.note {
-        kids.push(toned(format!("{id}-note"), note.clone(), "attention"));
+        kids.push(said(format!("{id}-note"), note.clone(), "attention"));
     }
     let mut buttons = Vec::new();
     match &p.link {
@@ -926,13 +926,23 @@ fn actions(id: &str, p: &Pic) -> Vec<Value> {
         }
     }
     if !buttons.is_empty() {
-        let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
-        // In a column of its own: a picture's column with a row of buttons directly in it is
-        // drawn as a card that asks, which takes the page off its end for every new picture.
-        let acts = node("column", format!("{id}-acts"), json!({}));
-        kids.push(with_children(acts, vec![row]));
+        kids.push(button_row(id, buttons));
     }
     kids
+}
+
+/// A line that a screen reader says when it arrives: what a press came to.
+fn said(id: String, words: String, tone: &str) -> Value {
+    let props = json!({"value": words, "tone": tone, "live": true});
+    node("value", id, props)
+}
+
+/// A picture's row of buttons, in a column of its own: a picture's column with a row of buttons
+/// directly in it is drawn as a card that asks, which takes the page off its end.
+fn button_row(id: &str, buttons: Vec<Value>) -> Value {
+    let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
+    let acts = node("column", format!("{id}-acts"), json!({}));
+    with_children(acts, vec![row])
 }
 
 /// The node of the picture `key` (a step's when `step`) whose id is `id`: the picture with its
@@ -966,16 +976,14 @@ pub fn picture_node(
                 kids.extend(
                     l.note
                         .clone()
-                        .map(|n| toned(format!("{id}-note"), n, "attention")),
+                        .map(|n| said(format!("{id}-note"), n, "attention")),
                 );
-                kids.push(with_children(
-                    node("row", format!("{id}-buttons"), json!({})),
-                    vec![node(
-                        "button",
-                        format!("{id}-show"),
-                        json!({"label": words::SHOW_FILE, "focus_after": format!("{id}-line")}),
-                    )],
-                ));
+                let show = node(
+                    "button",
+                    format!("{id}-show"),
+                    json!({"label": words::SHOW_FILE, "focus_after": format!("{id}-line")}),
+                );
+                kids.push(button_row(id, vec![show]));
             }
             Some(column(kids))
         }
