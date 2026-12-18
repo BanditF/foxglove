@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Source lint: no test may open a real window, take focus, or start a visible console.
+"""Source lint: no test may open a real window, take focus, touch the user's input, crash on
+purpose, or start a visible console.
 
 Why: a test binary that creates a window while the user is in a game steals focus (2026-11-20).
+#2093: tests also must not send input, move or confine the cursor, capture the mouse, join another
+thread's input queue or hook input; and must not fail-fast (std::process::abort), which Windows
+Error Reporting records against the user's session. Script tests (scripts/**/test_*.py and
+test-*.ps1) are scanned for real input calls too.
 Tests run in this repo's gate, so a window-creating test must be `#[ignore = "creates a real
 window; ..."]` (run on purpose with FOXGLOVE_QUIET_DESKTOP=1 and --ignored), or be listed with a
 reason in scripts/window_tests_allowlist.txt after someone read it and saw it is window-free.
@@ -32,6 +37,21 @@ WINDOW = re.compile(
     r"run_native|run_simple_native|run_app_on_demand|pump_events|RegisterClassW?|"
     r"SetWindowPos|rfd|open::that)\b|EventLoop(Builder)?::|WindowBuilder|create_window\(|"
     r"ViewportBuilder::|\.run_app\("
+)
+# Input the user is using (#2093): synthetic input, the cursor, mouse capture, input-queue joins and
+# hooks. A test that ran one of these while the user plays could leave a key or button held, or
+# take the mouse away.
+INPUT = re.compile(
+    r"\b(SetCursorPos|SetPhysicalCursorPos|ClipCursor|BlockInput|SetCapture|ReleaseCapture|"
+    r"AttachThreadInput|LockSetForegroundWindow|SetActiveWindow|SetWindowsHookExW?|"
+    r"RegisterHotKey|SendKeys)\b"
+)
+# A crash the test means to cause (#2093): std::process::abort is a fail-fast (0xc0000409) that
+# Windows Error Reporting records and may show a dialog for on the user's desktop. A fake child
+# that must die abruptly ends itself with TerminateProcess instead (no exception, no report).
+CRASH = re.compile(
+    r"\bprocess::abort\s*\(|\bintrinsics::abort\b|\bRaiseFailFastException\b|\b__fastfail\b|"
+    r"\bDebugBreak\s*\(|\bRaiseException\s*\("
 )
 SPAWN = re.compile(r"\bCommand::new\(|\bCommand::new\b")
 NO_WINDOW = re.compile(r"CREATE_NO_WINDOW|creation_flags|0x0800_0000|FOXGLOVE_QUIET_DESKTOP")
@@ -97,6 +117,10 @@ def scan(path: str, text: str, allow=frozenset()):
         kind = None
         if WINDOW.search(code):
             kind = "window"
+        elif INPUT.search(code):
+            kind = "input"
+        elif CRASH.search(code):
+            kind = "crash"
         elif SPAWN.search(code) and not file_spawn_ok:
             kind = "spawn"
         if not kind:
@@ -124,6 +148,33 @@ def scan(path: str, text: str, allow=frozenset()):
     return hits
 
 
+# The script tests the gate runs (scripts/**/test_*.py, scripts/**/test-*.ps1): no real input call.
+# A mock's attribute (`user32.SendInput.return_value`) is not a call; `name(` is.
+SCRIPT_INPUT = re.compile(
+    r"\b(SendInput|SetCursorPos|SetPhysicalCursorPos|keybd_event|mouse_event|ClipCursor|BlockInput|"
+    r"SetCapture|SetWindowsHookExW?|AttachThreadInput|SetForegroundWindow)\s*\(|"
+    r"\bSendKeys\b|\bdesktop\.(click|key|move)\s*\("
+)
+
+
+def scan_script(text: str):
+    hits = []
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.strip()
+        if line.startswith("#"):
+            continue
+        if SCRIPT_INPUT.search(line):
+            hits.append((n, line[:90]))
+    return hits
+
+
+def tracked_script_tests():
+    out = subprocess.check_output(
+        ["git", "ls-files", "scripts/*test_*.py", "scripts/*test-*.ps1"],
+        cwd=ROOT, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return [p for p in out.splitlines() if p]
+
+
 def tracked_rs():
     out = subprocess.check_output(["git", "ls-files", "*.rs"], cwd=ROOT, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     for p in out.splitlines():
@@ -146,6 +197,20 @@ def self_test():
     assert not scan("a.rs", prod)
     assert not scan("a.rs", text_only)
     assert len(scan("x/tests/b.rs", "fn a() { SetForegroundWindow(h); }\n")) == 1
+    # #2093: input, capture, hooks and intended crashes in tests
+    for call in ("SetCursorPos(0, 0);", "ClipCursor(Some(&r));", "BlockInput(true);",
+                 "SetCapture(h);", "AttachThreadInput(a, b, true);",
+                 "SetWindowsHookExW(WH_MOUSE_LL, p, None, 0);", "std::process::abort();",
+                 "RaiseFailFastException(None, None, 0);"):
+        text = "#[cfg(test)]\nmod t {\n    #[test]\n    fn a() { " + call + " }\n}\n"
+        assert len(scan("a.rs", text)) == 1, call
+        assert not scan("a.rs", text.replace("#[test]", "#[test]\n    #[ignore = \"x\"]")), call
+    assert scan("a.rs", "#[cfg(test)]\nmod t {\n    fn a() { std::process::abort(); }\n}\n")[0][2] == "crash"
+    assert not scan("a.rs", "fn main() { std::process::abort(); }\n")
+    assert scan_script("user32.SendInput(1, arr, n)\n") and scan_script("desktop.click(1, 2, 'x')\n")
+    assert scan_script("$w.SendKeys('a')\r\n")
+    assert not scan_script("user32.SetWindowsHookExW.return_value = hook\n")
+    assert not scan_script("# SendInput(1)\n") and not scan_script("desktop.absolute(1, 2, v)\n")
     print("self-test ok")
 
 
@@ -161,14 +226,26 @@ def main():
             continue
         for ln, fn, kind, src in scan(p, text, allow):
             bad.append(f"{p}:{ln} in fn {fn} ({kind}): {src}")
+    for p in tracked_script_tests():
+        if p in allow:
+            continue
+        try:
+            text = (ROOT / p).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for ln, src in scan_script(text):
+            bad.append(f"{p}:{ln} (input): {src}")
     if bad:
-        print("Tests that may create a window, take focus or start a visible console, not ignored or vetted:")
+        print("Tests that may create a window, take focus, send input, crash on purpose or start a visible console,")
+        print("not ignored or vetted:")
         for b in bad:
             print("  " + b)
         print(
             '\nFix: #[ignore = "creates a real window; set FOXGLOVE_QUIET_DESKTOP=1 and run with --ignored on a quiet desktop"],\n'
-            "child processes with .creation_flags(CREATE_NO_WINDOW), or (after reading it: no window, no focus)\n"
-            "a `path::fn` line with a reason in scripts/window_tests_allowlist.txt."
+            "child processes with .creation_flags(CREATE_NO_WINDOW), a fake child that must die abruptly ends itself\n"
+            "with TerminateProcess (not process::abort: a fail-fast goes to Windows Error Reporting), script tests mock\n"
+            "their input calls, or (after reading it: no window, no focus, no input) a `path::fn` line with a reason in\n"
+            "scripts/window_tests_allowlist.txt."
         )
         return 1
     print("window-test lint: ok")

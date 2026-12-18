@@ -174,7 +174,14 @@ mod tests {
                 }
                 writeln!(err, "the last words").unwrap();
                 if role == "crash" {
-                    std::process::abort();
+                    // Dies at once, nothing flushed or unwound, with a crash's exit code. Not
+                    // `std::process::abort`: that is a fail-fast (0xc0000409) which Windows Error
+                    // Reporting records, and may show, on the desktop of whoever runs the gate
+                    // (#2093). For the drain it is the same: the pipe end closes as the process goes.
+                    if let Ok(me) = crate::win::Process::open_to_end(std::process::id()) {
+                        me.kill(0xC000_0409);
+                    }
+                    std::process::exit(134);
                 }
             }
             "parent" => {
