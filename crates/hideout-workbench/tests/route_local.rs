@@ -2333,3 +2333,170 @@ fn a_measured_long_need_is_never_below_the_everyday_need() {
     assert_eq!(s.need_long(q, None, long(Some(41_000))), Some(41_000));
     assert!(s.long_mib_max > 28_200);
 }
+
+// ---- Two downloads match one model: a copy already in memory is used as it is ----
+
+const UNSLOTH: &str = "unsloth/qwen4-35b-a3b";
+
+/// The listing of #1848: two downloads match `*qwen4-35b-a3b*` (qwen/ 36 GB, unsloth/ 32 GB).
+/// `qwen/` sorts first, and no fallback model is listed.
+fn two_copies() -> Fake {
+    let m = Fake::new();
+    *m.models.borrow_mut() = vec![model(QWEN4, 36, false), model(UNSLOTH, 32, false)];
+    m
+}
+
+#[test]
+fn a_copy_of_the_model_loaded_by_another_program_is_used_as_it_is_not_loaded_again() {
+    // The reported case, with the real ids and the reading from the evidence: unsloth/ loaded
+    // at the full window, 8.1 GB showing free. No card, no load, no lock, no second copy.
+    let m = Fake {
+        free: Some(8_100),
+        ..two_copies()
+    };
+    m.set_loaded(UNSLOTH, Some(262_144));
+    let p = prepare(&mut route(), &m).0.expect("no refusal");
+    assert_eq!(
+        (p.model.as_str(), p.api_id.as_str(), p.own, p.short),
+        (UNSLOTH, UNSLOTH, false, None)
+    );
+    assert!(m.runs().is_empty() && m.locks.borrow().is_empty());
+    assert_eq!(m.free_reads.get(), 0, "no fit check for a loaded copy");
+    assert!(!m.is_loaded(QWEN4));
+    // Listed the other way round, and with the fallback model listed too: the same.
+    let m = Fake {
+        free: Some(8_100),
+        ..Fake::new()
+    };
+    *m.models.borrow_mut() = vec![
+        model(UNSLOTH, 32, false),
+        model(QWEN4, 36, false),
+        model(QWEN38, 17, false),
+    ];
+    m.set_loaded(UNSLOTH, Some(262_144));
+    let p = prepare(&mut route(), &m).0.expect("no refusal");
+    assert_eq!((p.model.as_str(), p.note), (UNSLOTH, None));
+    assert!(m.runs().is_empty());
+}
+
+#[test]
+fn a_loaded_copy_with_a_smaller_window_says_the_line_and_a_missing_reading_is_never_a_guess() {
+    let m = two_copies();
+    m.set_loaded(UNSLOTH, Some(32_768));
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!((p.model.as_str(), p.context), (UNSLOTH, 32_768));
+    assert_eq!(
+        p.short,
+        Some(Short {
+            asked: 262_144,
+            got: 32_768,
+            cause: Cause::Loaded
+        })
+    );
+    assert!(m.runs().is_empty());
+    // The server says nothing about its window: no window is set, nothing is claimed.
+    let m = two_copies();
+    m.set_loaded(UNSLOTH, None);
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(
+        (p.model.as_str(), p.context_known, p.short),
+        (UNSLOTH, false, None)
+    );
+}
+
+#[test]
+fn a_loaded_copy_of_ours_wins_over_another_programs_copy() {
+    // Ours (loaded by this route under our identifier) on unsloth/, another program's on qwen/.
+    let m = Fake {
+        free: Some(40_000),
+        ..Fake::new()
+    };
+    *m.models.borrow_mut() = vec![model(UNSLOTH, 32, false)];
+    let mut r = route();
+    let first = prepare(&mut r, &m).0.unwrap();
+    assert!(first.own && first.model == UNSLOTH);
+    m.models.borrow_mut().insert(0, model(QWEN4, 36, true));
+    let loads = m.count("load");
+    let p = prepare(&mut r, &m).0.unwrap();
+    assert_eq!(
+        (p.model.as_str(), p.api_id.as_str(), p.own),
+        (UNSLOTH, UNSLOTH, true)
+    );
+    assert_eq!(m.count("load"), loads);
+    assert_eq!(m.count("unload"), 0);
+}
+
+#[test]
+fn with_no_copy_loaded_the_first_by_id_is_used_as_before() {
+    let m = Fake {
+        free: Some(40_000),
+        ..two_copies()
+    };
+    let p = prepare(&mut route(), &m).0.unwrap();
+    assert_eq!(p.model, QWEN4);
+    assert_eq!(m.count("load"), 1);
+    assert!(m.is_loaded(QWEN4) && !m.is_loaded(UNSLOTH));
+    // Listed in the other order: still the first by id.
+    let m = Fake {
+        free: Some(40_000),
+        ..Fake::new()
+    };
+    *m.models.borrow_mut() = vec![model(UNSLOTH, 32, false), model(QWEN4, 36, false)];
+    assert_eq!(prepare(&mut route(), &m).0.unwrap().model, QWEN4);
+    // The same two downloads and 8.1 GB free: the fit check still refuses, with real numbers.
+    let m = Fake {
+        free: Some(8_100),
+        ..two_copies()
+    };
+    match prepare(&mut route(), &m).0 {
+        Err(Failure::NoFit {
+            need_mib, free_mib, ..
+        }) => assert_eq!((need_mib, free_mib), (28_200, 8_100)),
+        other => panic!("{other:?}"),
+    }
+    assert!(m.runs().is_empty());
+}
+
+#[test]
+fn a_different_model_loaded_or_one_not_matching_does_not_change_the_choice() {
+    // Another model is loaded (not a copy of the asked one): the fit check runs as before.
+    let m = Fake {
+        free: Some(8_100),
+        ..two_copies()
+    };
+    m.models
+        .borrow_mut()
+        .push(model("lmstudio-community/some-other-model", 20, true));
+    assert!(matches!(
+        prepare(&mut route(), &m).0,
+        Err(Failure::NoFit { .. })
+    ));
+    assert!(m.runs().is_empty());
+    // A loaded id that merely looks alike but does not match the pattern is not a copy.
+    let m = Fake {
+        free: Some(40_000),
+        ..two_copies()
+    };
+    m.models
+        .borrow_mut()
+        .push(model("unsloth/qwen4-35b-a3c", 32, true));
+    assert_eq!(prepare(&mut route(), &m).0.unwrap().model, QWEN4);
+}
+
+#[test]
+fn an_unreadable_or_empty_listing_changes_nothing_and_never_says_it_fits() {
+    let m = two_copies();
+    m.up.set(false);
+    match prepare(&mut route(), &m).0 {
+        Err(Failure::ServerDown { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(m.runs().is_empty());
+    let m = Fake::new();
+    m.models.borrow_mut().clear();
+    assert!(matches!(
+        prepare(&mut route(), &m).0,
+        Err(Failure::ModelMissing { .. })
+    ));
+    assert!(m.runs().is_empty());
+}
