@@ -40,19 +40,19 @@ pub(crate) fn asks(n: &Node) -> bool {
     n.props.get("focus_on_show") == Some(&Value::Bool(true))
 }
 
-/// The words of a `markdown` text that is one heading line, and whether it is the large one.
-pub(crate) fn heading(text: &str) -> Option<(&str, bool)> {
+/// The words of a `markdown` text that is one heading line, and its level (1 to 3). A heading
+/// with no words is not one.
+pub(crate) fn heading(text: &str) -> Option<(&str, usize)> {
     let mut lines = text.lines();
     let line = lines.next()?;
     if lines.next().is_some() {
         return None;
     }
-    if let Some(h) = line.strip_prefix("# ") {
-        return Some((h, true));
-    }
-    line.strip_prefix("## ")
-        .or(line.strip_prefix("### "))
-        .map(|h| (h, false))
+    ["# ", "## ", "### "]
+        .iter()
+        .zip(1..)
+        .find_map(|(mark, level)| Some((line.strip_prefix(mark)?, level)))
+        .filter(|(words, _)| !words.trim().is_empty())
 }
 
 /// The limits of one panel. A move or an announcement over one is dropped, never kept.
@@ -152,7 +152,8 @@ pub(crate) fn gate(g: &Gate, budget: &mut Budget, now: f64, at: (ViewportId, u64
     }
 }
 
-/// The heading or status line that was announced, or was not for a limit.
+/// The heading or status line that arrived: announced by its live region, or not (a limit, or
+/// the focus says it).
 #[derive(Clone, Debug, PartialEq)]
 struct Said {
     words: String,
@@ -372,14 +373,15 @@ pub(crate) fn arrive(
         id.to_string(),
         Said {
             words: words.to_string(),
-            said: verdict.says,
+            // The focus says the words: a live region too would have them read twice.
+            said: verdict.says && !verdict.moves,
             at,
         },
     );
 }
 
-/// Whether a `live` value may be a live region this draw: not while it says the words whose
-/// arrival was over the limit.
+/// Whether a `live` value may be a live region this draw: not while it says the words of an
+/// arrival that was over the limit or took the focus.
 pub(crate) fn status_is_live(view: &mut ViewState, id: &str, words: &str) -> bool {
     match view.show.said.get(id) {
         Some(s) if !s.said && s.words == words => false,
@@ -408,28 +410,33 @@ pub(crate) fn heading_is_live(view: &mut ViewState, ctx: &Context, id: &str, wor
     }
 }
 
-/// A one-line heading with `focus_on_show`, `(words, large, name)`: drawn as `markdown` draws
+/// A one-line heading with `focus_on_show`, `(words, level, name)`: drawn as `markdown` draws
 /// it, but it can hold the focus, and is announced when it appears.
 pub(crate) fn heading_ui(
     view: &mut ViewState,
     ui: &mut Ui,
     id: &str,
-    (words, large, name): (&str, bool, &str),
+    (words, level, name): (&str, usize, &str),
     fresh: bool,
     page: bool,
 ) {
-    let text = if large {
+    let text = if level == 1 {
         RichText::new(words).heading()
     } else {
         RichText::new(words).strong().size(16.0)
     };
-    let r = ui.add(egui::Label::new(text).sense(Sense::focusable_noninteractive()));
+    // Not selectable, so it has no click of its own for a key to press.
+    let label = egui::Label::new(text)
+        .selectable(false)
+        .sense(Sense::focusable_noninteractive());
+    let r = ui.add(label);
     if fresh {
         arrive(view, ui, &r, id, name, page);
     }
     let polite = heading_is_live(view, ui.ctx(), id, name);
     ui.ctx().accesskit_node_builder(r.id, |a| {
         a.set_role(egui::accesskit::Role::Heading);
+        a.set_level(level);
         if polite {
             a.set_live(egui::accesskit::Live::Polite);
         }
@@ -537,9 +544,18 @@ mod tests {
 
     #[test]
     fn a_heading_is_one_line() {
-        assert_eq!(heading("# Ask?"), Some(("Ask?", true)));
-        assert_eq!(heading("### Ask?\n"), Some(("Ask?", false)));
-        for no in ["Ask?", "# Ask?\nmore", "#### Ask?", "", "- # Ask?"] {
+        assert_eq!(heading("# Ask?"), Some(("Ask?", 1)));
+        assert_eq!(heading("## Ask?\r\n"), Some(("Ask?", 2)));
+        assert_eq!(heading("### Ask?\n"), Some(("Ask?", 3)));
+        for no in [
+            "Ask?",
+            "# Ask?\nmore",
+            "#### Ask?",
+            "",
+            "- # Ask?",
+            "# ",
+            "##   ",
+        ] {
             assert_eq!(heading(no), None, "{no:?}");
         }
     }

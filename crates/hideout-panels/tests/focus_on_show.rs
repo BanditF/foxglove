@@ -246,6 +246,11 @@ impl Window {
         self.settle();
     }
 
+    /// Whether a polite live region says `words` now.
+    fn is_live(&self, words: &str) -> bool {
+        self.live.iter().any(|(_, w)| w == words)
+    }
+
     fn times_heard(&self, words: &str) -> usize {
         self.heard.iter().filter(|h| *h == words).count()
     }
@@ -269,7 +274,9 @@ fn a_question_that_appears_takes_the_parked_focus() {
     w.park();
     w.patch(vec![add("root", card())]);
     assert_eq!(w.focus.1, Q);
-    assert_eq!(w.times_heard(Q), 1);
+    // The focus says it: a live region too would have it read twice.
+    assert!(!w.is_live(Q));
+    assert_eq!(w.times_heard(Q), 0);
     // From the question, Tab reaches the buttons in tree order.
     w.press(egui::Key::Tab);
     assert_eq!(w.focus.1, "Download");
@@ -417,7 +424,6 @@ fn moves_and_announcements_are_limited() {
         again(&mut w, &mut moves);
     }
     assert_eq!(moves, 1);
-    assert_eq!(w.times_heard(Q), 1);
     for _ in 0..3 {
         w.wait(10);
         again(&mut w, &mut moves);
@@ -428,6 +434,21 @@ fn moves_and_announcements_are_limited() {
     w.wait(10);
     again(&mut w, &mut moves);
     assert_eq!(moves, 4);
+}
+
+#[test]
+fn announcements_are_limited() {
+    let mut w = window!(usual());
+    w.click();
+    for _ in 0..4 {
+        w.patch(vec![add("root", card())]);
+        w.send(vec![remove("card")]);
+        w.frame(vec![]);
+    }
+    assert_eq!(w.times_heard(Q), 1);
+    w.wait(5);
+    w.patch(vec![add("root", card())]);
+    assert_eq!(w.times_heard(Q), 2);
 }
 
 #[test]
@@ -455,7 +476,7 @@ fn of_two_in_one_draw_the_first_takes_the_focus() {
     let two = column("two", vec![heading("a", "First?"), heading("b", "Second?")]);
     w.patch(vec![add("root", two)]);
     assert_eq!(w.focus.1, "First?");
-    assert_eq!(w.times_heard("First?"), 1);
+    assert_eq!(w.times_heard("First?"), 0);
     assert_eq!(w.times_heard("Second?"), 1);
 }
 
@@ -515,4 +536,60 @@ fn a_pop_out_behind_the_main_window_moves_nothing() {
     assert_eq!(w.focus.0, had);
     assert_ne!(w.focus.1, Q);
     assert_eq!(w.times_heard(Q), 1);
+}
+
+fn status(id: &str, words: &str) -> Value {
+    json!({"type": "value", "id": id,
+        "props": {"value": words, "live": true, "focus_on_show": true}})
+}
+
+fn words(id: &str, words: &str) -> Value {
+    json!({"op": "set", "node": id, "props": {"value": words}})
+}
+
+#[test]
+fn a_live_value_takes_the_parked_focus() {
+    let mut w = window!(usual());
+    w.park();
+    w.patch(vec![add("root", status("ask", "Ready to download"))]);
+    assert_eq!(w.focus.1, "Ready to download");
+    assert!(!w.is_live("Ready to download"));
+    assert_eq!(w.times_heard("Ready to download"), 0);
+    // New words are news.
+    w.patch(vec![words("ask", "Downloading")]);
+    assert_eq!(w.times_heard("Downloading"), 1);
+}
+
+#[test]
+fn a_live_value_over_the_limit_is_quiet_until_its_words_change() {
+    let mut w = window!(usual());
+    w.click();
+    w.patch(vec![add("root", status("a", "First"))]);
+    assert_eq!(w.times_heard("First"), 1);
+    w.patch(vec![add("root", status("b", "Second"))]);
+    w.wait(20);
+    assert!(!w.is_live("Second"));
+    assert_eq!(w.times_heard("Second"), 0);
+    w.patch(vec![words("b", "Third")]);
+    assert_eq!(w.times_heard("Third"), 1);
+}
+
+#[test]
+fn a_focused_question_never_turns_into_a_control() {
+    for kind in ["button", "text_input"] {
+        let mut w = window!(usual());
+        w.park();
+        w.patch(vec![add("root", status("ask", "Ready?"))]);
+        assert_eq!(w.focus.1, "Ready?");
+        let control = json!({"type": kind, "id": "ask", "props": {"label": "Download"}});
+        w.register("inst-1", column("root", vec![setup(), state(), control]));
+        w.settle();
+        w.frame(vec![egui::Event::Text("typed".into())]);
+        w.press(egui::Key::Enter);
+        w.press(egui::Key::Space);
+        let sent = w.host.take_events();
+        assert!(sent.is_empty(), "{kind}: {sent:?}");
+        let typed = w.host.view_mut(&w.page).text.get("ask").cloned();
+        assert_eq!(typed.unwrap_or_default(), "", "{kind}");
+    }
 }

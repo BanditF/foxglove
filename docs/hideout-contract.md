@@ -2042,12 +2042,15 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
     tree the panel showed in this hub run (an id that was not in the tree before, or came back
     after it left). A node in the first tree (the cached draw at start, §2.4, or the first
     registration), a re-registration that keeps the id, a patch that keeps it, a patch that only
-    adds the prop, and a page the user opens on it are not appearances. The hub acts in the first
+    adds the prop, and a page the user opens on it are not appearances, nor is a node that a
+    re-registration moves under another parent. The hub acts in the first
     draws of the appearance (the window `focus_after` already has), and never later: a node in a
     closed section, an unselected tab or a page that is not shown when it arrives is never
     focused, also when the user shows it later.
   - **Announced.** At its appearance the hub has a screen reader say the node's words (its `name`
-    when it has one) politely: it waits for what is being said, it does not interrupt.
+    when it has one) politely: it waits for what is being said, it does not interrupt. When the
+    focus moves to the node, the focus itself says them: the node is then no live region until
+    its words change, so they are not read twice.
   - **The focus moves only when all hold:** the panel is shown in front (its page or pop-out window
     is on screen and is the window with the system focus); no dialog, menu or list of the hub is
     open; the last input in that window was a key, not a pointer; and the keyboard focus is nowhere

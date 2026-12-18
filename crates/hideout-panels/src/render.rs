@@ -1032,8 +1032,9 @@ fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
     if n.kind == "button" || crate::show_focus::asks(n) {
         // egui numbers widgets by their place: without this a button that takes another's place
         // takes its keyboard focus too, and a press under way. So would a control that takes the
-        // place of words the hub focused (`focus_on_show`).
-        scope = scope.id_salt((&n.id, d.view.born(&n.id)));
+        // place of words the hub focused (`focus_on_show`). The kind is part of it: a node
+        // registered again as something else must not inherit the focus either.
+        scope = scope.id_salt((&n.id, d.view.born(&n.id), n.kind.as_str()));
     }
     let own_gap = d.own_gap.take();
     // A sizing pass (a new grid) draws nothing to focus: the arrival waits for the next.
@@ -1823,9 +1824,9 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         "markdown" => {
             let text = s(&p, "text").unwrap_or_default();
             match crate::show_focus::heading(text).filter(|_| crate::show_focus::asks(n)) {
-                Some((words, large)) => {
+                Some((words, level)) => {
                     let name = s(&p, "name").unwrap_or(words);
-                    let line = (words, large, name);
+                    let line = (words, level, name);
                     crate::show_focus::heading_ui(d.view, ui, &n.id, line, d.fresh, d.page);
                 }
                 None => markdown(ui, text),
