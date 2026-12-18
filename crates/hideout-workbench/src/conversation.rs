@@ -93,6 +93,10 @@ pub struct Conversation {
     pub thread: Thread,
     /// The start of its record was too long to read ([`crate::store::Store::read_record`]).
     pub cut: bool,
+    /// Turns from before the part that was read: empty, and never drawn.
+    pub turn_base: usize,
+    /// Show file on that start couldn't open File Explorer: the line that says where it is.
+    pub record_note: Option<String>,
     /// The engine's modes, current one as last known.
     pub modes: Option<Modes>,
     /// The models the route offers, current one set (from [`hideout_acp::Opened::models`]).
@@ -168,6 +172,8 @@ impl Conversation {
             session: None,
             thread: Thread::default(),
             cut: false,
+            turn_base: 0,
+            record_note: None,
             modes: None,
             models: None,
             safe_mode: safe_mode.to_string(),
@@ -291,8 +297,7 @@ impl Conversation {
                 let wanted = self
                     .only
                     .as_ref()
-                    // A record read from partway numbers its reply pictures from there.
-                    .map(|o| o.iter().any(|(k, i)| *i == id && (self.cut || *k == t.key)));
+                    .map(|o| o.iter().any(|(k, i)| *k == t.key && *i == id));
                 if wanted != Some(false) {
                     if wanted.is_none() {
                         self.jobs_chars += data.len();

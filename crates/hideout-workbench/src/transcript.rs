@@ -23,11 +23,12 @@
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
 
-use hideout_acp::model::{Answer, TurnEnd, Update, INTERRUPTED};
+use hideout_acp::model::{Answer, Item, Modes, Thread, Turn, TurnEnd, Update, INTERRUPTED};
 use hideout_acp::{CallError, EngineEvent};
 use serde_json::{json, Value};
 
 use crate::conversation::{Conversation, Ops, Phase};
+use crate::store::Record;
 
 /// The line for something the engine sent; None for what isn't kept (its stderr).
 pub fn event_line(ev: &EngineEvent) -> Option<Value> {
@@ -260,6 +261,140 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
     c.phase = Phase::Ready;
 }
 
+/// Past this a line with a picture in it is not parsed by [`Carried`].
+const PICTURE_LINE: usize = 64 * 1024;
+
+/// What a record says before the part of it that is read ([`crate::store::Store::read_record`]),
+/// gathered a line at a time: how many turns and reply pictures came first, what the engine
+/// runs cost, and the mode the user picked. Kept in [`Thread`]'s own terms, so that a page of
+/// the newest part reads as the whole record's would. Holds one turn at most.
+#[derive(Debug, Default)]
+pub struct Carried {
+    thread: Thread,
+    /// Turns let go of.
+    turns: usize,
+    pick: Option<String>,
+}
+
+impl Carried {
+    pub fn line(&mut self, raw: &[u8]) {
+        let Ok(text) = std::str::from_utf8(raw) else {
+            return;
+        };
+        if text.len() > PICTURE_LINE && text.contains(r#""type":"image""#) {
+            if text.contains(r#""sessionUpdate":"agent_message_chunk""#) {
+                self.thread.pictures_seen = self.thread.pictures_seen.saturating_add(1);
+            }
+            self.open_turn();
+        } else if let Ok(l) = serde_json::from_str::<Value>(text) {
+            self.event(&l);
+        }
+        self.trim();
+    }
+
+    fn event(&mut self, l: &Value) {
+        let out = l["dir"] == "out";
+        match l["kind"].as_str().unwrap_or_default() {
+            "opened" => {
+                self.thread.engine_began();
+                if let Some(m) = l["mode"].as_str() {
+                    self.thread.mode = Some(m.to_string());
+                }
+            }
+            "prompt" if out => {
+                if let Some(t) = l["text"].as_str() {
+                    self.thread.send(t);
+                }
+            }
+            "mode" if out => {
+                if let Some(m) = l["mode"].as_str() {
+                    self.pick = Some(m.to_string());
+                    self.thread.mode = self.pick.clone();
+                }
+            }
+            "update" => {
+                let u = Update::parse(&l["update"]);
+                if let Update::ConfigOptions(v) = &u {
+                    if let Some(m) = Modes::from_config_options(v) {
+                        self.thread.mode = Some(m.current);
+                    }
+                }
+                self.thread.update(&u);
+            }
+            "permission" => self.open_turn(),
+            "turn_end" if self.is_open() => {
+                let end = serde_json::from_value::<TurnEnd>(l["end"].clone())
+                    .unwrap_or_else(|_| TurnEnd::Stopped(INTERRUPTED.into()));
+                self.thread.end(end);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.thread.turns.last().is_some_and(|t| t.end.is_none())
+    }
+
+    fn open_turn(&mut self) {
+        if !self.is_open() {
+            self.thread.send("");
+        }
+    }
+
+    /// Only the newest turn, without its words, and its newest steps (a late word about one of
+    /// them must find it).
+    fn trim(&mut self) {
+        let t = &mut self.thread.turns;
+        if t.len() > 1 {
+            self.turns += t.len() - 1;
+            t.drain(..t.len() - 1);
+        }
+        if let Some(turn) = t.last_mut() {
+            turn.user.clear();
+            turn.items.drain(..turn.items.len().saturating_sub(32));
+            for i in &mut turn.items {
+                if let Item::Text(s) | Item::Thought(s) = i {
+                    s.clear();
+                }
+            }
+        }
+    }
+
+    /// Puts what came before into `c`, a conversation just made. Turns that are not read stand
+    /// as empty, ended ones, so that every turn keeps its number in the whole record.
+    /// `starts_at_prompt`: what is read begins with a message of the user's; if not, it goes
+    /// on with the newest turn counted here.
+    fn carry(&self, c: &mut Conversation, starts_at_prompt: bool) {
+        let open = usize::from(!starts_at_prompt && self.is_open());
+        let base = self.turns + self.thread.turns.len() - open;
+        c.cut = true;
+        c.turn_base = base;
+        c.thread.turns = (0..base)
+            .map(|_| Turn {
+                end: Some(TurnEnd::Stopped("end_turn".into())),
+                ..Turn::default()
+            })
+            .collect();
+        c.thread.usage = self.thread.usage.clone();
+        c.thread.cost_before = self.thread.cost_before;
+        c.thread.cost_run = self.thread.cost_run;
+        c.thread.pictures_seen = self.thread.pictures_seen;
+        if let Some(m) = &self.pick {
+            c.picked_mode(m);
+        }
+        c.thread.mode = self.thread.mode.clone();
+    }
+}
+
+/// [`fold`] of a record as it was read: what came before its part first.
+pub fn fold_record(c: &mut Conversation, record: &Record) {
+    if let Some(before) = &record.before {
+        let first = record.lines.first();
+        before.carry(c, first.is_some_and(|l| l["kind"] == "prompt"));
+    }
+    fold(c, &record.lines);
+}
+
 /// Whether the folded conversation's last turn has no end: the app stopped during it.
 pub fn open_turn(c: &Conversation) -> bool {
     c.thread.turns.last().is_some_and(|t| t.end.is_none())
@@ -318,6 +453,88 @@ mod tests {
         assert_eq!(read.session.as_deref(), Some("s1"));
         assert!(!open_turn(&read));
         assert!(event_line(&EngineEvent::Stderr("x".into())).is_none());
+    }
+
+    /// A record read from partway reads like the whole one: turn numbers, the cost of every
+    /// engine run, the mode the user picked and the pictures' numbers.
+    #[test]
+    fn a_cut_record_keeps_what_the_whole_one_says_about_the_conversation() {
+        use crate::store::Store;
+        let root = crate::store::tests::scratch("carried");
+        let mut st = Store::open(&root).0;
+        let id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        let update = |u: Value| json!({"dir": "in", "kind": "update", "update": u});
+        let cost = |amount: f64| {
+            update(
+                json!({"sessionUpdate": "usage_update", "used": 10, "size": 100,
+                          "cost": {"amount": amount, "currency": "USD"}}),
+            )
+        };
+        let picture = |data: String| {
+            update(json!({"sessionUpdate": "agent_message_chunk",
+                          "content": {"type": "image", "mimeType": "image/png", "data": data}}))
+        };
+        let end = || end_line(&TurnEnd::Stopped("end_turn".into()));
+        let events = [
+            opened_line("s", "new", Some("default")),
+            prompt_line("one"),
+            mode_line("plan"),
+            picture("A".repeat(100_000)),
+            cost(0.50),
+            end(),
+            opened_line("s", "load", Some("default")),
+            prompt_line("two"),
+            picture("AAAA".into()),
+            cost(0.25),
+            end(),
+            prompt_line("three"),
+            picture("BBBB".into()),
+            cost(0.40),
+            end(),
+        ];
+        for e in &events {
+            st.append(id, e).unwrap();
+        }
+        let read = |st: &Store| {
+            let mut c = Conversation::new(PathBuf::from("C:\\dev\\den"), "Claude", "default");
+            c.show_cost = true;
+            fold_record(&mut c, &st.read_record(id).unwrap());
+            c
+        };
+        let whole = read(&st);
+        assert_eq!(whole.user_mode.as_deref(), Some("plan"));
+        let line = crate::page::cost_line(&whole).unwrap();
+        assert_eq!(line["props"]["text"], "Cost so far: $0.90");
+        // From the third message, from the second, and from partway into the second turn.
+        let text = std::fs::read_to_string(st.transcript(id)).unwrap();
+        let from = |needle: &str| {
+            let at = text.find(needle).unwrap();
+            (text.len() - text[..at].rfind('\n').unwrap() - 1) as u64
+        };
+        for (limit, base) in [
+            (from(r#""text":"three""#), 2),
+            (from(r#""text":"two""#), 1),
+            (from(r#""data":"AAAA""#), 2),
+            (from(r#""amount":0.4"#), 2),
+        ] {
+            st.set_record_limit(limit);
+            let c = read(&st);
+            assert!(c.cut);
+            assert_eq!(c.turn_base, base, "{limit}");
+            assert_eq!(c.user_mode, whole.user_mode);
+            assert_eq!(c.intended_mode(), "plan");
+            assert_eq!(crate::page::cost_line(&c), Some(line.clone()), "{limit}");
+            assert_eq!(c.thread.pictures_seen, 3);
+            if c.turn_base == 2 && c.thread.turns.len() == 3 {
+                assert_eq!(c.thread.turns[2].items, whole.thread.turns[2].items);
+            }
+        }
+        // No message of the user's in what is read: the page still passes as a page.
+        st.set_record_limit(from(r#""data":"BBBB""#));
+        let c = read(&st);
+        assert_eq!((c.turn_base, c.thread.turns.len()), (2, 3));
+        assert_eq!(c.thread.turns[2].items, whole.thread.turns[2].items);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

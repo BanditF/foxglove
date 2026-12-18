@@ -930,16 +930,34 @@ pub const EARLIER: &str = "Earlier messages aren't shown here to keep the page q
 
 /// The words in place of the start of a record too long to read in full.
 pub const CUT_RECORD: &str = "This conversation has grown too long to show in full, so its \
-                              start is left out here. It is still kept on this PC. For a page \
-                              that shows everything, start a new conversation.";
+                              start is left out here. It is still kept on this PC.";
+/// The node id of the Show file button under [`CUT_RECORD`].
+pub const RECORD_SHOW: &str = "wb-record-show";
+
+/// Show file couldn't open File Explorer: where the conversation's record is.
+pub fn record_at(path: &str) -> String {
+    format!("Couldn't open File Explorer. The conversation is kept at {path}.")
+}
 
 /// The conversation's page from turn `first` on (a long conversation's page stays under the
 /// hub's caps). Nodes keep their turn's own number, so a card's buttons mean the same card
 /// whichever turns are drawn.
 pub fn page_from(c: &Conversation, first: usize) -> Value {
     let mut kids = header(c);
+    let first = first.max(c.turn_base);
     if c.cut {
         kids.push(toned("wb-earlier", CUT_RECORD, "off"));
+        if let Some(n) = &c.record_note {
+            kids.push(toned("wb-record-note", n.clone(), "attention"));
+        }
+        kids.push(with_children(
+            node("row", "wb-record-buttons", json!({})),
+            vec![node(
+                "button",
+                RECORD_SHOW,
+                json!({"label": crate::earlier::words::SHOW_FILE, "focus_after": "wb-earlier"}),
+            )],
+        ));
     } else if first > 0 {
         kids.push(toned("wb-earlier", EARLIER, "off"));
     }

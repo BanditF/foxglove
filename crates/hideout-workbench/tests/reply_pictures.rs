@@ -1027,6 +1027,45 @@ fn two_turns() -> Vec<Value> {
     finished(lines)
 }
 
+#[test]
+fn show_file_under_a_left_out_start_selects_the_record_and_says_where_it_is_if_it_cannot() {
+    let root = scratch("record-show");
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = shown.clone();
+    let mut app = app_with(&root, &two_turns());
+    app.set_reveal(std::sync::Arc::new(move |p| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        Err(io::Error::other("no"))
+    }));
+    let file = root
+        .join("data")
+        .join("transcripts")
+        .join(format!("{ID}.jsonl"));
+    app.set_record_limit(last_turn_bytes(&file));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    flush(&mut app);
+    hub(
+        &mut app,
+        call(
+            2,
+            "ui.event",
+            json!({"panel": panel, "node": "wb-record-show", "kind": "click", "value": null}),
+        ),
+    );
+    let until = Instant::now() + Duration::from_secs(30);
+    while shown.lock().unwrap().is_empty() && Instant::now() < until {
+        app.pump(Duration::from_millis(100));
+    }
+    app.pump(Duration::from_millis(500));
+    let tree = last_tree(&flush(&mut app), &panel).unwrap();
+    check_tree(&tree);
+    assert_eq!(*shown.lock().unwrap(), std::slice::from_ref(&file));
+    assert!(find(&tree, "wb-record-note").is_some(), "{tree:#}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The bytes of the record from its last message of the user's on.
 fn last_turn_bytes(file: &Path) -> u64 {
     let text = std::fs::read_to_string(file).unwrap();
@@ -1052,12 +1091,25 @@ fn a_record_too_long_to_read_opens_from_a_later_message_and_says_so() {
         find(&tree, "wb-earlier").unwrap()["props"]["text"],
         hideout_workbench::page::CUT_RECORD
     );
+    // The turn keeps its number in the whole record.
     assert_eq!(
-        find(&tree, "t0-you").unwrap()["props"]["text"],
+        find(&tree, "t1-you").unwrap()["props"]["text"],
         "Now the fox."
     );
-    assert!(find(&tree, "t1-you").is_none());
+    assert!(find(&tree, "t0-you").is_none());
+    assert!(find(&tree, hideout_workbench::page::RECORD_SHOW).is_some());
     assert_eq!(std::fs::read(&file).unwrap(), before, "never rewritten");
+    // Read from partway into that turn, with no message of the user's: still a page.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let at = text.rfind("\"agent_message_chunk\"").unwrap();
+    let from = text[..at].rfind('\n').unwrap() + 1;
+    app.set_record_limit((text.len() - from) as u64);
+    hub(&mut app, visibility(&panel, "closed"));
+    let out = hub(&mut app, call(2, "ui.child.open", json!({"panel": panel})));
+    let tree = out[0]["result"]["tree"].clone();
+    check_tree(&tree);
+    assert!(find(&tree, "wb-earlier").is_some());
+    assert!(find(&tree, "t1-you").is_some(), "{tree:#}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

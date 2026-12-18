@@ -688,7 +688,7 @@ fn count_nodes(v: &Value) -> usize {
 /// A conversation's tree, under the hub's caps: the newest turns that fit.
 pub fn conversation_tree(c: &Conversation) -> Value {
     let turns = c.thread.turns.len();
-    let mut first = 0;
+    let mut first = c.turn_base;
     loop {
         let tree = page_from(c, first);
         let fits = count_nodes(&tree) <= TREE_NODES
@@ -2242,15 +2242,11 @@ impl Service {
         // (W3-4b) The engine it began with: its title says so, and the cost so far is shown.
         c.key_route = Route::of(&e.route) == Route::Key;
         c.show_cost = c.key_route;
-        let lines = match self.store.read_record(&e.id) {
-            Ok((l, cut)) => {
-                c.cut = cut;
-                l
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        match self.store.read_record(&e.id) {
+            Ok(record) => transcript::fold_record(&mut c, &record),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => transcript::fold(&mut c, &[]),
             Err(err) => return Err(err),
-        };
-        transcript::fold(&mut c, &lines);
+        }
         if transcript::open_turn(&c) {
             let end = TurnEnd::Stopped(INTERRUPTED.into());
             if let Err(err) = self.store.append(&e.id, &transcript::end_line(&end)) {
@@ -3470,6 +3466,7 @@ impl Service {
             }
             Input::Pictures(made) => self.pictures_made(made),
             Input::PictureShown { id, key, outcome } => self.picture_shown(&id, &key, outcome),
+            Input::RecordShown { id, opened } => self.record_shown(&id, opened),
             Input::Generate(made) => {
                 self.sync_generate(false);
                 self.generate.made(made);
@@ -4966,6 +4963,7 @@ impl Service {
             ("wb-retry", "click") => self.retry_notice(&id),
             ("wb-mode", "change") => self.pick_mode(&id, &event.value),
             (memory::HEADER, "change") => self.memory_picked(&id, &event.value),
+            (crate::page::RECORD_SHOW, "click") => self.record_show(&id),
             (n, "click") => {
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);
