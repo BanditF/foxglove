@@ -1921,7 +1921,9 @@ mod tests {
         let linked = json!({"type": "image", "mimeType": "image/png", "uri": "file:///a.png"});
         let u = Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": linked}));
         assert_eq!(u, Update::AgentText(String::new()));
-        assert!(skipped_picture(&linked).unwrap().starts_with("image/png, 0 characters"));
+        assert!(skipped_picture(&linked)
+            .unwrap()
+            .starts_with("image/png, 0 characters"));
         // A step's picture is kept on the step, and is no words.
         let mut t = ToolCall::new("r");
         t.apply(&json!({"content": [{"type": "content", "content": img}]}));
