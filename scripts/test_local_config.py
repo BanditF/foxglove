@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import local_config as lc
 
@@ -11,7 +12,7 @@ class LocalConfigTest(unittest.TestCase):
         c = lc.load(env={}, files=[])
         self.assertEqual(c['keyboard']['left_serial'], '1E89EF085AA8A635')
         self.assertEqual(c['keyboard']['right_serial'], '35B4541F78DE9CF8')
-        ws = lc.workspace_of() or lc.REPO.parent
+        ws = lc.workspace_of()
         self.assertEqual(lc.get('workspace.root', env={}, files=[]), str(ws))
         self.assertEqual(lc.get('worktrees.root', env={}, files=[]), str(ws / 'worktrees'))
         self.assertEqual(lc.get('flash.rollback', env={}, files=[]),
@@ -36,6 +37,33 @@ class LocalConfigTest(unittest.TestCase):
             c = lc.load(env=env, files=files)
             self.assertEqual(c['keyboard']['left_serial'], 'BBBB')
             self.assertEqual(c['worktrees']['root'], 'E:/wt')
+
+    def test_without_git_a_linked_worktree_still_finds_the_main_checkout(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d)
+            gitdir = ws / 'main' / '.git' / 'worktrees' / 'wt'
+            tree = ws / 'worktrees' / 'wt'
+            gitdir.mkdir(parents=True)
+            tree.mkdir(parents=True)
+            (gitdir / 'commondir').write_text('../..\n', encoding='utf-8')
+            with mock.patch.object(lc.subprocess, 'run', side_effect=FileNotFoundError('git')):
+                for line in (gitdir.as_posix(), '../../main/.git/worktrees/wt'):
+                    (tree / '.git').write_text(f'gitdir: {line}\n', encoding='utf-8')
+                    found = lc.folder_defaults(repo=tree)
+                    self.assertEqual(found['workspace', 'root'], str(ws), line)
+                    self.assertEqual(found['flash', 'rollback'],
+                                     str(ws / 'firmware-358c3d0' / 'firmware'), line)
+                self.assertEqual(lc.workspace_of(ws / 'main'), ws, 'the main checkout itself')
+
+    def test_without_git_or_a_usable_dot_git_it_stops_and_says_what_to_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = Path(d)
+            with mock.patch.object(lc.subprocess, 'run', side_effect=FileNotFoundError('git')):
+                for text in (None, 'nonsense', 'gitdir: missing'):
+                    if text:
+                        (tree / '.git').write_text(text, encoding='utf-8')
+                    with self.assertRaisesRegex(RuntimeError, 'FOXGLOVE_ROLLBACK'):
+                        lc.folder_defaults(repo=tree)
 
     def test_an_empty_folder_in_a_local_toml_keeps_the_default(self):
         with tempfile.TemporaryDirectory() as d:

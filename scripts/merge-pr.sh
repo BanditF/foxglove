@@ -20,7 +20,11 @@ R=BanditF/foxglove
 # Where the worktrees are: FOXGLOVE_WORKTREES, else tools/local.toml (scripts/local_config.py),
 # else `worktrees` beside the main checkout.
 WT_ROOT=${FOXGLOVE_WORKTREES:-$(python "$(dirname "$0")/local_config.py" get worktrees.root 2>/dev/null)}
-[ -n "$WT_ROOT" ] || WT_ROOT=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)/../../worktrees
+if [ -z "$WT_ROOT" ]; then
+  gd=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir) && ws=$(cd "$gd/../.." && pwd) ||
+    { echo "cannot find the main checkout; set FOXGLOVE_WORKTREES" >&2; exit 1; }
+  WT_ROOT=$ws/worktrees
+fi
 WT_ROOT=$(cygpath -u "$WT_ROOT" 2>/dev/null || echo "$WT_ROOT")
 LOGS=${MERGE_PR_LOGS:-$WT_ROOT/.merge-logs}
 mkdir -p "$LOGS"

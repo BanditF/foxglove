@@ -63,16 +63,37 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def workspace_of(repo=REPO):
-    """The folder holding the main checkout (git's common dir's parent's parent), or None."""
+    """The folder holding the main checkout (git's common dir's parent's parent), or None.
+    Asks git; when git can't answer (not on PATH, "dubious ownership"), reads .git itself."""
     try:
         out = subprocess.run(
             ['git', '-C', str(repo), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
             capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError):
+        out = None
+    if out and out.returncode == 0 and out.stdout.strip():
+        common = Path(out.stdout.strip())
+    else:
+        common = common_dir_from_files(repo)
+    return common.parent.parent if common else None
+
+
+def common_dir_from_files(repo):
+    """The main checkout's .git folder, without git: `.git` itself, or for a linked worktree
+    what its `gitdir:` and that folder's `commondir` file name. None if neither says."""
+    dot = Path(repo) / '.git'
+    if dot.is_dir():
+        return dot
+    try:
+        line = dot.read_text(encoding='utf-8').strip()
+        if not line.startswith('gitdir:'):
+            return None
+        gitdir = Path(repo) / line[len('gitdir:'):].strip()
+        common = (gitdir / 'commondir').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
         return None
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    return Path(out.stdout.strip()).parent.parent
+    found = Path(os.path.normpath(gitdir / common))
+    return found if found.name == '.git' and found.is_dir() else None
 
 
 def candidates(env=os.environ, repo=REPO, workspace=None):
@@ -87,8 +108,15 @@ def candidates(env=os.environ, repo=REPO, workspace=None):
 
 
 def folder_defaults(workspace=None, repo=REPO):
-    """The folder defaults, under the folder holding the main checkout (or this checkout)."""
-    ws = Path(workspace or workspace_of(repo) or repo.parent)
+    """The folder defaults, under the folder holding the main checkout. Raises rather than
+    guess: a wrong rollback folder would be named in the flasher's rescue messages."""
+    ws = workspace or workspace_of(repo)
+    if not ws:
+        raise RuntimeError(
+            f"can't find the main checkout from {repo} (git didn't answer and .git doesn't say). "
+            'Set FOXGLOVE_WORKSPACE, FOXGLOVE_WORKTREES and FOXGLOVE_ROLLBACK, or the same keys '
+            'in tools/local.toml (see tools/local.example.toml).')
+    ws = Path(ws)
     return {('flash', 'rollback'): str(ws / 'firmware-358c3d0' / 'firmware'),
             ('workspace', 'root'): str(ws),
             ('worktrees', 'root'): str(ws / 'worktrees')}
@@ -148,6 +176,14 @@ def serials(env=os.environ, files=None):
 
 
 def main(argv):
+    try:
+        return run(argv)
+    except RuntimeError as e:
+        print(f'local_config: {e}', file=sys.stderr)
+        return 1
+
+
+def run(argv):
     if len(argv) == 3 and argv[1] == 'get':
         print(get(argv[2]))
         return 0
