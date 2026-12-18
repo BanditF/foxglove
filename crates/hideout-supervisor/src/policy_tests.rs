@@ -886,20 +886,87 @@ mod withdrawn_tests {
         );
     }
 
-    /// An on-demand module (`at_enable` false) is not launched by an Allow or Turn on, even
-    /// when it waited for the OK.
+    /// An on-demand module (`at_enable` false) whose start (an open of its page) was refused
+    /// only for the missing OK: the Turn on that follows the user's Allow starts it, as the open
+    /// asked (the Workbench after an update, 2026-12-18). Before, it stayed "Waits for your OK"
+    /// with its page on "Starting…", and no later open started it either (an open starts only
+    /// an idle module).
     #[test]
-    fn an_on_demand_module_that_waited_for_the_ok_is_not_started_by_enable() {
+    fn an_on_demand_module_whose_start_waited_for_the_ok_starts_after_the_allow() {
         let t = Instant::now();
         let mut p = Policy::new();
         known_slot(&mut p, ID, false, t);
+        let launches = |cmds: &[Cmd]| count(cmds, |c| matches!(c, Cmd::Launch { .. }));
+        // The page opens: the start is asked for, and refused for the missing OK.
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 1);
         p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(p.state(ID), Some(State::InstallFailed));
+        // The Allow, then its Turn on: the start goes ahead (the launch checks the OK again).
         let cmds = p.handle(Ev::Enable { id: ID.into() }, t);
-        assert_eq!(
-            count(&cmds, |c| matches!(c, Cmd::Launch { .. })),
-            0,
-            "{cmds:?}"
+        assert_eq!(launches(&cmds), 1, "{cmds:?}");
+        assert_eq!(p.state(ID), Some(State::Starting));
+    }
+
+    /// The same module, when the OK was given another way (Change..., the command line): the
+    /// next open of its page tries the start again. With the OK still missing the launch refuses
+    /// again, so it only reads "Waits for your OK" once more.
+    #[test]
+    fn an_open_tries_again_a_start_that_waited_for_the_ok() {
+        let t = Instant::now();
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        let launches = |cmds: &[Cmd]| count(cmds, |c| matches!(c, Cmd::Launch { .. }));
+        p.handle(Ev::Activate { id: ID.into() }, t);
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 1);
+        // Refused again: still waiting, and the next open tries once more.
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        assert_eq!(p.state(ID), Some(State::InstallFailed));
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 1);
+    }
+
+    /// What does not change: an on-demand module whose start never waited for the OK is not
+    /// launched by Turn on (it starts when it is needed); one that failed for another reason
+    /// is not started again by an open; safe mode holds every start.
+    #[test]
+    fn only_a_start_that_waited_for_the_ok_goes_ahead_after_it() {
+        let t = Instant::now();
+        let launches = |cmds: &[Cmd]| count(cmds, |c| matches!(c, Cmd::Launch { .. }));
+        // Off, turned on: idle until needed.
+        let mut p = Policy::new();
+        p.handle(
+            Ev::Known {
+                id: ID.into(),
+                name: "Art".into(),
+                enabled: false,
+                at_enable: false,
+                previous: None,
+            },
+            t,
         );
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        assert_eq!(p.state(ID), Some(State::Idle));
+        // A launch failure that is not the missing OK: an open starts nothing.
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        p.handle(Ev::Activate { id: ID.into() }, t);
+        p.handle(
+            Ev::LaunchFailed {
+                id: ID.into(),
+                reason: words::DIDNT_START.into(),
+            },
+            t,
+        );
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        // Safe mode: the Allow's Turn on and an open start nothing.
+        let mut p = Policy::new();
+        known_slot(&mut p, ID, false, t);
+        p.handle(Ev::Activate { id: ID.into() }, t);
+        p.handle(Ev::NeedsOk { id: ID.into() }, t);
+        p.safe_mode = true;
+        assert_eq!(launches(&p.handle(Ev::Enable { id: ID.into() }, t)), 0);
+        assert_eq!(launches(&p.handle(Ev::Activate { id: ID.into() }, t)), 0);
     }
 
     /// A missing OK raises no stopped or crash toast, and an Enable for one module never

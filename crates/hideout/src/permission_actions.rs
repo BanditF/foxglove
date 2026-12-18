@@ -331,7 +331,18 @@ fn present_first_run(
 /// checked and marked "Allowed before"; all else starts unchecked. Display only: Allow decides.
 /// An item with no switch has no box and no mark: `checked` is its untouched answer (#1534).
 pub fn build_dialog(home: &Path, id: &str, reason: Option<Reason>) -> Result<PermDialog, String> {
-    let reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
+    let mut reg = Registry::open_from_env(home).map_err(|e| format!("{e:?}"))?;
+    // A changed program whose grants are still recorded as allowed (its start was refused, and
+    // nothing has run the check that sends them back to waiting) would show a list without them,
+    // and the Allow would then be refused as "the list changed" (the Workbench after an update,
+    // 2026-12-18: "0 asked", then the list again). The same check Turn on and the Allow run is
+    // run first, so the dialog shows what the Allow is checked against. It only narrows: grants go
+    // back to waiting, nothing is allowed. A failure leaves it to the Allow's own check.
+    if reg.binding_void(id).is_some() {
+        if let Err(e) = reg.void_if_changed(id, &hideout_registry::catalogs::now_utc()) {
+            log::warn!("permissions: {id}: the changed app's grants were not checked ({e:?})");
+        }
+    }
     let v = reg.permission_view(id).map_err(|e| format!("{e:?}"))?;
     let after_void = v.void.is_some() || !v.last_choice.is_empty();
     // #1465: the app file changed under "Keep my OK": the Sensitive items that waited are shown

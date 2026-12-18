@@ -276,6 +276,194 @@ fn an_allow_starts_a_module_that_waited_for_the_ok_and_the_row_never_blames_a_cr
     drop(sup);
 }
 
+/// The Workbench after an update (2026-12-18): an app that starts when its page opens
+/// (`activation.on = ["open"]`), whose program changed. The open is refused for the missing OK;
+/// the dialog first shown with the old grants still recorded is refused once (list changed) and
+/// shows them again; the user allows everything but one optional item (a network host). The Turn
+/// on that follows the Allow must start it, with the declined item still declined and nothing
+/// granted that the dialog did not show. Before the fix it stayed "Waits for your OK".
+#[test]
+fn after_the_update_reviews_allow_an_app_that_starts_on_open_starts_with_one_item_declined() {
+    let (base, home, exe, id) = adopted_home("onopen");
+    let id = id.as_str();
+    // Starts on open, and asks for one network host the user will decline.
+    let manifest = home
+        .join("modules")
+        .join(id)
+        .join("1.0.0")
+        .join("module.toml");
+    let folder = base.join("manifest");
+    let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
+    let text = text.replace(
+        "permissions = [\"hub.notify\", \"ui.window\"]",
+        "permissions = [\"hub.notify\", \"ui.window\", \"net.connect:example.com:443\"]\n\
+         [activation]\non = [\"open\"]",
+    );
+    std::fs::write(folder.join("module.toml"), text).unwrap();
+    Registry::open(&home, true)
+        .unwrap()
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    assert!(std::fs::read_to_string(&manifest)
+        .unwrap()
+        .contains("[activation]"));
+    let hub = hub();
+    let sup = common::start(&home, hub.clone());
+    let list = || {
+        Registry::open_from_env(&home)
+            .unwrap()
+            .permission_list(id)
+            .unwrap()
+    };
+    let all = strs(&["hub.notify", "net.connect:example.com:443", "ui.window"]);
+    let mut shown: Vec<String> = list().items.iter().map(|i| i.raw.clone()).collect();
+    shown.sort();
+    assert_eq!(shown, all, "the first ask lists all three");
+    sup.grant_listed(id, list().code(), &all, &[], "dialog")
+        .unwrap();
+    Registry::open_from_env(&home)
+        .unwrap()
+        .stop_keeping(id)
+        .unwrap();
+    // Turned on: it waits to be needed. The page opens: it runs.
+    sup.turn_on(id).unwrap();
+    assert!(
+        sup.pid(id).is_none(),
+        "an app that starts on open started at Turn on"
+    );
+    sup.feed(Ev::Activate { id: id.into() });
+    let running = sup
+        .pid(id)
+        .map(|pid| Process::open(pid).unwrap())
+        .expect("the open did not start it");
+    // Hideout is closed, the app file is updated.
+    sup.turn_off(id).unwrap();
+    running.kill(1);
+    let _ = running.wait();
+    let mut bytes = std::fs::read(&exe).unwrap();
+    bytes.extend_from_slice(b"updated");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::fs::write(&exe, &bytes).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the file stayed locked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Registry::open_from_env(&home)
+        .unwrap()
+        .set_enabled(id, true)
+        .unwrap();
+    sup.feed(Ev::Enable { id: id.into() });
+    // The page opens: refused for the missing OK, worded as waiting.
+    sup.feed(Ev::Activate { id: id.into() });
+    assert!(sup.pid(id).is_none(), "started without the OK");
+    let fact = |k: &str| hub.read(|r| r.fact(&format!("module.{id}.{k}")).cloned());
+    assert_eq!(fact("failed"), Some(serde_json::json!("ok")));
+    // A dialog built before the old grants went back to waiting is refused once.
+    let stale = list();
+    assert_eq!(
+        sup.grant_listed(id, stale.code(), &[], &[], "dialog")
+            .unwrap_err(),
+        "permission.list_changed"
+    );
+    // The dialog shown again: everything, and the user leaves the network host unchecked.
+    let again = list();
+    let mut shown: Vec<String> = again.items.iter().map(|i| i.raw.clone()).collect();
+    shown.sort();
+    assert_eq!(shown, all);
+    let chosen = strs(&["hub.notify", "ui.window"]);
+    let declined = strs(&["net.connect:example.com:443"]);
+    let out = sup
+        .grant_listed(id, again.code(), &chosen, &declined, "dialog")
+        .unwrap();
+    assert_eq!(out.granted, chosen);
+    assert_eq!(out.declined, declined);
+    // The router holds what the Allow granted, never the declined item.
+    let held = hub.read(|r| r.module_grants(id));
+    assert_eq!(held, chosen, "the router's grants after the Allow");
+    let reg = Registry::open_from_env(&home).unwrap();
+    let m = &reg.inventory.modules[id];
+    assert_eq!(m.granted, chosen);
+    assert_eq!(m.declined_permissions, declined);
+    assert!(m.pending_permissions.is_empty());
+    // Fail closed: something running as the user writes an item the dialog never showed into
+    // inventory.json. The start that follows must not give it.
+    hideout_registry::inventory::Inventory::update(&home.join("inventory.json"), |inv| {
+        inv.modules
+            .get_mut(id)
+            .unwrap()
+            .granted
+            .push("facts.read:hub.gaming.games".to_string());
+    })
+    .unwrap();
+    // The Turn on that follows the Allow (the Apps page's Turn on... and the header's Review...):
+    // it starts now, with no second open and no Start again.
+    sup.turn_on(id).unwrap();
+    let state = fact("state");
+    let pid = sup
+        .pid(id)
+        .unwrap_or_else(|| panic!("not started after the Allow: {state:?}"));
+    assert!(sup.in_module_job(pid));
+    assert_ne!(fact("failed"), Some(serde_json::json!("ok")));
+    let held = hub.read(|r| r.module_grants(id));
+    assert_eq!(held, chosen, "widened by the file: {held:?}");
+    drop(sup);
+}
+
+/// The same app when the OK was given with nothing that turns it on (Change... on the Apps
+/// page): the next open of its page starts it. Before the fix only Start again did.
+#[test]
+fn an_open_after_the_allow_starts_an_app_whose_start_waited_for_the_ok() {
+    let (base, home, exe, id) = adopted_home("reopen");
+    let id = id.as_str();
+    let folder = base.join("manifest");
+    let text = std::fs::read_to_string(folder.join("module.toml")).unwrap();
+    std::fs::write(
+        folder.join("module.toml"),
+        format!("{text}[activation]\non = [\"open\"]\n"),
+    )
+    .unwrap();
+    Registry::open(&home, true)
+        .unwrap()
+        .register_adopted(&folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    let hub = hub();
+    let sup = common::start(&home, hub.clone());
+    let code = || {
+        Registry::open_from_env(&home)
+            .unwrap()
+            .permission_list(id)
+            .unwrap()
+            .code()
+            .to_string()
+    };
+    let all = strs(&["hub.notify", "ui.window"]);
+    sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
+    Registry::open_from_env(&home)
+        .unwrap()
+        .stop_keeping(id)
+        .unwrap();
+    sup.turn_on(id).unwrap();
+    let mut bytes = std::fs::read(&exe).unwrap();
+    bytes.extend_from_slice(b"updated");
+    std::fs::write(&exe, &bytes).unwrap();
+    sup.feed(Ev::Activate { id: id.into() });
+    assert!(sup.pid(id).is_none(), "started without the OK");
+    // Change...: the list is shown again and allowed; nothing turns it on.
+    let _ = sup.grant_listed(id, &code(), &[], &[], "dialog");
+    sup.grant_listed(id, &code(), &all, &[], "dialog").unwrap();
+    assert!(sup.pid(id).is_none(), "the Allow alone started it");
+    // The page opens again: it starts.
+    sup.feed(Ev::Activate { id: id.into() });
+    let state = hub.read(|r| r.fact(&format!("module.{id}.state")).cloned());
+    assert!(
+        sup.pid(id).is_some(),
+        "the open after the Allow did not start it: {state:?}"
+    );
+    drop(sup);
+}
+
 #[test]
 fn an_allow_widens_the_router_only_by_what_it_granted() {
     let (_base, home, _exe, id) = adopted_home("widen");

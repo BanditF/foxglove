@@ -565,6 +565,11 @@ struct Slot {
     needs_hub: bool,
     /// An update waiting to be swapped in (§7.6).
     update: Option<Update>,
+    /// The last start was asked for (an open, a call, a Turn on) and refused only because the
+    /// user's OK was missing ([`Ev::NeedsOk`]). Any other state ends it. For an app that starts
+    /// on demand, the start the user asked for then goes ahead once the OK is given (the Turn
+    /// on that follows the Allow, or the next open): the launch checks the OK again.
+    waits_ok: bool,
 }
 
 /// Why a rollback was asked for.
@@ -911,6 +916,8 @@ impl Policy {
             return;
         };
         s.state = state;
+        // Set again by `Ev::NeedsOk` after its own state change; any other state ends it.
+        s.waits_ok = false;
         // A look at an earlier copy belongs to the "Checking" row: any other state ends it.
         if state != State::InstallFailed {
             s.checking = None;
@@ -1392,6 +1399,7 @@ impl Policy {
                     quarantined: false,
                     needs_hub: false,
                     update: None,
+                    waits_ok: false,
                 });
                 s.name = name;
                 s.enabled = enabled;
@@ -1486,6 +1494,9 @@ impl Policy {
                     let line = words::WAITS_FOR_OK.to_string();
                     self.set_state(&id, State::InstallFailed, Some(line), &mut out);
                     publish(&mut out, format!("module.{id}.failed"), json!("ok"));
+                    if let Some(s) = self.slots.get_mut(&id) {
+                        s.waits_ok = true;
+                    }
                 }
             }
             Ev::NotInstalled { id, path } => {
@@ -1665,6 +1676,12 @@ impl Policy {
                 if let Some(s) = self.slots.get(&id) {
                     if s.enabled && s.state == State::Idle {
                         self.launch(&id, &mut out);
+                    } else if s.enabled && s.waits_ok {
+                        // A start that waited only for the user's OK is tried again by the next
+                        // open (the OK may have come from Change... or the command line, which
+                        // turn nothing on). The launch checks the OK again: still missing, it
+                        // only reads "Waits for your OK" once more.
+                        self.start_by_hand(&id, false, &mut out);
                     }
                 }
             }
@@ -1820,12 +1837,16 @@ impl Policy {
                         } else {
                             self.set_state(&id, State::Idle, None, &mut out);
                         }
-                    } else if s.at_enable
-                        && !held
-                        && matches!(s.state, State::InstallFailed | State::CrashStopped)
+                    } else if !held
+                        && ((s.at_enable
+                            && matches!(s.state, State::InstallFailed | State::CrashStopped))
+                            || s.waits_ok)
                     {
                         // The user's OK was given and the module turned on: it starts as Start
                         // again does. Safe mode, a withdrawn or blocked module start nothing.
+                        // A module that starts on demand starts here only when the start it was
+                        // asked for (an open, a call) waited for this OK; otherwise it waits to
+                        // be needed, as before.
                         self.start_by_hand(&id, false, &mut out);
                     }
                 }
