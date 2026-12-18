@@ -2944,6 +2944,45 @@ fn it_is_never_there_while_a_tool_a_card_or_compaction_runs_or_while_the_reply_c
 }
 
 #[test]
+fn a_deadline_older_than_a_pause_or_a_card_shows_no_line_when_it_comes() {
+    use hideout_workbench::conversation::Notice;
+    // A pause that began with no word from the engine (the deadline is still armed) is there
+    // when the deadline comes: no line, and lifting it later brings none back (the deadline
+    // fired once and is gone).
+    let (mut r, id) = quiet_rig("quiet-stale-pause", &silent(), true);
+    assert!(r.app.quiet_deadline(&id).is_some());
+    r.app.conversation_mut(&id).unwrap().notice = Some(Notice::ModelStuck {
+        left: "opus".into(),
+        back: "sonnet".into(),
+    });
+    r.app.wake(far());
+    assert!(!r.app.conversation(&id).unwrap().still_waiting);
+    r.app.conversation_mut(&id).unwrap().notice = None;
+    r.app.wake(far());
+    assert!(!r.app.conversation(&id).unwrap().still_waiting);
+    assert_ne!(state(&r, &id).0, STILL);
+
+    // The route is the same rule.
+    let (mut r, id) = quiet_rig("quiet-stale-route", &silent(), true);
+    r.app.conversation_mut(&id).unwrap().key_route = false;
+    r.app.wake(far());
+    assert!(!r.app.conversation(&id).unwrap().still_waiting);
+    assert_ne!(state(&r, &id).0, STILL);
+}
+
+#[test]
+fn wake_shows_no_line_for_a_conversation_that_is_not_working() {
+    // The phase guard of the rule, pinned: a deadline is armed, the phase is not Working.
+    for phase in [Phase::Ready, Phase::Starting, Phase::Closed] {
+        let (mut r, id) = quiet_rig("quiet-not-working", &silent(), true);
+        assert!(r.app.quiet_deadline(&id).is_some());
+        r.app.conversation_mut(&id).unwrap().phase = phase;
+        r.app.wake(far());
+        assert!(!r.app.conversation(&id).unwrap().still_waiting, "{phase:?}");
+    }
+}
+
+#[test]
 fn it_goes_at_the_end_of_the_turn_a_failure_and_at_the_press_of_stop() {
     let end = |r: &mut Rig, id: &str, end: TurnEnd| {
         let session = session_of(r, id);

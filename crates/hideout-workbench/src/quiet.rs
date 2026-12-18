@@ -49,18 +49,20 @@ impl Quiet {
         self.at.values().min().copied()
     }
 
-    /// The conversations whose deadline has come at `now`. Each is removed: it fires once.
+    /// The conversations whose deadline has come at `now`, the earliest first and by id when
+    /// two share one. Each is removed: it fires once.
     pub fn due(&mut self, now: Instant) -> Vec<String> {
-        let due: Vec<String> = self
+        let mut due: Vec<(Instant, String)> = self
             .at
             .iter()
             .filter(|(_, at)| **at <= now)
-            .map(|(id, _)| id.clone())
+            .map(|(id, at)| (*at, id.clone()))
             .collect();
-        for id in &due {
+        due.sort();
+        for (_, id) in &due {
             self.at.remove(id);
         }
-        due
+        due.into_iter().map(|(_, id)| id).collect()
     }
 }
 
@@ -102,5 +104,18 @@ mod tests {
         assert_eq!(q.next(), Some(t0 + secs(45)));
         assert_eq!(q.due(t0 + secs(45)), vec!["b".to_string()]);
         assert_eq!(q.next(), Some(t0 + secs(55)));
+    }
+
+    #[test]
+    fn due_comes_earliest_first_then_by_id() {
+        let t0 = Instant::now();
+        let mut q = Quiet::default();
+        q.arm("c", t0);
+        q.arm("b", t0 + secs(5));
+        q.arm("a", t0 + secs(5));
+        q.arm("z", t0 + secs(1));
+        q.arm("late", t0 + secs(100));
+        assert_eq!(q.due(t0 + secs(60)), ["c", "z", "a", "b"]);
+        assert_eq!(q.next(), Some(t0 + secs(145)));
     }
 }
