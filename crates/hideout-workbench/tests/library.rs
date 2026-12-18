@@ -15,6 +15,10 @@
 //! - Use for videos stores one id in `workbench.toml [generate]`, keeps every other key, and
 //!   says what to do next; a model the data doesn't list is refused as stale.
 //! - Show files asks the shell for the models folder only; a failure says where the files are.
+//! - A model says it is making a video, or that one waits for it, from the job store alone; a
+//!   file another model lists says so, only when it is here.
+//! - The delete plan keeps what another model on this PC needs, counts only what goes, and
+//!   looks at no file.
 //! - Every word is in the app's words, every control is named by its visible words.
 
 use std::collections::HashMap;
@@ -27,8 +31,10 @@ use foxglove_plugin::hideout::Session;
 use hideout_workbench::download::disk::{Disk, Part};
 use hideout_workbench::generate::files::Opener;
 use hideout_workbench::generate::page::Setup;
+use hideout_workbench::generate::store::{Busy, Detail, Job, Kind, State, Store as Jobs};
+use hideout_workbench::generate::words::Cause;
 use hideout_workbench::generate::Generate;
-use hideout_workbench::library::{Library, Sizes};
+use hideout_workbench::library::{plan, words, DeletePlan, Library, Sizes};
 use hideout_workbench::route_comfy::pin::Pin;
 use hideout_workbench::service::{Engine, Service, PANEL};
 use hideout_workbench::store::Store;
@@ -155,6 +161,39 @@ struct Rig {
 /// An app with pictures and videos on (`generate` is shown), the shipped pin with its models
 /// folder in a scratch folder, and the fake disk.
 fn rig_with(name: &str, generate: bool) -> Rig {
+    rig_jobs(name, generate, &[])
+}
+
+/// Writes one video job per `(state, model id)` into the store of `<data>\generate`.
+fn put_jobs(data: &Path, jobs: &[(State, &str)]) {
+    let mut store = Jobs::open(&data.join("generate"), true);
+    for (n, (state, model)) in jobs.iter().enumerate() {
+        let job = Job {
+            id: format!("g-{:016x}", n + 1),
+            kind: Kind::Video,
+            state: state.clone(),
+            title: "A lighthouse at dusk".into(),
+            at: 1_000 - n as u64,
+            opened: false,
+            width: 832,
+            height: 480,
+            seconds: Some(5),
+            sound: false,
+            file: None,
+            poster: None,
+            took: None,
+        };
+        let detail = Detail {
+            description: "A lighthouse at dusk".into(),
+            model_id: model.to_string(),
+            ..Detail::default()
+        };
+        store.put(job, Some(&detail)).unwrap();
+    }
+}
+
+/// [`rig_with`], with these jobs already in the store.
+fn rig_jobs(name: &str, generate: bool, jobs: &[(State, &str)]) -> Rig {
     let root = scratch(name);
     let data = root.join("data");
     let models = root.join("image-models");
@@ -169,6 +208,9 @@ fn rig_with(name: &str, generate: bool) -> Rig {
         .with_sizes(Arc::new(fake.clone()))
         .with_disk(Arc::new(fake.clone()))
         .with_opener(Arc::new(rec.clone()));
+    if !jobs.is_empty() {
+        put_jobs(&data, jobs);
+    }
     let mut g = Generate::new(&data.join("generate"), &root.join("outputs"), true);
     if generate {
         g = g.with_setup(Setup::Installed);
@@ -522,7 +564,7 @@ fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
     assert!(line(&sec, 0).contains(" · goes in "), "{}", line(&sec, 0));
     assert!(line(&sec, 0).contains(&models), "{}", line(&sec, 0));
     assert!(
-        line(&sec, 1).ends_with(" · on this PC"),
+        line(&sec, 1).ends_with(" · on this PC · also used by Wan 2.2 5B"),
         "{}",
         line(&sec, 1)
     );
@@ -542,7 +584,7 @@ fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
     let library = Library::new(Some(pin))
         .with_sizes(Arc::new(Fake::default()))
         .with_disk(Arc::new(r.fake.clone()));
-    let sec = library.section(&r.data).unwrap();
+    let sec = library.section(&r.data, &HashMap::new()).unwrap();
     assert_eq!(
         state(&sec, "wan-2-1-small"),
         "Not on this PC · size not known"
@@ -796,11 +838,260 @@ fn the_real_disk_counts_a_plain_file_of_the_pinned_size_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn tone(sec: &Value, model: &str) -> String {
+    prop(sec, &format!("wb-model-{model}-state"), "tone")
+}
+
+#[test]
+fn a_model_says_it_is_making_a_video_or_that_one_waits_for_it() {
+    const SMALL: &str = "wan-2-1-small";
+    let base = "On this PC · 9.1 GB · Used for videos";
+    let cases: [(State, &str, &str); 8] = [
+        (State::Making, " · Making a video now", "active"),
+        (State::Waiting, " · A video is waiting for it", "ok"),
+        (State::NeedsGo, " · A video is waiting for it", "ok"),
+        (State::Done, "", "ok"),
+        (State::Failed(Cause::Crashed), "", "ok"),
+        (State::Stopped, "", "ok"),
+        (State::StuckStop, "", "ok"),
+        (State::Cancelled, "", "ok"),
+    ];
+    for (n, (job, tag, want_tone)) in cases.into_iter().enumerate() {
+        let mut r = rig_jobs(&format!("busy-{n}"), true, &[(job.clone(), SMALL)]);
+        r.fake.have(&r.pin, &[SMALL]);
+        r.visible();
+        let sec = r.section().unwrap();
+        assert_eq!(state(&sec, SMALL), format!("{base}{tag}"), "{job:?}");
+        assert_eq!(tone(&sec, SMALL), want_tone, "{job:?}");
+        // Another model's job marks no other entry.
+        for other in ["minimax-h3", "wan-2-2-5b"] {
+            assert!(!state(&sec, other).contains("video is waiting"), "{job:?}");
+            assert!(!state(&sec, other).contains("Making"), "{job:?}");
+            assert_eq!(tone(&sec, other), "off", "{job:?}");
+        }
+        check_page(&format!("busy {job:?}"), &r.page());
+        r.done();
+    }
+    // A model not on this PC: a waiting video leaves its tone as it was.
+    let mut r = rig_jobs("busy-away", true, &[(State::Waiting, SMALL)]);
+    r.visible();
+    let sec = r.section().unwrap();
+    assert_eq!(
+        state(&sec, SMALL),
+        "Not on this PC · 9.2 GB to download · A video is waiting for it"
+    );
+    assert_eq!(tone(&sec, SMALL), "off");
+    r.done();
+}
+
+#[test]
+fn the_job_store_says_the_stronger_of_making_and_waiting_and_skips_a_job_with_no_model() {
+    let root = scratch("busy-map");
+    // The waiting job is the newer one in the first pair and the older one in the second.
+    put_jobs(
+        &root,
+        &[
+            (State::Waiting, "a"),
+            (State::Making, "a"),
+            (State::Making, "b"),
+            (State::NeedsGo, "b"),
+            (State::Waiting, "c"),
+            (State::Making, ""),
+            (State::Done, "d"),
+        ],
+    );
+    let busy = Jobs::open(&root.join("generate"), false).busy_models();
+    let want: HashMap<String, Busy> = [
+        ("a".to_string(), Busy::Making),
+        ("b".to_string(), Busy::Making),
+        ("c".to_string(), Busy::Waiting),
+    ]
+    .into();
+    assert_eq!(busy, want);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_shared_file_on_this_pc_says_which_other_model_lists_it() {
+    let mut r = rig("shared");
+    r.visible();
+    let lines = |sec: &Value| -> Vec<String> {
+        let mut all = Vec::new();
+        ids(sec, &mut all);
+        all.iter()
+            .filter(|i| i.contains("-file-"))
+            .map(|i| prop(sec, i, "text"))
+            .filter(|t| t.contains("also used by"))
+            .collect()
+    };
+    // Not here: no mark.
+    assert!(lines(&r.section().unwrap()).is_empty());
+    r.fake.have(&r.pin, &["wan-2-1-small"]);
+    r.visible();
+    let sec = r.section().unwrap();
+    // The one shared file, under both models that list it, each naming the other.
+    let marked = lines(&sec);
+    assert_eq!(marked.len(), 2, "{marked:?}");
+    let small = prop(&sec, "wb-model-wan-2-1-small-file-1", "text");
+    assert!(small.starts_with("umt5_xxl"), "{small}");
+    assert!(
+        small.ends_with(" · on this PC · also used by Wan 2.2 5B"),
+        "{small}"
+    );
+    let big = prop(&sec, "wb-model-wan-2-2-5b-file-1", "text");
+    assert!(
+        big.ends_with(" · on this PC · also used by Wan 2.1 small"),
+        "{big}"
+    );
+    assert_eq!(words::also_used_by(&[]), "");
+    assert_eq!(words::also_used_by(&["A", "B"]), " · also used by A and B");
+    assert_eq!(
+        words::also_used_by(&["A", "B", "C"]),
+        " · also used by A, B and C"
+    );
+    r.done();
+}
+
+/// The sizes of these downloads as the pin has them.
+fn sizes_of(pin: &Pin, ids: &[&str]) -> HashMap<String, u64> {
+    ids.iter()
+        .map(|id| {
+            let d = pin.downloads.iter().find(|d| d.id == *id).unwrap();
+            (d.id.clone(), d.bytes)
+        })
+        .collect()
+}
+
+fn going(p: &DeletePlan) -> Vec<&str> {
+    p.goes.iter().map(|g| g.file.as_str()).collect()
+}
+
+const SMALL_MODEL: &str = "wan-2-1-t2v-1-3b-model";
+const READER: &str = "wan-text-reader";
+const SMALL_PICTURE: &str = "wan-2-1-picture-decoder";
+const BIG_MODEL: &str = "wan-2-2-ti2v-5b-model";
+const BIG_PICTURE: &str = "wan-2-2-picture-decoder";
+
+#[test]
+fn the_delete_plan_keeps_what_another_model_on_this_pc_needs() {
+    let pin = Pin::shipped().unwrap();
+    let none = HashMap::new();
+    let small = |sizes: &HashMap<String, u64>| plan(&pin, sizes, None, &none, "wan-2-1-small");
+    let all = [SMALL_MODEL, READER, SMALL_PICTURE];
+    // The other model has nothing else here: it holds nothing back.
+    let sizes = sizes_of(&pin, &all);
+    let p = small(&sizes).unwrap();
+    assert_eq!(going(&p), all);
+    assert!(p.stays.is_empty());
+    assert_eq!(p.frees, sizes.values().sum::<u64>());
+    assert!(p.used && p.refusal.is_none());
+    // The other model is partly here: the shared file stays and frees nothing.
+    for other in [BIG_MODEL, BIG_PICTURE] {
+        let sizes = sizes_of(&pin, &[SMALL_MODEL, READER, SMALL_PICTURE, other]);
+        let p = small(&sizes).unwrap();
+        assert_eq!(going(&p), [SMALL_MODEL, SMALL_PICTURE]);
+        assert_eq!(p.stays.len(), 1);
+        assert_eq!(p.stays[0].file, READER);
+        assert_eq!(p.stays[0].other, "Wan 2.2 5B");
+        assert_eq!(p.frees, sizes[SMALL_MODEL] + sizes[SMALL_PICTURE]);
+    }
+    // A file of another size is not here: it neither goes nor holds.
+    let mut sizes = sizes_of(&pin, &[SMALL_MODEL, READER, BIG_MODEL]);
+    sizes.insert(BIG_MODEL.to_string(), 1);
+    sizes.insert(SMALL_MODEL.to_string(), 1);
+    let p = small(&sizes).unwrap();
+    assert_eq!(going(&p), [READER]);
+    assert!(p.stays.is_empty());
+    assert_eq!(p.frees, sizes[READER]);
+}
+
+#[test]
+fn the_delete_plan_keeps_the_only_file_of_a_model_that_is_all_here() {
+    let mut pin = Pin::shipped().unwrap();
+    pin.video_models
+        .iter_mut()
+        .find(|m| m.id == "wan-2-2-5b")
+        .unwrap()
+        .files = vec![READER.to_string()];
+    let none = HashMap::new();
+    let sizes = sizes_of(&pin, &[SMALL_MODEL, READER, SMALL_PICTURE]);
+    let p = plan(&pin, &sizes, None, &none, "wan-2-1-small").unwrap();
+    assert_eq!(going(&p), [SMALL_MODEL, SMALL_PICTURE]);
+    assert_eq!(p.stays.len(), 1);
+    assert_eq!(p.stays[0].file, READER);
+    assert_eq!(p.stays[0].other, "Wan 2.2 5B");
+}
+
+#[test]
+fn jobs_left_over_from_a_closed_app_mark_no_model() {
+    const SMALL: &str = "wan-2-1-small";
+    let mut r = rig("left-over");
+    put_jobs(
+        &r.data,
+        &[
+            (State::Making, SMALL),
+            (State::Waiting, SMALL),
+            (State::NeedsGo, "minimax-h3"),
+        ],
+    );
+    // The store as it was left holds both.
+    let left = Jobs::open(&r.data.join("generate"), false).busy_models();
+    assert_eq!(left.len(), 2, "{left:?}");
+    // The app's own way in: `Service::new` reads the store and marks what didn't finish.
+    let library = Library::new(Some(r.pin.clone()))
+        .with_sizes(Arc::new(r.fake.clone()))
+        .with_disk(Arc::new(r.fake.clone()))
+        .with_opener(Arc::new(r.rec.clone()));
+    r.app = Service::new(Store::open(&r.data).0, Engine::claude_local(MODEL), "i1")
+        .with_library(library);
+    r.fake.have(&r.pin, &[SMALL]);
+    r.visible();
+    assert!(r.app.generate().store().busy_models().is_empty());
+    let sec = r.section().unwrap();
+    assert_eq!(state(&sec, SMALL), "On this PC · 9.1 GB · Used for videos");
+    assert_eq!(tone(&sec, SMALL), "ok");
+    assert_eq!(
+        state(&sec, "minimax-h3"),
+        "Not on this PC · 39.2 GB to download"
+    );
+    r.done();
+}
+
+#[test]
+fn the_delete_plan_refuses_a_busy_model_and_offers_nothing_where_nothing_would_go() {
+    let pin = Pin::shipped().unwrap();
+    let sizes = sizes_of(&pin, &[SMALL_MODEL, READER, BIG_MODEL]);
+    for busy in [Busy::Making, Busy::Waiting] {
+        let map: HashMap<String, Busy> = [("wan-2-1-small".to_string(), busy)].into();
+        let p = plan(&pin, &sizes, None, &map, "wan-2-1-small").unwrap();
+        assert_eq!(p.refusal, Some(busy));
+        let p = plan(&pin, &sizes, None, &map, "wan-2-2-5b").unwrap();
+        assert_eq!(p.refusal, None, "another model's job");
+    }
+    // Only the shared file is here of the small one, and the big one needs it: nothing goes,
+    // and that is no refusal even while busy.
+    let held = sizes_of(&pin, &[READER, BIG_MODEL]);
+    let map: HashMap<String, Busy> = [("wan-2-1-small".to_string(), Busy::Making)].into();
+    let p = plan(&pin, &held, None, &map, "wan-2-1-small").unwrap();
+    assert!(p.goes.is_empty() && p.frees == 0 && p.refusal.is_none());
+    assert_eq!(p.stays.len(), 1);
+    // Nothing here at all, and a model the data doesn't list.
+    let p = plan(&pin, &HashMap::new(), None, &map, "wan-2-1-small").unwrap();
+    assert!(p.goes.is_empty() && p.stays.is_empty() && p.refusal.is_none());
+    assert!(plan(&pin, &sizes, None, &map, "gone-model").is_none());
+    // Used: the stored pick, else the default.
+    let none = HashMap::new();
+    let used = |stored, id| plan(&pin, &sizes, stored, &none, id).unwrap().used;
+    assert!(used(Some("wan-2-2-5b"), "wan-2-2-5b"));
+    assert!(!used(Some("wan-2-2-5b"), "wan-2-1-small"));
+    assert!(used(Some("gone-model"), "minimax-h3"));
+}
+
 #[test]
 fn the_states_pass_the_contract_in_the_apps_words_and_are_kept() {
     let mut own = serde_json::Map::new();
-    let mut case = |name: &str, setup: &dyn Fn(&mut Rig)| {
-        let mut r = rig(&format!("vec-{name}"));
+    let mut case = |name: &str, jobs: &[(State, &str)], setup: &dyn Fn(&mut Rig)| {
+        let mut r = rig_jobs(&format!("vec-{name}"), true, jobs);
         setup(&mut r);
         r.visible();
         let tree = r.page();
@@ -810,14 +1101,14 @@ fn the_states_pass_the_contract_in_the_apps_words_and_are_kept() {
         r.done();
     };
     // g5-models-list: the three video models, two on this PC, the lowest rank used.
-    case("list", &|r| {
+    case("list", &[], &|r| {
         r.fake
             .have(&r.pin.clone(), &["minimax-h3", "wan-2-1-small"])
     });
     // g5-models-missing: none on this PC, sizes known.
-    case("missing", &|_| {});
+    case("missing", &[], &|_| {});
     // g5-models-video-two: the stand-in is the one used.
-    case("video_two", &|r| {
+    case("video_two", &[], &|r| {
         r.fake
             .have(&r.pin.clone(), &["minimax-h3", "wan-2-1-small"]);
         std::fs::write(
@@ -827,26 +1118,37 @@ fn the_states_pass_the_contract_in_the_apps_words_and_are_kept() {
         .unwrap();
     });
     // g5-models-use-answer: S80, a model on this PC; and one not on it.
-    case("use_answer", &|r| {
+    case("use_answer", &[], &|r| {
         r.fake.have(&r.pin.clone(), &["wan-2-1-small"]);
         r.visible();
         r.press(1, "wb-model-wan-2-1-small-use-for-videos");
     });
-    case("use_answer_missing", &|r| {
+    case("use_answer_missing", &[], &|r| {
         r.visible();
         r.press(1, "wb-model-wan-2-2-5b-use-for-videos");
     });
     // g5-models-disk-unknown.
-    case("disk_unknown", &|r| {
+    case("disk_unknown", &[], &|r| {
         r.fake.have(&r.pin.clone(), &["wan-2-1-small"]);
         r.fake.free(None);
     });
     // Show files failed.
-    case("show_failed", &|r| {
+    case("show_failed", &[], &|r| {
         r.fake.have(&r.pin.clone(), &["minimax-h3"]);
         *r.rec.fail.lock().unwrap() = true;
         r.visible();
         r.press(1, "wb-model-minimax-h3-show");
+    });
+    // g5-models-busy-making, g5-models-busy-waiting and g5-models-files-shared.
+    case("busy_making", &[(State::Making, "wan-2-1-small")], &|r| {
+        r.fake.have(&r.pin.clone(), &["wan-2-1-small"])
+    });
+    case("busy_waiting", &[(State::Waiting, "wan-2-1-small")], &|r| {
+        r.fake.have(&r.pin.clone(), &["wan-2-1-small"])
+    });
+    case("files_shared", &[], &|r| {
+        r.fake
+            .have(&r.pin.clone(), &["wan-2-1-small", "wan-2-2-5b"])
     });
     let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": own});
     // The scratch folders (with this run's process id) as one fixed folder.

@@ -1573,7 +1573,8 @@ impl Service {
         kids.extend(self.generate.section_say(self.gaming, &cause));
         // (G5c) Models: beside the pictures, and drawn only where they are.
         if self.generate.shown() {
-            kids.extend(self.library.section(self.store.dir()));
+            let busy = self.generate.store().busy_models();
+            kids.extend(self.library.section(self.store.dir(), &busy));
         }
         let models_here = kids.iter().any(|k| k["id"] == "wb-models");
         let mut engines = crate::engines::section_say(
