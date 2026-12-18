@@ -11,7 +11,7 @@
 //! - The lock is Thicket's, byte for byte below one comment line; every requirement in it carries a
 //!   hash and nothing in it can add an index, a URL or a path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -350,11 +350,21 @@ impl Raw {
             return Err("comfyui.toml: too many downloads".into());
         }
         let mut ids = BTreeSet::new();
+        // Two ids must not name one file on disk, where the case of a name makes no difference:
+        // what is shared between models is told by id.
+        let mut places = BTreeMap::new();
         for d in &self.download {
             if !ids.insert(d.id.clone()) {
                 return Err(format!("comfyui.toml: download {} twice", d.id));
             }
             check_download(d, &i.model_folders, &self.download_hosts)?;
+            let place = format!("{}/{}", d.folder, d.file).to_ascii_lowercase();
+            if let Some(other) = places.insert(place, &d.id) {
+                return Err(format!(
+                    "comfyui.toml: download {} is the same file as {other}",
+                    d.id
+                ));
+            }
         }
         check_video_models(&self.video_model, &self.download)?;
         Ok(Pin {

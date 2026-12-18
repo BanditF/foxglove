@@ -202,7 +202,8 @@ pub struct Kept {
 /// plain files at their places), `stored` the stored pick and `busy` what the job store says
 /// ([`crate::generate::store::Store::busy_models`]). None: the data lists no such model.
 ///
-/// Another model needs a file when it lists it too and has at least one of its other files here.
+/// Another model needs a file when it lists it too and has at least one of its other files here,
+/// or has all of its files here (so a model of that one file keeps it).
 pub fn plan(
     pin: &Pin,
     sizes: &HashMap<String, u64>,
@@ -218,12 +219,14 @@ pub fn plan(
             continue;
         };
         let holder = ordered.iter().find(|other| {
-            other.id != model.id
-                && other.files.contains(&d.id)
-                && other
-                    .download_files(pin)
-                    .iter()
-                    .any(|f| f.id != d.id && Library::here(sizes, f))
+            if other.id == model.id || !other.files.contains(&d.id) {
+                return false;
+            }
+            let theirs = other.download_files(pin);
+            theirs
+                .iter()
+                .any(|f| f.id != d.id && Library::here(sizes, f))
+                || theirs.iter().all(|f| Library::here(sizes, f))
         });
         match holder {
             Some(other) => stays.push(Kept {

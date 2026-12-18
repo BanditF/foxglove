@@ -1006,6 +1006,58 @@ fn the_delete_plan_keeps_what_another_model_on_this_pc_needs() {
 }
 
 #[test]
+fn the_delete_plan_keeps_the_only_file_of_a_model_that_is_all_here() {
+    let mut pin = Pin::shipped().unwrap();
+    pin.video_models
+        .iter_mut()
+        .find(|m| m.id == "wan-2-2-5b")
+        .unwrap()
+        .files = vec![READER.to_string()];
+    let none = HashMap::new();
+    let sizes = sizes_of(&pin, &[SMALL_MODEL, READER, SMALL_PICTURE]);
+    let p = plan(&pin, &sizes, None, &none, "wan-2-1-small").unwrap();
+    assert_eq!(going(&p), [SMALL_MODEL, SMALL_PICTURE]);
+    assert_eq!(p.stays.len(), 1);
+    assert_eq!(p.stays[0].file, READER);
+    assert_eq!(p.stays[0].other, "Wan 2.2 5B");
+}
+
+#[test]
+fn jobs_left_over_from_a_closed_app_mark_no_model() {
+    const SMALL: &str = "wan-2-1-small";
+    let mut r = rig("left-over");
+    put_jobs(
+        &r.data,
+        &[
+            (State::Making, SMALL),
+            (State::Waiting, SMALL),
+            (State::NeedsGo, "minimax-h3"),
+        ],
+    );
+    // The store as it was left holds both.
+    let left = Jobs::open(&r.data.join("generate"), false).busy_models();
+    assert_eq!(left.len(), 2, "{left:?}");
+    // The app's own way in: `Service::new` reads the store and marks what didn't finish.
+    let library = Library::new(Some(r.pin.clone()))
+        .with_sizes(Arc::new(r.fake.clone()))
+        .with_disk(Arc::new(r.fake.clone()))
+        .with_opener(Arc::new(r.rec.clone()));
+    r.app = Service::new(Store::open(&r.data).0, Engine::claude_local(MODEL), "i1")
+        .with_library(library);
+    r.fake.have(&r.pin, &[SMALL]);
+    r.visible();
+    assert!(r.app.generate().store().busy_models().is_empty());
+    let sec = r.section().unwrap();
+    assert_eq!(state(&sec, SMALL), "On this PC · 9.1 GB · Used for videos");
+    assert_eq!(tone(&sec, SMALL), "ok");
+    assert_eq!(
+        state(&sec, "minimax-h3"),
+        "Not on this PC · 39.2 GB to download"
+    );
+    r.done();
+}
+
+#[test]
 fn the_delete_plan_refuses_a_busy_model_and_offers_nothing_where_nothing_would_go() {
     let pin = Pin::shipped().unwrap();
     let sizes = sizes_of(&pin, &[SMALL_MODEL, READER, BIG_MODEL]);

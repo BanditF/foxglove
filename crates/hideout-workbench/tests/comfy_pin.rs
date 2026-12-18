@@ -309,6 +309,32 @@ fn model(id: &str, rank: u32, files: &str) -> String {
 }
 
 #[test]
+fn two_downloads_of_one_place_on_disk_are_refused_whatever_their_case() {
+    let at = PIN_TOML.find("id = \"wan-2-1-picture-decoder\"").unwrap();
+    let start = PIN_TOML[..at].rfind("[[download]]").unwrap();
+    let end = at + PIN_TOML[at..].find("[[download]]").unwrap();
+    let block = &PIN_TOML[start..end];
+    let again = |file: &str, folder: &str| {
+        let copy = block
+            .replace("id = \"wan-2-1-picture-decoder\"", "id = \"a-second-id\"")
+            .replace("wan_2.1_vae.safetensors", file)
+            .replace("folder = \"vae\"", &format!("folder = \"{folder}\""));
+        assert!(copy.contains("a-second-id") && copy.contains(folder));
+        format!("{PIN_TOML}\n{copy}")
+    };
+    for file in ["wan_2.1_vae.safetensors", "Wan_2.1_VAE.safetensors"] {
+        let e = bad(&again(file, "vae"));
+        assert_eq!(
+            e,
+            "comfyui.toml: download a-second-id is the same file as wan-2-1-picture-decoder"
+        );
+    }
+    // The same name in another folder is another file.
+    let r = Pin::parse(&again("wan_2.1_vae.safetensors", "loras"), LOCK_TXT);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
 fn each_bad_video_model_is_refused_for_its_own_reason() {
     let strip = || {
         // the shipped pin with its three entries removed
