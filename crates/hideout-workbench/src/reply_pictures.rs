@@ -65,16 +65,16 @@ pub mod words {
     /// A picture waiting to be made.
     pub const GETTING: &str = crate::earlier::words::GETTING;
     /// Over the limit in bytes.
-    pub fn too_large(size: &str, engine: &str) -> String {
+    pub fn too_large(size: &str, limit: &str, engine: &str) -> String {
         format!(
-            "A picture was left out: it is larger than Hideout shows here ({size}). Ask {engine} \
-             for a smaller picture."
+            "A picture was left out: it is {size}, and Hideout shows pictures of up to {limit} \
+             here. Ask {engine} for a smaller picture, or for it as a JPEG."
         )
     }
     /// Over the limit in pixels.
     pub fn too_big(w: u32, h: u32, engine: &str) -> String {
         format!(
-            "A picture was left out: it is too large to show here ({w} by {h} pixels). Ask \
+            "A picture was left out: it is {w} by {h} pixels, more than Hideout shows here. Ask \
              {engine} for a smaller picture."
         )
     }
@@ -142,9 +142,16 @@ pub fn mb_words(bytes: usize) -> String {
 }
 
 /// [`mb_words`] for the size of a picture that is over the limit: rounded up, so that the line
-/// never reads "larger than Hideout shows (10 MB)" of a picture a little over 10 MB.
+/// never reads "it is 10 MB" of a picture over a limit said as 10 MB.
 fn over_words(bytes: usize) -> String {
     let mb = bytes.div_ceil(1_000_000);
+    format!("{mb}\u{a0}MB")
+}
+
+/// [`MAX_PICTURE_BYTES`] as said: rounded down, so it is always less than [`over_words`] of a
+/// picture over it.
+fn limit_words() -> String {
+    let mb = MAX_PICTURE_BYTES / 1_000_000;
     format!("{mb}\u{a0}MB")
 }
 
@@ -171,7 +178,7 @@ impl Refusal {
     /// The line, with the engine's name.
     pub fn words(&self, engine: &str) -> String {
         match self {
-            Refusal::TooLarge(n) => words::too_large(&over_words(*n), engine),
+            Refusal::TooLarge(n) => words::too_large(&over_words(*n), &limit_words(), engine),
             Refusal::TooBig(w, h) => words::too_big(*w, *h, engine),
             Refusal::Svg => words::svg(engine),
             Refusal::Kind => words::kind(engine),
@@ -774,10 +781,14 @@ pub fn picture_node(
 ) -> Option<Value> {
     let column = |kids: Vec<Value>| with_children(node("column", id, json!({})), kids);
     let line = |words: String, tone: &str| column(vec![toned(format!("{id}-line"), words, tone)]);
+    // (contract 1.53) The caption stands close to its own picture and apart from the next. A
+    // lone line is a plain column.
+    let captioned =
+        |kids: Vec<Value>| with_children(node("column", id, json!({"gap": "tight"})), kids);
     match c.pics.get(key).map(|p| &p.state) {
         Some(PicState::Over) => None,
         Some(PicState::Waiting) => Some(line(words::GETTING.to_string(), "off")),
-        Some(PicState::Ready(s)) if drawn.contains(key) => Some(column(kids_of(c, id, s, step))),
+        Some(PicState::Ready(s)) if drawn.contains(key) => Some(captioned(kids_of(c, id, s, step))),
         Some(PicState::Ready(_)) => Some(line(Refusal::Page.words(&c.engine), "off")),
         Some(PicState::Line(r)) => Some(line(r.words(&c.engine), r.tone())),
         // Nothing said about it: it still says something.
@@ -924,6 +935,15 @@ mod tests {
         // Over the limit it is rounded up: never "larger than (10 MB)" of 10.4 MB.
         assert_eq!(over_words(10_485_761), "11\u{a0}MB");
         assert_eq!(over_words(12_000_000), "12\u{a0}MB");
+    }
+
+    #[test]
+    fn the_size_said_is_always_more_than_the_limit_said() {
+        let number = |s: String| s.split('\u{a0}').next().unwrap().parse::<usize>().unwrap();
+        assert_eq!(limit_words(), "10\u{a0}MB");
+        for n in [MAX_PICTURE_BYTES + 1, 10_500_000, 11_000_000, 24_000_000] {
+            assert!(number(over_words(n)) > number(limit_words()), "{n}");
+        }
     }
 
     #[test]
@@ -1196,15 +1216,17 @@ mod tests {
             }
             assert!(!l.is_empty() && l.chars().count() < 200, "{l:?}");
         }
-        // The strings of the plan, exactly.
-        assert_eq!(
-            Refusal::TooLarge(12_400_000).words("Claude"),
-            "A picture was left out: it is larger than Hideout shows here (13\u{a0}MB). Ask Claude for a smaller picture."
-        );
-        assert_eq!(
-            Refusal::TooBig(40_000, 30_000).words("Claude"),
-            "A picture was left out: it is too large to show here (40000 by 30000 pixels). Ask Claude for a smaller picture."
-        );
+        // The strings of the plan, exactly, for Claude and a model on this PC.
+        for engine in ["Claude", "Qwen"] {
+            assert_eq!(
+                Refusal::TooLarge(10_500_000).words(engine),
+                format!("A picture was left out: it is 11\u{a0}MB, and Hideout shows pictures of up to 10\u{a0}MB here. Ask {engine} for a smaller picture, or for it as a JPEG.")
+            );
+            assert_eq!(
+                Refusal::TooBig(40_000, 30_000).words(engine),
+                format!("A picture was left out: it is 40000 by 30000 pixels, more than Hideout shows here. Ask {engine} for a smaller picture.")
+            );
+        }
         assert_eq!(
             Refusal::Svg.words("Claude"),
             "A picture was left out: Hideout doesn't show SVG drawings. Ask Claude for it as a PNG or JPEG."

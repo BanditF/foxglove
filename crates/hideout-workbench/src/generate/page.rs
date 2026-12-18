@@ -392,7 +392,10 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
     let mut kids = Vec::new();
     // A tile with no thumbnail (a video with no poster, a file that can't be shown, one not made
     // yet) is its caption, never an empty box.
+    let mut column = json!({});
     if let Some(t) = (v.thumb)(job) {
+        // (contract 1.53) The caption stands close to its picture.
+        column = json!({"gap": "tight"});
         let mut props = json!({"hash": t.hash, "aspect": aspect(t.width, t.height),
                                "width": TILE_WIDTH, "label": title_of(surface, v.jobs, job)});
         // (contract 1.49) `opens` takes a click or Enter on the picture to the job's page, as
@@ -404,7 +407,7 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
         kids.push(node("image", format!("{id}-img"), props));
     }
     kids.push(toned(format!("{id}-cap"), caption(job), "off"));
-    with_children(node("column", id, json!({})), kids)
+    with_children(node("column", id, column), kids)
 }
 
 fn aspect(w: u32, h: u32) -> f64 {
