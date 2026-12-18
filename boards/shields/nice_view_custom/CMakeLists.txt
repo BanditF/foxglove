@@ -106,5 +106,12 @@ if(CONFIG_FOXGLOVE_KNOB AND (NOT CONFIG_ZMK_SPLIT OR CONFIG_ZMK_SPLIT_ROLE_CENTR
   zephyr_library_sources(widgets/knob.c)
 endif()
 
+# A held mouse button is let go on the old output when the output changes (#2093): ZMK v0.3.0
+# sends the old output the cleared keyboard and consumer reports, not the mouse one. Central only
+# (the half that talks to the PC), display or not.
+if(CONFIG_FOXGLOVE_ENDPOINT_RELEASE AND CONFIG_ZMK_POINTING AND (NOT CONFIG_ZMK_SPLIT OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+  zephyr_library_sources(widgets/endpoint_release.c)
+endif()
+
 # Version, SHA and half marker, shared with the foxglove_link shield.
 include(${CMAKE_CURRENT_LIST_DIR}/foxglove_common.cmake)

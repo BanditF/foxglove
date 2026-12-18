@@ -143,6 +143,17 @@ config FOXGLOVE_KNOB
       the knob: a click, a double click and a hold become events, and so do the turns while the
       PC's target is an app (on master they stay the keys). See widgets/knob.h.
 
+config FOXGLOVE_ENDPOINT_RELEASE
+    bool "A held mouse button is let go on the old output when the output changes (#2093)"
+    default y
+    depends on ZMK_POINTING
+    help
+      ZMK v0.3.0 clears the mouse report on an output change (&out, USB or Bluetooth coming or
+      going) but sends only the keyboard and consumer reports to the old output, so a button held
+      then (&mkp MB4) stays down on that host. This sends the cleared mouse report there too, on
+      ZMK's endpoint-changed event; USB only while configured (no remote wakeup). Central only.
+      See widgets/endpoint_release.c; tests/endpoint-release.
+
 config NICE_VIEW_RGB_IDLE
     bool "Underglow idle auto-off that survives a reboot; right half follows the left"
     default y if ZMK_RGB_UNDERGLOW
