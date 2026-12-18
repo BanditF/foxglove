@@ -290,6 +290,8 @@ impl ToolCall {
                     Some("content") => {
                         if let Some(t) = c.get("content").and_then(block_text) {
                             self.text.push(t);
+                        } else if let Some(why) = c.get("content").and_then(skipped_picture) {
+                            log::info!("workbench: a step's picture is not shown: {why}");
                         }
                     }
                     _ => {}
@@ -431,6 +433,24 @@ pub fn block_text(b: &Value) -> Option<String> {
     }
 }
 
+/// Why a content block that is a picture is not drawn, or None for any other block. A reply or
+/// a step is drawn as words only, so a picture block is left out; this says so once per block
+/// (its kind and size, never its bytes).
+pub fn skipped_picture(b: &Value) -> Option<String> {
+    if b.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let kind = b
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .filter(|m| m.len() <= 40 && m.bytes().all(|c| c.is_ascii_graphic()))
+        .unwrap_or("unknown type");
+    let size = b.get("data").and_then(Value::as_str).map_or(0, str::len);
+    Some(format!(
+        "{kind}, {size} characters of data; pictures in replies are not drawn"
+    ))
+}
+
 /// One `session/update`, read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
@@ -461,10 +481,11 @@ impl Update {
             .and_then(Value::as_str)
             .unwrap_or("");
         let text = || {
-            update
-                .get("content")
-                .and_then(block_text)
-                .unwrap_or_default()
+            let block = update.get("content");
+            if let Some(why) = block.and_then(skipped_picture) {
+                log::info!("workbench: a picture in a {kind} is not shown: {why}");
+            }
+            block.and_then(block_text).unwrap_or_default()
         };
         match kind {
             "user_message_chunk" => Update::UserText(text()),
@@ -1438,6 +1459,26 @@ mod tests {
         assert!(th.compacting(), "by title and kind, with no _meta");
         th.end(TurnEnd::Stopped("end_turn".into()));
         assert!(!th.compacting(), "an ended turn compacts no more");
+    }
+
+    #[test]
+    fn a_picture_block_is_left_out_of_the_words_and_named_without_its_bytes() {
+        let img = json!({"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="});
+        assert_eq!(block_text(&img), None);
+        let why = skipped_picture(&img).unwrap();
+        assert!(why.starts_with("image/png, 12 characters"), "{why}");
+        assert!(!why.contains("iVBOR"), "the bytes are never logged");
+        assert_eq!(
+            skipped_picture(&json!({"type": "text", "text": "hi"})),
+            None
+        );
+        let odd = json!({"type": "image", "mimeType": "x\u{1b}[31m"});
+        assert!(skipped_picture(&odd).unwrap().starts_with("unknown type"));
+        let u = Update::parse(&json!({"sessionUpdate": "agent_message_chunk", "content": img}));
+        assert_eq!(u, Update::AgentText(String::new()));
+        let mut t = ToolCall::new("r");
+        t.apply(&json!({"content": [{"type": "content", "content": img}]}));
+        assert!(t.shown_text().is_empty());
     }
 
     #[test]
