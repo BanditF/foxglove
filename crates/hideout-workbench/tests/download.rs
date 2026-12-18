@@ -614,6 +614,18 @@ fn buttons(card: &Card) -> Vec<String> {
     v
 }
 
+/// The ids of the nodes that carry `focus_on_show`, in tree order.
+fn asking(n: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if !n["props"]["focus_on_show"].is_null() {
+        out.push(n["id"].as_str().unwrap_or_default().to_string());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.extend(asking(c));
+    }
+    out
+}
+
 fn text(card: &Card) -> String {
     said_line(&card.tree())
 }
@@ -2692,6 +2704,10 @@ fn the_states_as_vectors() {
     let mut put = |name: &str, c: &Card| {
         let t = c.tree();
         check_tree(name, &t);
+        // Only the question of an asking card (C1, C2) carries `focus_on_show`.
+        let asks = name.starts_with("ask") || name == "no-room";
+        let want: &[&str] = if asks { &["wb-dl-minimax-title"] } else { &[] };
+        assert_eq!(asking(&t), want, "{name}");
         pages.insert(name.to_string(), t);
     };
     let mut ask = card(&[base.clone()], Some(213 * GIB + 700_000_000), 0, &[]);

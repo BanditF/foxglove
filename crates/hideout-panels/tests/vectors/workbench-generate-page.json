@@ -1055,11 +1055,13 @@
             }
           },
           {
-            "type": "label",
+            "type": "value",
             "id": "wb-gen-refused",
             "props": {
-              "text": "Write a description first, then press Make it.",
-              "tone": "attention"
+              "value": "Write a description first, then press Make it.",
+              "tone": "attention",
+              "live": true,
+              "focus_on_show": true
             }
           }
         ]
@@ -1177,11 +1179,13 @@
             }
           },
           {
-            "type": "label",
+            "type": "value",
             "id": "wb-gen-refused",
             "props": {
-              "text": "Too long: keep it under 2,000 characters.",
-              "tone": "attention"
+              "value": "Too long: keep it under 2,000 characters.",
+              "tone": "attention",
+              "live": true,
+              "focus_on_show": true
             }
           }
         ]
@@ -1299,11 +1303,13 @@
             }
           },
           {
-            "type": "label",
+            "type": "value",
             "id": "wb-gen-refused",
             "props": {
-              "text": "This can't be made: the description reads as sexual content with someone under 18. Change the description, then press Make it.",
-              "tone": "attention"
+              "value": "This can't be made: the description reads as sexual content with someone under 18. Change the description, then press Make it.",
+              "tone": "attention",
+              "live": true,
+              "focus_on_show": true
             }
           }
         ]
@@ -1364,11 +1370,13 @@
             ]
           },
           {
-            "type": "label",
+            "type": "value",
             "id": "wb-gen-refused",
             "props": {
-              "text": "MiniMax H3 isn't all on this PC now, so nothing was started. The line above says what to do.",
-              "tone": "attention"
+              "value": "MiniMax H3 isn't all on this PC now, so nothing was started. The line above says what to do.",
+              "tone": "attention",
+              "live": true,
+              "focus_on_show": true
             }
           },
           {
