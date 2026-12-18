@@ -17,6 +17,10 @@
 //!   if nothing were stored.
 //! - Show files asks the shell for the models folder only after the same checks the outputs
 //!   folder has; it runs off the app's thread and its answer comes back as one input.
+//! - The chat models come first: every `chat` entry of the local route's model data, in role
+//!   order then data order, with its size and whether it is loaded from the last list the route
+//!   already read. Drawing asks the server nothing. Before any list it says "Not checked yet", a
+//!   size the list lacks is "size not known", and there are no buttons and no line saying where.
 //! - A model the job store is making a video with, or has a video waiting for, says so; a file
 //!   on this PC that another model also lists says which.
 //! - Nothing here deletes anything: [`plan`] only works out, from what was already read, what a
@@ -37,6 +41,7 @@ use crate::generate::files::{self, Opener, Outcome};
 use crate::generate::store::Busy;
 use crate::page::{heading, node, toned, with_children};
 use crate::route_comfy::pin::{Download, Pin, VideoModel};
+use crate::route_local::{glob, ModelSpec, Roles, Seen};
 
 /// The section's node id.
 pub const SECTION: &str = "wb-models";
@@ -44,6 +49,8 @@ pub const TITLE: &str = "wb-models-title";
 pub const DISK: &str = "wb-models-disk";
 /// A model's own column is `wb-model-<id>`; its parts follow it.
 pub const PREFIX: &str = "wb-model";
+/// A chat model's column is `wb-chat-<n>`, `n` its place in the data: nothing on it is pressed.
+pub const CHAT_PREFIX: &str = "wb-chat";
 /// The settings table and key that hold the pick (the same store as the other last picks).
 pub const TABLE: &str = "generate";
 pub const KEY: &str = "video_model";
@@ -60,19 +67,49 @@ pub mod words {
     pub const USED_TAG: &str = " · Used for videos";
     pub const MAKING_TAG: &str = " · Making a video now";
     pub const WAITING_TAG: &str = " · A video is waiting for it";
+    pub const LOADED_TAG: &str = " · Loaded now";
+    pub const HERE_NO_SIZE: &str = "On this PC · size not known";
+    pub const NOT_ON_PC: &str = "Not on this PC";
+    pub const NOT_CHECKED: &str = "Not checked yet";
     pub const STALE: &str = "The list of models changed, so nothing was picked. Pick again.";
 
     /// "Models use {a}. {f} free on drive {letter}." and its other readings; `drive` is `C:`.
     pub fn disk(models: u64, free: Option<u64>, drive: &str) -> String {
         let letter = drive.trim_end_matches(':');
-        let free = match free {
-            Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
-            None => format!("Free space on drive {letter} not known."),
-        };
+        let free = free_words(free, letter);
         if models == 0 {
             format!("No models on this PC yet. {free}")
         } else {
             format!("Models use {}. {free}", bytes_words(models, false))
+        }
+    }
+
+    /// "Used for: Claude on this PC, the deep thinker"; `roles` are the data's role words.
+    pub fn chat_uses(roles: &[&str]) -> String {
+        let mut out = "Used for: Claude on this PC".to_string();
+        if !roles.is_empty() {
+            let named: Vec<String> = roles.iter().map(|r| format!("the {r}")).collect();
+            out.push_str(", ");
+            out.push_str(&named.join(" and "));
+        }
+        out
+    }
+
+    /// The disk line where chat models are listed too: the sum is of the video files only, so
+    /// it says so, and with none it says the free space alone.
+    pub fn disk_beside_chat(video: u64, free: Option<u64>, drive: &str) -> String {
+        let free = free_words(free, drive.trim_end_matches(':'));
+        if video == 0 {
+            free
+        } else {
+            format!("Video models use {}. {free}", bytes_words(video, false))
+        }
+    }
+
+    fn free_words(free: Option<u64>, letter: &str) -> String {
+        match free {
+            Some(f) => format!("{} free on drive {letter}.", bytes_words(f, false)),
+            None => format!("Free space on drive {letter} not known."),
         }
     }
 
@@ -436,7 +473,12 @@ impl Library {
 
     /// The section, with the pick read from `data` (`workbench.toml`) now and `busy` as the job
     /// store has it. None: the data lists no model.
-    pub fn section(&self, data: &Path, busy: &HashMap<String, Busy>) -> Option<Value> {
+    pub fn section(
+        &self,
+        data: &Path,
+        busy: &HashMap<String, Busy>,
+        chat: Option<&Roles>,
+    ) -> Option<Value> {
         let pin = self.pin.as_ref().filter(|p| !p.video_models.is_empty())?;
         let snap = self.snapshot();
         let stored = read_pick(data);
@@ -450,11 +492,18 @@ impl Library {
             .map(|d| snap.sizes.get(&d.id).copied().unwrap_or(0))
             .sum();
         let drive = drive_of(&pin.image_models).unwrap_or_else(|| "this drive".to_string());
+        let chat = chat.map(chat_entries).unwrap_or_default();
+        let disk = if chat.is_empty() {
+            words::disk(on_disk, snap.free, &drive)
+        } else {
+            words::disk_beside_chat(on_disk, snap.free, &drive)
+        };
         kids.push(node(
             "value",
             DISK,
-            json!({"label": words::DISK_LABEL, "value": words::disk(on_disk, snap.free, &drive)}),
+            json!({"label": words::DISK_LABEL, "value": disk}),
         ));
+        kids.extend(chat);
         for m in Library::ordered(pin) {
             let used = used.as_deref() == Some(m.id.as_str());
             let busy = busy.get(&m.id).copied();
@@ -678,6 +727,67 @@ impl Library {
         self.said = Some((made.model, words::no_explorer(&path), "attention"));
         true
     }
+}
+
+/// The chat models' entries.
+fn chat_entries(roles: &Roles) -> Vec<Value> {
+    let spec = roles.spec();
+    let list = roles.last_list();
+    let mut models: Vec<(usize, &ModelSpec)> = spec
+        .model
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == "chat")
+        .collect();
+    // Role order, then data order; a model of no listed role comes last.
+    models.sort_by_key(|(_, m)| {
+        spec.role
+            .iter()
+            .position(|r| m.roles.contains(&r.id))
+            .unwrap_or(spec.role.len())
+    });
+    models
+        .into_iter()
+        .map(|(n, m)| {
+            let id = format!("{CHAT_PREFIX}-{n}");
+            // Of several the list shows for one entry, a loaded one is the one to say.
+            let found: Option<Option<&Seen>> = list.as_ref().map(|l| {
+                let mine = || l.iter().filter(|s| glob(&m.pattern, &s.id));
+                mine().find(|s| s.loaded).or_else(|| mine().next())
+            });
+            let (state, tone) = match found {
+                None => (words::NOT_CHECKED.to_string(), "off"),
+                Some(None) => (words::NOT_ON_PC.to_string(), "off"),
+                Some(Some(s)) => {
+                    let mut state = s
+                        .size_bytes
+                        .filter(|b| *b > 0)
+                        .map_or_else(|| words::HERE_NO_SIZE.to_string(), words::here);
+                    if s.loaded {
+                        state.push_str(words::LOADED_TAG);
+                    }
+                    (state, "ok")
+                }
+            };
+            let uses: Vec<&str> = spec
+                .role
+                .iter()
+                .filter(|r| m.roles.contains(&r.id))
+                .filter_map(|r| r.words.as_deref())
+                .collect();
+            with_children(
+                node("column", id.clone(), json!({})),
+                vec![
+                    node(
+                        "value",
+                        format!("{id}-state"),
+                        json!({"label": m.name, "value": state, "tone": tone}),
+                    ),
+                    toned(format!("{id}-use"), words::chat_uses(&uses), "off"),
+                ],
+            )
+        })
+        .collect()
 }
 
 /// The size of the plain file at the pin's place for `d`, when there is one.

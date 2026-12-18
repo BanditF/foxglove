@@ -1574,7 +1574,8 @@ impl Service {
         // (G5c) Models: beside the pictures, and drawn only where they are.
         if self.generate.shown() {
             let busy = self.generate.store().busy_models();
-            kids.extend(self.library.section(self.store.dir(), &busy));
+            let chat = self.warm().map(Warm::roles);
+            kids.extend(self.library.section(self.store.dir(), &busy, chat));
         }
         let models_here = kids.iter().any(|k| k["id"] == "wb-models");
         let mut engines = crate::engines::section_say(

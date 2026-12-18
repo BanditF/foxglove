@@ -57,7 +57,7 @@ use serde_json::Value;
 use crate::page::shown_name;
 
 pub use ladder::{Cause, Short};
-pub use roles::{Offered, PageWakes, RoleSpec, Roles};
+pub use roles::{Offered, PageWakes, RoleSpec, Roles, Seen};
 
 /// The shipped runtime file (G1): what is true of the one model server, `runtimes/lm-studio.toml`.
 pub const RUNTIME_TOML: &str = include_str!("../runtimes/lm-studio.toml");
@@ -1250,6 +1250,17 @@ impl Memory {
 /// pass, so no Long is offered before then. Shared with the page, which never locks the route.
 pub type Sizes = Arc<Mutex<Option<BTreeMap<String, Option<u64>>>>>;
 
+/// The models the last list showed as loaded, each with its loaded instances' ids, less what
+/// this app has unloaded since. Read by the Models section, which never locks the route.
+pub type Residents = Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>;
+
+/// `instance` was unloaded: a model with no other instance left is not loaded.
+fn unmark(cell: &Residents, instance: &str) {
+    cell.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, v| !v.remove(instance) || !v.is_empty());
+}
+
 /// (W3-3) What a start may do to a smaller load of our own when it asks for more: the checks the
 /// caller owns, called at the moments the route decides. Nothing here polls.
 pub struct Swap<'a> {
@@ -1299,6 +1310,8 @@ pub struct LocalRoute {
     models: Option<PathBuf>,
     /// (W3-3) The file sizes of the last list read, for the page's Long offer.
     sizes: Sizes,
+    /// What the last list showed as loaded, for the Models section.
+    residents: Residents,
     /// (W3-3) A Long load that failed, by model and size: Long counts as not fitting for it until
     /// the app restarts or a Long load of it succeeds (no retry loop at 1M).
     long_failed: BTreeSet<(String, u64)>,
@@ -1324,6 +1337,7 @@ impl LocalRoute {
             gpu: None,
             models: None,
             sizes: Sizes::default(),
+            residents: Residents::default(),
             long_failed: BTreeSet::new(),
         }
     }
@@ -1343,14 +1357,29 @@ impl LocalRoute {
     /// route's data and the cell of the last list's models.
     pub fn roles(&self) -> Roles {
         Roles::new(Arc::new(self.spec.clone()), self.sizes.clone())
+            .with_residents(self.residents.clone())
     }
 
     /// (W3-3) The list just read: its file sizes are what a recall pass is compared with.
     fn note_list(&self, list: &[Listed]) {
-        LocalRoute::note_sizes(&self.sizes, list);
+        LocalRoute::note_sizes(&self.sizes, &self.residents, list);
     }
 
-    fn note_sizes(cell: &Sizes, list: &[Listed]) {
+    /// The list read after a load, noted when it is one.
+    fn read_back(&self, body: &Value) -> Vec<Listed> {
+        let list = listed(&self.spec.list, body);
+        if LocalRoute::list_ok(&self.spec.list, body) {
+            self.note_list(&list);
+        }
+        list
+    }
+
+    fn note_sizes(cell: &Sizes, residents: &Residents, list: &[Listed]) {
+        *residents.lock().unwrap_or_else(|e| e.into_inner()) = list
+            .iter()
+            .filter(|l| l.loaded)
+            .map(|l| (l.id.clone(), l.instances.iter().cloned().collect()))
+            .collect();
         let sizes = list
             .iter()
             .map(|l| (l.id.clone(), l.size_bytes))
@@ -1489,6 +1518,7 @@ impl LocalRoute {
     /// A load of ours is gone for certain (the server doesn't list it, or the unload ran).
     fn forget(&mut self, identifier: &str) {
         self.ours.remove(identifier);
+        unmark(&self.residents, identifier);
         if let Some(r) = self.record.as_mut() {
             if r.remove(identifier) {
                 r.save();
@@ -1530,7 +1560,7 @@ impl LocalRoute {
             return Adopted::default();
         };
         let list = listed(&self.spec.list, &body);
-        LocalRoute::note_sizes(&self.sizes, &list);
+        LocalRoute::note_sizes(&self.sizes, &self.residents, &list);
         let mut taken = Vec::new();
         let mut adopted = Vec::new();
         let mut changed = false;
@@ -1625,6 +1655,11 @@ impl LocalRoute {
             }
             return Ok(body);
         }
+        // Nothing answers: what is loaded is not known.
+        self.residents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let server = self.spec.name.clone();
         Err(if m.tool_present() {
             Failure::ServerDown { server }
@@ -2279,6 +2314,7 @@ impl LocalRoute {
                 }
                 .into());
             }
+            unmark(&self.residents, instance);
             unloaded.push((id.clone(), instance.clone()));
             // The Workbench has no logger: stderr reaches its log file.
             eprintln!(
@@ -2360,7 +2396,7 @@ impl LocalRoute {
         // nothing. Failing that, what the load was sent is the best there is.
         let read = || {
             m.list(LocalSpec::secs(self.spec.check_s))
-                .map(|b| listed(&self.spec.list, &b))
+                .map(|b| self.read_back(&b))
                 .and_then(|l| {
                     l.into_iter()
                         .flat_map(|e| e.contexts)
@@ -2646,6 +2682,7 @@ impl LocalRoute {
             // (The record keeps them: the next start looks at the list again.)
             for i in &wanted {
                 self.ours.remove(i);
+                unmark(&self.residents, i);
                 // (G3a) This route no longer tracks it, so its resident file stops listing it.
                 if let Some(g) = &self.gpu {
                     g.remove(i);
@@ -2912,7 +2949,7 @@ impl LocalRoute {
         // The engine was told its window when it started: a smaller one is not that engine's.
         let got = m
             .list(LocalSpec::secs(self.spec.check_s))
-            .map(|b| listed(&self.spec.list, &b))
+            .map(|b| self.read_back(&b))
             .and_then(|l| {
                 l.into_iter()
                     .flat_map(|e| e.contexts)

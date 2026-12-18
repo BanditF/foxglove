@@ -5669,6 +5669,846 @@
           ]
         }
       ]
+    },
+    "page_chat": {
+      "type": "column",
+      "id": "wb",
+      "children": [
+        {
+          "type": "column",
+          "id": "wb-models",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-models-title",
+              "props": {
+                "text": "## Models"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-models-disk",
+              "props": {
+                "label": "Disk",
+                "value": "Video models use 9.1 GB. 120 GB free on drive C."
+              }
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-0",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-0-state",
+                  "props": {
+                    "label": "qwen/qwen4-35b-a3b",
+                    "value": "On this PC · 21 GB · Loaded now",
+                    "tone": "ok"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-0-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the deep thinker",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-1",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-1-state",
+                  "props": {
+                    "label": "qwen/qwen3.8-27b",
+                    "value": "On this PC · size not known",
+                    "tone": "ok"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-1-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the deep thinker",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-2",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-2-state",
+                  "props": {
+                    "label": "inkling-2-mini",
+                    "value": "On this PC · 17 GB",
+                    "tone": "ok"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-2-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the quick helper",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-3",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-3-state",
+                  "props": {
+                    "label": "gemma-4-12b-it-qat",
+                    "value": "Not on this PC",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-3-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the quick helper",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-minimax-h3",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-minimax-h3-state",
+                  "props": {
+                    "label": "MiniMax H3",
+                    "value": "Not on this PC · 39.2 GB to download",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-use",
+                  "props": {
+                    "text": "Used for: videos with sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-licence",
+                  "props": {
+                    "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-minimax-h3-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "wb-model-minimax-h3-use-for-videos",
+                      "props": {
+                        "label": "Use for videos",
+                        "focus_after": "wb-model-minimax-h3-said"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-minimax-h3-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-0",
+                      "props": {
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-1",
+                      "props": {
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-2",
+                      "props": {
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-3",
+                      "props": {
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-4",
+                      "props": {
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-wan-2-1-small",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-wan-2-1-small-state",
+                  "props": {
+                    "label": "Wan 2.1 small",
+                    "value": "On this PC · 9.1 GB · Used for videos",
+                    "tone": "ok"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-use",
+                  "props": {
+                    "text": "Used for: videos without sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-licence",
+                  "props": {
+                    "text": "Apache-2.0: open source.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-wan-2-1-small-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-1-small-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-wan-2-1-small-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-0",
+                      "props": {
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-1",
+                      "props": {
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC · also used by Wan 2.2 5B",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-2",
+                      "props": {
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-wan-2-2-5b",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-wan-2-2-5b-state",
+                  "props": {
+                    "label": "Wan 2.2 5B",
+                    "value": "Not all on this PC · 10.7 GB to download",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-use",
+                  "props": {
+                    "text": "Used for: videos without sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-licence",
+                  "props": {
+                    "text": "Apache-2.0: open source.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-wan-2-2-5b-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-2-5b-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-2-5b-use-for-videos",
+                      "props": {
+                        "label": "Use for videos",
+                        "focus_after": "wb-model-wan-2-2-5b-said"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-wan-2-2-5b-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-0",
+                      "props": {
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-1",
+                      "props": {
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC · also used by Wan 2.1 small",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-2",
+                      "props": {
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "page_chat_unchecked": {
+      "type": "column",
+      "id": "wb",
+      "children": [
+        {
+          "type": "column",
+          "id": "wb-models",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-models-title",
+              "props": {
+                "text": "## Models"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-models-disk",
+              "props": {
+                "label": "Disk",
+                "value": "Video models use 9.1 GB. 120 GB free on drive C."
+              }
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-0",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-0-state",
+                  "props": {
+                    "label": "qwen/qwen4-35b-a3b",
+                    "value": "Not checked yet",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-0-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the deep thinker",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-1",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-1-state",
+                  "props": {
+                    "label": "qwen/qwen3.8-27b",
+                    "value": "Not checked yet",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-1-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the deep thinker",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-2",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-2-state",
+                  "props": {
+                    "label": "inkling-2-mini",
+                    "value": "Not checked yet",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-2-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the quick helper",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-chat-3",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-chat-3-state",
+                  "props": {
+                    "label": "gemma-4-12b-it-qat",
+                    "value": "Not checked yet",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-chat-3-use",
+                  "props": {
+                    "text": "Used for: Claude on this PC, the quick helper",
+                    "tone": "off"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-minimax-h3",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-minimax-h3-state",
+                  "props": {
+                    "label": "MiniMax H3",
+                    "value": "Not on this PC · 39.2 GB to download",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-use",
+                  "props": {
+                    "text": "Used for: videos with sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-licence",
+                  "props": {
+                    "text": "MiniMax H3 Community License: not open source. Its licence names territory limits; you confirmed you hold permission.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-minimax-h3-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-minimax-h3-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-minimax-h3-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "wb-model-minimax-h3-use-for-videos",
+                      "props": {
+                        "label": "Use for videos",
+                        "focus_after": "wb-model-minimax-h3-said"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-minimax-h3-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-0",
+                      "props": {
+                        "text": "minimax_h3_fl2va_pruned_int8_convrot.safetensors · 19.5 GB · goes in C:\\AI\\image-models\\diffusion_models",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-1",
+                      "props": {
+                        "text": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors · 14.6 GB · goes in C:\\AI\\image-models\\text_encoders",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-2",
+                      "props": {
+                        "text": "minimax_h3_video_vae_int8_convrot.safetensors · 2.6 GB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-3",
+                      "props": {
+                        "text": "minimax_h3_audio_vae_fp32.safetensors · 577 MB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-minimax-h3-file-4",
+                      "props": {
+                        "text": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors · 1.8 GB · goes in C:\\AI\\image-models\\loras",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-wan-2-1-small",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-wan-2-1-small-state",
+                  "props": {
+                    "label": "Wan 2.1 small",
+                    "value": "On this PC · 9.1 GB · Used for videos",
+                    "tone": "ok"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-use",
+                  "props": {
+                    "text": "Used for: videos without sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-licence",
+                  "props": {
+                    "text": "Apache-2.0: open source.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-1-small-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-wan-2-1-small-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-1-small-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-wan-2-1-small-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-0",
+                      "props": {
+                        "text": "wan2.1_t2v_1.3B_fp16.safetensors · 2.6 GB · on this PC",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-1",
+                      "props": {
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC · also used by Wan 2.2 5B",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-1-small-file-2",
+                      "props": {
+                        "text": "wan_2.1_vae.safetensors · 242 MB · on this PC",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "id": "wb-model-wan-2-2-5b",
+              "props": {},
+              "children": [
+                {
+                  "type": "value",
+                  "id": "wb-model-wan-2-2-5b-state",
+                  "props": {
+                    "label": "Wan 2.2 5B",
+                    "value": "Not all on this PC · 10.7 GB to download",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-use",
+                  "props": {
+                    "text": "Used for: videos without sound",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-licence",
+                  "props": {
+                    "text": "Apache-2.0: open source.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "wb-model-wan-2-2-5b-where",
+                  "props": {
+                    "text": "Kept in C:\\AI\\image-models.",
+                    "tone": "off"
+                  }
+                },
+                {
+                  "type": "row",
+                  "id": "wb-model-wan-2-2-5b-buttons",
+                  "props": {},
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-2-5b-show",
+                      "props": {
+                        "label": "Show files"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "wb-model-wan-2-2-5b-use-for-videos",
+                      "props": {
+                        "label": "Use for videos",
+                        "focus_after": "wb-model-wan-2-2-5b-said"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "id": "wb-model-wan-2-2-5b-files",
+                  "props": {
+                    "title": "Files",
+                    "open": false
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-0",
+                      "props": {
+                        "text": "wan2.2_ti2v_5B_fp16.safetensors · 9.3 GB · goes in C:\\AI\\image-models\\diffusion_models",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-1",
+                      "props": {
+                        "text": "umt5_xxl_fp8_e4m3fn_scaled.safetensors · 6.2 GB · on this PC · also used by Wan 2.1 small",
+                        "tone": "off"
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "wb-model-wan-2-2-5b-file-2",
+                      "props": {
+                        "text": "wan2.2_vae.safetensors · 1.3 GB · goes in C:\\AI\\image-models\\vae",
+                        "tone": "off"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   }
 }
