@@ -8941,3 +8941,272 @@ fn renders_the_list_bar_states_for_review() {
         }
     }
 }
+
+/// The three change-dialog cases the #2046 review looks at, built from the mixed list.
+fn short_window_cases() -> Vec<(&'static str, crate::permission_dialog::PermDialog)> {
+    let mixed = mixed_change_dialog();
+    let mut only_never = mixed_change_dialog();
+    only_never.items.retain(|i| i.raw == "apps.list");
+    let mut overlap = mixed_change_dialog();
+    overlap
+        .items
+        .retain(|i| i.raw != "provide:wallpaper-engine.pause");
+    for i in overlap.items.iter_mut().filter(|i| i.raw == "apps.list") {
+        i.raw = "provide:overlay.hidden".into();
+        i.line = "Whether the overlay is hidden".into();
+        i.reason = Some(hideout_registry::permission::REASON_OVERLAP.into());
+    }
+    overlap.items.sort_by_key(|i| (i.group, i.raw.clone()));
+    vec![
+        ("mixed", mixed),
+        ("only-never", only_never),
+        ("kept-overlap", overlap),
+    ]
+}
+
+/// What a short-window run saw after its last frame, in points.
+struct ShortRun {
+    screen: egui::Rect,
+    allow: egui::Rect,
+    not_now: egui::Rect,
+    modal: egui::Rect,
+    offsets: Vec<f32>,
+    /// Whether the list and the body overflowed (the flag both modes share).
+    over: bool,
+    /// Which scroll was live: the whole body (true) or the list (false).
+    body_mode: bool,
+    /// The pinned error line, where the body ended, and the row that had the focus.
+    error: Option<egui::Rect>,
+    body_bottom: f32,
+    focused: Option<egui::Rect>,
+    rgba: Vec<u8>,
+    size: (u32, u32),
+}
+
+fn short_run(
+    d: &mut crate::permission_dialog::PermDialog,
+    dark: bool,
+    ppp: f32,
+    (w, h): (u32, u32),
+    events: Vec<Vec<Event>>,
+) -> Option<ShortRun> {
+    let t = crate::theme::tokens(dark);
+    let choice = if dark {
+        ThemeChoice::Dark
+    } else {
+        ThemeChoice::Light
+    };
+    let size = (scaled(w, ppp), scaled(h, ppp));
+    let (mut first, mut offsets) = (true, Vec::new());
+    let mut seen = (
+        egui::Rect::NOTHING,
+        egui::Rect::NOTHING,
+        egui::Rect::NOTHING,
+    );
+    let mut screen = egui::Rect::NOTHING;
+    let mut over = false;
+    let (mut body_mode, mut error, mut body_bottom, mut focused) = (false, None, 0.0, None);
+    let rgba = rasterise_scaled(choice, ppp, size, events, |ctx| {
+        ctx.style_mut(|s| {
+            s.animation_time = 0.0;
+            s.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let (_, ids) = crate::permission_dialog_ui::perm_dialog_ids(ctx, &t, d, first);
+        first = false;
+        screen = ctx.content_rect();
+        let rect = |id: egui::Id| {
+            ctx.read_response(id)
+                .map_or(egui::Rect::NOTHING, |r| r.rect)
+        };
+        seen = (
+            rect(ids[ids.len() - 2]),
+            rect(ids[ids.len() - 1]),
+            ctx.memory(|m| m.area_rect(egui::Id::new("hideout.permission-dialog")))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
+        over = ctx
+            .data(|m| m.get_temp::<bool>(egui::Id::new(crate::permission_dialog_ui::LIST_OVERFLOW)))
+            .unwrap_or(false);
+        body_mode = ctx
+            .data(|m| m.get_temp::<bool>(egui::Id::new(crate::permission_dialog_ui::MODE_BODY)))
+            .unwrap_or(false);
+        error = ctx.data(|m| {
+            m.get_temp::<egui::Rect>(egui::Id::new(crate::permission_dialog_ui::ERROR_RECT))
+        });
+        body_bottom = ctx
+            .data(|m| m.get_temp::<f32>(egui::Id::new(crate::permission_dialog_ui::BODY_BOTTOM)))
+            .unwrap_or(0.0);
+        focused = ctx
+            .memory(|m| m.focused())
+            .filter(|f| ids[..ids.len() - 2].contains(f))
+            .and_then(|f| ctx.read_response(f))
+            .map(|r| r.rect);
+        offsets.push(
+            ctx.data(|m| {
+                m.get_temp::<f32>(egui::Id::new(crate::permission_dialog_ui::LIST_OFFSET))
+            })
+            .unwrap_or(0.0),
+        );
+    })?;
+    Some(ShortRun {
+        screen,
+        allow: seen.0,
+        not_now: seen.1,
+        modal: seen.2,
+        offsets,
+        over,
+        body_mode,
+        error,
+        body_bottom,
+        focused,
+        rgba,
+        size,
+    })
+}
+
+/// #2046: the three change-dialog cases on a 760x500 and a 700x400 window and on 1000 pt, both
+/// themes, 100% and 150% (`HIDEOUT_REVIEW_DIR`, files `short-<case>-<h>-<theme>-<pct>.png`).
+#[test]
+fn renders_the_short_window_change_dialog_for_review() {
+    for (case, d0) in short_window_cases() {
+        for (dark, tag) in [(true, "dark"), (false, "light")] {
+            for (ppp, pct) in [(1.0f32, 100u32), (1.5, 150)] {
+                for (w, h) in [(760u32, 500u32), (700, 400), (760, 1000)] {
+                    let mut d = d0.clone();
+                    let Some(run) = short_run(&mut d, dark, ppp, (w, h), vec![Vec::new(); 6])
+                    else {
+                        eprintln!("no system font; render test skipped");
+                        return;
+                    };
+                    save_png(
+                        &format!("short-{case}-{w}x{h}-{tag}-{pct}.png"),
+                        run.size.0,
+                        run.size.1,
+                        run.rgba,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An error long enough to wrap on a narrow window at 150%.
+const LONG_ERROR: &str = "Could not save the list. The permissions file is locked by another program, so nothing was changed. Close that program and try again, or choose Not now to leave the list as it is.";
+
+/// #2046: on a window too short for the dialog (760x500, 700x400, and 360 pt tall, the smallest
+/// we design for) the whole body scrolls (not the list), and the whole dialog stays on screen:
+/// both footer buttons and, when there is one, the wrapped error line above them are inside the
+/// window and clear of the body; Page Down moves the body and the footer does not move. On 800
+/// and 1000 pt the list scrolls on its own and the body does not. Both themes, 100% and 150%.
+#[test]
+fn the_change_dialog_keeps_its_buttons_on_a_short_window() {
+    let settle = || vec![Vec::new(); 6];
+    for (case, d0) in short_window_cases() {
+        for with_error in [false, true] {
+            for dark in [true, false] {
+                for ppp in [1.0f32, 1.5] {
+                    for (w, h) in [(760u32, 500u32), (700, 400), (700, 360)] {
+                        let mut d = d0.clone();
+                        d.error = with_error.then(|| LONG_ERROR.to_string());
+                        let Some(run) = short_run(&mut d, dark, ppp, (w, h), settle()) else {
+                            eprintln!("no system font; render test skipped");
+                            return;
+                        };
+                        let inside = |r: egui::Rect| {
+                            run.screen.contains_rect(r) && r.width() > 10.0 && r.height() > 10.0
+                        };
+                        let what = format!("{case} {w}x{h} ppp {ppp} dark={dark} err={with_error}");
+                        assert!(inside(run.allow), "Allow inside the window: {what}");
+                        assert!(inside(run.not_now), "Not now inside the window: {what}");
+                        assert!(
+                            run.screen.contains_rect(run.modal),
+                            "the whole dialog inside the window: {what}: {:?} in {:?}",
+                            run.modal,
+                            run.screen
+                        );
+                        if with_error {
+                            let e = run.error.expect("the error line is drawn");
+                            assert!(run.screen.contains_rect(e), "error inside: {what}");
+                            assert!(e.height() > 30.0, "the error wraps: {what}: {e:?}");
+                            assert!(e.max.y <= run.allow.min.y, "error above Allow: {what}");
+                            assert!(e.max.y <= run.not_now.min.y, "error above Not now: {what}");
+                            assert!(
+                                run.body_bottom <= e.min.y + 0.5,
+                                "the body ends above the error: {what}"
+                            );
+                        }
+                        // The mixed list is cut on all of these: the body is what scrolls.
+                        if case == "mixed" {
+                            assert!(run.body_mode, "the whole body is live: {what}");
+                            assert!(run.over, "the body overflows: {what}");
+                            let mut ev = settle();
+                            ev.push(vec![key(Key::PageDown, Modifiers::NONE)]);
+                            ev.push(Vec::new());
+                            let mut d = d0.clone();
+                            d.error = with_error.then(|| LONG_ERROR.to_string());
+                            let down = short_run(&mut d, dark, ppp, (w, h), ev).unwrap();
+                            assert!(down.body_mode, "{what}");
+                            assert!(*down.offsets.last().unwrap() > 10.0, "body scrolls: {what}");
+                            assert_eq!(down.not_now, run.not_now, "footer pinned: {what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 800 and 1000 pt: the list scrolls by itself, the body never does, and the dialog fits.
+    for h in [800u32, 1000] {
+        let mut d = mixed_change_dialog();
+        let tall = short_run(&mut d, true, 1.0, (760, h), settle()).unwrap();
+        assert!(!tall.body_mode, "the list scrolls on {h} pt");
+        assert!(tall.over, "the mixed list is cut on {h} pt");
+        assert!(tall.screen.contains_rect(tall.modal) && tall.screen.contains_rect(tall.not_now));
+    }
+    // Shift+Tab walks from Not now back up through the rows and controls: the buttons stay in
+    // view and each row that has the focus ends inside the window, above the footer.
+    for (h, steps, want_body) in [(500u32, 14usize, true), (500, 6, true), (800, 14, false)] {
+        for dark in [true, false] {
+            let mut ev = settle();
+            for _ in 0..steps {
+                ev.push(vec![key(Key::Tab, Modifiers::SHIFT)]);
+            }
+            ev.push(Vec::new());
+            let mut d = mixed_change_dialog();
+            let walked = short_run(&mut d, dark, 1.0, (760, h), ev).unwrap();
+            let what = format!("{h} pt, {steps} steps, dark={dark}");
+            assert_eq!(walked.body_mode, want_body, "{what}");
+            let most = walked.offsets.iter().cloned().fold(0.0, f32::max);
+            assert!(
+                most > 10.0,
+                "Tab brought a hidden row into view: {most} ({what})"
+            );
+            assert!(walked.screen.contains_rect(walked.not_now), "{what}");
+            let f = walked.focused.expect("a row has the focus");
+            assert!(
+                f.min.y >= walked.screen.min.y && f.max.y <= walked.allow.min.y,
+                "the focused row is visible above the footer: {f:?} ({what})"
+            );
+        }
+    }
+}
+
+/// #2046: the review render of the pinned error line on a short window, both themes at 150%.
+#[test]
+fn renders_the_short_window_change_dialog_with_an_error_for_review() {
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        for (w, h) in [(700u32, 400u32), (700, 360)] {
+            let mut d = mixed_change_dialog();
+            d.error = Some(LONG_ERROR.to_string());
+            let Some(run) = short_run(&mut d, dark, 1.5, (w, h), vec![Vec::new(); 6]) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(
+                &format!("short-error-{w}x{h}-{tag}-150.png"),
+                run.size.0,
+                run.size.1,
+                run.rgba,
+            );
+        }
+    }
+}
