@@ -248,7 +248,7 @@ impl Rig {
                                        "result": {"value": key}});
                     self.app.hub_line(&mut self.s, &reply.to_string()).unwrap();
                     answered = true;
-                } else if m["id"] == 7 {
+                } else if m["id"] == 7 && m.get("method").is_none() {
                     last = m;
                 }
             }

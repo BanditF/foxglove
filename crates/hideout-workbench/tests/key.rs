@@ -241,11 +241,12 @@ impl Hub {
                        "params": {"panel": PANEL, "node": node, "kind": kind, "value": value}});
         self.app.hub_line(&mut self.s, &m.to_string()).unwrap();
         self.settle();
-        // The answer to the event is the last message with id 7.
+        // The answer to the event is the last message with id 7 that is no request: the app's
+        // own request ids count up from 1 and reach 7 too (#2083).
         self.sent
             .iter()
             .rev()
-            .find(|m| m["id"] == 7)
+            .find(|m| m["id"] == 7 && m.get("method").is_none())
             .cloned()
             .unwrap_or(Value::Null)
     }

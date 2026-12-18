@@ -131,6 +131,25 @@ fn a_stalled_turn_stops_on_cancel() {
     r.engine.shutdown();
 }
 
+/// #2083: a Stop pressed right behind a Send goes out after the prompt, never before it (where
+/// the engine has nothing to cancel and the reply runs on).
+#[test]
+fn a_stop_right_behind_the_prompt_still_stops_the_turn() {
+    let sc = Scenario {
+        turns: vec![vec![Step::Stall]; 50],
+        ..Scenario::default()
+    };
+    let r = start("stop-at-once", &sc);
+    let s = r.engine.new_session(&r.dir).unwrap();
+    for _ in 0..50 {
+        r.engine.prompt(&s.session, "go").unwrap();
+        r.engine.cancel(&s.session).unwrap();
+        let (_, end) = r.until_turn_end();
+        assert_eq!(end, TurnEnd::Stopped("cancelled".into()));
+    }
+    r.engine.shutdown();
+}
+
 #[test]
 fn modes_from_config_options_legacy_and_the_agents_own_switch() {
     let sc = Scenario {
