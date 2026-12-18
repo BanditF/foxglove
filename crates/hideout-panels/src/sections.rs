@@ -249,12 +249,11 @@ fn setting_row(
             let (r, picked) = ui
                 .horizontal(|ui| {
                     let r = crate::render::field_box(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut text)
-                                .id(id)
-                                .hint_text(hint)
-                                .desired_width(320.0),
-                        )
+                        let edit = egui::TextEdit::singleline(&mut text)
+                            .id(id)
+                            .hint_text(hint)
+                            .desired_width(320.0);
+                        ui.add(crate::render::one_line(ui, edit))
                     });
                     // Choose file (v1.4): the system picker with the manifest's filter. The
                     // field stays for pasting a path.
@@ -366,12 +365,11 @@ fn secret_row(
     let (r, save, cancel) = ui
         .horizontal(|ui| {
             let r = crate::render::field_box(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .id(id)
-                        .password(true)
-                        .desired_width(240.0),
-                )
+                let edit = egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .password(true)
+                    .desired_width(240.0);
+                ui.add(crate::render::one_line(ui, edit))
             });
             let save = ui
                 .add_enabled(!text.0.is_empty(), egui::Button::new("Save"))
