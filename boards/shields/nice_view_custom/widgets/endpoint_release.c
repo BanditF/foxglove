@@ -11,16 +11,18 @@
  *
  * Here, on ZMK's endpoint-changed event (raised right after the clear, in the same call, before
  * any new key event), the cleared mouse report is sent to the transport that is not selected
- * now, which is the one the output left. Only when the report is all zero (nothing pressed
- * since the clear), and over USB only while USB is configured: a suspended bus would turn the
- * send into a remote wakeup of the PC. A zero report to a host that held nothing changes
- * nothing.
+ * now. For a USB <-> Bluetooth change that is the one the output left. Only when the report is
+ * all zero (nothing pressed since the clear), and over USB only while USB is configured and not
+ * suspended: a suspended bus would turn the send into a remote wakeup of the PC. A zero report to
+ * a host that held nothing changes nothing.
  *
- * Not covered: a change from one Bluetooth profile to another. ZMK's HOG code only sends to the
- * active profile, so the old host can't be reached from here; the keyboard and consumer reports
- * have the same gap there (filed on #2093).
+ * A change from one Bluetooth profile to another raises the same event with the transport still
+ * Bluetooth, so the zero report goes to USB, which was not the output: harmless, and nothing at
+ * all while USB is suspended or gone. The old Bluetooth host is not released: ZMK's HOG code only
+ * sends to the active profile, so it can't be reached from here; the keyboard and consumer reports
+ * have the same gap there (#2097).
  *
- * Start/stop: one send per output change, on the work queue where ZMK raises it. No timer, no
+ * Start/stop: one send per output change, in whatever context ZMK raises it. No timer, no
  * boot work.
  */
 
@@ -66,7 +68,12 @@ static int endpoint_release_other(enum zmk_transport now) {
     case ZMK_TRANSPORT_USB:
 #if IS_ENABLED(CONFIG_ZMK_BLE)
         if (zmk_ble_active_profile_is_connected()) {
-            return zmk_hog_send_mouse_report(&report->body);
+            /* The checked copy: the input thread may write the global report meanwhile. */
+            struct zmk_hid_mouse_report_body zero = report->body;
+            if (!mouse_report_is_zero(&zero)) {
+                return -EAGAIN;
+            }
+            return zmk_hog_send_mouse_report(&zero);
         }
 #endif
         return -ENODEV;

@@ -104,6 +104,17 @@ static void output_change(enum zmk_transport to) {
     }
 }
 
+/* A Bluetooth profile change while the output is Bluetooth (zmk_ble_prof_select, then
+ * update_current_endpoint): the same clear and event, the transport still Bluetooth. */
+static void profile_change(int to) {
+    memset(&report.body, 0, sizeof(report.body));
+    changed_event.endpoint.transport = ZMK_TRANSPORT_BLE;
+    changed_event.endpoint.ble.profile_index = to;
+    if (listener_on) {
+        fake_listener_endpoint_release(&raised);
+    }
+}
+
 static void reset(void) {
     memset(&report.body, 0, sizeof(report.body));
     memset(&usb_host, 0, sizeof(usb_host));
@@ -181,6 +192,22 @@ int main(void) {
     ble_connected = false;
     output_change(ZMK_TRANSPORT_USB);
     CHECK(ble_sends == 0 && warnings == 0);
+
+    printf("case: Bluetooth profile to profile: a zero report to USB only, never a wakeup\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    mb4(true);
+    int ble_before = ble_sends;
+    profile_change(1);
+    CHECK(usb_sends == 1 && usb_host.buttons == 0 && usb_host.d_x == 0 && usb_host.d_y == 0);
+    CHECK(ble_sends == ble_before && usb_wakeups == 0 && warnings == 0);
+    /* The old Bluetooth host is not released (#2097): it still holds Back. */
+    CHECK(ble_host.buttons == 0x08);
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    usb_status = USB_DC_SUSPEND;
+    profile_change(2);
+    CHECK(usb_sends == 0 && usb_wakeups == 0 && ble_sends == 0 && warnings == 0);
 
     printf("case: a report that isn't zero is never sent to the old output\n");
     reset();
