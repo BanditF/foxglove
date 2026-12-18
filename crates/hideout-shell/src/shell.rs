@@ -4928,3 +4928,7 @@ mod ribbon_cold_tests;
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tight_gap_tests.rs"]
+mod tight_gap_tests;

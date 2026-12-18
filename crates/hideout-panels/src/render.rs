@@ -392,6 +392,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
         }
         let page = panel.slot == Slot::Page;
         let mut d = Draw {
+            own_gap: None,
             key,
             page,
             view,
@@ -819,6 +820,9 @@ struct Draw<'a> {
     /// The `activity` fields that took the focus or whose text changed this draw (v1.46): what
     /// happened, never the text.
     activity: &'a mut Vec<(String, ActivityKind)>,
+    /// (v1.53) Set for one [`node`] that is a child of a tight column: the style's own gap, which
+    /// the child's insides keep.
+    own_gap: Option<f32>,
 }
 
 impl Draw<'_> {
@@ -1025,7 +1029,15 @@ fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
         // takes its keyboard focus too, and a press under way.
         scope = scope.id_salt((&n.id, d.view.born(&n.id)));
     }
-    let r = ui.scope_builder(scope, |ui| widget(ui, n, d)).response;
+    let own_gap = d.own_gap.take();
+    let r = ui
+        .scope_builder(scope, |ui| {
+            if let Some(gap) = own_gap {
+                ui.spacing_mut().item_spacing.y = gap;
+            }
+            widget(ui, n, d)
+        })
+        .response;
     if d.view.focus.as_deref() == Some(n.id.as_str()) {
         r.scroll_to_me(Some(egui::Align::TOP));
         d.view.focus = None;
@@ -1037,22 +1049,51 @@ fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
 }
 
 fn children(ui: &mut Ui, n: &Node, d: &mut Draw) {
-    for c in &n.children {
+    for (i, c) in n.children.iter().enumerate() {
         node(ui, c, d);
+        gap_after(
+            ui,
+            c,
+            i + 1 == n.children.len(),
+            ui.spacing().item_spacing.y,
+            d,
+        );
     }
 }
 
 /// A `column`'s children. Between two blocks that each have buttons of their own (one run
 /// after another) lies a line, so no block's buttons read as the next one's.
+///
+/// (v1.53) With `gap: "tight"` they stand half the style's gap apart.
 fn column(ui: &mut Ui, n: &Node, d: &mut Draw) {
+    let gap = ui.spacing().item_spacing.y;
+    let tight = is_tight(n, d);
+    if tight {
+        ui.spacing_mut().item_spacing.y = gap / 2.0;
+    }
     let mut block = false;
-    for c in &n.children {
+    for (i, c) in n.children.iter().enumerate() {
         let this = crate::card::has_buttons(c);
         if block && this {
             ui.separator();
         }
         block = this;
+        d.own_gap = tight.then_some(gap);
         node(ui, c, d);
+        gap_after(ui, c, i + 1 == n.children.len(), gap, d);
+    }
+}
+
+/// Whether a node is a `column` with `gap: "tight"` (v1.53, §5.2).
+fn is_tight(n: &Node, d: &Draw) -> bool {
+    n.kind == "column" && d.props(n).get("gap").and_then(Value::as_str) == Some("tight")
+}
+
+/// (v1.53) After a tight column that has a sibling below it, one more of the style's gaps, so
+/// what belongs together stands closer than what does not. Only a vertical stack calls this.
+fn gap_after(ui: &mut Ui, c: &Node, last: bool, gap: f32, d: &Draw) {
+    if !last && is_tight(c, d) {
+        ui.add_space(gap);
     }
 }
 
