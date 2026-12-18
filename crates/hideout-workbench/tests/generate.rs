@@ -61,6 +61,25 @@ fn only_once(name: &str) {
     used.push(name.to_string());
 }
 
+/// Every world's folder. A page says where the results are kept, and in these tests that is under
+/// the build's target folder, whose name is the machine's and not the page's words.
+static SCRATCH: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_scratch(root: &std::path::Path) {
+    let mut all = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    all.push(root.to_path_buf());
+}
+
+/// `text` without the worlds' own folders, whole or as the list's note cuts them.
+fn without_scratch(text: &str) -> String {
+    let all = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().fold(text.to_string(), |text, root| {
+        let note = words::saved_in(&files::shown_path(&root.join("outputs")));
+        text.replace(&note, "Saved in <folder>")
+            .replace(&files::shown_path(root), "<folder>")
+    })
+}
+
 fn world(name: &str) -> World {
     only_once(name);
     let exe = std::env::current_exe().unwrap();
@@ -72,6 +91,7 @@ fn world(name: &str) -> World {
     let (data, outputs) = (root.join("data"), root.join("outputs"));
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&outputs).unwrap();
+    keep_scratch(&root);
     World {
         root,
         data,
@@ -516,7 +536,7 @@ const BANNED: [&str; 22] = [
 
 fn clean_words(what: &str, text: &str) {
     // The earlier conversations' own line (not new in G5a) names its source.
-    let lower = text
+    let lower = without_scratch(text)
         .to_lowercase()
         .replace("asking thicket for its conversations", "");
     for banned in BANNED {
@@ -524,10 +544,38 @@ fn clean_words(what: &str, text: &str) {
             !lower
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|w| w == banned),
-            "{what}: {text:?} says {banned}"
+            "{what}: banned word {banned:?} in {text:?} (checked as {lower:?})"
         );
     }
-    assert!(!lower.contains("lm studio"), "{what}: {text:?}");
+    assert!(
+        !lower.contains("lm studio"),
+        "{what}: banned words \"lm studio\" in {text:?} (checked as {lower:?})"
+    );
+}
+
+#[test]
+fn the_word_check_skips_the_scratch_folder_and_nothing_else() {
+    // A target folder may be named anything; a long one is cut in the middle in the note.
+    for root in [
+        r"C:\t\job\wbgen-a-1".to_string(),
+        format!(r"C:\sdk\{}\node\wbgen-b-1", "long\\".repeat(30)),
+    ] {
+        let root = PathBuf::from(root);
+        keep_scratch(&root);
+        let outputs = files::shown_path(&root.join("outputs"));
+        clean_words("note", &words::saved_in(&outputs));
+        clean_words("path", &words::no_explorer_folder(&outputs));
+        for said in [
+            format!("{} job", words::saved_in(&outputs)),
+            format!("Queue: {outputs}"),
+            r"Saved in C:\t\job\elsewhere".to_string(),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| clean_words("still", &said)).is_err(),
+                "{said:?}"
+            );
+        }
+    }
 }
 
 /// A tree the hub takes, in the app's words, every control named by its visible words.
