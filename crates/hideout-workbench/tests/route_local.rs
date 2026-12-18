@@ -2501,3 +2501,30 @@ fn an_unreadable_or_empty_listing_changes_nothing_and_never_says_it_fits() {
     ));
     assert!(m.runs().is_empty());
 }
+
+/// Whether the last list, as the Models section reads it, says `id` is loaded.
+fn says_loaded(r: &LocalRoute, id: &str) -> bool {
+    let list = r.roles().last_list().expect("a list was read");
+    list.iter().any(|s| s.id == id && s.loaded)
+}
+
+#[test]
+fn what_the_models_section_reads_follows_our_load_and_unload() {
+    let m = Fake::new();
+    let mut r = route();
+    assert!(r.roles().last_list().is_none(), "nothing read yet");
+    prepare(&mut r, &m).0.unwrap();
+    let lists = m.lists.get();
+    assert!(says_loaded(&r, QWEN4), "read back after the load");
+    assert_eq!(m.lists.get(), lists, "reading it asks the server nothing");
+    assert!(r.release(&m));
+    assert!(!says_loaded(&r, QWEN4), "unloaded by us");
+
+    // The server went away: nothing is said to be loaded.
+    let mut r = route();
+    let m = Fake::new();
+    prepare(&mut r, &m).0.unwrap();
+    m.up.set(false);
+    assert!(prepare(&mut r, &m).0.is_err());
+    assert!(!says_loaded(&r, QWEN4));
+}

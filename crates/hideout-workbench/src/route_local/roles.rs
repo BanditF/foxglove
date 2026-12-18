@@ -15,7 +15,7 @@
 use serde::Deserialize;
 use std::sync::Arc;
 
-use super::{glob, LocalSpec, ModelSpec, Sizes};
+use super::{glob, LocalSpec, ModelSpec, Residents, Sizes};
 
 /// The longest `words` of a role, in characters.
 pub const MAX_WORDS: usize = 40;
@@ -162,11 +162,48 @@ pub struct Offered {
 pub struct Roles {
     spec: Arc<LocalSpec>,
     sizes: Sizes,
+    residents: Residents,
+}
+
+/// One model of the last list read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// The server's id.
+    pub id: String,
+    /// The file size the server listed; None when it listed none.
+    pub size_bytes: Option<u64>,
+    pub loaded: bool,
 }
 
 impl Roles {
     pub fn new(spec: Arc<LocalSpec>, sizes: Sizes) -> Roles {
-        Roles { spec, sizes }
+        Roles {
+            spec,
+            sizes,
+            residents: Residents::default(),
+        }
+    }
+
+    /// The same, with the route's cell of what is loaded.
+    pub(crate) fn with_residents(mut self, residents: Residents) -> Roles {
+        self.residents = residents;
+        self
+    }
+
+    /// The last list read, as it stands: no request is made. None before any was read.
+    pub fn last_list(&self) -> Option<Vec<Seen>> {
+        let guard = self.sizes.lock().unwrap_or_else(|e| e.into_inner());
+        let list = guard.as_ref()?;
+        let loaded = self.residents.lock().unwrap_or_else(|e| e.into_inner());
+        Some(
+            list.iter()
+                .map(|(id, size)| Seen {
+                    id: id.clone(),
+                    size_bytes: *size,
+                    loaded: loaded.contains_key(id),
+                })
+                .collect(),
+        )
     }
 
     pub fn spec(&self) -> &LocalSpec {

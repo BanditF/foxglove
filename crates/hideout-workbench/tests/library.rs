@@ -36,6 +36,8 @@ use hideout_workbench::generate::words::Cause;
 use hideout_workbench::generate::Generate;
 use hideout_workbench::library::{plan, words, DeletePlan, Library, Sizes};
 use hideout_workbench::route_comfy::pin::Pin;
+use hideout_workbench::route_local::warm::{Alarm, Warm};
+use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran, Roles};
 use hideout_workbench::service::{Engine, Service, PANEL};
 use hideout_workbench::store::Store;
 use serde_json::{json, Value};
@@ -584,7 +586,7 @@ fn on_this_pc_needs_every_file_at_its_size_and_a_missing_size_is_never_zero() {
     let library = Library::new(Some(pin))
         .with_sizes(Arc::new(Fake::default()))
         .with_disk(Arc::new(r.fake.clone()));
-    let sec = library.section(&r.data, &HashMap::new()).unwrap();
+    let sec = library.section(&r.data, &HashMap::new(), None).unwrap();
     assert_eq!(
         state(&sec, "wan-2-1-small"),
         "Not on this PC · size not known"
@@ -1150,6 +1152,15 @@ fn the_states_pass_the_contract_in_the_apps_words_and_are_kept() {
         r.fake
             .have(&r.pin.clone(), &["wan-2-1-small", "wan-2-2-5b"])
     });
+    // g5-models-chat and g5-models-chat-unchecked: the section alone.
+    for (name, listed) in [("chat", true), ("chat_unchecked", false)] {
+        let r = rig_jobs(&format!("vec-{name}"), true, &[]);
+        r.fake.have(&r.pin, &["wan-2-1-small"]);
+        let tree = chat_page(&r, listed);
+        check_page(name, &tree);
+        own.insert(format!("page_{name}"), tree);
+        r.done();
+    }
     let mut v = json!({"reply": {"panel": "none", "text": ""}, "own": own});
     // The scratch folders (with this run's process id) as one fixed folder.
     let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
@@ -1206,4 +1217,220 @@ fn fix_names(text: &str) -> String {
     }
     text.push_str(rest);
     text
+}
+
+// ---------------------------------------------------------------------------------------------
+// The chat models: the data's entries and the last list read. A fake server, never a real one.
+
+#[derive(Default)]
+struct Server {
+    models: Vec<Value>,
+    lists: std::sync::atomic::AtomicUsize,
+}
+
+impl Server {
+    fn of(models: Vec<Value>) -> Server {
+        Server {
+            models,
+            ..Server::default()
+        }
+    }
+
+    fn lists(&self) -> usize {
+        self.lists.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Machine for Server {
+    fn list(&self, _: Duration) -> Option<Value> {
+        self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(json!({"models": self.models}))
+    }
+    fn tool_present(&self) -> bool {
+        true
+    }
+    fn run_tool(&self, _: &[String], _: Duration) -> Ran {
+        panic!("drawing the list runs nothing")
+    }
+    fn free_vram_mib(&self) -> Option<u64> {
+        None
+    }
+    /// The card is set aside, so the warm-up reads no list by itself.
+    fn reserved_file(&self) -> bool {
+        true
+    }
+    fn lock(&self, _: &str, _: Duration, _: &mut dyn FnMut()) -> Option<Held> {
+        None
+    }
+}
+
+fn listed_model(key: &str, size: Option<u64>, loaded: bool) -> Value {
+    let inst = if loaded {
+        json!([{"id": key, "config": {"context_length": 65536}}])
+    } else {
+        json!([])
+    };
+    let mut m = json!({"key": key, "loaded_instances": inst});
+    if let Some(s) = size {
+        m["size_bytes"] = json!(s);
+    }
+    m
+}
+
+const DEEP: &str = "qwen/qwen4-35b-a3b";
+const OLDER: &str = "qwen/qwen3.8-27b";
+const QUICK: &str = "inkling-2-mini";
+
+/// The shipped route after its Test read `server`'s list once; None: after no read.
+fn chat_route(server: Option<&Server>) -> LocalRoute {
+    let route = LocalRoute::new(LocalSpec::shipped());
+    if let Some(s) = server {
+        route.test(s, None);
+    }
+    route
+}
+
+/// The list the states use: the first loaded, the second with no size, the third sized, the
+/// last not listed.
+fn some_server() -> Server {
+    Server::of(vec![
+        listed_model(DEEP, Some(21 * GB), true),
+        listed_model(OLDER, None, false),
+        listed_model(QUICK, Some(17 * GB), false),
+    ])
+}
+
+fn chat_section(r: &Rig, roles: &Roles) -> Value {
+    let library = Library::new(Some(r.pin.clone()))
+        .with_sizes(Arc::new(r.fake.clone()))
+        .with_disk(Arc::new(r.fake.clone()));
+    library
+        .section(&r.data, &HashMap::new(), Some(roles))
+        .unwrap()
+}
+
+/// `(label, state, tone, uses)` of each chat entry, in the order drawn.
+fn chat_rows(sec: &Value) -> Vec<(String, String, String, String)> {
+    sec["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"].as_str().unwrap().starts_with("wb-chat-"))
+        .map(|c| {
+            let id = c["id"].as_str().unwrap();
+            let kids = c["children"].as_array().unwrap();
+            assert_eq!(kids.len(), 2, "a state and a uses line only: {c}");
+            let state = format!("{id}-state");
+            (
+                prop(c, &state, "label"),
+                prop(c, &state, "value"),
+                prop(c, &state, "tone"),
+                prop(c, &format!("{id}-use"), "text"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_chat_models_come_first_in_role_order_with_what_the_last_list_said() {
+    let r = rig("chat");
+    let server = some_server();
+    let route = chat_route(Some(&server));
+    let lists = server.lists();
+    let sec = chat_section(&r, &route.roles());
+    assert_eq!(server.lists(), lists, "drawing asks the server nothing");
+    let rows = chat_rows(&sec);
+    let deep = "Used for: Claude on this PC, the deep thinker";
+    let quick = "Used for: Claude on this PC, the quick helper";
+    let want = [
+        (DEEP, "On this PC · 21 GB · Loaded now", "ok", deep),
+        (OLDER, "On this PC · size not known", "ok", deep),
+        (QUICK, "On this PC · 17 GB", "ok", quick),
+        ("gemma-4-12b-it-qat", "Not on this PC", "off", quick),
+    ]
+    .map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d.to_string()));
+    assert_eq!(rows, want);
+    // They come before the video models.
+    let mut all = Vec::new();
+    ids(&sec, &mut all);
+    let at = |start: &str| all.iter().position(|i| i.starts_with(start)).unwrap();
+    assert!(at("wb-chat-") < at("wb-model-"));
+    // No video model is on this PC, chat models are: the line doesn't say there are none.
+    assert_eq!(
+        prop(&sec, "wb-models-disk", "value"),
+        format!("120 GB free on drive {}.", drive(&r))
+    );
+    r.fake.have(&r.pin, &["wan-2-1-small"]);
+    let line = prop(&chat_section(&r, &route.roles()), "wb-models-disk", "value");
+    assert!(line.starts_with("Video models use 9.1 GB. "), "{line}");
+    clean("chat", &sec);
+    r.done();
+}
+
+fn drive(r: &Rig) -> char {
+    r.pin.image_models.to_str().unwrap().chars().next().unwrap()
+}
+
+#[test]
+fn before_any_list_each_chat_model_is_not_checked_yet_and_roles_order_the_entries() {
+    let r = rig("chat-unchecked");
+    let route = chat_route(None);
+    let rows = chat_rows(&chat_section(&r, &route.roles()));
+    assert_eq!(rows.len(), 4);
+    for (_, state, tone, _) in &rows {
+        assert_eq!((state.as_str(), tone.as_str()), ("Not checked yet", "off"));
+    }
+    assert!(
+        prop(&chat_section(&r, &route.roles()), "wb-models-disk", "value")
+            .starts_with("No models on this PC yet. ")
+    );
+    // A quick helper listed first in the data still comes after the deep thinker.
+    let mut spec = LocalSpec::shipped();
+    spec.model.reverse();
+    let names: Vec<String> = chat_rows(&chat_section(&r, &LocalRoute::new(spec).roles()))
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(
+        names,
+        ["qwen/qwen3.8-27b", DEEP, "gemma-4-12b-it-qat", QUICK]
+    );
+    r.done();
+}
+
+#[test]
+fn the_app_draws_the_chat_models_from_its_own_route_and_asks_nothing() {
+    for listed in [false, true] {
+        let mut r = rig(if listed { "chat-app" } else { "chat-app-none" });
+        let server = Arc::new(some_server());
+        let route = chat_route(listed.then_some(server.as_ref()));
+        let lists = server.lists();
+        let warm = Warm::new(
+            route,
+            server.clone(),
+            Arc::new(|| {}),
+            Arc::new(std::time::Instant::now),
+        );
+        r.app = r.app.with_local(warm, Alarm::default());
+        r.visible();
+        let rows = chat_rows(&r.section().unwrap());
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[0].1,
+            if listed {
+                "On this PC · 21 GB · Loaded now"
+            } else {
+                "Not checked yet"
+            }
+        );
+        assert_eq!(server.lists(), lists);
+        r.done();
+    }
+}
+
+/// The section alone as a page, for the hub's render tests.
+fn chat_page(r: &Rig, listed: bool) -> Value {
+    let server = some_server();
+    let route = chat_route(listed.then_some(&server));
+    json!({"type": "column", "id": "wb", "children": [chat_section(r, &route.roles())]})
 }
