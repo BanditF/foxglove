@@ -21,6 +21,12 @@ use crate::theme::Tokens;
 /// Where the dialog keeps whether the list overflowed last frame.
 pub(crate) const LIST_OVERFLOW: &str = "hideout.permission-dialog.overflow";
 
+/// Where it keeps which scroll is live (`true`: the whole body; `false`: the list), the pinned
+/// error line's rect and where the body ends, for the tests.
+pub(crate) const MODE_BODY: &str = "hideout.permission-dialog.mode-body";
+pub(crate) const ERROR_RECT: &str = "hideout.permission-dialog.error-rect";
+pub(crate) const BODY_BOTTOM: &str = "hideout.permission-dialog.body-bottom";
+
 /// Where it keeps how far the list is scrolled (points), for the tests.
 pub(crate) const LIST_OFFSET: &str = "hideout.permission-dialog.offset";
 
@@ -168,6 +174,16 @@ pub(crate) fn perm_dialog_ids(
     // instead, so only one scroll area is ever live (no nested trap). The footer is outside both.
     let body_scrolls = fixed - FRAME_SLACK + list_floor(ctx).min(list_full) + CHROME > screen_h;
     let body_max = (screen_h - CHROME - foot_h).max(60.0);
+    // After the live scroll area changes, the row that has the focus is scrolled into view again.
+    let mode_id = egui::Id::new(MODE_BODY);
+    if ctx.data(|m| m.get_temp::<bool>(mode_id)) != Some(body_scrolls) {
+        ctx.data_mut(|m| {
+            m.insert_temp(mode_id, body_scrolls);
+            m.remove_temp::<Option<egui::Id>>(egui::Id::new(LIST_FOCUS));
+        });
+    }
+    // With room to spare the list keeps its old 140 pt: the three-row floor is only a minimum.
+    let list_min = list_floor(ctx).max(140.0_f32.min(screen_h - CHROME - (fixed - FRAME_SLACK)));
     let title = d.title();
     let modal = egui::Modal::new(egui::Id::new("hideout.permission-dialog"))
         .frame(crate::kit::dialog_frame(&ctx.style()))
@@ -219,7 +235,7 @@ pub(crate) fn perm_dialog_ids(
                                 list_bar_style(ui, t);
                             }
                             egui::ScrollArea::vertical()
-                                .max_height((screen_h * 0.8 - fixed).max(list_floor(ctx)))
+                                .max_height((screen_h * 0.8 - fixed).max(list_min))
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     *ui.style_mut() = (*keep).clone();
@@ -286,10 +302,17 @@ pub(crate) fn perm_dialog_ids(
             }
             ctx.data_mut(|m| m.insert_temp(full_id, out.list.content_h));
             // Pinned: the error line and the buttons stay in view whatever the body does.
+            ctx.data_mut(|m| m.insert_temp(egui::Id::new(BODY_BOTTOM), ui.cursor().top()));
             let foot_top = ui.cursor().top();
+            if body_scrolls {
+                // The body is cut here: a rule marks where it ends and the buttons begin.
+                ui.add_space(4.0);
+                ui.separator();
+            }
             if let Some(e) = &d.error {
                 ui.add_space(4.0);
                 let l = ui.label(egui::RichText::new(e).color(c(t.attention)));
+                ctx.data_mut(|m| m.insert_temp(egui::Id::new(ERROR_RECT), l.rect));
                 ui.ctx().accesskit_node_builder(l.id, |n| {
                     n.set_live(egui::accesskit::Live::Polite);
                 });
