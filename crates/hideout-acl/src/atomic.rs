@@ -90,14 +90,15 @@ pub fn write_temp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A temp file at `tmp` ([`create_temp`]) filled by `fill`, flushed, then handed to `then`,
-/// which moves it into place. When any step fails, `tmp` is removed. The errors of `fill`,
-/// the flush and `then` come back as they are.
+/// which moves it into place. When any step fails, `tmp` is removed. Every step's error comes
+/// back as it is, its OS code with it (a caller tells "held by another program" by that code).
 pub fn write_temp_then(
     tmp: &Path,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     then: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let done = create_temp(tmp).and_then(|mut f| {
+    let created = clear_and_create(tmp, &System).map_err(|(_, e)| e);
+    let done = created.and_then(|mut f| {
         fill(&mut f)?;
         f.sync_all()?;
         drop(f);
@@ -139,10 +140,11 @@ fn flush_copy(to: &Path) -> io::Result<()> {
         .write(true)
         .open(to)
         .and_then(|f| f.sync_all());
-    if marked.readonly() {
-        std::fs::set_permissions(to, marked)?;
-    }
-    done
+    let restored = match marked.readonly() {
+        true => std::fs::set_permissions(to, marked),
+        false => Ok(()),
+    };
+    done.and(restored)
 }
 
 #[cfg(not(windows))]
@@ -208,17 +210,24 @@ fn unique_tmp(path: &Path) -> PathBuf {
 }
 
 fn open_new(tmp: &Path, ops: &dyn Ops) -> io::Result<File> {
+    clear_and_create(tmp, ops).map_err(|(what, e)| explain(e, what, tmp, TEMP_HINT))
+}
+
+/// [`open_new`] with the system's own error, and what was being done.
+fn clear_and_create(tmp: &Path, ops: &dyn Ops) -> Result<File, (&'static str, io::Error)> {
     let cleared = match std::fs::symlink_metadata(tmp) {
         Ok(m) if m.is_dir() => Ok(()),
         // A link (symlink or junction) goes, not what it points at.
-        Ok(_) if ops.is_link(tmp)? => {
-            std::fs::remove_file(tmp).or_else(|_| std::fs::remove_dir(tmp))
-        }
-        Ok(_) => std::fs::remove_file(tmp),
+        Ok(_) => match ops.is_link(tmp) {
+            Ok(true) => std::fs::remove_file(tmp).or_else(|_| std::fs::remove_dir(tmp)),
+            Ok(false) => std::fs::remove_file(tmp),
+            // As before: the question's own error, with no "clear the old" wording.
+            Err(e) => return Err(("can't check", e)),
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     };
-    cleared.map_err(|e| explain(e, "can't clear the old", tmp, TEMP_HINT))?;
+    cleared.map_err(|e| ("can't clear the old", e))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -226,9 +235,7 @@ fn open_new(tmp: &Path, ops: &dyn Ops) -> io::Result<File> {
         &mut options,
         windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
     );
-    options
-        .open(tmp)
-        .map_err(|e| explain(e, "can't create", tmp, TEMP_HINT))
+    options.open(tmp).map_err(|e| ("can't create", e))
 }
 
 /// Whether `path` is a symlink or a junction: the name-surrogate reparse points, which is what
@@ -443,6 +450,23 @@ mod tests {
         write_temp_then(&tmp, |f| f.write_all(b"new"), |t| replace_file(t, &path)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(names(&dir), ["a.json"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_temp_file_keeps_the_os_error_code() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::scratch::temp_dir();
+        let tmp = dir.join("a.json.tmp");
+        std::fs::write(&tmp, b"held").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&tmp)
+            .unwrap();
+        let e = write_temp_then(&tmp, |_| Ok(()), |_| Ok(())).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(32), "{e}");
+        drop(held);
     }
 
     #[test]

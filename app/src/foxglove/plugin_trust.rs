@@ -516,16 +516,30 @@ pub fn accept_download(set: &Signed) -> Result<u64, String> {
 
 /// Writes the four files so that a reader never sees a mix: into a fresh folder, then swapped in.
 fn write_all(dir: &Path, set: &Signed) -> std::io::Result<()> {
+    write_all_with(dir, set, |from, to| std::fs::rename(from, to))
+}
+
+/// [`write_all`] with the move that puts the new folder in place given (a test makes it fail).
+fn write_all_with(
+    dir: &Path,
+    set: &Signed,
+    swap_in: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = dir.with_extension("new");
     let _ = std::fs::remove_dir_all(&tmp);
-    let swapped = stage_and_swap(dir, &tmp, set);
+    let swapped = stage_and_swap(dir, &tmp, set, swap_in);
     if swapped.is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
     swapped
 }
 
-fn stage_and_swap(dir: &Path, tmp: &Path, set: &Signed) -> std::io::Result<()> {
+fn stage_and_swap(
+    dir: &Path,
+    tmp: &Path,
+    set: &Signed,
+    swap_in: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(tmp)?;
     for (name, bytes) in FILES.iter().zip(set.files()) {
         hideout_acl::write_flushed(&tmp.join(name), bytes)?;
@@ -535,7 +549,7 @@ fn stage_and_swap(dir: &Path, tmp: &Path, set: &Signed) -> std::io::Result<()> {
     if dir.exists() {
         std::fs::rename(dir, &old)?;
     }
-    std::fs::rename(tmp, dir).inspect_err(|_| {
+    swap_in(tmp, dir).inspect_err(|_| {
         let _ = std::fs::rename(&old, dir);
     })?;
     let _ = std::fs::remove_dir_all(&old);
@@ -810,6 +824,24 @@ pub mod tests {
             assert_eq!(std::fs::read(dir.join(name)).unwrap(), vec![1]);
         }
         assert!(!dir.with_extension("new").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_move_into_place_puts_the_old_cache_back() {
+        let dir = crate::scratch::temp_dir()
+            .join(format!("foxglove-catalog-restore-{}", std::process::id()));
+        let set = |n: u8| Signed::from_files([vec![n], vec![n], vec![n], vec![n]]);
+        write_all(&dir, &set(1)).unwrap();
+        let failed = write_all_with(&dir, &set(2), |_, to| {
+            assert!(!to.exists(), "the old cache was moved aside first");
+            Err(std::io::Error::other("refused"))
+        });
+        assert!(failed.is_err());
+        for name in FILES {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), vec![1]);
+        }
+        assert!(!dir.with_extension("new").exists() && !dir.with_extension("old").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
