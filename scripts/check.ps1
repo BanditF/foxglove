@@ -16,6 +16,10 @@ function Step($name, [scriptblock]$command) {
     }
 }
 
+# The most one test run may take before its process tree is killed and the stage fails (#2093):
+# generous for a busy machine, and FOXGLOVE_TEST_LIMIT_S replaces it. Each run is built first
+# (--no-run), so compiling does not count. libtest names a slow test itself, after 60 seconds.
+$testLimit = 1800
 . "$PSScriptRoot\build-slot.ps1"
 Push-Location (Split-Path -Parent $PSScriptRoot)
 # One of the two cargo build slots for the whole gate, at about half the cores (#347).
@@ -182,12 +186,14 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
                 $path = $env:PATH
                 $env:PATH = "$(Split-Path -Parent $nextest);$path"
                 try {
-                    cargo nextest run --workspace
-                    if (!$LASTEXITCODE) { cargo test --workspace --doc }
+                    cargo nextest run --workspace --no-run
+                    if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo nextest run --workspace }
+                    if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test --workspace --doc }
                 } finally { $env:PATH = $path }
             } else {
                 Write-Host 'crates: tests run with cargo test (cargo-nextest is optional and was not found; cargo install cargo-nextest --locked)'
-                cargo test --workspace
+                cargo test --workspace --no-run
+                if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test --workspace }
             }
         }
         # The Workbench's ACP client (step 3) is its own workspace (its ACP crate turns on
@@ -199,12 +205,13 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
             cargo fmt @acp --all --check
             if (!$LASTEXITCODE) { cargo deny --log-level error @acp --workspace --config deny.toml check }
             if (!$LASTEXITCODE) { cargo clippy @acp --workspace --all-targets -- -D warnings }
-            if (!$LASTEXITCODE) { cargo test @acp --workspace }
+            if (!$LASTEXITCODE) { cargo test @acp --workspace --no-run }
+            if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test @acp --workspace }
         }
         # The catalog signer (#785) is behind a feature the app never turns on.
-        Step 'plugin-trust signer' { cargo clippy -p foxglove-plugin-trust --features sign --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-plugin-trust --features sign } }
+        Step 'plugin-trust signer' { cargo clippy -p foxglove-plugin-trust --features sign --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-plugin-trust --features sign --no-run }; if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test -p foxglove-plugin-trust --features sign } }
         Step 'foxglove-link without hidapi' { cargo build -p foxglove-link --no-default-features }
-        Step 'foxglove-link Devices device' { cargo clippy -p foxglove-link --features devices --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-link --features devices } }
+        Step 'foxglove-link Devices device' { cargo clippy -p foxglove-link --features devices --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-link --features devices --no-run }; if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test -p foxglove-link --features devices } }
         # The runtime accesskit_windows and eframe must be the vendored, patched copies (#1376): a
         # dependency bump to another accesskit_windows would silently drop the [patch] and bring the
         # atom-table crash back.
@@ -238,9 +245,13 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
         Step 'app: lab build' {
             $on = '--manifest-path', 'app/Cargo.toml', '--features', 'lab-hooks'
             cargo clippy @on --all-targets -- -D warnings
-            if (!$LASTEXITCODE) { cargo test @on -- pipe_run build_mark only_a_lab_run }
+            if (!$LASTEXITCODE) { cargo test @on --no-run }
+            if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test @on -- pipe_run build_mark only_a_lab_run }
         }
-        Step 'app: tests' { cargo test --manifest-path app/Cargo.toml }
+        Step 'app: tests' {
+            cargo test --manifest-path app/Cargo.toml --no-run
+            if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test --manifest-path app/Cargo.toml }
+        }
     }
     Write-Host ("All checks passed in {0:N0} s." -f ((Get-Date) - $start).TotalSeconds) -ForegroundColor Green
     # Disk hygiene on this event, not a timer: free other worktrees' builds that are done with.

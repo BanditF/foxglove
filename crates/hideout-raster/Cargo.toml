@@ -1,0 +1,10 @@
+[package]
+name = "hideout-raster"
+version = "0.1.0"
+edition = "2021"
+description = "Test support: the headless rasteriser of the Hideout hub's render tests. Clean-room MIT."
+license = "MIT"
+publish = false
+
+[dependencies]
+epaint = { version = "0.33", default-features = false }

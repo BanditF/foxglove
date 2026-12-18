@@ -30,3 +30,29 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The render tests (hideout-shell) draw hundreds of pictures in software; unoptimised, that took the
+# gate many minutes (#2093). Only the packages that do the per-pixel and per-vertex work are
+# optimised, so the rest of the build stays quick.
+[profile.dev.package.hideout-raster]
+opt-level = 3
+[profile.dev.package.epaint]
+opt-level = 2
+[profile.dev.package.ab_glyph]
+opt-level = 2
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
+[profile.dev.package.egui]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.simd-adler32]
+opt-level = 2
+[profile.dev.package.crc32fast]
+opt-level = 2

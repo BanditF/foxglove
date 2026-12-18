@@ -2120,6 +2120,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hideout-raster"
+version = "0.1.0"
+dependencies = [
+ "epaint",
+]
+
+[[package]]
 name = "hideout-registry"
 version = "0.1.0"
 dependencies = [
@@ -2195,6 +2202,7 @@ dependencies = [
  "hideout-acl",
  "hideout-contract",
  "hideout-panels",
+ "hideout-raster",
  "hideout-registry",
  "hideout-router",
  "hideout-supervisor",
