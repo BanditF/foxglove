@@ -551,6 +551,13 @@
             ]
           },
           {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
             "type": "column",
             "id": "t0-3",
             "props": {},
@@ -633,6 +640,13 @@
             "id": "t0-you",
             "props": {
               "text": "Show all of them."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
             }
           },
           {
@@ -841,6 +855,115 @@
             "props": {
               "text": "2 more pictures in this reply aren't shown here. Ask Claude to show them one at a time.",
               "tone": "off"
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Claude",
+              "value": "Closed to save memory. Send a message to pick it up again.",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-context",
+            "props": {
+              "text": "Context: no reading yet",
+              "tone": "off"
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Message Claude",
+              "send": "Send"
+            }
+          }
+        ]
+      }
+    },
+    "first": {
+      "title": "Look at fox.png",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Claude on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: qwen/qwen4-35b-a3b"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Draw me a banner."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Claude"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-0",
+            "props": {},
+            "children": [
+              {
+                "type": "image",
+                "id": "t0-0-img",
+                "props": {
+                  "hash": "71eb2ef8330833f919f882afa135fb25dd8524fa21e48241c6b237431ff417a3",
+                  "aspect": 1.3333,
+                  "width": 360,
+                  "label": "Picture from Claude, 640 by 480"
+                }
+              },
+              {
+                "type": "label",
+                "id": "t0-0-cap",
+                "props": {
+                  "text": "Picture from Claude, 640 by 480",
+                  "tone": "off"
+                }
+              }
+            ]
+          },
+          {
+            "type": "markdown",
+            "id": "t0-1",
+            "props": {
+              "text": "That is the banner."
             }
           },
           {

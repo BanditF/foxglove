@@ -893,13 +893,21 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                     );
                     kids.push(node("markdown", id.clone(), json!({"text": text})));
                 }
-                Item::Picture(p) => kids.extend(crate::reply_pictures::picture_node(
-                    c,
-                    &id,
-                    &PictureKey::Reply(p.ordinal),
-                    false,
-                    &drawn,
-                )),
+                Item::Picture(pic) => {
+                    let node = crate::reply_pictures::picture_node(
+                        c,
+                        &id,
+                        &PictureKey::Reply(pic.ordinal),
+                        false,
+                        &drawn,
+                    );
+                    // A reply that starts with a picture is still Claude's.
+                    if node.is_some() && !said {
+                        kids.push(label(format!("{p}-engine"), c.engine.clone()));
+                        said = true;
+                    }
+                    kids.extend(node);
+                }
                 Item::Thought(_) => {}
                 Item::Tool(t) => {
                     kids.push(label(id.clone(), step_words(t)));

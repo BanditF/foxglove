@@ -484,6 +484,9 @@ pub struct Queue {
     sent: VecDeque<(String, usize)>,
     assets: Vec<UiAssetPut>,
     threads: Arc<AtomicUsize>,
+    /// Conversations deleted while the batch being made had a picture of theirs: its answer
+    /// for them is let go, not kept.
+    forgotten: HashSet<String>,
 }
 
 impl Queue {
@@ -574,8 +577,10 @@ impl Queue {
             let n: usize = r.which.iter().map(|w| w.2.chars).sum();
             self.held = self.held.saturating_sub(n);
         }
+        let forgotten = std::mem::take(&mut self.forgotten);
         made.results
             .into_iter()
+            .filter(|r| !forgotten.contains(&r.0))
             .map(|(conv, key, id, outcome)| {
                 if let Outcome::Thumb { thumb, original } = &outcome {
                     self.cache.insert(
@@ -614,6 +619,7 @@ impl Queue {
                 self.held = self
                     .held
                     .saturating_sub(r.which.iter().map(|w| w.2.chars).sum::<usize>());
+                self.forgotten.clear();
                 out.extend(r.which);
             }
         }
@@ -648,10 +654,24 @@ impl Queue {
                 .is_some_and(|r| r.which.iter().any(|w| w.0 == conv))
     }
 
-    /// Everything held for deleted conversation `conv` goes.
+    /// Everything held for deleted conversation `conv` goes; what a batch being made answers
+    /// for it is let go too.
     pub fn forget(&mut self, conv: &str) {
         self.drop_jobs(conv);
         self.cache.forget(conv);
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.which.iter().any(|w| w.0 == conv))
+        {
+            self.forgotten.insert(conv.to_string());
+        }
+    }
+
+    /// Every thumbnail kept goes, and what the hub is known to hold is forgotten.
+    pub fn clear_cache(&mut self) {
+        self.cache = Cache::default();
+        self.sent.clear();
     }
 
     /// Whether a job of picture `key` of `conv` is queued or being made.
@@ -771,12 +791,27 @@ pub fn picture_node(
 /// The pictures of the turns from `first` on that the page draws as pictures: the newest
 /// [`PER_PAGE`] that are made. Older ones say [`words::page`].
 pub fn drawn(c: &Conversation, first: usize) -> HashSet<PictureKey> {
+    newest(c, first, |s| matches!(s, PicState::Ready(_)))
+}
+
+/// The pictures the page may still draw: the newest [`PER_PAGE`] that are waiting, made or let
+/// go for want of time. Only these are made (or made again).
+pub fn wanted(c: &Conversation) -> HashSet<PictureKey> {
+    newest(c, 0, |s| {
+        matches!(
+            s,
+            PicState::Waiting | PicState::Ready(_) | PicState::Line(Refusal::InTime)
+        )
+    })
+}
+
+/// The newest [`PER_PAGE`] pictures of the turns from `first` on whose state is `ok`.
+fn newest(c: &Conversation, first: usize, ok: impl Fn(&PicState) -> bool) -> HashSet<PictureKey> {
     let mut out = HashSet::new();
     if c.pics.is_empty() {
         return out;
     }
-    let ready =
-        |k: &PictureKey| matches!(c.pics.get(k).map(|p| &p.state), Some(PicState::Ready(_)));
+    let ready = |k: &PictureKey| c.pics.get(k).is_some_and(|p| ok(&p.state));
     for turn in c.thread.turns.iter().skip(first).rev() {
         for item in turn.items.iter().rev() {
             let keys: Vec<PictureKey> = match item {
@@ -1294,6 +1329,40 @@ mod tests {
         assert_eq!(late.len(), 2);
         assert_eq!(q.held_chars(), 0);
         assert_eq!(q.deadline(), None);
+    }
+
+    #[test]
+    fn a_batch_answering_for_a_deleted_conversation_keeps_nothing() {
+        let t0 = Instant::now();
+        let mut q = Queue::new();
+        let good = b64(&png_of(32, 20, [1, 2, 3]));
+        for conv in ["gone", "kept"] {
+            q.add(
+                conv,
+                Job {
+                    key: PictureKey::Reply(0),
+                    kind: PictureKind::Png,
+                    id: Ident {
+                        chars: good.len(),
+                        sig: 0,
+                    },
+                    data: good.clone(),
+                },
+                t0,
+            );
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        q.pump(t0, move |m| {
+            let _ = tx.send(m);
+        });
+        // Deleted while the batch is being made.
+        q.forget("gone");
+        let made = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let done = q.made(made);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].conv, "kept");
+        assert_eq!(q.cache.len(), 1, "only the other conversation's thumbnail");
+        assert_eq!(q.held_chars(), 0);
     }
 
     #[test]

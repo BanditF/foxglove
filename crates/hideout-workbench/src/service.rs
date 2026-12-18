@@ -4570,6 +4570,24 @@ impl Service {
         self.list();
     }
 
+    /// Text of pictures waiting or being made (for tests).
+    #[doc(hidden)]
+    pub fn pictures_held(&self) -> usize {
+        self.pictures.held_chars()
+    }
+
+    /// Lets go of every thumbnail, here and in what the hub is known to hold (for tests).
+    #[doc(hidden)]
+    pub fn picture_cache_clear(&mut self) {
+        self.pictures.clear_cache();
+    }
+
+    /// How many thumbnails of pictures the cache holds (for tests).
+    #[doc(hidden)]
+    pub fn picture_cache_len(&self) -> usize {
+        self.pictures.cache.len()
+    }
+
     /// Everything held for child `id`'s page goes.
     fn forget_page(&mut self, id: &str) {
         self.quiet.clear(id);

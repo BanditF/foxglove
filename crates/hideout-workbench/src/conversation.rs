@@ -147,6 +147,9 @@ pub struct Conversation {
     pub pic_more: HashMap<usize, usize>,
     /// Pictures made or refused in a turn (those not counted in `pic_more`).
     pic_made: HashMap<usize, usize>,
+    /// Set on a scratch conversation made to make some pictures again from the record: only
+    /// these get a job (no budget, no limit on how many), and nothing is logged.
+    pub only: Option<Vec<(PictureKey, rp::Ident)>>,
     /// Pictures taken from the updates and not yet handed to the picture queue
     /// ([`Conversation::take_jobs`]): [`rp::PENDING_CHARS`] of text at most.
     jobs: Vec<Job>,
@@ -185,6 +188,7 @@ impl Conversation {
             pics: HashMap::new(),
             pic_more: HashMap::new(),
             pic_made: HashMap::new(),
+            only: None,
             jobs: Vec::new(),
             jobs_chars: 0,
             tickets: HashMap::new(),
@@ -230,11 +234,13 @@ impl Conversation {
         };
         if self.pic_made.get(&t.turn).copied().unwrap_or(0) >= rp::PER_TURN {
             *self.pic_more.entry(t.turn).or_default() += 1;
-            log::info!(
-                "workbench: a picture is left out: too many: {}, {} characters",
-                t.kind.word(),
-                t.chars
-            );
+            if self.only.is_none() {
+                log::info!(
+                    "workbench: a picture is left out: too many: {}, {} characters",
+                    t.kind.word(),
+                    t.chars
+                );
+            }
             self.pics.insert(t.key, pic(PicState::Over));
             return;
         }
@@ -250,43 +256,77 @@ impl Conversation {
         } else {
             None
         };
+        let mut pushed = false;
         let state = match (refusal, t.data) {
             (Some(r), _) => {
-                log::info!(
-                    "workbench: a picture is left out: {}: {}, {} characters",
-                    r.reason(),
-                    t.kind.word(),
-                    t.chars
-                );
+                if self.only.is_none() {
+                    log::info!(
+                        "workbench: a picture is left out: {}: {}, {} characters",
+                        r.reason(),
+                        t.kind.word(),
+                        t.chars
+                    );
+                }
                 PicState::Line(r)
             }
-            (None, Some(data)) if self.jobs_chars + data.len() <= rp::PENDING_CHARS => {
-                self.jobs_chars += data.len();
-                self.jobs.push(Job {
-                    key: t.key.clone(),
-                    kind: t.kind,
-                    id,
-                    data,
-                });
+            (None, Some(data)) => {
+                let wanted = self
+                    .only
+                    .as_ref()
+                    .map(|o| o.iter().any(|(k, i)| *k == t.key && *i == id));
+                if wanted != Some(false) {
+                    if wanted.is_none() {
+                        self.jobs_chars += data.len();
+                    }
+                    self.jobs.push(Job {
+                        key: t.key.clone(),
+                        kind: t.kind,
+                        id,
+                        data,
+                    });
+                    pushed = true;
+                }
                 PicState::Waiting
             }
-            _ => {
-                log::info!(
-                    "workbench: a picture is left out: {}: {}, {} characters",
-                    Refusal::InTime.reason(),
-                    t.kind.word(),
-                    t.chars
-                );
-                PicState::Line(Refusal::InTime)
-            }
+            (None, None) => PicState::Line(Refusal::Unreadable),
         };
         self.pics.insert(t.key, pic(state));
+        if pushed && self.only.is_none() {
+            self.trim_jobs();
+        }
     }
 
-    /// The pictures waiting to be made, handed over (their text goes with them).
+    /// The newest pictures win: the oldest waiting ones are let go past what a page draws and
+    /// past what can be held at once (newest first is what the page needs).
+    fn trim_jobs(&mut self) {
+        while self.jobs.len() > rp::PER_PAGE {
+            self.let_go(Refusal::Page);
+        }
+        while self.jobs_chars > rp::PENDING_CHARS && self.jobs.len() > 1 {
+            self.let_go(Refusal::InTime);
+        }
+    }
+
+    fn let_go(&mut self, why: Refusal) {
+        let j = self.jobs.remove(0);
+        self.jobs_chars = self.jobs_chars.saturating_sub(j.data.len());
+        log::info!(
+            "workbench: a picture is left out: {}: {} characters",
+            why.reason(),
+            j.id.chars
+        );
+        if let Some(p) = self.pics.get_mut(&j.key) {
+            p.state = PicState::Line(why);
+        }
+    }
+
+    /// The pictures waiting to be made, handed over (their text goes with them), the newest
+    /// first.
     pub fn take_jobs(&mut self) -> Vec<Job> {
         self.jobs_chars = 0;
-        std::mem::take(&mut self.jobs)
+        let mut jobs = std::mem::take(&mut self.jobs);
+        jobs.reverse();
+        jobs
     }
 
     /// The pictures whose jobs wait to be handed to the picture queue.

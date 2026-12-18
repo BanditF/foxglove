@@ -22,6 +22,8 @@ const TALL: (u32, u32) = (1280, 3000);
 const REVIEW: (u32, u32) = (1100, 820);
 /// A narrow window: the page beside no room for the column.
 const NARROW: (u32, u32) = (520, 820);
+/// A column narrower than the 360 px a picture may be.
+const TINY: (u32, u32) = (300, 820);
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!(
@@ -93,7 +95,7 @@ fn image_names(b: &Bench) -> Vec<String> {
 #[test]
 fn the_picture_pages_are_taken_and_each_picture_is_named_by_its_caption() {
     let pages = names();
-    assert_eq!(pages.len(), 6, "{pages:?}");
+    assert_eq!(pages.len(), 7, "{pages:?}");
     for name in pages {
         let b = shown(&name, TALL);
         assert!(!b.says("Needs a newer Hideout"), "{name}: {:?}", b.said());
@@ -197,8 +199,13 @@ fn renders_the_pictures_for_review() {
         }
     }
     // A narrow window: the column of the page shrinks, the caption wraps.
-    for page in ["step", "reply", "refused", "more"] {
+    for page in ["step", "reply", "refused", "more", "first"] {
         if !draw(&format!("rp-narrow-{page}"), page, NARROW) {
+            return;
+        }
+    }
+    for page in ["reply", "refused"] {
+        if !draw(&format!("rp-tiny-{page}"), page, TINY) {
             return;
         }
     }

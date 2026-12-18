@@ -721,12 +721,11 @@ fn a_conversation_read_from_its_record_makes_no_picture_until_its_page_is_in_sig
 }
 
 #[test]
-fn delete_forever_removes_the_record_the_pictures_come_from() {
-    // The pictures are kept only in the conversation's transcript; Delete forever removes it
-    // (delete.rs removes `<data>\transcripts\<id>.jsonl`), so a deleted conversation has no
-    // picture left to draw.
+fn delete_forever_removes_the_record_and_the_thumbnails_the_pictures_come_from() {
+    // The pictures are kept only in the conversation's transcript; Delete forever removes it,
+    // and what was made of them (and what the picture thread is still making) goes with it.
     let root = scratch("delete");
-    let app = app_with(&root, &fox_lines());
+    let mut app = app_with(&root, &fox_lines());
     let file = root
         .join("data")
         .join("transcripts")
@@ -737,8 +736,139 @@ fn delete_forever_removes_the_record_the_pictures_come_from() {
         text.contains(&b64(&fox())),
         "the picture is in the record as received"
     );
-    drop(app);
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    // The pictures are being made: the conversation is deleted before the thread answers.
+    let out = hub(
+        &mut app,
+        call(2, "ui.child.action", json!({"panel": panel})),
+    );
+    assert!(of(&out, "ui.child.gone")
+        .iter()
+        .any(|m| m["params"]["panel"] == panel.as_str()));
+    let until = Instant::now() + Duration::from_secs(60);
+    while (app.cleaning() || app.pictures_held() > 0) && Instant::now() < until {
+        app.pump(Duration::from_millis(100));
+    }
+    assert!(!app.cleaning() && app.pictures_held() == 0, "settled");
+    assert!(!file.exists(), "the record is gone");
+    assert_eq!(app.picture_cache_len(), 0, "the thumbnails are gone");
+    let out = flush(&mut app);
+    assert!(puts(&out).is_empty(), "nothing is put for it: {out:?}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_picture_let_go_from_the_cache_is_made_again_from_the_record_when_the_page_is_in_sight() {
+    let root = scratch("again");
+    let mut app = app_with(&root, &fox_lines());
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    let out = flush(&mut app);
+    assert_eq!(puts(&out).len(), 2);
+    // Both the cache and the hub let them go.
+    app.picture_cache_clear();
+    hub(&mut app, visibility(&panel, "hidden"));
+    let mut out = hub(&mut app, visibility(&panel, "visible"));
+    out.extend(flush(&mut app));
+    assert!(puts(&out).is_empty(), "not made yet: {out:?}");
+    let tree = last_tree(&out, &panel).unwrap();
+    assert_eq!(
+        find(&tree, "t0-0-p0-line").unwrap()["props"]["text"],
+        "Getting the picture ready\u{2026}",
+        "never `couldn't read it`"
+    );
+    made(&mut app);
+    let mut out = flush(&mut app);
+    while puts(&out).len() < 2 {
+        made(&mut app);
+        out.extend(flush(&mut app));
+    }
+    assert_eq!(puts(&out).len(), 2, "each put once: {out:?}");
+    let tree = last_tree(&out, &panel).unwrap();
+    assert!(find(&tree, "t0-0-p0-img").is_some() && find(&tree, "t0-2-img").is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_newest_pictures_are_the_ones_kept_when_there_are_more_than_a_page_or_the_memory_holds() {
+    // 60 pictures: the newest 48 have jobs, newest first; the oldest are past the page, with no
+    // job and so no decode.
+    let png = b64(&fox());
+    let mut lines = first("Many turns.");
+    for n in 0..60 {
+        if n > 0 {
+            lines.push(prompt_line("again"));
+        }
+        lines.push(reply_picture("image/png", &png));
+        lines.push(end_line(&TurnEnd::Stopped("end_turn".into())));
+    }
+    let mut c = folded(&lines);
+    let jobs = c.take_jobs();
+    assert_eq!(jobs.len(), rp::PER_PAGE);
+    assert_eq!(jobs[0].key, PictureKey::Reply(59));
+    assert_eq!(jobs[47].key, PictureKey::Reply(12));
+    for n in 0..12 {
+        assert_eq!(
+            c.pics[&PictureKey::Reply(n)].state,
+            PicState::Line(Refusal::Page)
+        );
+    }
+    // More text than may be held at once: the oldest give way, the newest are made.
+    let big = "A".repeat(13_500_000);
+    let mut lines = first("Big ones.");
+    for n in 0..5 {
+        lines.extend(read_step(
+            &format!("r{n}"),
+            "Read big.png",
+            "image/png",
+            &big,
+        ));
+    }
+    let mut c = folded(&lines);
+    let jobs = c.take_jobs();
+    assert_eq!(
+        jobs.len(),
+        4,
+        "5 x 13.5 M is more than {}",
+        rp::PENDING_CHARS
+    );
+    assert_eq!(jobs[0].key, PictureKey::Step("r4".into(), 0));
+    assert_eq!(
+        c.pics[&PictureKey::Step("r0".into(), 0)].state,
+        PicState::Line(Refusal::InTime)
+    );
+    // Made again from the record, one picture is not held up by the others before it.
+    let want = jobs[3].clone();
+    let mut again = Conversation::new(FOLDER.into(), "Claude", "default");
+    again.only = Some(vec![(PictureKey::Step("r1".into(), 0), want.id)]);
+    transcript::fold(&mut again, &lines);
+    let got = again.take_jobs();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].key, PictureKey::Step("r1".into(), 0));
+}
+
+#[test]
+fn a_reply_that_starts_with_a_picture_is_claudes() {
+    let mut lines = first("Draw me a banner.");
+    lines.push(reply_picture("image/png", &b64(&banner())));
+    let mut c = folded(&finished(lines));
+    make_all(&mut c);
+    let tree = page(&c);
+    let mut order = Vec::new();
+    ids(&tree, &mut order);
+    let at = |id: &str| {
+        order
+            .iter()
+            .position(|i| i == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    assert!(
+        at("t0-who") < at("t0-engine") && at("t0-engine") < at("t0-0-img"),
+        "{order:?}"
+    );
+    assert_eq!(find(&tree, "t0-engine").unwrap()["props"]["text"], "Claude");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -811,6 +941,12 @@ fn the_states_are_kept_for_the_render_tests() {
         lines.push(reply_picture("image/png", &png));
     }
     add("more", drawn(folded(&finished(lines)), &mut assets));
+
+    // A reply that starts with its picture: still Claude's.
+    let mut lines = first("Draw me a banner.");
+    lines.push(reply_picture("image/png", &b64(&banner())));
+    lines.push(words("That is the banner."));
+    add("first", drawn(folded(&finished(lines)), &mut assets));
 
     let v = json!({"pages": pages, "assets": assets, "engine": "Claude"});
     let text = serde_json::to_string_pretty(&v).unwrap() + "\n";

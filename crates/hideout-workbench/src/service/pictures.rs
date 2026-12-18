@@ -123,8 +123,13 @@ impl Service {
         };
         let mut changed = false;
         let waiting = c.job_keys();
+        // Only the newest pictures are kept ready or made again: the page draws no others.
+        let wanted = rp::wanted(c);
         let mut again: Vec<(hideout_acp::model::PictureKey, rp::Ident)> = Vec::new();
         for (key, pic) in c.pics.iter_mut() {
+            if !wanted.contains(key) {
+                continue;
+            }
             let was_ready = match &pic.state {
                 PicState::Waiting => false,
                 PicState::Ready(_) => true,
@@ -176,12 +181,14 @@ impl Service {
         let Ok(lines) = self.store.read_transcript(id) else {
             return gone(self, which);
         };
+        // Only these pictures get a job, with no budget to run out on the way.
         let mut scratch = Conversation::new(
             PathBuf::from(&e.folder),
             &self.engine.short,
             &self.engine.safe_mode,
         );
         scratch.session = self.convs.get(id).and_then(|c| c.session.clone());
+        scratch.only = Some(which.to_vec());
         transcript::fold(&mut scratch, &lines);
         let now = Instant::now();
         let mut found = Vec::new();
@@ -202,7 +209,12 @@ impl Service {
             .filter(|(k, _)| !found.contains(k))
             .cloned()
             .collect();
-        gone(self, &missing);
+        // Not in the record (as it stands): said as not made in time, never as unreadable.
+        for (key, _) in &missing {
+            if let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) {
+                p.state = PicState::Line(Refusal::InTime);
+            }
+        }
         self.pictures_pump();
     }
 
@@ -211,6 +223,15 @@ impl Service {
         match state {
             "visible" => {
                 self.in_sight.insert(id.to_string());
+                // What was let go for want of time is tried again now that it is wanted.
+                if let Some(c) = self.convs.get_mut(id) {
+                    let wanted = rp::wanted(c);
+                    for (k, p) in c.pics.iter_mut() {
+                        if p.state == PicState::Line(Refusal::InTime) && wanted.contains(k) {
+                            p.state = PicState::Waiting;
+                        }
+                    }
+                }
                 self.queue_pictures(id);
                 if self.show_pictures(id, true) {
                     self.changed(id);
