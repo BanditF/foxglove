@@ -1224,6 +1224,193 @@ fn a_reply_that_starts_with_a_picture_is_claudes() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Save a copy and Show file (PR 3)
+
+fn click(id: u64, panel: &str, node: &str) -> Value {
+    call(
+        id,
+        "ui.event",
+        json!({"panel": panel, "node": node, "kind": "click"}),
+    )
+}
+
+/// Presses `node` and waits for what it started, then the page as it is.
+fn press(app: &mut Service, panel: &str, node: &str) -> Value {
+    let mut out = hub(app, click(9, panel, node));
+    made(app);
+    out.extend(flush(app));
+    let tree = last_tree(&out, panel).unwrap();
+    check_tree(&tree);
+    tree
+}
+
+fn text_of(tree: &Value, id: &str) -> String {
+    let n = find(tree, id).unwrap_or_else(|| panic!("{id}: {tree:#}"));
+    n["props"]["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn save_a_copy_writes_the_pictures_bytes_and_show_file_selects_that_copy() {
+    let root = scratch("save");
+    let pictures = root.join("Pictures");
+    let mut app = app_with(&root, &fox_lines());
+    app.set_pictures_folder(Some(pictures.clone()));
+    let revealed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let seen = revealed.clone();
+    app.set_reveal(std::sync::Arc::new(move |p: &Path| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    }));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    let tree = last_tree(&flush(&mut app), &panel).unwrap();
+    let save = find(&tree, "t0-0-p0-save").unwrap();
+    assert_eq!(save["props"]["label"], "Save a copy\u{2026}");
+    assert_eq!(save["props"]["focus_after"], "t0-0-p0-cap");
+    assert!(find(&tree, "t0-0-p0-show").is_none(), "nothing saved yet");
+    assert!(!pictures.exists(), "nothing is written without a press");
+
+    let tree = press(&mut app, &panel, "t0-0-p0-save");
+    let folder = pictures.join("Hideout");
+    let first = folder.join("Picture from Claude.png");
+    assert_eq!(std::fs::read(&first).unwrap(), fox());
+    assert_eq!(
+        text_of(&tree, "t0-0-p0-saved"),
+        r"Saved as Picture from Claude.png in Pictures\Hideout."
+    );
+    assert!(find(&tree, "t0-0-p0-img").is_some());
+    assert_eq!(
+        find(&tree, "t0-0-p0-show").unwrap()["props"]["label"],
+        "Show file"
+    );
+    assert!(
+        find(&tree, "t0-2-saved").is_none(),
+        "the other picture's own"
+    );
+
+    press(&mut app, &panel, "t0-0-p0-show");
+    assert_eq!(*revealed.lock().unwrap(), std::slice::from_ref(&first));
+
+    // Again, and the reply's picture: never over a file that is there.
+    let tree = press(&mut app, &panel, "t0-0-p0-save");
+    assert_eq!(
+        text_of(&tree, "t0-0-p0-saved"),
+        r"Saved as Picture from Claude (2).png in Pictures\Hideout."
+    );
+    let tree = press(&mut app, &panel, "t0-2-save");
+    assert_eq!(
+        text_of(&tree, "t0-2-saved"),
+        r"Saved as Picture from Claude (3).png in Pictures\Hideout."
+    );
+    assert_eq!(
+        std::fs::read(folder.join("Picture from Claude (3).png")).unwrap(),
+        banner()
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), fox());
+
+    // The copy is gone: nothing is selected, the picture stays and a line says so.
+    std::fs::remove_file(folder.join("Picture from Claude (2).png")).unwrap();
+    let tree = press(&mut app, &panel, "t0-0-p0-show");
+    assert_eq!(revealed.lock().unwrap().len(), 1);
+    assert_eq!(
+        text_of(&tree, "t0-0-p0-note"),
+        r"Couldn't find the picture Picture from Claude (2).png in Pictures\Hideout. It may have been moved or deleted; search for it in File Explorer."
+    );
+    assert!(find(&tree, "t0-0-p0-img").is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_says_what_to_do() {
+    let root = scratch("save-not");
+    let mut app = app_with(&root, &fox_lines());
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    flush(&mut app);
+    // No Pictures folder known; then a file where the Hideout folder should be.
+    let pictures = root.join("Pictures");
+    std::fs::create_dir_all(&pictures).unwrap();
+    std::fs::write(pictures.join("Hideout"), b"x").unwrap();
+    for folder in [None, Some(pictures.clone())] {
+        app.set_pictures_folder(folder);
+        let tree = press(&mut app, &panel, "t0-0-p0-save");
+        assert_eq!(
+            text_of(&tree, "t0-0-p0-note"),
+            "Couldn't save this picture, because Hideout can't use the folder \
+             Pictures\\Hideout. Check that your Pictures folder is on this PC and that Hideout \
+             in it is an ordinary folder, then press Save a copy\u{2026} again."
+        );
+        assert!(find(&tree, "t0-0-p0-saved").is_none());
+    }
+    // Mended: the same button writes it, and the line goes.
+    std::fs::remove_file(pictures.join("Hideout")).unwrap();
+    let tree = press(&mut app, &panel, "t0-0-p0-save");
+    assert!(find(&tree, "t0-0-p0-note").is_none());
+    assert!(find(&tree, "t0-0-p0-saved").is_some());
+    // The record no longer holds the picture: nothing is written, and the line says so.
+    let record = root
+        .join("data")
+        .join("transcripts")
+        .join(format!("{ID}.jsonl"));
+    std::fs::write(&record, b"").unwrap();
+    let mut out = hub(&mut app, click(8, &panel, "t0-0-p0-save"));
+    out.extend(flush(&mut app));
+    let tree = last_tree(&out, &panel).unwrap();
+    assert_eq!(
+        text_of(&tree, "t0-0-p0-note"),
+        "Couldn't save this picture, because Hideout can't read it from this conversation any \
+         more. Ask Claude to show it again."
+    );
+    assert_eq!(
+        std::fs::read_dir(pictures.join("Hideout")).unwrap().count(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn show_file_under_a_shown_linked_picture_checks_the_file_again() {
+    let root = scratch("linked-show");
+    let folder = root.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("fox.png");
+    std::fs::write(&file, fox()).unwrap();
+    let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
+    let mut lines = first("Show it.");
+    lines.push(reply_link(&uri));
+    let mut app = app_in(&root, &folder, &finished(lines));
+    let revealed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let seen = revealed.clone();
+    app.set_reveal(std::sync::Arc::new(move |p: &Path| {
+        seen.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    }));
+    let panel = format!("{PANEL}.{ID}");
+    hub(&mut app, call(1, "ui.child.open", json!({"panel": panel})));
+    made(&mut app);
+    let tree = last_tree(&flush(&mut app), &panel).unwrap();
+    let show = find(&tree, "t0-0-show").unwrap();
+    assert_eq!(show["props"]["label"], "Show file");
+    assert!(
+        find(&tree, "t0-0-save").is_none(),
+        "a linked file is a file already"
+    );
+    // A press of a button the page doesn't have does nothing.
+    let out = hub(&mut app, click(2, &panel, "t0-0-save"));
+    assert!(out.iter().any(|m| !m["error"].is_null()), "{out:?}");
+    press(&mut app, &panel, "t0-0-show");
+    assert_eq!(*revealed.lock().unwrap(), std::slice::from_ref(&file));
+    std::fs::remove_file(&file).unwrap();
+    let tree = press(&mut app, &panel, "t0-0-show");
+    assert_eq!(revealed.lock().unwrap().len(), 1);
+    assert!(text_of(&tree, "t0-0-note").starts_with("Couldn't find the picture fox.png in "));
+    assert!(find(&tree, "t0-0-img").is_some(), "the picture stays");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The vectors for the panels' and the shell's render tests
 
 /// Page `c` with every waiting picture made, and its thumbnails added to `assets`.
@@ -1306,6 +1493,28 @@ fn the_states_are_kept_for_the_render_tests() {
     add("first", drawn(folded(&finished(lines)), &mut assets));
 
     add("linked", drawn(folded(&linked_lines()), &mut assets));
+
+    // Save a copy was pressed under each: one written, one not.
+    let mut c = folded(&finished({
+        let mut lines = first("Look at fox.png and draw me a banner.");
+        lines.extend(read_step("r1", "Read fox.png", "image/png", &b64(&fox())));
+        lines.push(reply_picture("image/png", &b64(&banner())));
+        lines
+    }));
+    for (key, pic) in c.pics.iter_mut() {
+        match key {
+            PictureKey::Step(..) => {
+                pic.acts.saved = Some(r"C:\dev\Pictures\Hideout\Picture from Claude.png".into());
+            }
+            PictureKey::Reply(_) => {
+                pic.acts.note = Some(rp::words::not_saved(
+                    hideout_workbench::saved::Failed::Write,
+                    "Claude",
+                ));
+            }
+        }
+    }
+    add("saved", drawn(c, &mut assets));
 
     let v = json!({"pages": pages, "assets": assets, "engine": "Claude"});
     let text = serde_json::to_string_pretty(&v).unwrap() + "\n";

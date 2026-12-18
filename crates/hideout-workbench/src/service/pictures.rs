@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::reply_pictures::{self as rp, Done, Outcome, PicState, Refusal};
+use crate::saved;
 use hideout_acp::model::{Item, PictureKey};
 
 impl Service {
@@ -191,26 +192,14 @@ impl Service {
                 }
             }
         };
-        let Some(e) = self.store.get(id).cloned() else {
+        let Some((mut scratch, folder)) = self.refold_for(id, which) else {
             return gone(self, which);
         };
-        let Ok(record) = self.store.read_record(id) else {
-            return gone(self, which);
-        };
-        // Only these pictures get a job, with no budget to run out on the way.
-        let mut scratch = Conversation::new(
-            PathBuf::from(&e.folder),
-            &self.engine.short,
-            &self.engine.safe_mode,
-        );
-        scratch.session = self.convs.get(id).and_then(|c| c.session.clone());
-        scratch.only = Some(which.to_vec());
-        transcript::fold_record(&mut scratch, &record);
         let cut = scratch.cut;
         let now = Instant::now();
         let mut found = Vec::new();
         let roots = crate::linked::Roots {
-            folder: PathBuf::from(&e.folder),
+            folder,
             outputs: self.generate.outputs().to_path_buf(),
             home: crate::search::user_home(),
         };
@@ -243,7 +232,119 @@ impl Service {
         self.pictures_pump();
     }
 
-    /// Show file beside a linked picture: its path is checked again off the app's thread, then
+    /// Conversation `id` folded again from its record, with jobs for the pictures `which` only,
+    /// and its folder.
+    fn refold_for(
+        &mut self,
+        id: &str,
+        which: &[(PictureKey, rp::Ident)],
+    ) -> Option<(Conversation, PathBuf)> {
+        let folder = PathBuf::from(&self.store.get(id)?.folder);
+        let record = self.store.read_record(id).ok()?;
+        // Only these pictures get a job, with no budget to run out on the way.
+        let mut scratch =
+            Conversation::new(folder.clone(), &self.engine.short, &self.engine.safe_mode);
+        scratch.session = self.convs.get(id).and_then(|c| c.session.clone());
+        scratch.only = Some(which.to_vec());
+        transcript::fold_record(&mut scratch, &record);
+        Some((scratch, folder))
+    }
+
+    /// The picture a button under turn `turn`'s item `item` (a step's `k`-th) stands for.
+    fn button_key(
+        &self,
+        id: &str,
+        turn: usize,
+        item: usize,
+        k: Option<usize>,
+    ) -> Option<PictureKey> {
+        let c = self.convs.get(id)?;
+        match (c.thread.turns.get(turn)?.items.get(item)?, k) {
+            (Item::Picture(p), None) => Some(PictureKey::Reply(p.ordinal)),
+            (Item::Tool(t), Some(k)) => Some(PictureKey::Step(t.id.clone(), k)),
+            _ => None,
+        }
+    }
+
+    /// Save a copy under an inline picture: its bytes are read from the record and written off
+    /// the app's thread; the outcome comes back as [`live::Input::PictureSaved`].
+    pub(super) fn picture_save(
+        &mut self,
+        id: &str,
+        turn: usize,
+        item: usize,
+        k: Option<usize>,
+    ) -> Result<Value, RpcError> {
+        let no = || RpcError::new(code::UNSUPPORTED, "no such control");
+        let key = self.button_key(id, turn, item, k).ok_or_else(no)?;
+        let c = self.convs.get_mut(id).ok_or_else(no)?;
+        let engine = c.engine.clone();
+        let pic = c
+            .pics
+            .get_mut(&key)
+            .filter(|p| p.link.is_none() && matches!(p.state, PicState::Ready(_)))
+            .ok_or_else(no)?;
+        if pic.acts.saving {
+            return Ok(json!({}));
+        }
+        pic.acts.saving = true;
+        pic.acts.note = None;
+        let which = [(key.clone(), pic.id)];
+        let job = self.refold_for(id, &which).and_then(|(mut scratch, _)| {
+            scratch
+                .take_jobs()
+                .into_iter()
+                .find(|j| j.key == which[0].0 && j.id == which[0].1)
+        });
+        let Some(job) = job else {
+            self.picture_saved(id, &key, Err(saved::Failed::Picture));
+            return Ok(json!({}));
+        };
+        let (to, tx) = (self.pictures_folder.clone(), self.tx.clone());
+        let (conv, pic) = (id.to_string(), key.clone());
+        let started = live::background("workbench-save", move || {
+            let outcome = saved::save(to.as_deref(), &engine, job.kind, &job.data);
+            let _ = tx.send(live::Input::PictureSaved {
+                id: conv,
+                key: pic,
+                outcome,
+            });
+        });
+        if !started {
+            self.picture_saved(id, &key, Err(saved::Failed::Write));
+        }
+        Ok(json!({}))
+    }
+
+    /// Save a copy ended.
+    pub(super) fn picture_saved(
+        &mut self,
+        id: &str,
+        key: &PictureKey,
+        outcome: Result<PathBuf, saved::Failed>,
+    ) {
+        let Some(c) = self.convs.get_mut(id) else {
+            return;
+        };
+        let engine = c.engine.clone();
+        let Some(p) = c.pics.get_mut(key) else {
+            return;
+        };
+        p.acts.saving = false;
+        match outcome {
+            Ok(path) => {
+                p.acts.saved = Some(path);
+                p.acts.note = None;
+            }
+            Err(why) => {
+                log::info!("workbench: a copy of a picture was not saved: {why:?}");
+                p.acts.note = Some(rp::words::not_saved(why, &engine));
+            }
+        }
+        self.changed(id);
+    }
+
+    /// Show file beside a linked picture, or for a saved copy: its path is checked again off the app's thread, then
     /// shown in File Explorer; the outcome comes back as [`live::Input::PictureShown`].
     pub(super) fn picture_show(
         &mut self,
@@ -253,18 +354,24 @@ impl Service {
         k: Option<usize>,
     ) -> Result<Value, RpcError> {
         let no = || RpcError::new(code::UNSUPPORTED, "no such control");
+        let key = self.button_key(id, turn, item, k).ok_or_else(no)?;
         let c = self.convs.get(id).ok_or_else(no)?;
-        let key = match (c.thread.turns.get(turn).and_then(|t| t.items.get(item)), k) {
-            (Some(Item::Picture(p)), None) => PictureKey::Reply(p.ordinal),
-            (Some(Item::Tool(t)), Some(k)) => PictureKey::Step(t.id.clone(), k),
-            _ => return Err(no()),
+        let pic = c.pics.get(&key).ok_or_else(no)?;
+        // A linked picture's file (shown, or in its line), or the copy saved of an inline one.
+        let copy = pic.link.is_none();
+        let (name, path) = match &pic.link {
+            Some(l) => {
+                let shown = matches!(pic.state, PicState::Ready(_));
+                let path = l.show.clone().or_else(|| l.path.clone().filter(|_| shown));
+                (l.name.clone(), path.ok_or_else(no)?)
+            }
+            None => {
+                let path = pic.acts.saved.clone().ok_or_else(no)?;
+                let name = path.file_name().ok_or_else(no)?;
+                (name.to_string_lossy().into_owned(), path)
+            }
         };
-        let (name, path) = c
-            .pics
-            .get(&key)
-            .and_then(|p| p.link.as_ref())
-            .and_then(|l| Some((l.name.clone(), l.show.clone()?)))
-            .ok_or_else(no)?;
+        let to = self.pictures_folder.clone();
         let roots = crate::linked::Roots {
             folder: c.folder.clone(),
             outputs: self.generate.outputs().to_path_buf(),
@@ -273,7 +380,12 @@ impl Service {
         let (reveal, tx) = (self.reveal.clone(), self.tx.clone());
         let (conv, pic) = (id.to_string(), key.clone());
         let started = live::background("workbench-show", move || {
-            let outcome = crate::linked::check(&path, &name, &roots).map(|()| {
+            let checked = if copy {
+                saved::check(&path, &name, to.as_deref())
+            } else {
+                crate::linked::check(&path, &name, &roots)
+            };
+            let outcome = checked.map(|()| {
                 reveal(&path)
                     .inspect_err(|e| log::warn!("workbench: Show file: {e}"))
                     .is_ok()
@@ -300,6 +412,24 @@ impl Service {
         let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) else {
             return;
         };
+        if !matches!(p.state, PicState::Line(_)) {
+            // Under a shown picture: the picture stays, and a line says what didn't happen.
+            let linked = p.link.as_ref().and_then(|l| l.path.clone());
+            let Some(path) = linked.or_else(|| p.acts.saved.clone()) else {
+                return;
+            };
+            p.acts.note = match outcome {
+                Ok(true) => None,
+                Ok(false) => Some(crate::linked::no_explorer(&path)),
+                Err(why @ Refusal::Missing(..)) => Some(why.words("")),
+                Err(_) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let name = crate::linked::shown(&name, crate::linked::NAME_CHARS);
+                    Some(rp::words::not_selected(&name))
+                }
+            };
+            return self.changed(id);
+        }
         let Some(l) = p.link.as_mut() else {
             return;
         };

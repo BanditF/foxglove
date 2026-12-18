@@ -45,7 +45,13 @@ use crate::route_local::{Loads, Short};
 
 /// Everything the app's loop hears, in one channel.
 pub enum Input {
-    /// Show file beside a linked picture ended (see `Service::picture_shown`).
+    /// Save a copy ended (see `Service::picture_saved`).
+    PictureSaved {
+        id: String,
+        key: hideout_acp::model::PictureKey,
+        outcome: Result<std::path::PathBuf, crate::saved::Failed>,
+    },
+    /// Show file beside a picture ended (see `Service::picture_shown`).
     PictureShown {
         id: String,
         key: hideout_acp::model::PictureKey,

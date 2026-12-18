@@ -88,6 +88,37 @@ pub mod words {
         )
     }
     pub const SHOW_FILE: &str = crate::earlier::words::SHOW_FILE;
+    pub const SAVE: &str = "Save a copy\u{2026}";
+    /// A copy was written.
+    pub fn saved(name: &str) -> String {
+        format!("Saved as {name} in {}.", crate::saved::FOLDER_WORDS)
+    }
+    /// No copy was written, with what to do.
+    pub fn not_saved(why: crate::saved::Failed, engine: &str) -> String {
+        use crate::saved::{Failed, FOLDER_WORDS};
+        match why {
+            Failed::Picture => format!(
+                "Couldn't save this picture, because Hideout can't read it from this \
+                 conversation any more. Ask {engine} to show it again."
+            ),
+            Failed::Folder => format!(
+                "Couldn't save this picture, because Hideout can't use the folder \
+                 {FOLDER_WORDS}. Check that your Pictures folder is on this PC and that Hideout \
+                 in it is an ordinary folder, then press {SAVE} again."
+            ),
+            Failed::Write => format!(
+                "Couldn't save this picture. Check that this PC has free space and that you \
+                 may add files to {FOLDER_WORDS}, then press {SAVE} again."
+            ),
+        }
+    }
+    /// Show file under a shown picture whose file no longer passes the checks.
+    pub fn not_selected(name: &str) -> String {
+        format!(
+            "Couldn't show this file, because it is no longer a plain file where it was. Look \
+             for {name} in File Explorer."
+        )
+    }
     /// A picture waiting to be made.
     pub const GETTING: &str = crate::earlier::words::GETTING;
     /// Over the limit in bytes.
@@ -289,6 +320,19 @@ pub struct Pic {
     pub state: PicState,
     /// Set for a linked picture file.
     pub link: Option<Linked>,
+    /// What the buttons under a shown picture did.
+    pub acts: Acts,
+}
+
+/// What Save a copy and Show file have done for a shown picture.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Acts {
+    /// A copy is being written: another press waits for it.
+    pub saving: bool,
+    /// The newest copy written.
+    pub saved: Option<PathBuf>,
+    /// Why the last press didn't do it, with what to do.
+    pub note: Option<String>,
 }
 
 /// What a page knows of a linked picture file.
@@ -296,6 +340,9 @@ pub struct Pic {
 pub struct Linked {
     /// The file's name, ready to show.
     pub name: String,
+    /// The file the link names, as text (nothing checked): Show file under the shown picture
+    /// checks it again before File Explorer is asked.
+    pub path: Option<PathBuf>,
     /// The file, when its line offers Show file (it passed the path checks).
     pub show: Option<PathBuf>,
     /// Show file couldn't open File Explorer: the line that says where the file is.
@@ -821,7 +868,8 @@ pub fn to_loop(
 
 /// The id of the hub's `image` node of a picture whose own node is `id`.
 fn kids_of(c: &Conversation, id: &str, key: &PictureKey, s: &Shown, step: bool) -> Vec<Value> {
-    let caption = match c.pics.get(key).and_then(|p| p.link.as_ref()) {
+    let pic = c.pics.get(key);
+    let caption = match pic.and_then(|p| p.link.as_ref()) {
         Some(l) => words::caption_file(&l.name, s.original),
         None if step => words::caption_step(&c.engine, s.original),
         None => words::caption_reply(&c.engine, s.original),
@@ -832,14 +880,59 @@ fn kids_of(c: &Conversation, id: &str, key: &PictureKey, s: &Shown, step: bool) 
     // width and a half (sharp at 150%).
     let own = s.original.map_or(tw, |(w, _)| w);
     let width = own.min(WIDTH).min(tw.saturating_mul(3) / 2).max(1);
-    vec![
+    let mut kids = vec![
         node(
             "image",
             format!("{id}-img"),
             json!({"hash": s.hash, "aspect": aspect, "width": width, "label": caption}),
         ),
         toned(format!("{id}-cap"), caption, "off"),
-    ]
+    ];
+    if let Some(p) = pic {
+        kids.extend(actions(id, p));
+    }
+    kids
+}
+
+/// Under a shown picture's caption: what was saved or why not, then Save a copy (an inline
+/// picture) and Show file (a linked file, or the copy just saved). A press leaves the keyboard
+/// after the caption.
+fn actions(id: &str, p: &Pic) -> Vec<Value> {
+    let button = |name: &str, label: &str| {
+        node(
+            "button",
+            format!("{id}-{name}"),
+            json!({"label": label, "focus_after": format!("{id}-cap")}),
+        )
+    };
+    let mut kids = Vec::new();
+    let saved = p.acts.saved.as_ref().and_then(|f| f.file_name());
+    if let Some(name) = saved {
+        let line = words::saved(&name.to_string_lossy());
+        kids.push(toned(format!("{id}-saved"), line, "off"));
+    }
+    if let Some(note) = &p.acts.note {
+        kids.push(toned(format!("{id}-note"), note.clone(), "attention"));
+    }
+    let mut buttons = Vec::new();
+    match &p.link {
+        Some(l) if l.path.is_some() => buttons.push(button("show", words::SHOW_FILE)),
+        Some(_) => {}
+        None => {
+            buttons.push(button("save", words::SAVE));
+            if saved.is_some() {
+                buttons.push(button("show", words::SHOW_FILE));
+            }
+        }
+    }
+    if !buttons.is_empty() {
+        let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
+        // In a column of its own: a picture's column with a row of buttons directly in it is
+        // drawn as a card that asks, which takes the page off its end for every new picture.
+        let acts = node("column", format!("{id}-acts"), json!({}));
+        kids.push(with_children(acts, vec![row]));
+    }
+    kids
 }
 
 /// The node of the picture `key` (a step's when `step`) whose id is `id`: the picture with its

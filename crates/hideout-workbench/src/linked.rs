@@ -27,7 +27,7 @@ use crate::pictures::{self, Capped, Refused};
 use crate::reply_pictures::{self as rp, Outcome, Refusal, MAX_PICTURE_BYTES};
 
 /// The longest file name a page says.
-const NAME_CHARS: usize = 60;
+pub(crate) const NAME_CHARS: usize = 60;
 /// The longest folder a page says.
 const FOLDER_CHARS: usize = 300;
 
@@ -94,7 +94,7 @@ pub fn path_of(uri: &str) -> Option<PathBuf> {
 }
 
 /// Engine text on one line, keys masked, at most `max` characters.
-fn shown(text: &str, max: usize) -> String {
+pub(crate) fn shown(text: &str, max: usize) -> String {
     let text = visible::one_line(&hideout_acp::mask_text(text));
     if text.chars().count() <= max {
         return text;

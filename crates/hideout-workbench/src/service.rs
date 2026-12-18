@@ -512,6 +512,8 @@ pub struct Service {
     undo_refused: HashMap<String, HashMap<String, Refusal>>,
     /// (A3 S4) Show file.
     reveal: Reveal,
+    /// (#1848 row 3) The user's Pictures folder, for Save a copy; none until the app says.
+    pictures_folder: Option<PathBuf>,
     /// (A3 S7) Thicket's conversations, read through its methods.
     earlier: Earlier,
     /// The pictures put to the hub, shared by the sets that send them.
@@ -723,10 +725,13 @@ fn undo_button(node: &str) -> Option<(usize, usize, UndoButton)> {
     Some((turn.parse().ok()?, item.parse().ok()?, what))
 }
 
-/// A linked picture's Show file node id, `t{turn}-{item}-show` (a reply's) or
-/// `t{turn}-{item}-p{k}-show` (a step's), read.
-fn picture_button(node: &str) -> Option<(usize, usize, Option<usize>)> {
-    let rest = node.strip_prefix('t')?.strip_suffix("-show")?;
+/// A picture's button node id, `t{turn}-{item}-{what}` (a reply's) or
+/// `t{turn}-{item}-p{k}-{what}` (a step's), read.
+fn picture_button(node: &str, what: &str) -> Option<(usize, usize, Option<usize>)> {
+    let rest = node
+        .strip_prefix('t')?
+        .strip_suffix(what)?
+        .strip_suffix('-')?;
     let (turn, rest) = rest.split_once('-')?;
     let (item, k) = match rest.split_once("-p") {
         Some((item, k)) => (item, Some(k.parse().ok()?)),
@@ -852,6 +857,7 @@ impl Service {
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
             reveal: Arc::new(show_in_explorer),
+            pictures_folder: None,
             show_folder: Arc::new(open_folder),
             forgetting: HashSet::new(),
             closing: HashMap::new(),
@@ -986,6 +992,12 @@ impl Service {
         s.offering = setup.route().offering();
         s.setup = Some(Arc::new(setup));
         s
+    }
+
+    /// Sets the user's Pictures folder, where Save a copy writes into `Hideout` (the app: the
+    /// one Windows names; tests and lab runs: a folder of their own).
+    pub fn set_pictures_folder(&mut self, folder: Option<PathBuf>) {
+        self.pictures_folder = folder;
     }
 
     /// Sets what Show file does (tests: a recorder, so no window opens).
@@ -3466,6 +3478,7 @@ impl Service {
             }
             Input::Pictures(made) => self.pictures_made(made),
             Input::PictureShown { id, key, outcome } => self.picture_shown(&id, &key, outcome),
+            Input::PictureSaved { id, key, outcome } => self.picture_saved(&id, &key, outcome),
             Input::RecordShown { id, opened } => self.record_shown(&id, opened),
             Input::Generate(made) => {
                 self.sync_generate(false);
@@ -4968,8 +4981,11 @@ impl Service {
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);
                 }
-                if let Some((turn, item, k)) = picture_button(n) {
+                if let Some((turn, item, k)) = picture_button(n, "show") {
                     return self.picture_show(&id, turn, item, k);
+                }
+                if let Some((turn, item, k)) = picture_button(n, "save") {
+                    return self.picture_save(&id, turn, item, k);
                 }
                 if let Some((turn, item, option)) = card_button(n) {
                     return self.answer(&id, turn, item, option);
