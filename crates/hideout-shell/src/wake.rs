@@ -44,6 +44,7 @@
 //! `WaitUntil(past)` on every turn and spun at millions of `timer` wakes a second, hidden and
 //! shown. A guard behind it ([`guard`]) never hands winit a deadline that has passed.
 
+use crate::watchdog::{self, At};
 use eframe::UserEvent;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -539,6 +540,8 @@ pub struct Gate<A> {
     past_turns: u32,
     /// When a firing [`guard`] was last logged ([`GUARD_LOG_EVERY`]).
     guard_logged: Option<Instant>,
+    /// Spaces the turns of a spinning loop (#2093).
+    pacer: watchdog::Pacer,
 }
 
 impl<A> Gate<A> {
@@ -565,12 +568,14 @@ impl<A> Gate<A> {
             seen: Seen::default(),
             past_turns: 0,
             guard_logged: None,
+            pacer: watchdog::Pacer::default(),
         }
     }
 }
 
 impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A> {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        watchdog::mark(At::NewEvents);
         self.start = cause;
         self.seen = Seen::default();
         self.streak = next_streak(self.streak, cause);
@@ -582,10 +587,12 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        watchdog::mark(At::NewEvents);
         self.app.resumed(event_loop);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        watchdog::mark(At::UserEvent);
         match event {
             UserEvent::RequestRepaint { .. } => self.seen.repaint = true,
             _ => self.seen.accesskit = true,
@@ -596,7 +603,10 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         self.seen.window = true;
         if matches!(event, WindowEvent::RedrawRequested) {
+            watchdog::mark(At::Redraw);
             self.past_turns = 0;
+        } else {
+            watchdog::mark(At::WindowEvent);
         }
         self.app.window_event(event_loop, id, event);
     }
@@ -607,6 +617,7 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        watchdog::mark(At::AboutToWait);
         (self.tray_sync)();
         // The wake ends here: count it by what it dispatched (the report may be due).
         let cause = cause_of(self.start, self.seen);
@@ -672,6 +683,8 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
             }
         }
         event_loop.set_control_flow(flow);
+        watchdog::pace(&mut self.pacer);
+        watchdog::turn_done();
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
@@ -679,6 +692,8 @@ impl<A: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for Gate<A>
     }
 
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        // Ending on purpose; the windows go now.
+        watchdog::stop();
         self.app.exiting(event_loop);
     }
 

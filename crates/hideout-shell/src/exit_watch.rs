@@ -83,6 +83,7 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
     if msg == WM_QUERYENDSESSION {
         log::info!("Windows asks to end the session: saving");
+        crate::watchdog::session_ending(true);
         crate::session_end::asked(main_window_hung, end_now);
         return LRESULT(1);
     }
@@ -92,6 +93,7 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
     if msg == WM_ENDSESSION {
         log::info!("Windows cancelled the session's end");
+        crate::watchdog::session_ending(false);
         crate::session_end::cancelled();
         return LRESULT(0);
     }
