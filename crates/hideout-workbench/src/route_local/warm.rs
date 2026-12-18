@@ -1468,7 +1468,21 @@ impl Warm {
     /// The engines' side unloaded what the route loaded (S3: the last engine closed): the next
     /// Send warms up again. A server the hub started stays up until idle ends it.
     pub fn released(&self) {
-        let mut g = self.inner();
+        self.cool(self.inner());
+    }
+
+    /// (#2086) [`Warm::released`] ahead of an unload, only if `unclaimed` still says so under
+    /// the lock a Send takes to be handed the ready model. False: nothing is to be unloaded.
+    pub fn release_if(&self, unclaimed: &dyn Fn() -> bool) -> bool {
+        let g = self.inner();
+        let go = unclaimed();
+        if go {
+            self.cool(g);
+        }
+        go
+    }
+
+    fn cool(&self, mut g: MutexGuard<'_, Inner>) {
         if g.turns == 0 {
             // Whatever was adopted went with it.
             g.adopted = false;

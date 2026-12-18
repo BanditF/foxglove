@@ -326,13 +326,23 @@ fn app(w: &World, sc: &Scenario) -> (Service, Warm) {
 }
 
 fn app_with(w: &World, sc: &Scenario, lifecycle: Option<Lifecycle>) -> (Service, Warm) {
+    let route = Arc::new(Mutex::new(LocalRoute::new(LocalSpec::shipped())));
+    app_on(w, sc, lifecycle, route)
+}
+
+/// [`app_with`] on a route the test keeps, to hold its lock.
+fn app_on(
+    w: &World,
+    sc: &Scenario,
+    lifecycle: Option<Lifecycle>,
+    route: Arc<Mutex<LocalRoute>>,
+) -> (Service, Warm) {
     let path = w.root.join("sc.json");
     std::fs::write(&path, serde_json::to_string(sc).unwrap()).unwrap();
     let parent: BTreeMap<String, OsString> = ["SYSTEMROOT", "PATH"]
         .into_iter()
         .filter_map(|n| std::env::var_os(n).map(|v| (n.to_string(), v)))
         .collect();
-    let route = Arc::new(Mutex::new(LocalRoute::new(LocalSpec::shipped())));
     let setup = Setup {
         spec: w.spec.clone(),
         install: Some(w.install.clone()),
@@ -1127,4 +1137,30 @@ fn stop_on_a_waiting_press_drops_it() {
     assert!(press(&mut app, &waiting, "wb-stop").get("error").is_none());
     assert!(press(&mut app, &busy, "wb-stop").get("error").is_none());
     assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
+}
+
+/// (#2086) The closed engine's unload is made to run after the next conversation claimed the
+/// model: the route's lock is held over both, so the order is fixed.
+#[test]
+fn an_unload_that_runs_after_the_next_conversation_started_is_dropped() {
+    let w = world("late-unload");
+    let route = Arc::new(Mutex::new(LocalRoute::new(LocalSpec::shipped())));
+    // One engine at a time: the next Send closes the first conversation's engine.
+    let limit = Lifecycle::new(Duration::from_secs(3600), 1);
+    let (mut app, _) = app_on(&w, &quick(), Some(limit), route.clone());
+    let replied = |a: &Service, id: &str| {
+        a.conversation(id)
+            .is_some_and(|c| c.phase == hideout_workbench::conversation::Phase::Ready)
+    };
+    let first = send_new(&mut app, &w, "hello");
+    until(&mut app, "the first reply", |a| replied(a, &first));
+    let held = route.lock().unwrap();
+    let second = send_new(&mut app, &w, "hello again");
+    assert_eq!(app.releases_pending(), 1);
+    drop(held);
+    until(&mut app, "the unload's end and the reply", |a| {
+        a.releases_pending() == 0 && replied(a, &second)
+    });
+    assert!(w.machine.of("unload").is_empty(), "{:?}", w.machine.runs());
+    assert_eq!(w.machine.ours().len(), 1);
 }
