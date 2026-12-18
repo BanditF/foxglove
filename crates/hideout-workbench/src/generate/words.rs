@@ -323,6 +323,9 @@ impl Cause {
                     free_mib: *free_mib,
                 },
                 GenFailure::Quitting => Cause::Closed,
+                // Not set up, or a copy that changed: Set up opens the Engines block, which says
+                // which and what to do (Show folder for a changed copy).
+                GenFailure::NotSetUp | GenFailure::Changed => Cause::NotSetUp,
                 GenFailure::Gaming | GenFailure::Reserved | GenFailure::Busy => return None,
             },
             JobFailure::Template(_) => Cause::Template { video },

@@ -118,7 +118,8 @@ impl Handler for Service {
         // (G4f) The Engines block for the picture and video maker, and its parts question.
         if event.panel == PANEL
             && (event.node.starts_with(crate::maker::BLOCK)
-                || event.node.starts_with(crate::maker::PARTS))
+                || event.node.starts_with(crate::maker::PARTS)
+                || event.node.starts_with("wb-dl-"))
         {
             return self.maker_event(&event.node, &event.kind);
         }

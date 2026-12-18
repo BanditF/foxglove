@@ -14,13 +14,18 @@
 //!   the step's meter and words while setting up, at most one card or question, the buttons, Which
 //!   folders, and the answer to the last press. Every line that names a next step has that button
 //!   drawn in the same state.
-//! - **Nothing is downloaded or run here.** Set up, Carry on and Get are drawn only where a run
-//!   can be started ([`Maker::can_run`]); the page-side press that starts one is the next part.
+//! - **Set up, Carry on and Get start a run only where the pre-check passed.** They are drawn only
+//!   where a run can be started ([`Maker::can_run`]) and the state is the one they belong to, and a
+//!   press checks that state again ([`Maker::press`]): one run at a time ([`run`]), on a thread of
+//!   its own, with the install engine's own judgements first. Progress, cards and the end come
+//!   back as events; a game's start and end are told by `hub.gaming`. A run that stops never marks
+//!   the maker as set up or checked; only the run's own last check does.
 //! - Panel nodes are the contract's existing ones: `value`, `label`, `meter`, `row`, `button`,
 //!   `section`, `column`.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -29,11 +34,13 @@ use crate::generate::files::Outcome;
 use crate::page::{node, toned, with_children};
 use crate::route_comfy::install::Verdict;
 use crate::route_comfy::pin::Pin;
-use crate::route_comfy::setup::{Done, Event, Failure, Step, WheelsAsk};
+use crate::route_comfy::setup::{Asked, Done, Event, Failure, Step, WheelsAsk, WheelsYes};
 use probe::{Disked, Found, ModelNote, Seams};
+use run::{Active, Engine, Say};
 use words::{Cant, Cx, Folder, Land, Landing};
 
 pub mod probe;
+pub mod run;
 pub mod words;
 
 /// The block's ids.
@@ -154,6 +161,8 @@ pub struct Setting {
     pub ask: Ask,
     /// Paused for Gaming mode, with the words' cause.
     pub paused: Option<Cause>,
+    /// The hold is "not known yet whether a game runs", not a game.
+    pub unheard: bool,
 }
 
 impl Setting {
@@ -165,6 +174,7 @@ impl Setting {
             model: None,
             ask: Ask::None,
             paused: None,
+            unheard: false,
         }
     }
 
@@ -289,6 +299,14 @@ impl View {
     }
 }
 
+/// Which of the block's three presses starts a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Setup,
+    Carry,
+    Get,
+}
+
 /// What a press comes to; the service acts on it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Press {
@@ -310,6 +328,8 @@ pub enum Made {
     },
     /// Show folder ended.
     Shown(Outcome),
+    /// What the run that is going said (`gen` names the run; an older one's words are dropped).
+    Run { gen: u64, say: Say },
 }
 
 /// The block's own state, on a PC.
@@ -331,6 +351,26 @@ struct Live {
     showing: usize,
     tx: Option<Sender<crate::live::Input>>,
     pick: Option<String>,
+    /// What runs the install (None: a build that can't start a run).
+    engine: Option<Arc<dyn Engine>>,
+    /// The run that is going, if one is.
+    run: Option<Active>,
+    /// Counts runs: what an older one says later is dropped.
+    runs_made: u64,
+    /// The key of the card the run shows now (its controls are `wb-dl-<key>-*`).
+    card_key: Option<String>,
+    /// The ask for the online parts, while its question is drawn.
+    wheels: Option<WheelsAsk>,
+    /// `hub.gaming` holds, as last told.
+    gaming: bool,
+    /// The hub has answered "is a game running?" at least once. Until then the answer is not
+    /// known, and not known holds like a game does: a press waits for the first answer.
+    told: bool,
+    /// A run waits for Gaming mode to end: the model files it asks for, and the yes to the online
+    /// parts when one was given.
+    resume: Option<(Vec<String>, Option<WheelsYes>)>,
+    /// The model files the last run asked for (what Carry on asks again after the question).
+    asked: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -361,7 +401,8 @@ impl Maker {
     /// The shipped pin on this PC. Nothing is read until the page is in sight.
     pub fn shipped(data: PathBuf) -> Maker {
         match Pin::shipped() {
-            Ok(pin) => Maker::new(pin, Seams::real(), data, Ready::shipped()),
+            Ok(pin) => Maker::new(pin, Seams::real(), data, Ready::shipped())
+                .with_run(Arc::new(run::SetupEngine::real())),
             Err(_) => Maker::none(),
         }
     }
@@ -385,6 +426,15 @@ impl Maker {
                 showing: 0,
                 tx: None,
                 pick: None,
+                engine: None,
+                run: None,
+                runs_made: 0,
+                card_key: None,
+                wheels: None,
+                gaming: false,
+                told: false,
+                resume: None,
+                asked: Vec::new(),
             }),
             fixed: None,
             idle_s,
@@ -415,6 +465,16 @@ impl Maker {
     pub fn with_runs(mut self, runs: bool) -> Maker {
         if let Some(l) = &mut self.live {
             l.runs = runs;
+        }
+        self
+    }
+
+    /// A build that can start a run: Set up, Carry on and Get are drawn where the pre-check
+    /// passed, and a press of one starts `engine` on a thread of its own.
+    pub fn with_run(mut self, engine: Arc<dyn Engine>) -> Maker {
+        if let Some(l) = &mut self.live {
+            l.engine = Some(engine);
+            l.runs = true;
         }
         self
     }
@@ -504,6 +564,10 @@ impl Maker {
         };
         match node {
             CHECK | RECHECK => {
+                // Nothing is read while a run goes or waits for a game: its end says what is there.
+                if l.run.is_some() || l.resume.is_some() {
+                    return Press::Stale;
+                }
                 if l.probe == ProbeState::Running {
                     return Press::None;
                 }
@@ -527,8 +591,288 @@ impl Maker {
                 self.spawn_show();
                 Press::None
             }
-            n if n.starts_with(BLOCK) => Press::Stale,
+            SETUP => self.start(Start::Setup),
+            CARRY => self.start(Start::Carry),
+            GET => self.start(Start::Get),
+            n if n == crate::route_comfy::setup::WHEELS_YES_ID => self.parts_yes(n),
+            PARTS_NO => self.parts_no(),
+            n if n.starts_with("wb-dl-") => self.card_press(n),
+            n if n.starts_with(BLOCK) || n.starts_with(PARTS) => Press::Stale,
             _ => Press::None,
+        }
+    }
+
+    /// Whether a run is going (tests wait on a card, not on this).
+    pub fn running(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.run.is_some())
+    }
+
+    /// Whether a press of Set up, Carry on or Get may start a run now: this build can run, none
+    /// is going, nothing is being read, the pre-check passed and the state is the one the button
+    /// was drawn in. Anything else is a page that is no more.
+    fn may_start(&self, what: Start) -> bool {
+        let Some(l) = &self.live else { return false };
+        let Some(f) = &l.found else { return false };
+        l.engine.is_some()
+            && l.tx.is_some()
+            && l.run.is_none()
+            && l.resume.is_none()
+            && l.probe == ProbeState::Done
+            && f.cant.is_none()
+            && l.landing
+                .as_ref()
+                .is_none_or(|x| !matches!(x.land, Land::Cant(_) | Land::Repair | Land::Paused(_)))
+            && match what {
+                Start::Setup => {
+                    f.disk == Disked::Nothing
+                        || l.landing
+                            .as_ref()
+                            .is_some_and(|x| matches!(x.land, Land::NotSet))
+                }
+                Start::Carry => f.disk == Disked::Unfinished,
+                Start::Get => {
+                    f.disk == Disked::Recorded
+                        && l.checked
+                        && f.model.as_ref().is_some_and(|m| !m.all_here())
+                }
+            }
+    }
+
+    /// Set up, Carry on or Get was pressed.
+    fn start(&mut self, what: Start) -> Press {
+        if !self.may_start(what) {
+            return Press::Stale;
+        }
+        let Some(l) = &mut self.live else {
+            return Press::Stale;
+        };
+        // What the used video model still lacks: Set up asks for it after the maker, Get for it
+        // alone (plan 2.3 C2).
+        let models = l
+            .found
+            .as_ref()
+            .and_then(|f| f.model.as_ref())
+            .map(|m| m.missing.clone())
+            .unwrap_or_default();
+        l.said = None;
+        l.start = None;
+        self.begin(models, None);
+        Press::None
+    }
+
+    /// The run, or, while Gaming mode holds, the press that starts it by itself when it ends.
+    fn begin(&mut self, models: Vec<String>, yes: Option<WheelsYes>) {
+        let Some(l) = &mut self.live else { return };
+        l.landing = None;
+        l.wheels = None;
+        if l.gaming || !l.told {
+            // The press was the user's go: nothing starts now, and it starts when the hold ends
+            // (or when the hub first says no game runs).
+            l.setting = None;
+            l.asked = models.clone();
+            let line = if l.gaming {
+                Cause::Unnamed.setup()
+            } else {
+                words::game_not_known()
+            };
+            l.landing = Some(Landing::at(Land::Paused(Cause::Unnamed), line));
+            l.resume = Some((models, yes));
+            return;
+        }
+        self.spawn_run(models, yes);
+    }
+
+    fn spawn_run(&mut self, models: Vec<String>, yes: Option<WheelsYes>) {
+        let Some(l) = &mut self.live else { return };
+        let (Some(engine), Some(tx)) = (l.engine.clone(), l.tx.clone()) else {
+            return;
+        };
+        l.runs_made += 1;
+        let online = yes.is_some();
+        l.asked = models.clone();
+        let asked = Asked {
+            models,
+            wheels: yes,
+        };
+        let started = run::spawn(
+            engine,
+            l.pin.clone(),
+            l.seams.clone(),
+            l.data.clone(),
+            asked,
+            l.runs_made,
+            l.gaming,
+            tx,
+        );
+        match started {
+            Some(active) => {
+                l.run = Some(active);
+                l.card_key = None;
+                l.setting = Some(Setting {
+                    online,
+                    ..Setting::new()
+                });
+            }
+            None => self.failed(&Failure::Unfinished("the run could not start")),
+        }
+    }
+
+    /// The question's two buttons answer only while the pre-check still passes: the reading is
+    /// done, finds no refusal, and nothing runs or waits.
+    fn parts_open(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| {
+            l.engine.is_some()
+                && l.run.is_none()
+                && l.resume.is_none()
+                && l.probe == ProbeState::Done
+                && l.found.as_ref().is_some_and(|f| f.cant.is_none())
+        })
+    }
+
+    /// The online parts were said yes to: a new run, with that yes only.
+    fn parts_yes(&mut self, id: &str) -> Press {
+        let Some(l) = &mut self.live else {
+            return Press::None;
+        };
+        let asking = matches!(l.setting.as_ref().map(|s| &s.ask), Some(Ask::Parts { .. }));
+        if !asking || !self.parts_open() {
+            return Press::Stale;
+        }
+        let Some(l) = &mut self.live else {
+            return Press::Stale;
+        };
+        let Some(yes) = l.wheels.as_ref().and_then(|a| a.on_control(id)) else {
+            return Press::Stale;
+        };
+        let models = l.asked.clone();
+        l.setting = None;
+        l.said = None;
+        self.begin(models, Some(yes));
+        Press::None
+    }
+
+    /// Not now to the online parts: nothing is downloaded, and what was done is kept.
+    fn parts_no(&mut self) -> Press {
+        let Some(l) = &mut self.live else {
+            return Press::None;
+        };
+        let asking = matches!(l.setting.as_ref().map(|s| &s.ask), Some(Ask::Parts { .. }));
+        if !asking || !self.parts_open() {
+            return Press::Stale;
+        }
+        let Some(l) = &mut self.live else {
+            return Press::Stale;
+        };
+        l.wheels = None;
+        l.setting = None;
+        if let Some(f) = &mut l.found {
+            f.disk = Disked::Unfinished;
+        }
+        l.landing = Some(Landing::at(Land::NotFinished, words::PARTS_DECLINED));
+        Press::None
+    }
+
+    /// A control of the card the run shows: on to the run, which holds the card.
+    fn card_press(&mut self, id: &str) -> Press {
+        let Some(l) = &self.live else {
+            return Press::None;
+        };
+        let mine = match (&l.run, &l.card_key) {
+            (Some(run), Some(key)) if id.starts_with(&format!("wb-dl-{key}-")) => Some(run),
+            _ => None,
+        };
+        match mine {
+            Some(run) => {
+                run.press(id);
+                Press::None
+            }
+            None => Press::Stale,
+        }
+    }
+
+    /// `hub.gaming` was told. On: a download is stopped between pieces and no step starts. Off: a
+    /// card held for the game carries on, and a press that waited starts. Returns whether the
+    /// page must be drawn again.
+    pub fn set_gaming(&mut self, on: bool) -> bool {
+        let Some(l) = &mut self.live else {
+            return false;
+        };
+        let first = !l.told;
+        l.told = true;
+        if l.gaming == on && !first {
+            return false;
+        }
+        l.gaming = on;
+        if let Some(run) = &l.run {
+            run.gaming(on);
+        }
+        if on {
+            return l.run.is_some();
+        }
+        match (l.run.is_none(), l.resume.take()) {
+            (true, Some((models, yes))) => {
+                l.landing = None;
+                self.spawn_run(models, yes);
+                true
+            }
+            (_, resume) => {
+                l.resume = resume;
+                false
+            }
+        }
+    }
+
+    /// What a run said.
+    fn on_say(&mut self, gen: u64, say: Say) -> bool {
+        let Some(l) = &mut self.live else {
+            return false;
+        };
+        if l.run.as_ref().map(|a| a.gen) != Some(gen) {
+            return false;
+        }
+        let model = l
+            .found
+            .as_ref()
+            .and_then(|f| f.model.as_ref().map(|m| m.title.clone()))
+            .unwrap_or_default();
+        match say {
+            Say::Event(ev) => {
+                if let Some(s) = &mut l.setting {
+                    s.on_event(&ev, &model);
+                }
+                if matches!(ev, Event::Step { .. }) {
+                    l.card_key = None;
+                }
+                true
+            }
+            Say::Card {
+                tree,
+                waits,
+                key,
+                position,
+            } => {
+                let Some(s) = &mut l.setting else {
+                    return false;
+                };
+                // A model's card tells which file of the model is in turn, before and while it runs.
+                if key.starts_with("model-") && s.model.is_none() {
+                    if let Some((n, of)) = position {
+                        s.model = Some((model, n, of));
+                    }
+                }
+                s.ask = Ask::Card { tree, waits };
+                l.card_key = Some(key);
+                true
+            }
+            Say::Ended(r) => {
+                l.run = None;
+                l.card_key = None;
+                match r {
+                    Ok(d) => self.done(&d),
+                    Err(f) => self.failed(&f),
+                }
+                true
+            }
         }
     }
 
@@ -591,6 +935,7 @@ impl Maker {
     pub fn made(&mut self, made: Made) -> bool {
         match made {
             Made::Shown(o) => self.shown_done(o),
+            Made::Run { gen, say } => self.on_say(gen, say),
             Made::Probed {
                 found,
                 verdict,
@@ -625,6 +970,11 @@ impl Maker {
                         tone: "attention",
                     });
                 }
+                if found.cant.is_some() {
+                    // A question that was drawn is no more: nothing is asked of a PC that refuses.
+                    l.setting = None;
+                    l.wheels = None;
+                }
                 l.found = Some(found);
                 l.said = said;
                 true
@@ -632,13 +982,33 @@ impl Maker {
         }
     }
 
-    /// A run ended in failure: where it leaves the block and what it says.
+    /// A run ended in failure: where it leaves the block and what it says. Nothing here marks the
+    /// maker as set up or checked, except a model file's failure after the maker's own steps all
+    /// passed (the run's last check is what says so); every other stop leaves the block to say what
+    /// it found, never "Ready".
     pub fn failed(&mut self, f: &Failure) {
         let Some(l) = &mut self.live else { return };
+        l.run = None;
+        l.card_key = None;
         let cx = l
             .found
             .as_ref()
             .map_or_else(|| probe::context(&l.pin, None), |f| f.cx.clone());
+        // The online parts: the question stays drawn (the run is over, the block holds the ask).
+        if let Failure::NeedsWheels(ask) = f {
+            let (free, drive) = (l.found.as_ref().and_then(|f| f.free), cx.drive.clone());
+            let mut s = l.setting.take().unwrap_or_default();
+            s.ask = Ask::parts(ask, free, &drive);
+            s.paused = None;
+            l.setting = Some(s);
+            l.wheels = Some(ask.clone());
+            l.landing = None;
+            if let Some(found) = &mut l.found {
+                // The folder was unpacked and the record isn't written yet.
+                found.disk = Disked::Unfinished;
+            }
+            return;
+        }
         let top = match (&l.found, f) {
             (
                 Some(Found {
@@ -651,6 +1021,7 @@ impl Maker {
         };
         let landing = words::landing(f, &cx, &top);
         l.setting = None;
+        l.wheels = None;
         if let Some(said) = &landing.said {
             l.said = Some(Said {
                 label: words::SET_UP.into(),
@@ -658,19 +1029,81 @@ impl Maker {
                 tone: "attention",
             });
         }
+        let mut again = None;
+        match &landing.land {
+            // What a run leaves behind is kept: Carry on finishes it.
+            Land::NotFinished => {
+                if let Some(found) = &mut l.found {
+                    found.disk = Disked::Unfinished;
+                }
+            }
+            // A pause for a game carries on by itself when it ends.
+            // The game may have ended while the run was still stopping: then it goes on now.
+            Land::Paused(_) if l.gaming => l.resume = Some((l.asked.clone(), None)),
+            Land::Paused(_) => again = Some(l.asked.clone()),
+            _ => {}
+        }
+        // The maker itself was set up and checked in this run; only a model's file is missing.
+        if matches!(
+            f,
+            Failure::Fetch {
+                what: crate::route_comfy::setup::What::Model(_),
+                ..
+            }
+        ) {
+            l.checked = true;
+            if let Some(found) = &mut l.found {
+                found.disk = Disked::Recorded;
+                found.cant = None;
+            }
+        }
+        // A download that can't be used: the card's own line, and the way back.
+        if matches!(landing.land, Land::Card) {
+            l.said = Some(Said {
+                label: words::SET_UP.into(),
+                text: words::download_unusable(),
+                tone: "attention",
+            });
+            if let (
+                Failure::Fetch {
+                    what: crate::route_comfy::setup::What::Archive,
+                    ..
+                },
+                Some(found),
+            ) = (f, &mut l.found)
+            {
+                found.disk = Disked::Unfinished;
+            }
+        }
         l.landing = Some(landing);
+        if let Some(models) = again {
+            l.landing = None;
+            self.spawn_run(models, None);
+        }
     }
 
     /// The run ended in success.
     pub fn done(&mut self, d: &Done) {
         let Some(l) = &mut self.live else { return };
+        l.run = None;
+        l.card_key = None;
         l.setting = None;
         l.landing = None;
+        l.wheels = None;
+        l.resume = None;
         l.checked = true;
         // What was set up is on the disk now: the block says so without another reading.
         if let Some(f) = &mut l.found {
             f.disk = Disked::Recorded;
             f.cant = None;
+            // The model files that came are here.
+            if let Some(m) = &mut f.model {
+                m.missing
+                    .retain(|id| !d.models.iter().any(|(got, _)| got == id));
+                if m.missing.is_empty() {
+                    m.to_get = Some(0);
+                }
+            }
         }
         let model = l.found.as_ref().and_then(|f| f.model.clone());
         let text = match (&model, d.models.is_empty()) {
@@ -808,6 +1241,7 @@ fn phase_of_landing(land: &Landing, l: &Live) -> Option<Phase> {
         },
         Land::Paused(c) => Phase::Setting(Setting {
             paused: Some(c.clone()),
+            unheard: !l.told,
             ..Setting::new()
         }),
         Land::ModelDeclined => Phase::Declined {
@@ -1025,10 +1459,24 @@ pub fn tree(view: &View, around: &Around) -> Value {
                 // One gaming line: a card paused for the game says it itself.
                 let card_says = matches!(&s.ask, Ask::Card { .. }) && s.paused.is_some();
                 line = match (&s.paused, card_says) {
-                    (Some(c), false) => Some((c.setup(), "attention")),
+                    (Some(_), false) if s.unheard => Some((words::game_not_known(), "attention")),
+                    // The game or the toggle as the page knows it now, else the run's own cause.
+                    (Some(c), false) => Some((
+                        if around.gaming { &around.cause } else { c }.setup(),
+                        "attention",
+                    )),
                     _ => None,
                 };
                 note = None;
+                // "Getting {model}" is said once the user has said yes, not while the card asks.
+                let asking = matches!(s.ask, Ask::Card { waits: true, .. });
+                let model_words = |m: &str, i: usize, total: usize| {
+                    if asking {
+                        String::new()
+                    } else {
+                        words::getting(m, i, total)
+                    }
+                };
                 if let Some((n, of, st)) = s.step {
                     step = Some((
                         node(
@@ -1037,12 +1485,12 @@ pub fn tree(view: &View, around: &Around) -> Value {
                             json!({"label": words::meter(n, of), "value": n, "max": of}),
                         ),
                         match &s.model {
-                            Some((m, i, total)) => words::getting(m, *i, *total),
+                            Some((m, i, total)) => model_words(m, *i, *total),
                             None => words::step(st, s.online).to_string(),
                         },
                     ));
                 } else if let Some((m, i, total)) = &s.model {
-                    step = Some((Value::Null, words::getting(m, *i, *total)));
+                    step = Some((Value::Null, model_words(m, *i, *total)));
                 }
                 match &s.ask {
                     Ask::None => {}
@@ -1097,7 +1545,9 @@ pub fn tree(view: &View, around: &Around) -> Value {
         if !meter.is_null() {
             kids.push(meter);
         }
-        kids.push(toned(STEP, words, "off"));
+        if !words.is_empty() {
+            kids.push(toned(STEP, words, "off"));
+        }
     }
     // A card or the question is drawn alone: the block's own buttons wait until it is gone.
     if let Some(a) = ask {
@@ -1165,9 +1615,9 @@ fn parts_question(parts: usize, hosts: &[String], free: Option<u64>, drive: &str
                 button(
                     crate::route_comfy::setup::WHEELS_YES_ID,
                     words::DOWNLOAD,
-                    false,
+                    true,
                 ),
-                button(PARTS_NO, words::NOT_NOW, false),
+                button(PARTS_NO, words::NOT_NOW, true),
             ],
         ),
     ];

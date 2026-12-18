@@ -435,7 +435,7 @@ pub struct Landing {
 }
 
 impl Landing {
-    fn at(land: Land, line: impl Into<String>) -> Landing {
+    pub fn at(land: Land, line: impl Into<String>) -> Landing {
         Landing {
             land,
             line: Some(line.into()),
@@ -678,6 +678,7 @@ pub fn job_failure(f: &JobFailure, video: bool, job_max_s: u64) -> String {
             }
             GenFailure::Quitting => C::Closed.words(),
             GenFailure::Busy => "Next in line.".into(),
+            GenFailure::NotSetUp | GenFailure::Changed => C::NotSetUp.words(),
             other => cant_start(other, Form::Job).unwrap_or_default(),
         },
         JobFailure::Template(_) => format!(
@@ -697,4 +698,17 @@ pub fn job_failure(f: &JobFailure, video: bool, job_max_s: u64) -> String {
         JobFailure::Failed("an output was refused") => "It was made, but its file couldn't be taken in safely, so it was removed. Press Retry.".into(),
         JobFailure::Failed(_) => "Making this didn't work. Nothing was saved. Press Retry. If it fails again, pick Draft or a shorter length under Change it and make another.".into(),
     }
+}
+
+/// A press before Hideout has heard whether a game is running: it starts by itself in a moment.
+pub fn game_not_known() -> String {
+    "Setting up starts in a moment: Hideout is still finding out whether a game is running."
+        .to_string()
+}
+
+/// A download that couldn't start at all (the folder it goes in can't be used). Trying again
+/// meets the same refusal, so the line says what is true and what to do: nothing was changed, and a
+/// newer Hideout is the way on.
+pub fn download_unusable() -> String {
+    "This download can't start here: the folder it goes in can't be used. Nothing was downloaded and nothing was changed. Update Hideout when a newer version is out.".to_string()
 }

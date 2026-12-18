@@ -66,6 +66,16 @@ pub trait Press {
     fn press(&mut self, card: &Card) -> Option<String>;
     /// The card changed while a download ran (draw it again).
     fn redraw(&mut self, _card: &Card) {}
+    /// The card is paused for a game. `true`: the page held the run until the game ended, and the
+    /// card carries on with the yes it already has (it is drawn again first). `false` (the
+    /// default): the run ends here, the download kept.
+    fn held(&mut self, _card: &Card) -> bool {
+        false
+    }
+    /// A game holds now: no download starts, whatever was pressed (the default: none does).
+    fn gaming(&self) -> bool {
+        false
+    }
 }
 
 /// The real way: a card, the downloader, the network and the disk.
@@ -155,19 +165,36 @@ impl CardFetch<'_> {
         }
         let mut told: Option<(usize, usize)> = None;
         for _ in 0..MAX_PRESSES {
-            match card.state() {
+            let action = match card.state() {
                 State::Done | State::Already => return Ok(paths),
                 State::Cancelled => return Err(Fetched::Declined),
                 State::Paused {
                     why: Why::Gaming, ..
-                } => return Err(Fetched::Stopped(Why::Gaming)),
-                _ => {}
-            }
-            let Some(id) = self.press.press(&card) else {
-                return Err(Self::resting(&card));
+                } => {
+                    // A game: the page may hold the run here until it ends, and the yes already
+                    // given then carries the download on (the card's own rule). Anything else
+                    // ends the run, and the card's pause stays what it is.
+                    if !self.press.held(&card) {
+                        return Err(Fetched::Stopped(Why::Gaming));
+                    }
+                    match card.resume_after_gaming() {
+                        Action::Nothing => return Err(Fetched::Stopped(Why::Gaming)),
+                        a => a,
+                    }
+                }
+                _ => {
+                    let Some(id) = self.press.press(&card) else {
+                        return Err(Self::resting(&card));
+                    };
+                    card.on_control(&id, (self.now_ms)())
+                }
             };
-            match card.on_control(&id, (self.now_ms)()) {
+            match action {
                 Action::Nothing => {}
+                // A press that came while a game began is not a go for a download.
+                Action::Start(_) if self.press.gaming() => {
+                    return Err(Fetched::Stopped(Why::Gaming));
+                }
                 Action::Start(start) => {
                     let press = &mut *self.press;
                     let mut tell = |c: &Card| {
@@ -179,8 +206,15 @@ impl CardFetch<'_> {
                         }
                     };
                     tell(&card);
+                    let control = self.control;
                     card::run(&mut card, &dl, start, self.control, &mut |c| {
                         tell(c);
+                        // `card::run` clears every stop before it starts: a game that began between
+                        // the check above and that clear is met here, at the first event, and the
+                        // download stops between pieces.
+                        if press.gaming() {
+                            control.stop(Why::Gaming);
+                        }
                         press.redraw(c)
                     });
                 }
