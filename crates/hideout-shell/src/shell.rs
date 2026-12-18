@@ -954,6 +954,8 @@ struct Hub {
     popouts_held: bool,
     /// The active tab last frame: a placeholder that becomes active brings its window forward.
     last_active: Option<TabId>,
+    /// Frames drawn without rest say so in the log, with what asked for them (#2093).
+    frame_rate: crate::frame_rate::FrameRate,
     /// The page area's size (points): a new pop-out's size.
     page_size: egui::Vec2,
     /// Close page with unsaved work: "Close <page>?" shows in that pop-out.
@@ -1343,6 +1345,7 @@ impl Hub {
             windows,
             popouts_held: false,
             last_active: None,
+            frame_rate: Default::default(),
             page_size: egui::vec2(popout::FIRST_MIN.0 as f32, popout::FIRST_MIN.1 as f32),
             popout_asking: None,
             page_focus: HashMap::new(),
@@ -3794,6 +3797,11 @@ impl Hub {
     /// One frame of the hub window, without the platform calls (tests draw it headless).
     fn frame(&mut self, ctx: &egui::Context) {
         let t = theme::tokens(ctx.theme() == egui::Theme::Dark);
+        // Drawing without rest is logged once, naming the calls that asked for the frame.
+        let causes = || ctx.repaint_causes().iter().map(|c| c.to_string()).collect();
+        if let Some(line) = self.frame_rate.frame(std::time::Instant::now(), causes) {
+            log::warn!("{line}");
+        }
         // A lab capture (#1002) waiting for this frame; nothing while none is asked for.
         let job = self.capture.as_ref().and_then(|s| s.take());
         // Lab control's `set-setting` (#995.3): the Settings form's path, before the pump sends it.

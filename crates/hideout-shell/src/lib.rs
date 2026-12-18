@@ -18,6 +18,7 @@ pub mod connected;
 pub mod dev_settings;
 pub mod dismiss;
 pub mod flyout;
+pub mod frame_rate;
 pub mod icon;
 pub mod keyboard_grant;
 #[cfg(windows)]

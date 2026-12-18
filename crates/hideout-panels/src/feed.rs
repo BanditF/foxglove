@@ -332,7 +332,7 @@ impl PanelHost {
             }
         }
         self.send_out(feed);
-        let next = match (self.flush(now), self.streams.next_wake()) {
+        let next = match (self.flush(now), self.streams.next_wake(now)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

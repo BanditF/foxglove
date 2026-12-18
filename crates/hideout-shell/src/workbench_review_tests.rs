@@ -483,6 +483,8 @@ mod folders;
 mod generate;
 #[path = "workbench_generate_page_tests.rs"]
 mod generate_page;
+#[path = "idle_repaint_tests.rs"]
+mod idle_repaint;
 #[path = "image_backing_tests.rs"]
 mod image_backing;
 #[path = "workbench_key_tests.rs"]

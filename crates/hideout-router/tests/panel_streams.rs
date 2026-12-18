@@ -128,7 +128,7 @@ fn run_host_frames(
             "stream stalled: {} of {frames} frames in {guard:?}",
             drawn(host) - start
         );
-        let next = host.streams.next_wake().map_or(hang, |t| t.min(hang));
+        let next = host.streams.next_wake(now).map_or(hang, |t| t.min(hang));
         let _ = wake.recv_timeout(next.saturating_duration_since(Instant::now()));
     }
 }

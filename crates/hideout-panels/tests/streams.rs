@@ -675,7 +675,8 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     }
     let quiet = t0 + Duration::from_millis(900 + 1500);
     // The hub is woken for it (the other nodes' marks may come first).
-    assert!(h.streams.next_wake().is_some_and(|t| t <= quiet));
+    let last = t0 + Duration::from_millis(900);
+    assert!(h.streams.next_wake(last).is_some_and(|t| t <= quiet));
     h.streams.present(quiet - Duration::from_millis(1));
     assert!(
         !said(&h, quiet - Duration::from_millis(1)),
@@ -697,6 +698,93 @@ fn text_is_announced_once_after_a_run_ends_at_most_every_10_s() {
     h.streams.act(&StreamAct::FocusInside(l.clone()), later);
     h.streams.present(later);
     assert!(!said(&h, later + Duration::from_secs(3)));
+}
+
+/// The hub's loop for `span` of fake time from `t0`, woken only by `next_wake` (no input, no
+/// router event): each wake is a frame (`tick`, `present`, and `focus` when the keyboard focus is
+/// inside the text node). Returns the frames run; panics on a wake at or before the frame that
+/// asked, which a real loop runs at once, again and again (#2093).
+fn idle_frames(h: &mut PanelHost, t0: Instant, span: Duration, focus: Option<&StreamKey>) -> u32 {
+    let mut now = t0;
+    let mut frames = 0u32;
+    while now < t0 + span {
+        frames += 1;
+        assert!(
+            frames < 10_000,
+            "a wake loop: {frames} frames by {:?}",
+            now - t0
+        );
+        h.streams.tick(now);
+        h.streams.present(now);
+        if let Some(k) = focus {
+            h.streams.act(&StreamAct::FocusInside(k.clone()), now);
+        }
+        match h.streams.next_wake(now) {
+            Some(t) => {
+                assert!(t > now, "a passed mark at {:?}", now - t0);
+                now = t;
+            }
+            None => break,
+        }
+    }
+    frames
+}
+
+/// #2093: every mark that has passed is drawn once, never asked for again. An idle reply (text
+/// granted, nothing sent), a preview that never sent a frame, one that went quiet, one back on
+/// screen, and an announcement that ended: two minutes of an idle page are a few frames, not a
+/// repaint per frame.
+#[test]
+fn an_idle_page_with_streams_asks_for_no_frame_at_once() {
+    let (mut h, room) = host();
+    let t0 = Instant::now();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    // Granted, and no frame on any channel: "Connecting…" once at 1 s, then nothing.
+    let n = idle_frames(&mut h, t0, Duration::from_secs(120), None);
+    assert!(n <= 3, "{n} frames for streams that never sent");
+    assert_eq!(
+        h.streams
+            .look(&key(&room, "map"), true, t0 + Duration::from_secs(5)),
+        Look::Connecting
+    );
+
+    // The preview sends one frame and goes quiet; the reply writes a line and is announced.
+    let m = key(&room, "map");
+    let l = key(&room, "log");
+    let t1 = t0 + Duration::from_secs(120);
+    h.streams.frame(&m, gen_of(&opened, &m), &canvas(1), t1);
+    h.streams
+        .frame(&l, gen_of(&opened, &l), &text("done\n"), t1);
+    let n = idle_frames(&mut h, t1, Duration::from_secs(600), None);
+    // The announcement (on and off), the stale mark, then "Last seen" once a second for a
+    // minute and once a minute after: under 100 frames in ten minutes.
+    assert!(n < 100, "{n} frames in 10 min of an idle page");
+    assert_eq!(
+        h.streams.look(&m, true, t1 + Duration::from_secs(90)),
+        Look::LastSeen(Duration::from_secs(90))
+    );
+
+    // Hidden and back: the old frame stays undimmed for 2 s, then reads "Last seen".
+    let t2 = t1 + Duration::from_secs(600);
+    h.set_visible(&[]);
+    h.sync_streams(t2);
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t2);
+    grant_all(&mut h);
+    let n = idle_frames(&mut h, t2, Duration::from_secs(30), None);
+    assert!(n <= 4, "{n} frames back on screen");
+
+    // Text arrives while the focus is inside the reply: the announcement waits, with no frame.
+    let (mut h, room) = host();
+    h.set_visible(std::slice::from_ref(&room));
+    h.sync_streams(t0);
+    let opened = grant_all(&mut h);
+    let l = key(&room, "log");
+    h.streams.frame(&l, gen_of(&opened, &l), &text("x\n"), t0);
+    let n = idle_frames(&mut h, t0, Duration::from_secs(60), Some(&l));
+    assert!(n <= 4, "{n} frames with the focus in the reply");
 }
 
 /// A streamed `markdown` node reads while it is written as it will when it is done, with Copy at
