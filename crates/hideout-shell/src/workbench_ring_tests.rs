@@ -8,6 +8,7 @@ use super::choice::{px, states, tabs_to_the_box};
 use super::*;
 use crate::theme::{contrast, Rgb};
 use egui::accesskit::{NodeId, Role};
+use hideout_contract::module::ModuleSettingKind;
 
 const RING: (u32, u32) = (900, 800);
 
@@ -187,16 +188,21 @@ fn the_settings_forms_file_and_secret_fields_are_as_tall_as_their_buttons() {
         for (ppp, percent) in [(1.0_f32, 100_u32), (1.5, 150)] {
             let t = theme::tokens(dark);
             let mut checked = Vec::new();
-            for (module, button, tag) in [
-                ("org.foxglove.icue", "Choose file", "file"),
-                ("broadcast-status", "Save", "password"),
-            ] {
+            // Each module is found by what its page draws, not by its name.
+            for (button, tag) in [("Choose file", "file"), ("Save", "password")] {
                 let (mut host, ids) = review_modules();
                 host.picker = Some(hideout_panels::model::Picker(Box::new(|_| None)));
                 let id = ids
                     .iter()
-                    .find(|i| i.contains(module))
-                    .unwrap_or_else(|| panic!("no {module} in {ids:?}"))
+                    .find(|i| {
+                        let m = host.manifest(i).expect("a review module's manifest");
+                        if tag == "file" {
+                            m.settings.iter().any(|s| s.kind == ModuleSettingKind::File)
+                        } else {
+                            !m.secrets.is_empty()
+                        }
+                    })
+                    .unwrap_or_else(|| panic!("no module with a {tag} field"))
                     .clone();
                 host.secrets_result(&id, Default::default());
                 host.set_fact(&format!("module.{id}.state"), json!("running"));
