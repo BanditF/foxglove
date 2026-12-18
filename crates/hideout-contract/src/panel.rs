@@ -332,6 +332,18 @@ fn check_indent(node: &Node) -> Result<(), String> {
     }
 }
 
+/// Checks the v1.53 `gap` prop of a `column` (§5.2): the string "tight".
+fn check_gap(node: &Node) -> Result<(), String> {
+    if node.kind != "column" {
+        return Ok(());
+    }
+    match node.props.get("gap") {
+        None => Ok(()),
+        Some(v) if v.as_str() == Some("tight") => Ok(()),
+        Some(_) => Err("gap on a column is \"tight\"; write it that way or leave gap out".into()),
+    }
+}
+
 /// Checks the v1.45 `repick` prop of a `choice` (§5.2): a boolean.
 fn check_repick(node: &Node) -> Result<(), String> {
     if node.kind != "choice" {
@@ -650,6 +662,7 @@ fn check_props(
         .and_then(|()| check_marks(node))
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_indent(node))
+        .and_then(|()| check_gap(node))
         .and_then(|()| check_image_opens(slot, node))
         .and_then(|()| check_repick(node))
         .and_then(|()| check_activity(node))

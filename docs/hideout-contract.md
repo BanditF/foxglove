@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.52** (v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.53** (v1.52 plus `gap` on a `column`, an optional tighter spacing so a caption stays with its picture, hub stays 1.18; v1.52 was v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,11 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.53** (#2065, a caption stays with its picture), hub stays **1.18**: the `column` prop `gap`
+  (§5.2). Drawing only for the hub: no new message, permission or manifest key. An older hub
+  ignores it and draws the usual gap, with the page still in order, so no app needs a newer hub
+  for it. An app treats it as spacing only: it MUST NOT rely on it to say which caption belongs to
+  which picture, and keeps each caption right after its picture.
 - **1.52** (Workbench: why Claude's program wasn't found reaches `hideout.log`), hub stays **1.18**:
   one new module-to-hub notification, `module.log` `{line}` (§7.5, §8.8). The hub writes `line` to
   its own log as a warning named by the sending module's id, hidden characters removed, cut to
@@ -1887,6 +1892,18 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   older ignores it and draws the line unindented. An app cannot tell that apart, so its line has to
   make sense unindented (see the 1.43 changelog entry); it MUST NOT rely on the indent to say what
   the line is about.
+- **`gap` (v1.53)** on `column`: the string `"tight"`, to group things that belong together, such
+  as a picture and its caption. The column's own children are drawn half the theme's usual gap
+  apart (what is inside each child keeps the usual gap). When the column has a sibling after it in
+  a vertical stack (a column, a section body, a split pane), one more usual gap is added before
+  that sibling, so it stands twice the usual gap away. Nothing is added before the column, after
+  the last child of a stack, or in a `row` or `grid` (there only the gap inside applies). It is
+  spacing only: no colour, no rule line, and the names, roles and keyboard order are as without
+  it. **What must hold:** `gap` on a `column` is `"tight"`, else `ui.prop` (`"loose"`, `""`,
+  `"TIGHT"`, a number, a boolean, a list, and `null` in a registration are refused; in a
+  `ui.patch` a `null` removes the prop, as it does for every prop). A patch is checked the same as
+  the whole tree, and a bad one is refused whole. A node of another type ignores it. A hub of
+  contract 1.52 or older ignores it, so an app MUST NOT rely on it to say which caption is whose.
 - **Long `choice` values (clarification, no version change):** a value longer than 28 characters is shown whole when it fits the line (the cell, inside a `grid`), else cut with an ellipsis, with the full text as the tooltip and in the open list; the accessible name is the full value either way.
 - **`repick` (v1.45)** on `choice`: `true` or `false`, default `false`. A `choice` sends `change`
   only when the pick differs from the `value` it shows; with `repick: true` it sends `change` for
@@ -5204,7 +5221,8 @@ and one over, and `transcripts/supervisor/backoff-resets-after-quiet.json`; v1.1
 `manifests/invalid/launch-address-not-this-pc.toml`,
 `manifests/invalid/launch-address-low-port.toml`,
 `manifests/invalid/launch-address-without-hosted.toml`,
-`manifests/invalid/launch-hosted-hub-1-13.toml` and rows of `facts/supervisor-facts.json`; v1.51: `transcripts/ui/child-open-from.json`). The vectors are
+`manifests/invalid/launch-hosted-hub-1-13.toml` and rows of `facts/supervisor-facts.json`; v1.51: `transcripts/ui/child-open-from.json`; v1.53: `panels/valid/column-gap-tight.json`,
+`panels/valid/label-gap-ignored.json` and `panels/invalid/column-gap-{loose,number,null,upper}.json`). The vectors are
 edited by hand, each in the PR that changes its result: the generator #914 used was never
 committed (`**/tools/*` is git-ignored) and no copy survives. A future generator lives at a tracked
 path (`scripts/`).
