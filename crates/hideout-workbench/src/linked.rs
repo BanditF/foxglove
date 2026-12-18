@@ -7,7 +7,9 @@
 //! - the path is a plain local one ([`crate::pictures`]: no `..`, `.`, `\\server`, `\\?\`,
 //!   stream, device name, trailing dot or space);
 //! - it is a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file in the conversation's folder or at
-//!   most [`pictures::LINK_DEPTH`] folders under it, or straight in Generate's outputs folder;
+//!   most [`pictures::LINK_DEPTH`] folders under it, or straight in Generate's outputs folder; a
+//!   conversation folder too broad for search ([`crate::search::too_broad`]: a drive, the user's
+//!   profile folder or its `AppData`) is read from nowhere;
 //! - on a fixed drive (asked before the disk is touched), with no link or junction on the way, a
 //!   single ordinary file, and the path Windows says it opened is that path;
 //! - no larger than [`MAX_PICTURE_BYTES`] (asked of the open file before it is read), and it
@@ -36,6 +38,19 @@ pub struct Roots {
     pub folder: PathBuf,
     /// Generate's outputs folder (straight in it).
     pub outputs: PathBuf,
+    /// The user's profile folder ([`crate::search::user_home`]).
+    pub home: Option<PathBuf>,
+}
+
+/// Opens the file at `path` from one of the two places, or says why not.
+fn open(path: &Path, name: &str, roots: &Roots) -> Result<std::fs::File, Refusal> {
+    // A folder too broad for search is too broad to read pictures from, on an engine's word.
+    if !pictures::in_outputs(path, &roots.outputs)
+        && crate::search::too_broad(&pictures::expanded(&roots.folder), roots.home.as_deref())
+    {
+        return Err(Refusal::Broad(name.to_string()));
+    }
+    pictures::open_linked(path, &roots.folder, &roots.outputs).map_err(|r| refusal(r, name, path))
 }
 
 /// The text after `file:` percent-decoded once, or None when an escape is broken or the result
@@ -120,8 +135,8 @@ pub fn no_explorer(path: &Path) -> String {
 }
 
 /// The checks of [`make`] without reading (Show file).
-pub fn check(path: &Path, roots: &Roots) -> Result<(), Refused> {
-    pictures::open_linked(path, &roots.folder, &roots.outputs).map(drop)
+pub fn check(path: &Path, name: &str, roots: &Roots) -> Result<(), Refusal> {
+    open(path, name, roots).map(drop)
 }
 
 /// Reads and makes the picture `uri` links to, which claims to be `kind`, or says why not.
@@ -175,9 +190,9 @@ fn judge(kind: PictureKind, uri: &str, roots: &Roots) -> Outcome {
         };
         return left(kind, why, None, None);
     }
-    let file = match pictures::open_linked(&path, &roots.folder, &roots.outputs) {
+    let file = match open(&path, &name, roots) {
         Ok(f) => f,
-        Err(r) => return left(kind, refusal(r, &name, &path), None, None),
+        Err(why) => return left(kind, why, None, None),
     };
     let bytes = match pictures::read_capped(file, MAX_PICTURE_BYTES) {
         Ok(b) => b,
@@ -222,6 +237,7 @@ mod tests {
             Roots {
                 folder: self.0.join("project"),
                 outputs: self.0.join("outputs"),
+                home: None,
             }
         }
 
@@ -331,7 +347,7 @@ mod tests {
                 panic!("{at}: {out:?}")
             };
             assert_eq!(original, Some((16, 10)), "{at}");
-            assert_eq!(check(&p, &s.roots()), Ok(()), "{at}");
+            assert_eq!(check(&p, "a", &s.roots()), Ok(()), "{at}");
         }
         // Too deep, a subfolder of the outputs folder, and beside the folder.
         for at in [
@@ -446,13 +462,53 @@ mod tests {
         ] {
             let roots = Roots {
                 folder: folder.clone(),
-                outputs: s.0.join("outputs"),
+                ..s.roots()
             };
+            let out = make(PictureKind::Png, &uri(&p), &roots);
             assert!(
-                not_allowed(&make(PictureKind::Png, &uri(&p), &roots)),
-                "{folder:?}"
+                matches!(
+                    out,
+                    Outcome::Refused(Refusal::Outside(_) | Refusal::Broad(_))
+                ),
+                "{folder:?}: {out:?}"
             );
         }
+    }
+
+    /// The home folder or its `AppData` as the conversation's folder reads nothing, as search
+    /// gets none there; the outputs folder still does.
+    #[test]
+    fn a_folder_too_broad_for_search_reads_nothing() {
+        let s = Scratch::new("broad");
+        let home = s.0.join("project");
+        let p = s.put("project/Pictures/fox.png", &png());
+        let cache = s.put("project/AppData/x.png", &png());
+        let made_here = s.put("outputs/made.png", &png());
+        for (folder, link) in [
+            (home.clone(), &p),
+            (home.clone(), &cache),
+            (home.join("AppData"), &cache),
+        ] {
+            let roots = Roots {
+                folder,
+                home: Some(home.clone()),
+                ..s.roots()
+            };
+            let broad = Refusal::Broad(name_of(&uri(link)));
+            assert_eq!(
+                make(PictureKind::Png, &uri(link), &roots),
+                Outcome::Refused(broad.clone())
+            );
+            assert_eq!(check(link, &name_of(&uri(link)), &roots), Err(broad));
+            assert!(made(&make(PictureKind::Png, &uri(&made_here), &roots)));
+        }
+        // A project under the home folder is read.
+        let roots = Roots {
+            folder: home.join("Pictures"),
+            home: Some(home),
+            ..s.roots()
+        };
+        assert!(made(&make(PictureKind::Png, &uri(&p), &roots)));
     }
 
     #[test]
@@ -513,6 +569,55 @@ mod tests {
         // The junctions go first, so removing the scratch folder can't follow one.
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir(&inner);
+    }
+
+    /// A `~` in a link or in the folder is no way out: a file outside is never opened, and the
+    /// line doesn't say whether it is there.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_with_a_tilde_pointing_outside_is_refused_without_opening_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = Scratch::new("tilde-out");
+        let secret = s.put("elsewhere/x~/secret.png", &png());
+        // Held so that nothing else can open it: an attempt would say "couldn't read it".
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&secret)
+            .unwrap();
+        assert!(not_allowed(&outcome(&s, &uri(&secret))));
+        let gone = s.0.join("elsewhere").join("x~").join("gone.png");
+        assert!(not_allowed(&outcome(&s, &uri(&gone))), "no probe");
+        let gone = s.0.join("no~folder").join("gone.png");
+        assert!(not_allowed(&outcome(&s, &uri(&gone))), "no probe");
+        // A folder with `~` in its name: the same.
+        std::fs::create_dir_all(s.0.join("pro~ject")).unwrap();
+        let roots = Roots {
+            folder: s.0.join("pro~ject"),
+            ..s.roots()
+        };
+        let plain = s.put("elsewhere/held.png", &png());
+        let _held_too = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&plain)
+            .unwrap();
+        assert!(not_allowed(&make(PictureKind::Png, &uri(&plain), &roots)));
+        let own = s.put("pro~ject/fox.png", &png());
+        assert!(made(&make(PictureKind::Png, &uri(&own), &roots)));
+    }
+
+    /// A junction where the picture should be: the check on the file itself, with no right to
+    /// make symbolic links needed.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_named_like_a_picture_is_refused() {
+        let s = Scratch::new("leaf");
+        let leaf = s.0.join("project").join("fox.png");
+        crate::undo::tests::junction(&leaf, &s.0.join("elsewhere"));
+        assert!(not_allowed(&outcome(&s, &uri(&leaf))));
+        // Removed first, so removing the scratch folder can't follow it.
+        let _ = std::fs::remove_dir(&leaf);
     }
 
     #[cfg(windows)]

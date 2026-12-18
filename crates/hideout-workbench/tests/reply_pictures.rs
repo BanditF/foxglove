@@ -248,8 +248,9 @@ fn a_linked_picture_is_captioned_by_its_name_and_a_refused_one_says_what_to_do()
     );
     assert_eq!(
         line("t0-4-line"),
-        "This picture can't be shown here, because its file is a link or isn't in this \
-         conversation's folder. Look for elsewhere.png in File Explorer."
+        "This picture can't be shown here, because its file isn't a plain file in this \
+         conversation's folder, or is too many folders down. Look for elsewhere.png in File \
+         Explorer."
     );
     assert!(find(&tree, "t0-3-show").is_none() && find(&tree, "t0-4-show").is_none());
     // A web link stays words and nothing is made of it.

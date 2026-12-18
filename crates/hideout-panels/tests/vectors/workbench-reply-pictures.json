@@ -1273,7 +1273,7 @@
                 "type": "label",
                 "id": "t0-4-line",
                 "props": {
-                  "text": "This picture can't be shown here, because its file is a link or isn't in this conversation's folder. Look for elsewhere.png in File Explorer.",
+                  "text": "This picture can't be shown here, because its file isn't a plain file in this conversation's folder, or is too many folders down. Look for elsewhere.png in File Explorer.",
                   "tone": "attention"
                 }
               }

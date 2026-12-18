@@ -49,7 +49,7 @@ pub enum Input {
     PictureShown {
         id: String,
         key: hideout_acp::model::PictureKey,
-        outcome: Result<bool, crate::pictures::Refused>,
+        outcome: Result<bool, crate::reply_pictures::Refusal>,
     },
     /// A line from the hub; None when its pipe closed.
     Hub(Option<String>),

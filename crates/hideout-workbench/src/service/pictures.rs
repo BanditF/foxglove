@@ -24,6 +24,7 @@ impl Service {
         let roots = crate::linked::Roots {
             folder: c.folder.clone(),
             outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
         };
         for mut job in c.take_jobs() {
             job.roots = job.link.is_some().then(|| roots.clone());
@@ -210,6 +211,7 @@ impl Service {
         let roots = crate::linked::Roots {
             folder: PathBuf::from(&e.folder),
             outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
         };
         for mut job in scratch.take_jobs() {
             job.roots = job.link.is_some().then(|| roots.clone());
@@ -254,20 +256,21 @@ impl Service {
             (Some(Item::Tool(t)), Some(k)) => PictureKey::Step(t.id.clone(), k),
             _ => return Err(no()),
         };
-        let path = c
+        let (name, path) = c
             .pics
             .get(&key)
             .and_then(|p| p.link.as_ref())
-            .and_then(|l| l.show.clone())
+            .and_then(|l| Some((l.name.clone(), l.show.clone()?)))
             .ok_or_else(no)?;
         let roots = crate::linked::Roots {
             folder: c.folder.clone(),
             outputs: self.generate.outputs().to_path_buf(),
+            home: crate::search::user_home(),
         };
         let (reveal, tx) = (self.reveal.clone(), self.tx.clone());
         let (conv, pic) = (id.to_string(), key.clone());
         let started = live::background("workbench-show", move || {
-            let outcome = crate::linked::check(&path, &roots).map(|()| {
+            let outcome = crate::linked::check(&path, &name, &roots).map(|()| {
                 reveal(&path)
                     .inspect_err(|e| log::warn!("workbench: Show file: {e}"))
                     .is_ok()
@@ -289,7 +292,7 @@ impl Service {
         &mut self,
         id: &str,
         key: &PictureKey,
-        outcome: Result<bool, crate::pictures::Refused>,
+        outcome: Result<bool, Refusal>,
     ) {
         let Some(p) = self.convs.get_mut(id).and_then(|c| c.pics.get_mut(key)) else {
             return;
@@ -303,8 +306,7 @@ impl Service {
         match outcome {
             Ok(true) => l.note = None,
             Ok(false) => l.note = Some(crate::linked::no_explorer(&path)),
-            Err(r) => {
-                let why = crate::linked::refusal(r, &l.name, &path);
+            Err(why) => {
                 l.show = None;
                 l.note = None;
                 p.state = PicState::Line(why);

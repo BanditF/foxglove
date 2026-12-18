@@ -454,30 +454,60 @@ fn no_links_above(path: &Path) -> Result<(), Refused> {
             _ => Refused::Unreadable,
         })?;
         if meta.file_type().is_symlink() {
+            // Said for whoever reads the log: every link under such a folder is refused.
+            log::info!("workbench: a linked picture: link above");
             return Err(Refused::Outside);
         }
     }
     Ok(())
 }
 
+/// Whether `path` is a picture file straight in the outputs folder `outputs`, by its text.
+pub fn in_outputs(path: &Path, outputs: &Path) -> bool {
+    shaped_as(
+        path,
+        Shape::In {
+            root: outputs,
+            exts: &EXTENSIONS,
+        },
+    )
+    .is_ok()
+}
+
+/// `path` with its 8.3 short names written long, when it has a `~` and is on a fixed drive; else
+/// as it is.
+pub fn expanded(path: &Path) -> std::path::PathBuf {
+    if has_tilde(path) && fixed_drive(path) {
+        long_form(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn has_tilde(path: &Path) -> bool {
+    path.to_str().is_some_and(|s| s.contains('~'))
+}
+
 /// Opens the linked picture file at `path`: a picture file straight in the outputs folder
 /// `outputs`, or in the conversation's folder `folder` or at most [`LINK_DEPTH`] folders under
 /// it. In order: the text alone (a plain local path, a picture's extension, the place), the drive
-/// ([`fixed_drive`]), the folders above (no link or junction), then [`open`]'s checks on the file
-/// itself and on the handle it opened. What is read is read from that handle.
+/// ([`fixed_drive`]), the folders above (no link or junction), the place again for a path with
+/// 8.3 names, then [`open`]'s checks on the file itself and on the handle it opened. Nothing is
+/// opened before the place is settled. What is read is read from that handle.
 pub fn open_linked(path: &Path, folder: &Path, outputs: &Path) -> Result<std::fs::File, Refused> {
     let out = Shape::In {
         root: outputs,
         exts: &EXTENSIONS,
     };
-    // An 8.3 short name (`~`) can't be placed by its text: it is placed after the open.
-    let short = |p: &Path| p.to_str().is_some_and(|s| s.contains('~'));
-    let shape = if shaped_as(path, out).is_ok() {
+    // Placed by its text, or (with an 8.3 name, `~`) by its long form before the open.
+    let mut by_text = true;
+    let shape = if in_outputs(path, outputs) {
         out
     } else {
         let under = Shape::Under { root: folder };
         shaped_as(path, under)?;
-        if !(inside(path, folder) || short(path) || short(folder)) {
+        by_text = inside(path, folder);
+        if !(by_text || has_tilde(path) || has_tilde(folder)) {
             return Err(Refused::Outside);
         }
         under
@@ -485,7 +515,15 @@ pub fn open_linked(path: &Path, folder: &Path, outputs: &Path) -> Result<std::fs
     if !fixed_drive(path) {
         return Err(Refused::Outside);
     }
-    no_links_above(path)?;
+    if by_text {
+        no_links_above(path)?;
+    } else {
+        // Every refusal here reads the same: whether a file outside is there is not said.
+        no_links_above(path).map_err(|_| Refused::Outside)?;
+        if !(fixed_drive(folder) && inside(&long_form(path), &long_form(folder))) {
+            return Err(Refused::Outside);
+        }
+    }
     let file = open(path, shape)?;
     if let Shape::Under { root } = shape {
         // Placed again by the path Windows says it opened.

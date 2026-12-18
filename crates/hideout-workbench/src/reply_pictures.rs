@@ -76,8 +76,17 @@ pub mod words {
     /// A linked file the checks refuse.
     pub fn outside(name: &str) -> String {
         format!(
-            "This picture can't be shown here, because its file is a link or isn't in this \
-             conversation's folder. Look for {name} in File Explorer."
+            "This picture can't be shown here, because its file isn't a plain file in this \
+             conversation's folder, or is too many folders down. Look for {name} in File \
+             Explorer."
+        )
+    }
+    /// A conversation whose folder is too broad to read a linked file from.
+    pub fn broad(name: &str) -> String {
+        format!(
+            "This picture can't be shown here, because this conversation works in a whole drive \
+             or your user folder. Look for {name} in File Explorer, or start a new conversation \
+             in a project folder."
         )
     }
     pub const SHOW_FILE: &str = crate::earlier::words::SHOW_FILE;
@@ -193,6 +202,8 @@ pub enum Refusal {
     Page,
     /// A linked file (its name) that is not one the app may read.
     Outside(String),
+    /// A linked file (its name) in a conversation whose folder is too broad.
+    Broad(String),
     /// A linked file that is not there (its name, its folder).
     Missing(String, String),
 }
@@ -209,6 +220,7 @@ impl Refusal {
             Refusal::InTime => words::IN_TIME.to_string(),
             Refusal::Page => words::page(engine),
             Refusal::Outside(name) => words::outside(name),
+            Refusal::Broad(name) => words::broad(name),
             Refusal::Missing(name, folder) => crate::earlier::words::missing(
                 name,
                 Some(folder.as_str()).filter(|f| !f.is_empty()),
@@ -232,6 +244,7 @@ impl Refusal {
             Refusal::InTime => "not ready in time",
             Refusal::Page => "too many",
             Refusal::Outside(_) => "not allowed",
+            Refusal::Broad(_) => "folder too broad",
             Refusal::Missing(..) => "missing",
         }
     }
