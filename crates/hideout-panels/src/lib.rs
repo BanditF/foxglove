@@ -36,6 +36,7 @@ pub mod model;
 pub mod render;
 mod secret;
 pub mod sections;
+mod show_focus;
 mod split;
 #[cfg(windows)]
 pub mod stream_io;

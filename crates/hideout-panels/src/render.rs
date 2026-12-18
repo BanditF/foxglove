@@ -391,8 +391,10 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
             }
         }
         let page = panel.slot == Slot::Page;
+        crate::show_focus::before(view, ui);
         let mut d = Draw {
             own_gap: None,
+            fresh: false,
             key,
             page,
             view,
@@ -426,6 +428,7 @@ fn panel_body(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, body: Body) -> 
                 report.panicked = true;
             }
         }
+        crate::show_focus::after(d.view, ui.ctx(), &key.panel);
     }
     host.breadcrumb = None;
     match child_press {
@@ -823,6 +826,8 @@ struct Draw<'a> {
     /// (v1.53) Set for one [`node`] that is a child of a tight column: the style's own gap, which
     /// the child's insides keep.
     own_gap: Option<f32>,
+    /// (v1.54) The node being drawn asks with `focus_on_show` and has just appeared.
+    fresh: bool,
 }
 
 impl Draw<'_> {
@@ -1024,12 +1029,15 @@ fn draw_panel(
 
 fn node(ui: &mut Ui, n: &Node, d: &mut Draw) {
     let mut scope = egui::UiBuilder::new();
-    if n.kind == "button" {
+    if n.kind == "button" || crate::show_focus::asks(n) {
         // egui numbers widgets by their place: without this a button that takes another's place
-        // takes its keyboard focus too, and a press under way.
+        // takes its keyboard focus too, and a press under way. So would a control that takes the
+        // place of words the hub focused (`focus_on_show`).
         scope = scope.id_salt((&n.id, d.view.born(&n.id)));
     }
     let own_gap = d.own_gap.take();
+    // A sizing pass (a new grid) draws nothing to focus: the arrival waits for the next.
+    d.fresh = !ui.is_sizing_pass() && d.view.show.take(&n.id);
     let r = ui
         .scope_builder(scope, |ui| {
             if let Some(gap) = own_gap {
@@ -1451,17 +1459,25 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                     let words = s(&p, "name")
                         .map(String::from)
                         .unwrap_or_else(|| text_of(p.get("value").unwrap_or(&Value::Null)));
+                    if d.view.refocus.as_deref() == Some(n.id.as_str()) {
+                        r.request_focus();
+                        d.view.show.placed = Some(r.id);
+                        d.view.refocus = None;
+                    }
+                    // After `focus_after`: a `focus_on_show` of the same draw wins.
+                    if d.fresh {
+                        crate::show_focus::arrive(d.view, ui, &r, &n.id, &words, d.page);
+                    }
+                    let polite = crate::show_focus::status_is_live(d.view, &n.id, &words);
                     ui.ctx().accesskit_node_builder(r.id, |a| {
                         a.set_role(egui::accesskit::Role::Status);
-                        a.set_live(egui::accesskit::Live::Polite);
+                        if polite {
+                            a.set_live(egui::accesskit::Live::Polite);
+                        }
                         // The name is what Windows announces (#1534).
                         a.set_label(words.as_str());
                         a.set_value(words);
                     });
-                    if d.view.refocus.as_deref() == Some(n.id.as_str()) {
-                        r.request_focus();
-                        d.view.refocus = None;
-                    }
                 }
             });
         }
@@ -1544,6 +1560,9 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 let module = d.key.module.clone();
                 // Only a keyboard press moves the focus (a mouse click leaves it).
                 let refocus = s(&p, "focus_after").filter(|_| button.has_focus() || pressed);
+                if refocus.is_some() {
+                    d.view.show.pressed = Some(button.id);
+                }
                 if let Some(launch) = launch {
                     // Only the user's own click or key on the button itself, on the app's page,
                     // while it is enabled: never a press made for them (`pressed`), and no
@@ -1801,7 +1820,17 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
         "markdown" | "text" if n.stream_name().is_some() => {
             stream_view::text(ui, n, &p, &mut d.stream());
         }
-        "markdown" => markdown(ui, s(&p, "text").unwrap_or_default()),
+        "markdown" => {
+            let text = s(&p, "text").unwrap_or_default();
+            match crate::show_focus::heading(text).filter(|_| crate::show_focus::asks(n)) {
+                Some((words, large)) => {
+                    let name = s(&p, "name").unwrap_or(words);
+                    let line = (words, large, name);
+                    crate::show_focus::heading_ui(d.view, ui, &n.id, line, d.fresh, d.page);
+                }
+                None => markdown(ui, text),
+            }
+        }
         "text" => {
             let text = RichText::new(s(&p, "text").unwrap_or_default());
             if p.get("mono").and_then(Value::as_bool) != Some(true) {
@@ -2258,6 +2287,7 @@ fn secret_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &
         if let Some(to) = s(p, "focus_after").filter(|_| enter || save.has_focus()) {
             d.view.refocus = Some(to.to_string());
             d.view.refocus_frame = ui.ctx().cumulative_frame_nr();
+            d.view.show.pressed = Some(save.id);
         }
         d.secrets.set(d.key, &n.id, String::new());
         d.emit(&n.id, "submit", Value::String(text), false);
