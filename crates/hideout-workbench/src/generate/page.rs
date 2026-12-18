@@ -298,10 +298,16 @@ pub fn section(surface: &Surface, v: &SectionView) -> Value {
             let title = title_of(surface, v.jobs, first);
             (words::making(&title, busy.len() - 1), "active")
         };
+        // With nothing being made (`busy` puts that one first), the label says they only wait.
+        let label = if first.state == State::Making {
+            words::MAKING_NOW
+        } else {
+            words::WAITING
+        };
         kids.push(node(
             "value",
             NOW,
-            json!({"label": words::MAKING_NOW, "value": text, "tone": tone, "live": true}),
+            json!({"label": label, "value": text, "tone": tone, "live": true}),
         ));
     }
     if v.jobs.is_empty() {

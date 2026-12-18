@@ -2733,6 +2733,26 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
     lists.insert("list_making".into(), r.list());
     let _ = std::fs::remove_dir_all(&r.w.root);
 
+    // Two waiting and none being made.
+    let mut r = case("waiting", Some(Setup::Installed), &|w, j| {
+        put(w, j, picture(1, "A red fox at dawn", 640, 640));
+        put(
+            w,
+            j,
+            job(4, Kind::Picture, State::Waiting, "Teacups on a shelf"),
+        );
+        put(
+            w,
+            j,
+            job(5, Kind::Picture, State::Waiting, "A tall lighthouse"),
+        );
+    });
+    let out = r.visible();
+    keep_assets(&out, &mut assets);
+    own.insert("page_waiting".into(), r.page());
+    lists.insert("list_waiting".into(), r.list());
+    let _ = std::fs::remove_dir_all(&r.w.root);
+
     // The list's marks.
     let mut r = case("marks", Some(Setup::Installed), &|w, j| {
         put(
@@ -2884,6 +2904,45 @@ impl Rig {
             .find(|m| m["method"] == "ui.child.set" && m["params"]["panel"] == panel)
             .map(|m| m["params"]["tree"].clone())
             .unwrap_or_else(|| opened["result"]["tree"].clone())
+    }
+}
+
+#[test]
+fn the_sections_now_line_is_labelled_by_the_job_state() {
+    let states = [
+        (State::Making, Some("Making now")),
+        (State::Waiting, Some("Waiting")),
+        (State::NeedsGo, None),
+        (State::Failed(Cause::Crashed), None),
+        (State::Done, None),
+        (State::Stopped, None),
+        (State::StuckStop, None),
+        (State::Cancelled, None),
+    ];
+    for (i, (state, label)) in states.into_iter().enumerate() {
+        let what = format!("{state:?}");
+        let mut r = rig(
+            &format!("now-state{i}"),
+            Some(Setup::Installed),
+            |w, jobs| {
+                put(w, jobs, job(1, Kind::Picture, state.clone(), "Only one"));
+            },
+        );
+        let now = |r: &Rig| find(&r.page(), "wb-gen-now").cloned();
+        let shown = |n: &Value| n["props"]["label"].as_str().map(str::to_string);
+        assert_eq!(
+            now(&r).as_ref().and_then(shown),
+            label.map(str::to_string),
+            "{what}"
+        );
+        // Gaming mode keeps the label: a job that only waits is still not being made.
+        r.app.set_gaming(true);
+        assert_eq!(
+            now(&r).as_ref().and_then(shown),
+            label.map(str::to_string),
+            "gaming, {what}"
+        );
+        let _ = std::fs::remove_dir_all(&r.w.root);
     }
 }
 

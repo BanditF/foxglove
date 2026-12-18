@@ -4591,7 +4591,7 @@
               "type": "value",
               "id": "wb-gen-now",
               "props": {
-                "label": "Making now",
+                "label": "Waiting",
                 "value": "“A lighthouse at dusk”.",
                 "tone": "active",
                 "live": true
