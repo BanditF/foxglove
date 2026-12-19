@@ -388,6 +388,7 @@ fn saved(w: &World, n: u8, folder: &Path, session: &str) -> Entry {
         user_mode: None,
         memory: Default::default(),
         role: None,
+        ws: None,
         created: 1,
         last_active: 1 + u64::from(n),
     }

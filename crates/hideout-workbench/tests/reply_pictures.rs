@@ -731,6 +731,7 @@ fn entry(id: &str) -> Entry {
         last_active: 1,
         memory: Default::default(),
         role: None,
+        ws: None,
     }
 }
 

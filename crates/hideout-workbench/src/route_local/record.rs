@@ -46,6 +46,14 @@ pub struct Entry {
     pub pid: u32,
     #[serde(default)]
     pub pid_started: Option<u64>,
+    /// (#1883) The workspace the load was made for. None is the default workspace and is not
+    /// written; a missing or odd value is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::store::lenient_name"
+    )]
+    pub ws: Option<String>,
 }
 
 /// What reading the file found.
@@ -152,6 +160,7 @@ impl Record {
                 .unwrap_or(0),
             pid,
             pid_started,
+            ws: None,
         });
     }
 

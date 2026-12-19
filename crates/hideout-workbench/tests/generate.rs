@@ -686,6 +686,7 @@ fn conv(n: u8, folder: &str, at: u64) -> Entry {
         user_mode: None,
         memory: Default::default(),
         role: None,
+        ws: None,
         created: at,
         last_active: at,
     }
