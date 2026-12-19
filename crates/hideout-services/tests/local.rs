@@ -118,6 +118,13 @@ struct Pc {
     loading: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
     /// The hub is in that wait.
     waiting: bool,
+    /// The first start command (`daemon up`) keeps running: the hub's wait for it blocks for
+    /// real until the sender is dropped.
+    first_runs: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    /// The second start command is a process of its own (`SECOND`), not `SPAWNED` again.
+    second_pid: bool,
+    /// What a command spawns has no identity to read.
+    unnamed: bool,
 }
 
 /// One process of the fake PC.
@@ -141,6 +148,11 @@ const USERS: Owner = Owner {
 const SPAWNED: Owner = Owner {
     pid: 4000,
     created: 3,
+};
+/// The second start command's own process, when `second_pid`.
+const SECOND: Owner = Owner {
+    pid: 4001,
+    created: 4,
 };
 /// The program the service runs on the fake PC.
 const TOOL: &str = r"C:\Users\someone\tool\tool.exe";
@@ -171,6 +183,30 @@ impl Started for Hangs {
     fn wait(&mut self, limit: Duration) -> Option<i64> {
         self.0.lock().unwrap().elapsed += limit;
         None
+    }
+    fn identity(&self) -> Option<Owner> {
+        Some(SPAWNED)
+    }
+}
+
+/// A command with the identity given, which ends at once.
+struct Child(Option<Owner>);
+impl Started for Child {
+    fn wait(&mut self, _limit: Duration) -> Option<i64> {
+        Some(0)
+    }
+    fn identity(&self) -> Option<Owner> {
+        self.0
+    }
+}
+
+/// A command that runs until the sender is dropped (the wait blocks for real).
+struct Runs(Arc<Mutex<Pc>>, Arc<Mutex<mpsc::Receiver<()>>>);
+impl Started for Runs {
+    fn wait(&mut self, _limit: Duration) -> Option<i64> {
+        self.0.lock().unwrap().waiting = true;
+        let _ = self.1.lock().unwrap().recv();
+        Some(0)
     }
     fn identity(&self) -> Option<Owner> {
         Some(SPAWNED)
@@ -252,7 +288,8 @@ impl Runner for Fake {
                 pc = self.0.lock().unwrap();
             }
         }
-        if matches!(args.last().map(String::as_str), Some("up" | "start")) {
+        let own_second = pc.second_pid && args.last().map(String::as_str) == Some("start");
+        if matches!(args.last().map(String::as_str), Some("up" | "start")) && !own_second {
             if let Some(root) = pc.root_proc.clone() {
                 pc.table.retain(|p| p.pid != root.pid);
                 pc.table.push(root);
@@ -284,6 +321,20 @@ impl Runner for Fake {
                 pc.owner_b = None;
             }
             _ => {}
+        }
+        let last = args.last().map(String::as_str);
+        if let (Some("up"), Some(rx)) = (last, pc.first_runs.clone()) {
+            return Ok(Box::new(Runs(self.0.clone(), rx)));
+        }
+        if pc.unnamed {
+            return Ok(Box::new(Child(None)));
+        }
+        if last == Some("start") && pc.second_pid {
+            if let Some(mut second) = pc.root_proc.clone() {
+                (second.pid, second.created) = (SECOND.pid, SECOND.created);
+                pc.table.push(second);
+                return Ok(Box::new(Child(Some(SECOND))));
+            }
         }
         Ok(Box::new(Ended))
     }
@@ -2015,9 +2066,14 @@ fn a_quit_during_a_slow_start_ends_what_the_start_spawned() {
     assert!(!b.local.ours(APP, SERVICE));
     // The start the quit took over does nothing more, and nothing starts after a quit.
     let ran = b.pc.lock().unwrap().ran.len();
+    // Whoever waited for that start is told how it ended.
+    let told = app.event("local.service.state");
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    assert_eq!(told["params"]["reason"], "Hideout is quitting", "{told}");
     drop(release);
     let again = app.start(2, SERVICE);
-    assert_ne!(again["result"]["state"], "running", "{again}");
+    assert_eq!(again["result"]["state"], "failed", "{again}");
+    assert_eq!(again["result"]["reason"], "Hideout is quitting", "{again}");
     assert_eq!(b.pc.lock().unwrap().ran.len(), ran, "nothing more ran");
     assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
 }
@@ -2062,6 +2118,7 @@ fn a_program_spawned_after_the_quit_gave_up_waiting_is_ended_too() {
         let mut p = pc_.lock().unwrap();
         p.root_proc = Some(proc(SPAWNED, TOOL));
         p.start_blocks = Some(Arc::new(Mutex::new(rx)));
+        p.second_pid = true;
     }
     let b = bench_with(&end_manifest(true), ALLOWED, pc_, &dir.join(RECORD_FILE));
     let mut app = Raw::app(&b.hub);
@@ -2069,12 +2126,136 @@ fn a_program_spawned_after_the_quit_gave_up_waiting_is_ended_too() {
     // The second start command is being spawned.
     until(&b.pc, |p| p.ran.len() == 2);
     let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
-    assert_eq!(done.len(), 1);
+    // (#2110) Something is still being spawned, so it is not said to be stopped.
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Failed)]);
+    assert_eq!(written(&b)["started"][0]["owner"], Value::Null);
     // What the first command spawned went with the quit.
     assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
     drop(release);
     until(&b.pc, |p| p.killed.len() == 2);
     let p = b.pc.lock().unwrap();
-    assert_eq!(p.killed, [SPAWNED.pid, SPAWNED.pid]);
+    assert_eq!(p.killed, [SPAWNED.pid, SECOND.pid]);
     assert!(p.table.is_empty());
+}
+
+// ---- (#2110) what a quit says about a start it cut off ----
+
+/// `local.service.start` on a thread the test can join, so "nothing more ran" is checked after
+/// the start is really over.
+fn start_thread(b: &Bench) -> std::thread::JoinHandle<()> {
+    let local = b.local.clone();
+    let params = hideout_services::local::params(APP, &asked(b)[0].1);
+    std::thread::spawn(move || local.start_value(params, 1, &|_| {}, &|_, _| {}).unwrap())
+}
+
+#[test]
+fn a_quit_between_two_start_commands_never_spawns_the_second() {
+    let dir = scratch::temp_dir();
+    let (release, rx) = mpsc::channel::<()>();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.first_runs = Some(Arc::new(Mutex::new(rx)));
+    }
+    let b = bench_with(&end_manifest(true), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let starting = start_thread(&b);
+    until(&b.pc, |p| p.waiting);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    drop(release);
+    starting.join().unwrap();
+    let p = b.pc.lock().unwrap();
+    assert_eq!(p.ran.len(), 1, "{:?}", p.ran);
+    assert_eq!(p.killed, [SPAWNED.pid]);
+}
+
+#[test]
+fn a_quit_while_the_start_is_finishing_waits_and_does_not_take_over() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let b = bench_with(&m, ALLOWED, pc(false, false), &dir.join(RECORD_FILE));
+    // The start never answers; its own cleanup (the stop command) blocks.
+    let (release, rx) = mpsc::channel::<()>();
+    b.pc.lock().unwrap().stop_blocks = Some(Arc::new(Mutex::new(rx)));
+    let starting = start_thread(&b);
+    until(&b.pc, |p| p.ran.iter().any(|c| c.ends_with("stop")));
+    let (local, services) = (b.local.clone(), asked(&b));
+    let quit = std::thread::spawn(move || local.stop_with_app(services, Duration::from_secs(2)));
+    // Past half the quit's time, where a start still loading would be taken over.
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(!quit.is_finished(), "it waits for the start");
+    drop(release);
+    let done = quit.join().unwrap();
+    starting.join().unwrap();
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::LeftAlone)]);
+    let p = b.pc.lock().unwrap();
+    let stops = p.ran.iter().filter(|c| c.ends_with("stop")).count();
+    assert_eq!(stops, 1, "{:?}", p.ran);
+}
+
+#[test]
+fn a_spawn_that_returns_while_the_quit_waits_for_it_is_ended_by_the_quit() {
+    let dir = scratch::temp_dir();
+    let (spawned, rx) = mpsc::channel::<()>();
+    let (release, gate) = mpsc::channel::<()>();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.second_pid = true;
+        p.start_blocks = Some(Arc::new(Mutex::new(rx)));
+        // The start stays in its health wait, so only the quit can end anything.
+        p.loading = Some(Arc::new(Mutex::new(gate)));
+    }
+    let b = bench_with(&end_manifest(true), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let starting = start_thread(&b);
+    until(&b.pc, |p| p.ran.len() == 2);
+    let (local, services) = (b.local.clone(), asked(&b));
+    let quit = std::thread::spawn(move || local.stop_with_app(services, Duration::from_secs(4)));
+    // Inside the quit's wait for the spawn (from 2 s to 3 s).
+    std::thread::sleep(Duration::from_millis(2400));
+    drop(spawned);
+    let done = quit.join().unwrap();
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid, SECOND.pid]);
+    assert!(pids(&b).is_empty());
+    drop(release);
+    starting.join().unwrap();
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid, SECOND.pid]);
+}
+
+#[test]
+fn a_cut_off_start_whose_program_has_no_identity_is_not_said_to_be_stopped() {
+    let dir = scratch::temp_dir();
+    let (release, rx) = mpsc::channel::<()>();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.unnamed = true;
+        p.loading = Some(Arc::new(Mutex::new(rx)));
+    }
+    let b = bench_with(&end_manifest(true), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let starting = start_thread(&b);
+    until(&b.pc, |p| p.waiting);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Failed)]);
+    assert_eq!(written(&b)["started"][0]["owner"], Value::Null);
+    drop(release);
+    starting.join().unwrap();
+    assert!(b.pc.lock().unwrap().killed.is_empty());
+}
+
+#[test]
+fn a_cut_off_start_that_still_answers_after_its_stop_commands_keeps_its_line() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let (b, _app, _release) = loading(&dir, &m, proc(SPAWNED, TOOL));
+    {
+        let mut p = b.pc.lock().unwrap();
+        (p.up, p.stop_fails) = (true, true);
+    }
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Failed)]);
+    assert_eq!(written(&b)["started"][0]["service"], SERVICE);
 }
