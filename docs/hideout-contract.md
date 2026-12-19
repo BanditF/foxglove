@@ -1784,7 +1784,9 @@ stop_s = 60
   otherwise); an older hub reads such a file as needing a newer Hideout.
 - (v1.47, hub 1.17) `stop = "end"` instead of a list: the service has no stop command, and the
   hub stops it by ending the one process it started and recorded (§8.13), for `local.service.stop`
-  and for `stop_with_app` alike. Any other string, and any value that is not a list of commands,
+  and for `stop_with_app` alike. A start that never answers within `start_s` (or fails after a
+  command started) ends the programs that start spawned, and only those, so nothing of it is left
+  running unrecorded; a service that would have answered later does not (§8.13). Any other string, and any value that is not a list of commands,
   is `manifest.local-service`, with words that say to write `stop = "end"` or a list. A file that
   writes it needs `hub = "1.17"` (`manifest.hub` otherwise); an older hub reads such a file as
   needing a newer Hideout. Nothing is run to stop it, so no program is named by `stop`: the
@@ -4745,8 +4747,11 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
     (`ours` true; false, and no line, when that process can't be read), or `failed` (`ours`
     false, `reason`). A failed start runs the stop commands when at least one start command
     started (what it started is the hub's), and runs none when not even the first one started
-    (nothing of the hub's runs); for `stop = "end"` it ends the programs it spawned instead (see
-    `local.service.stop`); either way it takes its line out of the record, so a program
+    (nothing of the hub's runs); for `stop = "end"`, which has no stop command, it ends instead
+    each program this start spawned, by the pid, creation time and program path read when it
+    was spawned: only a program outside `%SystemRoot%` and the folders an app can write, and
+    only while all three still match, within `stop_s`; never by name, port or tree, and never
+    one the hub did not spawn (one that answers late, past `start_s`, is ended with it); either way it takes its line out of the record, so a program
     that comes up later is not the hub's.
   - While a start of the same service for the same app runs, another start answers `starting`
     and that caller is told too.
