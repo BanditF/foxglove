@@ -143,6 +143,8 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
         # The left's art relay against a fake split link (tests/relay-sim, #618); CI runs it with gcc.
         if (Test-Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe") {
             Step 'firmware: relay-sim' { powershell -ExecutionPolicy Bypass -File tests/relay-sim/build.ps1 -Log 1 }
+            # A held mouse button is let go on the old output when the output changes (#2093).
+            Step 'firmware: endpoint-release' { powershell -NoProfile -ExecutionPolicy Bypass -File tests/endpoint-release/build.ps1 }
         } else { Write-Warning 'firmware: relay-sim: no MSVC (vswhere) found, skipped; CI runs it' }
         # The SignalRGB plugin's packets, and the receiver test's recording of them (#331).
         if (Get-Command node -ErrorAction SilentlyContinue) {
