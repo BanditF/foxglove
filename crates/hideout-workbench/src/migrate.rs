@@ -766,28 +766,24 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<(u64, [u8; 32])> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    // A leftover of a dead run is replaced, never followed or appended to.
-    let _ = fs::remove_file(&tmp);
     let mut src = File::open(from)?;
-    let mut dst = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut len = 0u64;
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-        dst.write_all(&buf[..n])?;
-        len += n as u64;
-    }
-    dst.sync_all()?;
-    drop(dst);
-    fs::rename(&tmp, to)?;
+    // A leftover of a dead run is replaced, never followed or appended to.
+    hideout_acl::write_temp_then(
+        &tmp,
+        |dst| loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            h.update(&buf[..n]);
+            dst.write_all(&buf[..n])?;
+            len += n as u64;
+        },
+        |tmp| crate::store::replace_file(tmp, to),
+    )?;
     Ok((len, h.finalize().into()))
 }
 

@@ -10,13 +10,17 @@
 //! - [`ensure_private_dir`] fixes an existing folder (returns whether it changed anything),
 //!   [`create_private_dir_all`] makes a missing one private on creation, [`dacl`] reads a DACL.
 //! - [`write_replace`], [`write_replace_with`] and [`replace_file`]: the one atomic, flushed file
-//!   replace for every writer (#1827).
+//!   replace for every writer (#1827). [`write_temp_then`] is its form for a caller with its own
+//!   temp name or move; [`write_flushed`] and [`copy_flushed`] are for staged folders.
 //! - [`hold_hub_file`] changes a settings file with one writer at a time across processes.
 //!
 //! On other platforms the folder helpers only create the folder.
 
 mod atomic;
-pub use atomic::{create_temp, replace_file, write_replace, write_replace_with, write_temp};
+pub use atomic::{
+    copy_flushed, create_temp, replace_file, write_flushed, write_replace, write_replace_with,
+    write_temp, write_temp_then,
+};
 mod hub_file;
 #[cfg(feature = "test-probes")]
 pub use hub_file::probes as hub_file_probes;

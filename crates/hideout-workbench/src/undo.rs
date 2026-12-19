@@ -568,20 +568,11 @@ fn put_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
     // One name per file, so a leftover of a crash is cleared by the next write.
     let tmp = path.with_file_name(format!(".{}.hideout-undo", name.to_string_lossy()));
-    if fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
-        let _ = fs::remove_file(&tmp);
-    }
-    let written = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        crate::store::replace_file(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    hideout_acl::write_temp_then(
+        &tmp,
+        |f| f.write_all(bytes),
+        |tmp| crate::store::replace_file(tmp, path),
+    )
 }
 
 /// Removes `path` (inside `root`) while its folder is pinned; gone already is fine.

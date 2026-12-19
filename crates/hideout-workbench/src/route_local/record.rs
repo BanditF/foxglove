@@ -337,12 +337,11 @@ pub(super) fn put_with(
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = PathBuf::from(format!("{}.{}-{n}.tmp", to.display(), std::process::id()));
-    let done = crate::settings::write_synced(&tmp, bytes)
-        .and_then(|()| crate::search::replace_retrying(&replace, &tmp, to));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
+    hideout_acl::write_temp_then(
+        &tmp,
+        |f| std::io::Write::write_all(f, bytes),
+        |tmp| crate::search::replace_retrying(&replace, tmp, to),
+    )
 }
 
 /// Renames a damaged file to `<name>.bad` (a numbered name when that is taken): never deleted.

@@ -92,6 +92,15 @@ pub fn move_new(from: &Path, to: &Path) -> Result<(), Odd> {
     Ok(())
 }
 
+/// `bytes` to `to` through the temp file `tmp`: flushed, then one move.
+fn replace_from(tmp: &Path, bytes: &[u8], to: &Path) -> io::Result<()> {
+    hideout_acl::write_temp_then(
+        tmp,
+        |f| io::Write::write_all(f, bytes),
+        |tmp| crate::store::replace_file(tmp, to),
+    )
+}
+
 /// The SHA-256 of a file and its length, read through one open handle.
 pub fn sha256_of(path: &Path) -> io::Result<(String, u64)> {
     let mut f = fs::File::open(path)?;
@@ -125,8 +134,7 @@ pub fn write_beside(pin: &Pin) -> Result<(), Odd> {
         yaml.push_str(&format!("    {f}: {f}\n"));
     }
     let tmp = dir.join("extra_model_paths.yaml.tmp");
-    fs::write(&tmp, yaml)?;
-    fs::rename(&tmp, dir.join("extra_model_paths.yaml"))?;
+    replace_from(&tmp, yaml.as_bytes(), &dir.join("extra_model_paths.yaml"))?;
     Ok(())
 }
 
@@ -258,10 +266,7 @@ pub fn write_record(
         "files": Value::Object(files),
     });
     let tmp = dir.join(format!("{RECORD}.tmp"));
-    fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&record).map_err(|_| Odd::Record)?,
-    )?;
-    fs::rename(&tmp, dir.join(RECORD))?;
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| Odd::Record)?;
+    replace_from(&tmp, &bytes, &dir.join(RECORD))?;
     Ok(())
 }

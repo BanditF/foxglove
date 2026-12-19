@@ -151,10 +151,11 @@ impl Times {
         };
         let bytes = serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?;
         let tmp = dir.join(format!("{FILE}.new"));
-        std::fs::write(&tmp, bytes)?;
-        crate::store::replace_file(&tmp, &dir.join(FILE)).inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+        hideout_acl::write_temp_then(
+            &tmp,
+            |f| std::io::Write::write_all(f, &bytes),
+            |tmp| crate::store::replace_file(tmp, &dir.join(FILE)),
+        )
     }
 }
 

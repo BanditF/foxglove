@@ -415,7 +415,7 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
         if total > MAX_UNPACKED {
             return Err("the archive unpacks to more than 64 MiB".into());
         }
-        std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+        hideout_acl::write_flushed(&out, &bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

@@ -21,6 +21,10 @@
 //!   streams into the temp file (the data is flushed after it returns).
 //! - [`write_temp`] / [`create_temp`]: a temp file written or opened the same safe way, for a
 //!   caller that does its own move. [`replace_file`] flushes `from` and moves it.
+//!   [`write_temp_then`]: the same two steps in one, for a caller with its own temp name or
+//!   move; the temp file goes when either fails.
+//! - [`write_flushed`] and [`copy_flushed`]: a file of a folder that is staged and then renamed
+//!   into place.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -85,6 +89,69 @@ pub fn write_temp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
         .map_err(|e| explain(e, "can't write", tmp, TEMP_HINT))
 }
 
+/// A temp file at `tmp` ([`create_temp`]) filled by `fill`, flushed, then handed to `then`,
+/// which moves it into place. When any step fails, `tmp` is removed. Every step's error comes
+/// back as it is, its OS code with it (a caller tells "held by another program" by that code).
+pub fn write_temp_then(
+    tmp: &Path,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    then: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let created = clear_and_create(tmp, &System).map_err(|(_, e)| e);
+    let done = created.and_then(|mut f| {
+        fill(&mut f)?;
+        f.sync_all()?;
+        drop(f);
+        then(tmp)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    done
+}
+
+/// [`std::fs::write`], flushed to the disk before it returns. Not atomic: for a file of a
+/// folder that is staged and then renamed into place.
+pub fn write_flushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// [`std::fs::copy`], with the copy flushed to the disk before it returns.
+pub fn copy_flushed(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::copy(from, to)?;
+    flush_copy(to)
+}
+
+/// A flush needs write access here, and a copy takes its source's read-only mark: the mark is
+/// lifted for the flush and put back.
+#[cfg(windows)]
+// Windows only here: clearing the mark does not make a file world writable.
+#[allow(clippy::permissions_set_readonly_false)]
+fn flush_copy(to: &Path) -> io::Result<()> {
+    let marked = std::fs::metadata(to)?.permissions();
+    if marked.readonly() {
+        let mut open = marked.clone();
+        open.set_readonly(false);
+        std::fs::set_permissions(to, open)?;
+    }
+    let done = OpenOptions::new()
+        .write(true)
+        .open(to)
+        .and_then(|f| f.sync_all());
+    let restored = match marked.readonly() {
+        true => std::fs::set_permissions(to, marked),
+        false => Ok(()),
+    };
+    done.and(restored)
+}
+
+#[cfg(not(windows))]
+fn flush_copy(to: &Path) -> io::Result<()> {
+    File::open(to)?.sync_all()
+}
+
 const TEMP_HINT: &str =
     "close any program that has it open, delete it if it is left over, then try again";
 const FILE_HINT: &str =
@@ -143,17 +210,24 @@ fn unique_tmp(path: &Path) -> PathBuf {
 }
 
 fn open_new(tmp: &Path, ops: &dyn Ops) -> io::Result<File> {
+    clear_and_create(tmp, ops).map_err(|(what, e)| explain(e, what, tmp, TEMP_HINT))
+}
+
+/// [`open_new`] with the system's own error, and what was being done.
+fn clear_and_create(tmp: &Path, ops: &dyn Ops) -> Result<File, (&'static str, io::Error)> {
     let cleared = match std::fs::symlink_metadata(tmp) {
         Ok(m) if m.is_dir() => Ok(()),
         // A link (symlink or junction) goes, not what it points at.
-        Ok(_) if ops.is_link(tmp)? => {
-            std::fs::remove_file(tmp).or_else(|_| std::fs::remove_dir(tmp))
-        }
-        Ok(_) => std::fs::remove_file(tmp),
+        Ok(_) => match ops.is_link(tmp) {
+            Ok(true) => std::fs::remove_file(tmp).or_else(|_| std::fs::remove_dir(tmp)),
+            Ok(false) => std::fs::remove_file(tmp),
+            // As before: the question's own error, with no "clear the old" wording.
+            Err(e) => return Err(("can't check", e)),
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     };
-    cleared.map_err(|e| explain(e, "can't clear the old", tmp, TEMP_HINT))?;
+    cleared.map_err(|e| ("can't clear the old", e))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -161,9 +235,7 @@ fn open_new(tmp: &Path, ops: &dyn Ops) -> io::Result<File> {
         &mut options,
         windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
     );
-    options
-        .open(tmp)
-        .map_err(|e| explain(e, "can't create", tmp, TEMP_HINT))
+    options.open(tmp).map_err(|e| ("can't create", e))
 }
 
 /// Whether `path` is a symlink or a junction: the name-surrogate reparse points, which is what
@@ -351,6 +423,63 @@ mod tests {
 
     fn tmp_of(path: &Path) -> PathBuf {
         unique_tmp(path)
+    }
+
+    #[test]
+    fn a_failed_fill_or_move_keeps_the_old_file_and_leaves_no_temp() {
+        let dir = crate::scratch::temp_dir();
+        let (path, tmp) = (dir.join("a.json"), dir.join("a.json.tmp"));
+        std::fs::write(&path, b"old").unwrap();
+        for fail_fill in [true, false] {
+            let e = write_temp_then(
+                &tmp,
+                |f| {
+                    f.write_all(b"half")?;
+                    match fail_fill {
+                        true => Err(io::Error::from_raw_os_error(32)),
+                        false => Ok(()),
+                    }
+                },
+                |_| Err(io::Error::from_raw_os_error(32)),
+            )
+            .unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(32), "the error comes back as it was");
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            assert_eq!(names(&dir), ["a.json"]);
+        }
+        write_temp_then(&tmp, |f| f.write_all(b"new"), |t| replace_file(t, &path)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(&dir), ["a.json"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_temp_file_keeps_the_os_error_code() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::scratch::temp_dir();
+        let tmp = dir.join("a.json.tmp");
+        std::fs::write(&tmp, b"held").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&tmp)
+            .unwrap();
+        let e = write_temp_then(&tmp, |_| Ok(()), |_| Ok(())).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(32), "{e}");
+        drop(held);
+    }
+
+    #[test]
+    fn flushed_writes_and_copies_keep_bytes_and_the_read_only_mark() {
+        let dir = crate::scratch::temp_dir();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        write_flushed(&from, b"bytes").unwrap();
+        let mut marked = std::fs::metadata(&from).unwrap().permissions();
+        marked.set_readonly(true);
+        std::fs::set_permissions(&from, marked).unwrap();
+        copy_flushed(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"bytes");
+        assert!(std::fs::metadata(&to).unwrap().permissions().readonly());
     }
 
     #[test]

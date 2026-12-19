@@ -471,7 +471,7 @@ fn copy_payload(from: &Path, to: &Path) -> io::Result<()> {
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &target)?;
         } else {
-            std::fs::copy(entry.path(), target)?;
+            hideout_acl::copy_flushed(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -491,7 +491,7 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &target)?;
         } else {
-            std::fs::copy(entry.path(), target)?;
+            hideout_acl::copy_flushed(&entry.path(), &target)?;
         }
     }
     Ok(())
@@ -2530,7 +2530,7 @@ fn copy_tree_strict(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else {
-        std::fs::copy(from, to).map(|_| ())
+        hideout_acl::copy_flushed(from, to)
     }
 }
 
