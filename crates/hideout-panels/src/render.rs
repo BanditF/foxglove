@@ -645,6 +645,22 @@ pub fn field_box(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> egui::Response) -> eg
     .inner
 }
 
+/// The keyboard focus ring of words that can hold the focus and are not a control: a `live` or
+/// named `value`, a `focus_on_show` heading (#2106). The ring of a row, painted just outside the
+/// words so that it crosses no letter and nothing moves. It ends inside the 3 points a scroll
+/// area leaves beside its content.
+pub(crate) fn words_ring(ui: &Ui, r: &egui::Response) {
+    if r.has_focus() {
+        let v = ui.visuals();
+        ui.painter().rect_stroke(
+            r.rect.expand(1.0),
+            v.widgets.active.corner_radius,
+            Stroke::new(RING_WIDTH, v.hyperlink_color),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// The most text an assistive tool may set into one field in a single `SetValue`, in UTF-8
 /// bytes (#1755). Typed text has no cap of its own, but a `submit` has to fit one frame, so a
 /// quarter of `MAX_FRAME_BYTES` is the most taken; a longer value is refused whole (the field
@@ -1538,6 +1554,8 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                         a.set_value(words);
                     });
                 }
+                // After the moves above, so the ring shows in the frame the focus arrives.
+                words_ring(ui, &r);
             });
         }
         "button" => {

@@ -222,6 +222,8 @@ mod tests {
             assert!(contrast(t.text_muted, t.surface) >= 4.5, "muted");
             assert!(contrast(t.on_accent, t.accent) >= 4.5, "on accent");
             assert!(contrast(t.accent, t.surface) >= 4.5, "accent");
+            // The focus ring of words (#2106) on the page itself.
+            assert!(contrast(t.accent, t.bg) >= 3.0, "ring");
         }
     }
 

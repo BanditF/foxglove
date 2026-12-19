@@ -433,6 +433,7 @@ pub(crate) fn heading_ui(
     if fresh {
         arrive(view, ui, &r, id, name, page);
     }
+    crate::render::words_ring(ui, &r);
     let polite = heading_is_live(view, ui.ctx(), id, name);
     ui.ctx().accesskit_node_builder(r.id, |a| {
         a.set_role(egui::accesskit::Role::Heading);
