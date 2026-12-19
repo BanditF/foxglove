@@ -402,6 +402,116 @@ fn title_lines(node: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// (#2106) The last Show more from the keyboard, then the app's next page, all in the frames
+/// that are drawn (a new egui context holds no focus): the count line has the focus and wears
+/// the ring. Saves the review pictures too.
+#[test]
+fn the_count_line_wears_the_focus_ring_after_the_last_show_more() {
+    const COUNT: &str = "Showing 30 of 30.";
+    let size = (REVIEW.0, 2600);
+    let gallery = || shown("showmore-ring", "page_gallery_more", "list_gallery", size);
+    let key = |key, pressed| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    // Node ids are the same in every context.
+    let mut probe = gallery();
+    let more = probe.gen_role_node(Role::Button, "Show 6 more");
+    probe.gen_show_more("Show 6 more", "page_gallery_all");
+    let count = probe.gen_role_node(Role::Status, COUNT);
+
+    // How many Tabs reach the button, found on a first run.
+    let mut b = gallery();
+    let (w, h) = (scaled(size.0, 1.0), scaled(size.1, 1.0));
+    let frame = std::cell::Cell::new(0usize);
+    let hit = std::cell::Cell::new(None);
+    let mut events = vec![Vec::new(); 4];
+    events.extend((0..70).map(|_| vec![key(egui::Key::Tab, true)]));
+    let draw = |c: &egui::Context| {
+        c.enable_accesskit();
+        b.hub.frame(c);
+        let n = frame.replace(frame.get() + 1);
+        if hit.get().is_none()
+            && c.memory(|m| m.focused())
+                .is_some_and(|f| f.value() == more.0)
+        {
+            hit.set(Some(n));
+        }
+    };
+    if rasterise_scaled(ThemeChoice::Dark, 1.0, (w, h), events, draw).is_none() {
+        eprintln!("no system font; render test skipped");
+        return;
+    }
+    let at = hit.get().expect("Tab never reached Show 6 more");
+
+    for (ppp, percent) in [(1.0, 100), (1.5, 150)] {
+        for (theme, tag) in [(ThemeChoice::Dark, "dark"), (ThemeChoice::Light, "light")] {
+            let mut b = gallery();
+            let next = b.v["own"]["page_gallery_all"].clone();
+            let mut events = vec![Vec::new(); 4];
+            events.extend((4..=at).map(|_| vec![key(egui::Key::Tab, true)]));
+            events.push(Vec::new());
+            let enter = events.len();
+            events.push(vec![key(egui::Key::Enter, true)]);
+            events.push(vec![key(egui::Key::Enter, false)]);
+            events.resize(enter + 12, Vec::new());
+            let accent = crate::theme::tokens(tag == "dark").accent;
+            let accent = egui::Color32::from_rgb(accent.0, accent.1, accent.2);
+            let frame = std::cell::Cell::new(0usize);
+            let focused = std::cell::Cell::new(None);
+            let ringed = std::cell::Cell::new(false);
+            let draw = |c: &egui::Context| {
+                c.enable_accesskit();
+                let n = frame.replace(frame.get() + 1);
+                // The app's answer to the press.
+                if n == enter + 1 {
+                    let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+                        {"id": PAGE, "slot": "page", "title": "Workbench", "icon": "chat",
+                         "tree": next}]}))
+                    .unwrap();
+                    b.router.push(Inbound::Register {
+                        call: 2,
+                        module: APP.into(),
+                        name: "Workbench".into(),
+                        declared: None,
+                        actions: None,
+                        params,
+                    });
+                }
+                b.hub.frame(c);
+                focused.set(c.memory(|m| m.focused()).map(|f| f.value()));
+                ringed.set(c.graphics_mut(|g| {
+                    let shapes: Vec<_> =
+                        g.entry(egui::LayerId::background()).all_entries().collect();
+                    let words = shapes.iter().find_map(|s| match &s.shape {
+                        epaint::Shape::Text(t) if t.galley.text() == COUNT => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    });
+                    words.is_some_and(|words| {
+                        shapes.iter().any(|s| {
+                            matches!(&s.shape, epaint::Shape::Rect(r)
+                                if r.stroke.color == accent
+                                    && r.stroke.width == hideout_panels::render::RING_WIDTH
+                                    && r.visual_bounding_rect().contains_rect(words))
+                        })
+                    })
+                }));
+            };
+            let (w, h) = (scaled(size.0, ppp), scaled(size.1, ppp));
+            let rgba = rasterise_scaled(theme, ppp, (w, h), events, draw).unwrap();
+            let name = format!("g5-wb-gallery-show-more-focus-{percent}-{tag}");
+            assert_eq!(focused.get(), Some(count.0), "{name}: the focus");
+            assert!(ringed.get(), "{name}: no ring");
+            save_png(&format!("{name}.png"), w, h, rgba);
+        }
+    }
+}
+
 #[test]
 fn renders_pictures_and_videos_for_review() {
     for (file, own, list) in PAGES {
@@ -493,13 +603,6 @@ fn renders_pictures_and_videos_for_review() {
         NARROW,
     );
     if !draw_narrow("g5-narrow-wb-gallery-titles", &mut b) {
-        return;
-    }
-    // The count line holding the focus after the last Show more removed its button.
-    let size = (REVIEW.0, 2600);
-    let mut b = shown("png-showmore", "page_gallery_more", "list_gallery", size);
-    b.gen_show_more("Show 6 more", "page_gallery_all");
-    if !draw_for_review("g5-wb-gallery-show-more-focus", &mut b) {
         return;
     }
     let mut b = shown("png-narrow-gallery", "page_gallery", "list_gallery", NARROW);
