@@ -1106,6 +1106,7 @@ pub fn parent_pids() -> io::Result<std::collections::HashMap<u32, u32>> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS};
     use windows_sys::Win32::System::Threading::CreateEventW;
@@ -1209,13 +1210,36 @@ mod tests {
     fn active_processes_counts_the_job_until_it_is_empty() {
         let j = job("active");
         assert_eq!(j.active_processes().unwrap(), 0);
-        let mut cmd = Command::new("ping");
-        cmd.args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null());
+        let mut cmd = long_ping();
+        cmd.stdout(std::process::Stdio::piped());
         let mut child = j.spawn(cmd).unwrap();
-        assert_eq!(j.active_processes().unwrap(), 1);
+        // Windows puts the console host of a console program in the job too, some time after
+        // the program is resumed (#1921). Once the program has written a byte its console is
+        // up, so what is in the job no longer changes.
+        let mut said = [0u8; 1];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut said)
+            .unwrap();
+        let members = j.pids().unwrap();
+        assert!(members.contains(&child.id()), "{members:?}");
+        for &pid in members.iter().filter(|&&pid| pid != child.id()) {
+            let image = image_of_pid(pid).unwrap();
+            assert!(image.ends_with("conhost.exe"), "{image:?}");
+        }
+        assert_eq!(j.active_processes().unwrap() as usize, members.len());
+        // Held before the end, so each one's own end can be waited for, not only the child's.
+        let held: Vec<Process> = members
+            .iter()
+            .map(|&pid| Process::open(pid).unwrap())
+            .collect();
         j.kill(1);
         child.wait().unwrap();
+        for p in &held {
+            p.wait().unwrap();
+        }
         assert_eq!(j.active_processes().unwrap(), 0);
     }
 
@@ -1499,7 +1523,9 @@ mod tests {
         assert_eq!(weak.keep_members(), None);
         // SAFETY: an owned handle; refused for want of the right to end the job.
         assert_eq!(unsafe { TerminateJobObject(weak.handle.0, 1) }, 0);
-        assert_eq!(j.active_processes().unwrap(), 1);
+        // Not a count: the job may hold the program's console host as well (#1921).
+        let p = Process::open(child.id()).unwrap();
+        assert!(p.running() && j.holds(&p).unwrap(), "it was ended");
         j.kill(1);
         child.wait().unwrap();
     }

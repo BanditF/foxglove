@@ -818,17 +818,21 @@ const PLAIN_READ_DEADLINE: std::time::Duration = std::time::Duration::from_milli
 const PLAIN_READ_MAX: usize = 16;
 
 /// Reads one request line (at most `max` bytes) before `wait` is over; `None` when the client
-/// said nothing in time or closed without a line.
+/// said nothing in time or closed without a line. With no `wait` there is no clock (tests only).
 fn read_line_before(
     conn: &foxglove_plugin::channel::PipeConn,
     max: usize,
-    wait: std::time::Duration,
+    wait: Option<std::time::Duration>,
 ) -> Option<String> {
-    let end = std::time::Instant::now() + wait;
+    let end = wait.map(|w| std::time::Instant::now() + w);
     let mut line = Vec::new();
     let mut buf = [0u8; 256];
     while line.len() < max && !line.contains(&b'\n') {
-        match conn.read_before(&mut buf, end) {
+        let read = match end {
+            Some(end) => conn.read_before(&mut buf, end),
+            None => std::io::Read::read(&mut conn.clone(), &mut buf),
+        };
+        match read {
             Ok(0) | Err(_) => break,
             Ok(n) => line.extend_from_slice(&buf[..n]),
         }
@@ -847,6 +851,22 @@ pub fn serve(
     sup: hideout_supervisor::driver::Supervisor,
     queue: crate::grant_queue::GrantQueue,
     auto_confirm: bool,
+) -> std::io::Result<()> {
+    let wait = Some(READ_DEADLINE);
+    serve_reading(name, home, hub, sup, queue, auto_confirm, wait)
+}
+
+/// [`serve`] with the time a permitted client has to send its line. The clock starts when the
+/// server takes the connection, so it also covers the client's check of who serves the pipe: a
+/// test that isn't about the deadline gives none, so a busy machine can't decide it (#1916).
+fn serve_reading(
+    name: &str,
+    home: std::path::PathBuf,
+    hub: hideout_router::server::Hub,
+    sup: hideout_supervisor::driver::Supervisor,
+    queue: crate::grant_queue::GrantQueue,
+    auto_confirm: bool,
+    wait: Option<std::time::Duration>,
 ) -> std::io::Result<()> {
     use foxglove_plugin::channel::ServerPipe;
     use std::io::Write;
@@ -869,9 +889,9 @@ pub fn serve(
                     // that may not grant gets a few bytes and about 200 ms; `handle` refuses
                     // every other request of it without parsing it.
                     let line = if ok {
-                        read_line_before(&conn, 4096, READ_DEADLINE)
+                        read_line_before(&conn, 4096, wait)
                     } else {
-                        read_line_before(&conn, PLAIN_READ_MAX, PLAIN_READ_DEADLINE)
+                        read_line_before(&conn, PLAIN_READ_MAX, Some(PLAIN_READ_DEADLINE))
                     }
                     .unwrap_or_default();
                     let (code, text) = if ok && line.is_empty() {
@@ -1124,6 +1144,18 @@ mod tests {
 
     /// [`fx_with`] for an app that asks for `permissions`.
     fn fx_asking(name: &str, run: &[String], auto_confirm: bool, permissions: &[&str]) -> Fx {
+        fx_reading(name, run, auto_confirm, permissions, None)
+    }
+
+    /// [`fx_asking`] with the server's wait for a permitted client's line (#1916: none, unless
+    /// the test is about that wait).
+    fn fx_reading(
+        name: &str,
+        run: &[String],
+        auto_confirm: bool,
+        permissions: &[&str],
+        wait: Option<std::time::Duration>,
+    ) -> Fx {
         std::env::set_var("HIDEOUT_DEV_UNSIGNED", "1");
         let base =
             crate::scratch::temp_dir().join(format!("hideout-ctl-{}-{name}", std::process::id()));
@@ -1164,13 +1196,14 @@ mod tests {
         let sup = Supervisor::start(&root, hub.clone());
         let pipe = pipe_name(&paths);
         let queue = crate::grant_queue::GrantQueue::default();
-        serve(
+        serve_reading(
             &pipe,
             root,
             hub.clone(),
             sup.clone(),
             queue.clone(),
             auto_confirm,
+            wait,
         )
         .expect("control pipe");
         Fx {
@@ -3062,7 +3095,14 @@ Says whether Hideout is pausing heavy work, like loading a local AI model, becau
 
     #[test]
     fn a_silent_client_does_not_stall_the_pipe() {
-        let f = fx("silent", &ping());
+        // The product's wait: this is the test of it.
+        let f = fx_reading(
+            "silent",
+            &ping(),
+            true,
+            &["hub.notify"],
+            Some(READ_DEADLINE),
+        );
         // Connects and says nothing, and stays connected.
         let silent = std::fs::OpenOptions::new()
             .read(true)
