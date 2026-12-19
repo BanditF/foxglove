@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hideout_contract::local_service::{expand_program, LocalService};
@@ -208,6 +208,8 @@ struct Starting {
     roots: Vec<Root>,
     /// A command has been spawned.
     spawned: bool,
+    /// A command was spawned whose identity couldn't be read, so no root names it.
+    unnamed: bool,
     /// A command is being spawned right now: a quit waits for it, to learn its identity.
     spawning: bool,
     /// The commands are over: the start records or cleans up itself, and a quit waits.
@@ -245,6 +247,8 @@ struct Inner {
     runner: Arc<dyn Runner>,
     record: PathBuf,
     state: Mutex<State>,
+    /// The hub's sink, kept from the first call: how a quit tells whoever waits for a start.
+    sink: OnceLock<Sink>,
     /// Told whenever a start or stop under way ends, so a quit can wait for a start.
     idle: std::sync::Condvar,
 }
@@ -359,6 +363,7 @@ impl LocalServices {
                 starting: HashMap::new(),
                 quitting: HashSet::new(),
             }),
+            sink: OnceLock::new(),
             idle: std::sync::Condvar::new(),
         }))
     }
@@ -461,6 +466,7 @@ impl LocalServices {
             }
         };
         let me = self.clone();
+        let _ = self.0.sink.set(sink.clone());
         let sink = sink.clone();
         let method = call.method.clone();
         log::info!(
@@ -774,6 +780,7 @@ impl LocalServices {
                     Some(starting) => {
                         starting.spawning = false;
                         starting.spawned |= spawned.is_ok();
+                        starting.unnamed |= spawned.is_ok() && root.is_none();
                         starting.roots.extend(root.clone());
                         false
                     }
@@ -1000,8 +1007,8 @@ impl LocalServices {
 
     /// (#2035) A start with `stop = "end"` that failed, ran out of `start_s` or was under way at
     /// a quit (#2102): ends each program it spawned (`roots`), by the identity read when it was
-    /// spawned, within `limit` together. Each goes through [`Self::end_one`], as the normal end does: its program must be
-    /// outside `%SystemRoot%` and the folders an app can write, and the runner ends it only if
+    /// spawned, within `limit` together. Each goes through [`Self::end_one`], as the normal end
+    /// does: its program must be outside `%SystemRoot%` and the folders an app can write, and the runner ends it only if
     /// its pid, creation time and program path still match. A program that ended by itself, or
     /// whose pid another program took over, is not ended. What a root started in its turn is left
     /// to it (never a tree), and nothing is ended when nothing was spawned.
@@ -1266,7 +1273,10 @@ impl LocalServices {
     }
 
     /// (#2102) The quit's end of a start it took over: what that start spawned is cleaned up
-    /// as when it runs out of `start_s`, within `limit`, and its record line goes.
+    /// as when it runs out of `start_s`, within `limit`, and whoever waits for it is told it
+    /// failed. (#2110) It is `Stopped`, and the record line goes, only when nothing of it can
+    /// still run: no spawn under way, for `stop = "end"` every program spawned known and gone,
+    /// for stop commands the service not answering one read after them.
     fn quit_start(
         &self,
         key: &Key,
@@ -1278,11 +1288,21 @@ impl LocalServices {
         let limit = limit
             .min(Duration::from_secs(u64::from(s.stop_s)))
             .max(Duration::from_millis(100));
-        let done = !starting.spawned || self.clean_up_start(s, &starting.roots, limit);
+        let ends = s.stop.ends_process();
+        let cleaned = !starting.spawned || self.clean_up_start(s, &starting.roots, limit);
+        // As the quit of a running service: stop commands are believed once it is seen down.
+        let down = ends
+            || !starting.spawned
+            || s.health_address()
+                .is_some_and(|a| !self.0.runner.healthy(&a, QUIT_READ));
+        // What no root names: a spawn that hasn't returned (the start thread cleans up after it,
+        // if the hub lives that long), or, to be ended, a program without an identity.
+        let unknown = starting.spawning || (ends && starting.unnamed);
+        let done = cleaned && down && !unknown;
         let mut st = self.0.state.lock().unwrap();
-        st.busy.remove(key);
+        let conns = st.busy.remove(key).map(|(_, c)| c).unwrap_or_default();
         self.0.idle.notify_all();
-        if done {
+        let stopped = if done {
             st.ours.remove(key);
             self.save(&st);
             log::info!(
@@ -1291,12 +1311,28 @@ impl LocalServices {
             );
             QuitStop::Stopped
         } else {
+            let left = if unknown {
+                "something it was spawning can't be named, so it may still run"
+            } else if !cleaned {
+                "not all it spawned was ended"
+            } else {
+                "it still answers after its stop commands"
+            };
             log::warn!(
-                "local services: {}: its start was cut off at the quit, but not all it spawned was ended",
+                "local services: {}: its start was cut off at the quit, but {left}",
                 s.name
             );
             QuitStop::Failed
+        };
+        drop(st);
+        if let Some(sink) = self.0.sink.get() {
+            let why = Some("Hideout is quitting".into());
+            let told = state(&s.id, LocalServiceStatus::Failed, !done, why);
+            for c in conns {
+                sink.event(c, LOCAL_SERVICE_STATE, told.clone(), NET_BACKLOG_BYTES);
+            }
         }
+        stopped
     }
 }
 
@@ -1326,7 +1362,8 @@ pub enum QuitStop {
     /// Not the hub's to stop (it didn't start it, or another program answers), or a start or
     /// stop of it was under way: nothing ran.
     LeftAlone,
-    /// The commands ran and it still answers (or it could not be tried): its record line stays.
+    /// The commands ran and it still answers (or it could not be tried), or a start the quit cut
+    /// off may have left something running: its record line stays.
     Failed,
     /// The quit's time ran out before it was done; it is left to finish on its own, and its
     /// record line is still on disk.

@@ -4807,7 +4807,11 @@ top of the app watch (§4.6) and its fact `apps.running.<name>`; no module may p
   there and the next start sees it; the quit goes on. A start still under way halfway through that
   time is cut off (#2102): it spawns nothing more, the hub cleans up as for a start that never
   answered (`stop = "end"`: ends the programs it spawned, with the same checks; else runs the stop
-  commands), and the service is not started again. The key stops the server; whether a model
+  commands), and the service is not started again. Connections waiting for that start get
+  `failed` ("Hideout is quitting"). The quit calls it stopped, and drops the record line, only
+  when nothing of it can still run (#2110): no command still being spawned, for `stop = "end"`
+  every program spawned known and ended, for stop commands the service not answering one health
+  read after them; otherwise it is one log line and the record line stays. The key stops the server; whether a model
   loaded in it is freed is not guaranteed (measured, SD6: LM Studio's `server stop` leaves a loaded model in
   memory, and `daemon down` frees it, so the Workbench's stop list ends with `daemon down`). Not when the hub crashes (it runs nothing then). The app still asks for its
   own stop at its own time (the Workbench's spindown); this only covers a quit before it did.
