@@ -178,3 +178,37 @@ fn changed_arguments_alone_ask_again() {
     assert_eq!(m.granted, ["hub.notify"]);
     assert_eq!(m.pending_permissions, [LOCAL]);
 }
+
+/// (v1.47, #1864) A stop list turned into `"end"` (and back) is another way of stopping: the
+/// hub would end a process where it ran a command, so it asks again.
+#[test]
+fn a_stop_list_changed_to_end_asks_again() {
+    let home = temp("end");
+    let mut reg = Registry::open(&home, true).unwrap();
+    let put = |reg: &mut Registry, version: &str, end: bool| {
+        let dir = sideload("end", version, TOOL, "stop");
+        let path = dir.join("module.toml");
+        let mut text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("hub = \"1.15\"", "hub = \"1.17\"");
+        if end {
+            let list = r#"stop = [['%USERPROFILE%\.models\bin\tool.exe', "server", "stop"]]"#;
+            assert!(text.contains(list));
+            text = text.replace(list, "stop = \"end\"");
+        }
+        std::fs::write(path, text).unwrap();
+        reg.install(&dir, NOW, &|_, _| Ok(())).unwrap();
+    };
+    put(&mut reg, "0.1.0", false);
+    grant_all(&mut reg, &home);
+    put(&mut reg, "0.2.0", true);
+    let m = &reg.inventory.modules[ID];
+    assert_eq!(m.granted, ["hub.notify"]);
+    assert_eq!(m.pending_permissions, [LOCAL]);
+    // The same "end" again carries the grant; back to a list asks.
+    grant_all(&mut reg, &home);
+    put(&mut reg, "0.3.0", true);
+    assert_eq!(reg.inventory.modules[ID].granted, ASKED);
+    put(&mut reg, "0.4.0", false);
+    assert_eq!(reg.inventory.modules[ID].pending_permissions, [LOCAL]);
+}

@@ -113,6 +113,11 @@ struct Pc {
     /// (#1863) A slow load: the service answers once the clock reaches this, and only while the
     /// program the hub spawned still runs.
     answers_from: Option<Duration>,
+    /// (#2102) A start still loading: the hub's wait between health reads blocks for real until
+    /// the sender is dropped.
+    loading: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    /// The hub is in that wait.
+    waiting: bool,
 }
 
 /// One process of the fake PC.
@@ -341,7 +346,15 @@ impl Runner for Fake {
         End::Ended
     }
     fn pause(&self, d: Duration) {
-        self.0.lock().unwrap().elapsed += d;
+        let gate = {
+            let mut pc = self.0.lock().unwrap();
+            pc.elapsed += d;
+            pc.waiting |= pc.loading.is_some();
+            pc.loading.clone()
+        };
+        if let Some(rx) = gate {
+            let _ = rx.lock().unwrap().recv();
+        }
     }
     fn now(&self) -> Instant {
         self.1 + self.0.lock().unwrap().elapsed
@@ -1949,4 +1962,119 @@ fn an_answer_that_would_come_after_start_s_finds_its_program_ended() {
     // Nothing is left to be found running and not the hub's: a start starts it again.
     let again = app.start(2, SERVICE);
     assert_eq!(again["result"]["state"], "starting", "{again}");
+}
+
+// ---- (#2102) a quit while a start is still under way ----
+
+/// Waits (bounded, real time) for `what` of the fake PC.
+fn until(pc: &Arc<Mutex<Pc>>, what: impl Fn(&Pc) -> bool) {
+    let by = Instant::now() + WAIT;
+    while !what(&pc.lock().unwrap()) {
+        assert!(Instant::now() < by, "it never happened");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A bench whose start stays loading (nothing answers) until the returned sender is dropped, with
+/// the program the hub spawned in the fake table as `root` beside the user's own copy of it.
+fn loading(dir: &Path, manifest: &str, root: Proc) -> (Bench, Raw, mpsc::Sender<()>) {
+    let (release, rx) = mpsc::channel();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(root);
+        p.loading = Some(Arc::new(Mutex::new(rx)));
+        p.table.push(proc(
+            Owner {
+                pid: 7000,
+                created: 5,
+            },
+            TOOL,
+        ));
+    }
+    let b = bench_with(manifest, ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    assert_eq!(app.start(1, SERVICE)["result"]["state"], "starting");
+    until(&b.pc, |p| p.waiting);
+    (b, app, release)
+}
+
+fn pids(b: &Bench) -> Vec<u32> {
+    b.pc.lock().unwrap().table.iter().map(|p| p.pid).collect()
+}
+
+#[test]
+fn a_quit_during_a_slow_start_ends_what_the_start_spawned() {
+    let dir = scratch::temp_dir();
+    let (b, mut app, release) = loading(&dir, &end_manifest(true), proc(SPAWNED, TOOL));
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
+    assert_eq!(pids(&b), [7000], "the user's own copy is untouched");
+    assert_eq!(written(&b)["started"], json!([]));
+    assert!(!b.local.ours(APP, SERVICE));
+    // The start the quit took over does nothing more, and nothing starts after a quit.
+    let ran = b.pc.lock().unwrap().ran.len();
+    drop(release);
+    let again = app.start(2, SERVICE);
+    assert_ne!(again["result"]["state"], "running", "{again}");
+    assert_eq!(b.pc.lock().unwrap().ran.len(), ran, "nothing more ran");
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
+}
+
+#[test]
+fn a_quit_during_a_slow_start_never_ends_another_program_under_that_pid() {
+    let dir = scratch::temp_dir();
+    let mut other = proc(SPAWNED, TOOL);
+    other.created = 99;
+    let (b, _app, _release) = loading(&dir, &end_manifest(true), other);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Failed)]);
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty(), "{:?}", p.killed);
+    assert!(!p.refused.is_empty() && p.refused.iter().all(|&x| x == SPAWNED.pid));
+}
+
+#[test]
+fn a_quit_during_a_slow_start_with_stop_commands_runs_them() {
+    let dir = scratch::temp_dir();
+    let m = quit_manifest(Some("true"), None);
+    let (b, _app, _release) = loading(&dir, &m, proc(SPAWNED, TOOL));
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Stopped)]);
+    let p = b.pc.lock().unwrap();
+    assert_eq!(
+        p.ran.last().unwrap(),
+        r"C:\Users\someone\tool\tool.exe server stop"
+    );
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+    drop(p);
+    assert_eq!(written(&b)["started"], json!([]));
+}
+
+/// The quit's time runs out inside a spawn: the start itself ends what that spawn brought.
+#[test]
+fn a_program_spawned_after_the_quit_gave_up_waiting_is_ended_too() {
+    let dir = scratch::temp_dir();
+    let (release, rx) = mpsc::channel::<()>();
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.start_blocks = Some(Arc::new(Mutex::new(rx)));
+    }
+    let b = bench_with(&end_manifest(true), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    // The second start command is being spawned.
+    until(&b.pc, |p| p.ran.len() == 2);
+    let done = b.local.stop_with_app(asked(&b), Duration::from_millis(600));
+    assert_eq!(done.len(), 1);
+    // What the first command spawned went with the quit.
+    assert_eq!(b.pc.lock().unwrap().killed, [SPAWNED.pid]);
+    drop(release);
+    until(&b.pc, |p| p.killed.len() == 2);
+    let p = b.pc.lock().unwrap();
+    assert_eq!(p.killed, [SPAWNED.pid, SPAWNED.pid]);
+    assert!(p.table.is_empty());
 }

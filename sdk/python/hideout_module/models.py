@@ -278,6 +278,8 @@ class Manifest(Model):
     CLOSED: ClassVar[bool] = True
 
 
+# Typed Any: the hub is the validator of a service's `stop`, so this SDK does not reject
+# a value the hub would (such as "kill").
 Stop = Any
 STOP_SPEC = 'any'
 
