@@ -1016,6 +1016,7 @@ fn garden_entry(folder: &str) -> Entry {
         user_mode: None,
         memory: Default::default(),
         role: None,
+        ws: None,
         created: 100,
         last_active: 100,
     }
@@ -1454,6 +1455,7 @@ fn the_s7_states_pass_the_contract_and_are_kept() {
             user_mode: None,
             memory: Default::default(),
             role: None,
+            ws: None,
             created: at,
             last_active: at,
         })

@@ -2801,6 +2801,7 @@ impl Service {
             } else {
                 self.new_entry_role(&draft_role)
             },
+            ws: None,
         };
         // The transcript first: an index entry never points at a message that is lost.
         if self.store.append(id, prompt).is_err() {

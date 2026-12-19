@@ -2275,6 +2275,7 @@ fn conversations_in(w: &World, folders: &[String]) {
                 last_active: 1_000 + n as u64,
                 memory: Default::default(),
                 role: None,
+                ws: None,
             })
             .unwrap();
     }

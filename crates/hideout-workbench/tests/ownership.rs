@@ -290,6 +290,33 @@ fn load_one(r: &mut LocalRoute, f: &Fake) -> String {
 
 // ---- the record -------------------------------------------------------------------------
 
+/// (#1883) The workspace id is additive: a load without one is the default workspace and is
+/// written as before; one with an id keeps it; an odd value never drops the load.
+#[test]
+fn a_loads_workspace_id_is_optional_kept_and_read_leniently() {
+    let dir = scratch("ws");
+    let mut new = old(2);
+    new["ws"] = json!("art_2-b");
+    let mut odd = old(3);
+    odd["ws"] = json!(7);
+    write_record(&dir, vec![old(1), new, odd]);
+    let spec = LocalSpec::shipped();
+    let mut r = record::Record::new(file(&dir));
+    assert!(matches!(r.open(&spec), record::Read::Entries(e, 0) if e.len() == 3));
+    r.save();
+    let v: Value = serde_json::from_slice(&std::fs::read(file(&dir)).unwrap()).unwrap();
+    assert!(v["loads"][0].get("ws").is_none());
+    assert_eq!(v["loads"][1]["ws"], "art_2-b");
+    assert!(
+        v["loads"][2].get("ws").is_none(),
+        "an odd value is the default"
+    );
+    let mut r = record::Record::new(file(&dir));
+    r.open(&spec);
+    let again = serde_json::to_value(&r.entries[1]).unwrap();
+    assert_eq!(again["ws"], "art_2-b");
+}
+
 #[test]
 fn the_record_is_written_on_a_load_updated_on_an_unload_and_removed_when_empty() {
     let dir = scratch("write");

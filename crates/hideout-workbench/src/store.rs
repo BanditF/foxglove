@@ -95,14 +95,24 @@ pub struct Entry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_role"
+        deserialize_with = "lenient_name"
     )]
     pub role: Option<String>,
+    /// (#1883) The workspace this conversation belongs to. None is the default workspace and
+    /// is not written; a missing or odd value is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_name"
+    )]
+    pub ws: Option<String>,
 }
 
-/// A kept role, read leniently: anything but a short lowercase name is none (the first role), so
-/// one odd value never makes the whole index unreadable.
-fn lenient_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+/// A kept role or workspace id, read leniently: anything but a short lowercase name is none (the
+/// first role, the default workspace), so one odd value never drops its entry.
+pub(crate) fn lenient_name<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_str()
         .filter(|r| {
@@ -1027,11 +1037,54 @@ pub(crate) mod tests {
             last_active: at,
             memory: Memory::Everyday,
             role: None,
+            ws: None,
         }
     }
 
     fn id(n: u8) -> String {
         format!("{:032x}", n)
+    }
+
+    /// (#1883) The workspace id is additive: an entry without one is the default workspace and
+    /// is written as before; one with an id keeps it; an odd value never drops the entry.
+    #[test]
+    fn a_workspace_id_is_optional_kept_and_read_leniently() {
+        let dir = scratch("ws");
+        let mut old = serde_json::to_value(entry(&id(1), "C:/work", "old", 1)).unwrap();
+        assert!(
+            old.get("ws").is_none(),
+            "the default workspace writes nothing"
+        );
+        let mut new = old.clone();
+        new["id"] = json!(id(2));
+        new["ws"] = json!("art_2-b");
+        let mut odd = old.clone();
+        odd["id"] = json!(id(3));
+        odd["ws"] = json!({"nested": 1});
+        old["title"] = json!("older");
+        std::fs::write(
+            dir.join(INDEX),
+            json!({"version": 1, "conversations": [old, new, odd], "pending_forget": []})
+                .to_string(),
+        )
+        .unwrap();
+        let (mut s, opened) = Store::open(&dir);
+        assert_eq!(opened, Opened::Read);
+        assert_eq!(s.entries().len(), 3);
+        // Written again and read back.
+        let first = s.get(&id(1)).cloned().unwrap();
+        s.put(first).unwrap();
+        drop(s);
+        let raw: Value = serde_json::from_slice(&std::fs::read(dir.join(INDEX)).unwrap()).unwrap();
+        let rows = raw["conversations"].as_array().unwrap();
+        let of = |n: u8| rows.iter().find(|r| r["id"] == json!(id(n))).unwrap();
+        assert!(of(1).get("ws").is_none());
+        assert_eq!(of(2)["ws"], "art_2-b");
+        assert!(of(3).get("ws").is_none(), "an odd value is the default");
+        let (s, _) = Store::open(&dir);
+        let again = serde_json::to_value(s.get(&id(2)).unwrap()).unwrap();
+        assert_eq!(again["ws"], "art_2-b");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
