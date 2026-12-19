@@ -655,6 +655,7 @@ pub fn pick_file(filter: Option<&str>) -> Option<String> {
             ];
             let n = if filter.is_some() { 2 } else { 1 };
             dialog.SetFileTypes(&specs[specs.len() - n..])?;
+            let _picking = crate::watchdog::Picking::begin();
             if dialog.Show(main_window()).is_err() {
                 return Ok(None); // cancelled
             }
@@ -697,6 +698,7 @@ pub fn pick_folder_titled(title: Option<&str>) -> Option<String> {
             if let Some(title) = title {
                 dialog.SetTitle(&windows::core::HSTRING::from(title))?;
             }
+            let _picking = crate::watchdog::Picking::begin();
             if dialog.Show(main_window()).is_err() {
                 return Ok(None); // cancelled
             }
@@ -1099,6 +1101,7 @@ pub fn note_queued(msg: *const std::ffi::c_void) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::MSG;
     // Safety: winit hands its own `MSG` from `PeekMessageW`, valid for the call.
     if let Some(m) = unsafe { (msg as *const MSG).as_ref() } {
+        crate::watchdog::note_message(m.message);
         crate::wake::note_message(crate::wake::MsgKey::of(
             m.message,
             m.hwnd.0 as isize,
@@ -1122,14 +1125,18 @@ unsafe extern "system" fn sent_proc(
     // thread creates a window come with 0, a cross-thread send with 1, measured); the receive
     // state can.
     let cross = ISMEX_SEND | ISMEX_NOTIFY | ISMEX_CALLBACK;
-    if code == HC_ACTION as i32 && InSendMessageEx(None) & cross != 0 {
+    if code == HC_ACTION as i32 {
         if let Some(m) = (lp.0 as *const CWPSTRUCT).as_ref() {
-            crate::wake::note_message(crate::wake::MsgKey::of(
-                m.message,
-                m.hwnd.0 as isize,
-                m.wParam.0,
-                true,
-            ));
+            // The watchdog sees every send, the thread's own too (a modal loop's).
+            crate::watchdog::note_message(m.message);
+            if InSendMessageEx(None) & cross != 0 {
+                crate::wake::note_message(crate::wake::MsgKey::of(
+                    m.message,
+                    m.hwnd.0 as isize,
+                    m.wParam.0,
+                    true,
+                ));
+            }
         }
     }
     CallNextHookEx(None, code, wp, lp)

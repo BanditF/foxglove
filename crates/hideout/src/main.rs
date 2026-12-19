@@ -396,6 +396,8 @@ fn lab_flag() {}
 #[cfg(windows)]
 fn main() {
     use hideout_shell::paths::HubPaths;
+    // A hub restarted after a hang (#2093) lets the hung one end before it claims anything.
+    hideout_shell::wait_for_old_hub();
     lab_flag();
     let Some(paths) = HubPaths::from_env() else {
         eprintln!(

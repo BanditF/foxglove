@@ -78,6 +78,8 @@ pub mod strip;
 mod tray;
 #[cfg(windows)]
 mod wake;
+#[cfg(windows)]
+mod watchdog;
 
 #[cfg(test)]
 mod marks_gaming_tests;
@@ -88,6 +90,8 @@ mod scratch;
 
 #[cfg(windows)]
 pub use wake::wake_for_background;
+#[cfg(windows)]
+pub use watchdog::wait_for_old_hub;
 
 #[cfg(windows)]
 pub use eframe::egui;

@@ -166,7 +166,7 @@ fn ignored_switches(
     env: impl Fn(&str) -> Option<OsString>,
     args: impl IntoIterator<Item = OsString>,
 ) -> Vec<&'static str> {
-    const VARS: [&str; 11] = [
+    const VARS: [&str; 12] = [
         LAB_ENV,
         "HIDEOUT_CONFIG_DIR",
         "HIDEOUT_HOME",
@@ -178,6 +178,7 @@ fn ignored_switches(
         "HIDEOUT_LAB_TOOL_ASK",
         "HIDEOUT_DISABLE",
         "HIDEOUT_WAKE_REPORT_S",
+        "HIDEOUT_LAB_HANG",
     ];
     let mut names: Vec<&'static str> = VARS
         .into_iter()

@@ -392,6 +392,8 @@ impl Shared {
     }
 
     fn quit(&self) -> ! {
+        // The waits below are not a hang, but they must end (#2093).
+        crate::watchdog::quitting();
         flyout::hide_now();
         // Pop-outs too: no window may sit on screen not answering during the waits below.
         self.hidden.store(true, Ordering::Release);
@@ -469,6 +471,20 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
         std::process::id(),
         paths.root.display()
     );
+    if let Some(pid) = crate::watchdog::restarted_after() {
+        log::warn!("restarted after a hang: Hideout (pid {pid}) stopped responding");
+        crate::notify::toast(
+            PRODUCT.into(),
+            crate::watchdog::RESTARTED.into(),
+            Vec::new(),
+            "open-hub".into(),
+            Arc::new(|arg: &str| {
+                if arg == "open-hub" {
+                    show_hub();
+                }
+            }),
+        );
+    }
     let (prefs, err) = Prefs::load(&paths.prefs_file());
     if let Some(e) = err {
         log::warn!("preferences ignored (file kept as it is): {e}");
@@ -490,6 +506,8 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
     // place are saved off the window's thread, before anything is stopped.
     let on_end = shared.clone();
     crate::session_end::on_save(Arc::new(move || on_end.save_at_session_end()));
+    let shared_root = shared.paths.root.clone();
+    let overridden = shared.paths.overridden;
     let pages = opts.pages;
     let feed = opts.panels;
     let finder = opts.finder;
@@ -514,6 +532,11 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     platform::install_message_hooks();
+    // Ends and restarts a hub whose window stops answering (#2093).
+    crate::watchdog::start(
+        shared_root.join("run").join("hang-restart.json"),
+        overridden,
+    );
     let app = eframe::create_native(
         PRODUCT,
         options,
@@ -536,6 +559,8 @@ pub fn run(opts: ShellOptions) -> Result<(), String> {
                 log::info!("started in the tray; saved pop-outs wait for Hideout to open");
             }
             let ctx = cc.egui_ctx.clone();
+            let hang_ctx = ctx.clone();
+            crate::watchdog::arm_lab_hang(overridden, move || hang_ctx.request_repaint());
             let saved_ctx = ctx.clone();
             shared
                 .writer
