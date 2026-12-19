@@ -43,6 +43,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.53, clarification** (#1875), hub-side drawing only: a tight `column` in a `row` is no wider
+  than its picture, so its words wrap (§5.2). No message, prop or version.
+- **1.54, clarification** (#1875), a note in §5.2 that `focus_after` can't name a `button`, and
+  what naming one would mean: nothing in the contract changes, no message, prop or version.
 - **1.54** (#2059, a card that appears can take the focus), hub stays **1.18**: the prop
   `focus_on_show` on a `live` value or a one-line `markdown` heading (§5.2). Drawing and focus
   only: no new message, call, field, permission, manifest key or error id. An older hub ignores
@@ -1919,6 +1923,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   `ui.patch` a `null` removes the prop, as it does for every prop). A patch is checked the same as
   the whole tree, and a bad one is refused whole. A node of another type ignores it. A hub of
   contract 1.52 or older ignores it, so an app MUST NOT rely on it to say which caption is whose.
+  **In a `row` (clarification, no version change):** a tight column that is a child of a `row` is
+  drawn no wider than its `image`'s `width` (without one, than that of a tight column beside it,
+  else an even share of the row), so long words wrap under the picture. Words, names, roles and order are unchanged.
 - **Long `choice` values (clarification, no version change):** a value longer than 28 characters is shown whole when it fits the line (the cell, inside a `grid`), else cut with an ellipsis, with the full text as the tooltip and in the open list; the accessible name is the full value either way.
 - **`repick` (v1.45)** on `choice`: `true` or `false`, default `false`. A `choice` sends `change`
   only when the pick differs from the `value` it shows; with `repick: true` it sends `change` for
@@ -2036,6 +2043,14 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   isn't a string is ignored (the hub does not validate it). The focus
   request lasts a few frames, so a node drawn later does not take it. Optional, so an older hub
   ignores it.
+- **Note (#1875), not part of the contract yet: `focus_after` naming a `button`.** `focus_after`
+  can't name a button, so a button that answers a question and goes (**Keep it** under a delete
+  question) can't give the focus back to the button that asked (**Delete**): the focus falls to
+  the page's root, or the app points it at a `live` line instead. A later, additive version may
+  let `focus_after` also name a `button` of the same panel. It would move only the focus, never
+  press the button, and only after a keyboard press, as above. To settle when it is built: a
+  target that is `disabled`, not drawn, or in a closed section. An older hub takes no focus for
+  such an id, so an app MUST NOT rely on it.
 - **`focus_on_show` (v1.54, #2059)** on a `value` with `live: true`, or on a `markdown` node that
   is one heading line: `true` asks the hub to tell the user about the node when it first appears,
   and, when the keyboard is free, to move the focus to it. Anything but `true`, or on any other

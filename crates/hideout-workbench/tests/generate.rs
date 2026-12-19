@@ -597,6 +597,18 @@ fn check_tree(what: &str, tree: &Value) {
                 assert!(n["props"].get("a11y_label").is_none(), "{what}: {n}");
                 assert!(n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()));
             }
+            // (#1875) The count line is a status line with no label: its words are its name.
+            "value" if n["id"] == page::COUNT => {
+                assert!(n["props"]["live"] == true, "{what}: {n}");
+                assert!(n["props"].get("label").is_none(), "{what}: {n}");
+                let words: Vec<&str> = n["props"]["value"].as_str().unwrap().split(' ').collect();
+                let number = |w: &str| w.parse::<usize>().is_ok();
+                assert!(
+                    matches!(words[..], ["Showing", a, "of", b]
+                        if number(a) && b.strip_suffix('.').is_some_and(number)),
+                    "{what}: {n}"
+                );
+            }
             "image" | "choice" | "value" => assert!(
                 n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()),
                 "{what}: {n}"
@@ -1025,7 +1037,7 @@ fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
     let sec = find(&page, "wb-gen").unwrap();
     assert_eq!(tiles(&page).len(), 24);
     assert_eq!(
-        text_of(find(sec, "wb-gen-count").unwrap(), "text"),
+        text_of(find(sec, "wb-gen-count").unwrap(), "value"),
         "Showing 24 of 30."
     );
     let more = find(sec, "wb-gen-more").unwrap();
@@ -1053,7 +1065,7 @@ fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
     assert_eq!(tiles(&page).len(), 30);
     assert!(find(&page, "wb-gen-more").is_none());
     assert_eq!(
-        text_of(find(&page, "wb-gen-count").unwrap(), "text"),
+        text_of(find(&page, "wb-gen-count").unwrap(), "value"),
         "Showing 30 of 30."
     );
     assert_eq!(r.assets().len(), 30);
@@ -1109,9 +1121,9 @@ fn show_and_order_are_choices_and_a_kind_with_none_says_so() {
     // A video's tile is its poster; without one, only its caption.
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(2))).is_some());
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(4))).is_none());
-    // (contract 1.53) A tile with a picture keeps its caption close; a lone caption is plain.
+    // (contract 1.53) A tile keeps its lines close, with a picture or without.
     let tile = |n| find(&page, &format!("wb-gen-t-{}", jid(n))).unwrap()["props"]["gap"].clone();
-    assert_eq!((tile(2), tile(4)), (json!("tight"), Value::Null));
+    assert_eq!((tile(2), tile(4)), (json!("tight"), json!("tight")));
     assert_eq!(
         text_of(
             find(&page, &format!("wb-gen-t-{}-cap", jid(2))).unwrap(),
@@ -2452,6 +2464,82 @@ fn the_section_and_pages_follow_the_focus_order_of_the_plan() {
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
+/// (#1875) A tile's first caption line is its job's whole title, and the picture is named by
+/// the same words.
+#[test]
+fn every_tile_shows_its_title_above_the_size_and_is_named_by_it() {
+    let long = "Mountains in morning light over a very still lake";
+    let mut r = rig("tile-title", Some(Setup::Installed), |w, jobs| {
+        put(w, jobs, picture(1, "A red fox at dawn", 640, 640));
+        put(w, jobs, picture(2, long, 800, 450));
+        // No poster: the tile is its two lines.
+        put(w, jobs, video(3, "Fox in snow", 5, true, false));
+    });
+    r.visible();
+    let page = r.page();
+    for (n, title) in [(1, "A red fox at dawn"), (2, long), (3, "Fox in snow")] {
+        let id = format!("wb-gen-t-{}", jid(n));
+        let tile = find(&page, &id).unwrap();
+        let kids: Vec<&str> = tile["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        let line = find(tile, &format!("{id}-title")).expect("a title line");
+        let shown = text_of(line, "text");
+        assert_eq!(line["props"]["tone"], "off");
+        assert_eq!(
+            kids[kids.len() - 2..],
+            [format!("{id}-title"), format!("{id}-cap")]
+        );
+        match find(tile, &format!("{id}-img")) {
+            Some(img) => assert_eq!(img["props"]["label"], shown.as_str(), "{title}"),
+            None => assert_eq!(n, 3),
+        }
+        assert_eq!(shown, title);
+    }
+    check_tree("tile-title", &page);
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+/// A tile past the list's rows opens its picture larger, which is then the only place but the
+/// tile that has its title: both say all of it.
+#[test]
+fn a_tile_past_the_lists_rows_says_its_whole_title() {
+    let long = "Mountains in morning light over a very still lake";
+    let mut r = rig("tile-past", Some(Setup::Installed), |w, jobs| {
+        put(w, jobs, picture(1, long, 800, 450));
+        for k in 2..=101 {
+            put(w, jobs, picture(k, &format!("Picture number {k}"), 64, 64));
+        }
+    });
+    r.visible();
+    r.page_event(1, "wb-gen-order", "change", json!("Oldest first"));
+    let page = r.page();
+    let id = format!("wb-gen-t-{}", jid(1));
+    let img = find(&page, &format!("{id}-img")).expect("a thumbnail");
+    assert!(img["props"].get("opens").is_none(), "{img}");
+    assert_eq!(img["props"]["label"], long);
+    let line = find(&page, &format!("{id}-title")).unwrap();
+    assert_eq!(text_of(line, "text"), long);
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+/// Show more takes the keyboard to the count line only on the press that removes it.
+#[test]
+fn only_the_last_show_more_moves_the_focus() {
+    let mut r = rig("more-focus", Some(Setup::Installed), gallery(60));
+    let page = r.page();
+    let more = find(&page, "wb-gen-more").unwrap();
+    assert!(more["props"].get("focus_after").is_none(), "{more}");
+    r.page_event(1, "wb-gen-more", "click", Value::Null);
+    let page = r.page();
+    let more = find(&page, "wb-gen-more").unwrap();
+    assert_eq!(more["props"]["focus_after"], "wb-gen-count");
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
 #[test]
 fn only_the_listed_values_are_live_and_nothing_changes_per_step() {
     let mut r = rig("live", Some(Setup::Installed), |w, jobs| {
@@ -2470,7 +2558,7 @@ fn only_the_listed_values_are_live_and_nothing_changes_per_step() {
         }
     }
     walk(find(&r.page(), "wb-gen").unwrap(), &mut live);
-    assert_eq!(live, ["wb-gen-now"]);
+    assert_eq!(live, ["wb-gen-now", "wb-gen-count"]);
     r.open(10, &jid(2));
     r.job_event(11, &jid(2), "wb-job-delete");
     let mut live = Vec::new();
@@ -2743,6 +2831,39 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
     let out = r.visible();
     keep_assets(&out, &mut assets);
     own.insert("page_gallery_more".into(), r.page());
+    // Show 6 more pressed: all 30, and no button left.
+    let out = r.page_event(1, "wb-gen-more", "click", Value::Null);
+    keep_assets(&out, &mut assets);
+    keep_assets(&r.visible(), &mut assets);
+    own.insert("page_gallery_all".into(), r.page());
+    let _ = std::fs::remove_dir_all(&r.w.root);
+
+    // Sixty results, before and after a Show more that leaves more to come.
+    let mut r = case("long", Some(Setup::Installed), &|w, j| {
+        for k in 1..=60u64 {
+            put(w, j, picture(k, &format!("Picture number {k}"), 640, 640));
+        }
+    });
+    let out = r.visible();
+    keep_assets(&out, &mut assets);
+    own.insert("page_gallery_long".into(), r.page());
+    let out = r.page_event(1, "wb-gen-more", "click", Value::Null);
+    keep_assets(&out, &mut assets);
+    keep_assets(&r.visible(), &mut assets);
+    own.insert("page_gallery_long_more".into(), r.page());
+    let _ = std::fs::remove_dir_all(&r.w.root);
+
+    // Titles as long as they come, with a picture and without one.
+    let mut r = case("titles", Some(Setup::Installed), &|w, j| {
+        let long = "A lighthouse on a cliff at dusk, with gulls over the water";
+        put(w, j, picture(1, long, 450, 800));
+        put(w, j, picture(2, &"W".repeat(60), 800, 450));
+        put(w, j, video(3, long, 5, true, false));
+        put(w, j, picture(4, "Teacups on a shelf", 640, 640));
+    });
+    let out = r.visible();
+    keep_assets(&out, &mut assets);
+    own.insert("page_gallery_titles".into(), r.page());
     let _ = std::fs::remove_dir_all(&r.w.root);
 
     // Pictures only, Show = Videos.
