@@ -16,8 +16,9 @@
 //!   `local-services.json` in its folder, with the boot it was written in, so a hub restart still
 //!   knows and a reboot forgets. Once the service answers, the line names the process listening
 //!   on its port: pid and creation time. A start that never answered within `start_s` runs the
-//!   stop commands (what it started is the hub's) and takes its line out. A stop removes it
-//!   before its commands run.
+//!   stop commands (what it started is the hub's) and takes its line out; with `stop = "end"`,
+//!   which has none, it ends the programs it spawned instead ([`LocalServices::end_roots`]). A
+//!   stop removes the line before its commands run.
 //! - **Stop only what the hub started.** `local.service.stop` runs only while the record's
 //!   process is the one answering. Without the record, with the service down, or with another
 //!   process answering, nothing runs, a stale line goes, and the answer says `ours: false`.

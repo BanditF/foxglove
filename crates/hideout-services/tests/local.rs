@@ -110,6 +110,9 @@ struct Pc {
     /// (#2035) The process a `start` spawn puts in the table (the program the hub spawned, pid
     /// `SPAWNED`), whether or not the service comes up.
     root_proc: Option<Proc>,
+    /// (#1863) A slow load: the service answers once the clock reaches this, and only while the
+    /// program the hub spawned still runs.
+    answers_from: Option<Duration>,
 }
 
 /// One process of the fake PC.
@@ -285,6 +288,16 @@ impl Runner for Fake {
             return pc.up_b;
         }
         assert_eq!(address.to_string(), "http://127.0.0.1:41234/api/models");
+        if pc.answers_from.is_some_and(|at| pc.elapsed >= at)
+            && pc.table.iter().any(|p| p.pid == SPAWNED.pid)
+        {
+            pc.answers_from = None;
+            pc.up = true;
+            pc.owner = Some(HUBS);
+            pc.table.push(proc(HUBS, TOOL));
+            let parent = pc.listener_parent;
+            pc.parent_of.insert(HUBS.pid, parent);
+        }
         // After an end that closes slowly the service answers a few more times.
         if let Some(n) = pc.closing {
             if n == 0 {
@@ -1448,7 +1461,7 @@ fn a_service_the_hub_found_running_is_never_ended() {
 }
 
 #[test]
-fn a_start_that_never_answers_ends_nothing_for_a_service_with_no_stop_command() {
+fn a_start_that_never_answers_and_left_no_program_ends_nothing() {
     let dir = scratch::temp_dir();
     let b = bench_with(
         &end_manifest(false),
@@ -1882,4 +1895,58 @@ fn a_start_that_comes_up_ends_nothing() {
     let p = b.pc.lock().unwrap();
     assert!(p.killed.is_empty() && p.refused.is_empty());
     assert!(p.up);
+}
+
+// ---- (#1863) a service that answers late ----
+
+/// A bench whose spawned program answers only at `at` on the fake clock (`start_s` is 20 s), on
+/// a PC where the user's own copy of the same program also runs.
+fn slow(dir: &Path, at: Duration) -> (Bench, Raw, Value) {
+    let pc_ = pc(false, false);
+    {
+        let mut p = pc_.lock().unwrap();
+        p.root_proc = Some(proc(SPAWNED, TOOL));
+        p.answers_from = Some(at);
+        p.table.push(proc(
+            Owner {
+                pid: 7000,
+                created: 5,
+            },
+            TOOL,
+        ));
+    }
+    let b = bench_with(&end_manifest(false), ALLOWED, pc_, &dir.join(RECORD_FILE));
+    let mut app = Raw::app(&b.hub);
+    app.start(1, SERVICE);
+    let told = app.event("local.service.state");
+    (b, app, told)
+}
+
+#[test]
+fn an_answer_late_but_within_start_s_ends_nothing() {
+    let dir = scratch::temp_dir();
+    let (b, _app, told) = slow(&dir, Duration::from_secs(17));
+    assert_eq!(told["params"]["state"], "running", "{told}");
+    assert_eq!(told["params"]["ours"], true, "{told}");
+    let p = b.pc.lock().unwrap();
+    assert!(p.killed.is_empty() && p.refused.is_empty());
+}
+
+#[test]
+fn an_answer_that_would_come_after_start_s_finds_its_program_ended() {
+    let dir = scratch::temp_dir();
+    let (b, mut app, told) = slow(&dir, Duration::from_secs(40));
+    assert_eq!(told["params"]["state"], "failed", "{told}");
+    {
+        let mut p = b.pc.lock().unwrap();
+        assert_eq!(p.killed, [SPAWNED.pid]);
+        assert!(p.refused.is_empty());
+        let left: Vec<u32> = p.table.iter().map(|x| x.pid).collect();
+        assert_eq!(left, [7000], "the user's own copy is untouched");
+        // Past the time it would have answered.
+        p.elapsed = Duration::from_secs(60);
+    }
+    // Nothing is left to be found running and not the hub's: a start starts it again.
+    let again = app.start(2, SERVICE);
+    assert_eq!(again["result"]["state"], "starting", "{again}");
 }
