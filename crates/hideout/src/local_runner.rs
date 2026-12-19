@@ -204,6 +204,46 @@ pub fn local_services(home: &Path) -> LocalServices {
 mod tests {
     use super::*;
 
+    /// The test's own child, ended and reaped even when an assert fails first.
+    struct Own(std::process::Child);
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// (v1.47, #1864) The real end's success path, on a child this test spawns itself (hidden,
+    /// no console window; it would exit by itself after half a minute). The `Child` handle is
+    /// held throughout, so its pid can be no other program's.
+    #[test]
+    fn the_real_end_ends_the_process_it_is_given() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let system = std::env::var("SystemRoot").unwrap();
+        let mut child = Own(Command::new(Path::new(&system).join(r"System32\ping.exe"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap());
+        let pid = child.0.id();
+        let owner = Owner {
+            pid,
+            created: started_by_pid(pid).unwrap(),
+        };
+        let image = Real.image_of(pid).unwrap();
+        assert!(child.0.try_wait().unwrap().is_none(), "it runs");
+        let wait = Duration::from_secs(10);
+        // The record's path is compared without regard to case.
+        assert_eq!(Real.end(&owner, &image.to_uppercase(), wait), End::Ended);
+        assert_eq!(child.0.wait().unwrap().code(), Some(1));
+        assert_eq!(Real.end(&owner, &image, wait), End::Gone);
+    }
+
     /// (v1.47) The real end checks the open handle before it ends anything. Every case here is
     /// one where it must refuse, so no process is ended: the pid used is this test's own, with a
     /// creation time or a program that is not its own.

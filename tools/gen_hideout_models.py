@@ -18,6 +18,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "schema" / "hideout-v1.json"
 OUT = ROOT / "sdk" / "python" / "hideout_module" / "models.py"
+# Comments written above a type alias, where the alias says less than the contract.
+ALIAS_NOTES = {
+    "Stop": "# Typed Any: the hub is the validator of a service's `stop`, so this SDK does not reject\n"
+    "# a value the hub would (such as \"kill\").\n",
+}
 
 
 def pascal(text):
@@ -127,7 +132,8 @@ class Gen:
         doc = (node.get("description") or "").replace('"""', "'''").strip()
         if "properties" not in node:
             s, a = self.spec(node, name)
-            self.out.append(f"{name} = {a}\n{name.upper()}_SPEC = {s}\n")
+            note = ALIAS_NOTES.get(name, "")
+            self.out.append(f"{note}{name} = {a}\n{name.upper()}_SPEC = {s}\n")
             return
         required = set(node.get("required", ()))
         lines, fields = [], []

@@ -41,13 +41,16 @@
 //!   within its `stop_s` and the quit's own limit. The quit never waits past that limit: a
 //!   service that doesn't stop in time, or still answers afterwards, is one log line and its
 //!   record line is put back so the next start sees it. A hub that crashes stops nothing.
+//! - **A quit during a start (#2102).** A start still under way after half the quit's time is
+//!   taken over: it spawns nothing more, and the quit cleans up as a timed-out start does (ends
+//!   the programs it spawned, or runs the stop commands). No start of that service follows.
 //! - **Bounded, no polling.** A start answers within the call's limit: `running` after one
 //!   health read, or `starting`; then it waits for each command to end or the service to
 //!   answer, asking `health` at growing gaps (250 ms up to 2 s) until `start_s`, and tells the
 //!   caller once with `local.service.state`. A stop answers `stopping` and tells `stopped` the
 //!   same way, bounded by `stop_s`. Nothing runs between calls.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -192,6 +195,23 @@ enum StartRan {
     Down,
     /// A command didn't start (`why`); `any`: an earlier one did.
     NotStarted { why: String, any: bool },
+    /// A quit took the start over ([`LocalServices::quit_one`]): nothing more is this
+    /// thread's to do.
+    Quit,
+}
+
+/// A start under way, as far as a quit needs it (#2102). Whoever takes it out of
+/// [`State::starting`], or sets `settling`, cleans up after it; never both.
+#[derive(Default)]
+struct Starting {
+    /// The programs spawned so far, with the identity read at each spawn.
+    roots: Vec<Root>,
+    /// A command has been spawned.
+    spawned: bool,
+    /// A command is being spawned right now: a quit waits for it, to learn its identity.
+    spawning: bool,
+    /// The commands are over: the start records or cleans up itself, and a quit waits.
+    settling: bool,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +229,10 @@ struct State {
     ours: BTreeMap<Key, Held>,
     /// Starts and stops under way, with the connections to tell when they end.
     busy: HashMap<Key, (Busy, Vec<ConnId>)>,
+    /// The starts under way that are still theirs to finish.
+    starting: HashMap<Key, Starting>,
+    /// Services a quit has dealt with or is dealing with: they are not started again.
+    quitting: HashSet<Key>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,6 +356,8 @@ impl LocalServices {
             state: Mutex::new(State {
                 ours,
                 busy: HashMap::new(),
+                starting: HashMap::new(),
+                quitting: HashSet::new(),
             }),
             idle: std::sync::Condvar::new(),
         }))
@@ -550,7 +576,14 @@ impl LocalServices {
                 drop(st);
                 return self.start(p, conn, answer, tell);
             }
+            if st.quitting.contains(&key) {
+                drop(st);
+                let why = Some("Hideout is quitting".into());
+                answer(state(&s.id, LocalServiceStatus::Failed, false, why));
+                return;
+            }
             st.busy.insert(key.clone(), (Busy::Starting, vec![conn]));
+            st.starting.insert(key.clone(), Starting::default());
             st.ours.insert(
                 key.clone(),
                 Held {
@@ -562,8 +595,15 @@ impl LocalServices {
         }
         answer(state(&s.id, LocalServiceStatus::Starting, true, None));
         let deadline = r.now() + Duration::from_secs(u64::from(s.start_s));
-        let mut roots: Vec<Root> = Vec::new();
-        let ran = self.run_start(s, &address, &programs, deadline, &mut roots);
+        let ran = self.run_start(&key, s, &address, &programs, deadline);
+        // From here this thread records or cleans up, unless a quit took the start over.
+        let roots = match self.0.state.lock().unwrap().starting.get_mut(&key) {
+            Some(starting) => {
+                starting.settling = true;
+                starting.roots.clone()
+            }
+            None => return,
+        };
         let up = ran == StartRan::Up;
         // What answers now is what the hub started (nothing answered before it began).
         let mut owner = if up { r.port_owner(&address) } else { None };
@@ -589,12 +629,13 @@ impl LocalServices {
             if s.stop.ends_process() {
                 // (#2035) No process answers, so none is recorded; but the programs this start
                 // spawned are known by their own identity, read when each was spawned.
-                self.end_roots(s, &roots);
+                self.end_roots(s, &roots, Duration::from_secs(u64::from(s.stop_s)));
             } else {
                 let _ = self.run_stop(s, None);
             }
         }
         let mut st = self.0.state.lock().unwrap();
+        st.starting.remove(&key);
         let conns = st.busy.remove(&key).map(|(_, c)| c).unwrap_or_default();
         self.0.idle.notify_all();
         // (v1.47) The program that answers, kept with its pid and creation time.
@@ -698,20 +739,57 @@ impl LocalServices {
 
     /// Runs the start commands in order, each until it ends or the service answers, then
     /// waits for the service: whether it answered by `deadline`, or which command didn't start.
+    /// Ends early, spawning nothing more, once a quit has taken the start over.
     fn run_start(
         &self,
+        key: &Key,
         s: &LocalService,
         address: &LaunchAddress,
         programs: &[(PathBuf, Vec<String>)],
         deadline: Instant,
-        roots: &mut Vec<Root>,
     ) -> StartRan {
         let r = &self.0.runner;
         let left = || deadline.saturating_duration_since(r.now());
         let answered = |up: bool| if up { StartRan::Up } else { StartRan::Down };
         let mut gap = FIRST_GAP;
+        let taken = || !self.0.state.lock().unwrap().starting.contains_key(key);
         for (n, (program, args)) in programs.iter().enumerate() {
-            let mut child = match r.spawn(program, args) {
+            match self.0.state.lock().unwrap().starting.get_mut(key) {
+                Some(starting) => starting.spawning = true,
+                None => return StartRan::Quit,
+            }
+            let spawned = r.spawn(program, args);
+            // The program is read right now, with the identity, so the two belong together.
+            let root = spawned
+                .as_ref()
+                .ok()
+                .and_then(|c| c.identity())
+                .map(|owner| Root {
+                    owner,
+                    image: r.image_of(owner.pid),
+                });
+            let late = {
+                let mut st = self.0.state.lock().unwrap();
+                let late = match st.starting.get_mut(key) {
+                    Some(starting) => {
+                        starting.spawning = false;
+                        starting.spawned |= spawned.is_ok();
+                        starting.roots.extend(root.clone());
+                        false
+                    }
+                    None => true,
+                };
+                self.0.idle.notify_all();
+                late
+            };
+            if late {
+                // The quit gave up waiting for this spawn: what it brought is cleaned up here.
+                if spawned.is_ok() {
+                    self.clean_up_start(s, root.as_slice(), Duration::from_secs(s.stop_s.into()));
+                }
+                return StartRan::Quit;
+            }
+            let mut child = match spawned {
                 Ok(c) => c,
                 Err(e) => {
                     let why = format!("{} didn't start: {e}", program.display());
@@ -719,14 +797,10 @@ impl LocalServices {
                     return StartRan::NotStarted { why, any: n > 0 };
                 }
             };
-            if let Some(owner) = child.identity() {
-                // The program is read right now, with the identity, so the two belong together.
-                roots.push(Root {
-                    owner,
-                    image: r.image_of(owner.pid),
-                });
-            }
             loop {
+                if taken() {
+                    return StartRan::Quit;
+                }
                 if left().is_zero() {
                     return answered(r.healthy(address, HEALTH_READ));
                 }
@@ -748,6 +822,9 @@ impl LocalServices {
             }
         }
         loop {
+            if taken() {
+                return StartRan::Quit;
+            }
             if r.healthy(
                 address,
                 HEALTH_READ.min(left().max(Duration::from_millis(1))),
@@ -910,17 +987,30 @@ impl LocalServices {
         Ok(claim)
     }
 
-    /// (#2035) A start with `stop = "end"` that failed or ran out of `start_s`: ends each program
-    /// this start spawned (`roots`), by the identity read when it was spawned, within `stop_s`
-    /// together. Each goes through [`Self::end_one`], as the normal end does: its program must be
+    /// What a start that will not finish leaves to clean up, within `limit`: `stop = "end"` ends
+    /// the programs it spawned (`roots`), else the stop commands run. True unless a root could
+    /// not be ended.
+    fn clean_up_start(&self, s: &LocalService, roots: &[Root], limit: Duration) -> bool {
+        if s.stop.ends_process() {
+            self.end_roots(s, roots, limit)
+        } else {
+            self.run_stop_within(s, limit, None)
+        }
+    }
+
+    /// (#2035) A start with `stop = "end"` that failed, ran out of `start_s` or was under way at
+    /// a quit (#2102): ends each program it spawned (`roots`), by the identity read when it was
+    /// spawned, within `limit` together. Each goes through [`Self::end_one`], as the normal end does: its program must be
     /// outside `%SystemRoot%` and the folders an app can write, and the runner ends it only if
     /// its pid, creation time and program path still match. A program that ended by itself, or
     /// whose pid another program took over, is not ended. What a root started in its turn is left
     /// to it (never a tree), and nothing is ended when nothing was spawned.
-    fn end_roots(&self, s: &LocalService, roots: &[Root]) {
+    /// True when every one of them is gone.
+    fn end_roots(&self, s: &LocalService, roots: &[Root], limit: Duration) -> bool {
         let r = &self.0.runner;
-        let deadline = r.now() + Duration::from_secs(u64::from(s.stop_s));
+        let deadline = r.now() + limit;
         let mut ended_any = false;
+        let mut all = true;
         for root in roots {
             let Some(image) = root.image.as_deref() else {
                 log::warn!(
@@ -928,10 +1018,13 @@ impl LocalServices {
                     s.name,
                     root.owner.pid
                 );
+                all = false;
                 continue;
             };
             let left = deadline.saturating_duration_since(r.now());
-            ended_any |= self.end_one(s, &root.owner, image, left);
+            let gone = self.end_one(s, &root.owner, image, left);
+            ended_any |= gone;
+            all &= gone;
         }
         // One bounded read, as the normal end does: a program the root started itself (a launcher's
         // interpreter) may have outlived it, and nothing else would say so.
@@ -949,6 +1042,7 @@ impl LocalServices {
                 }
             }
         }
+        all
     }
 
     /// The end both ways share: the program's path outside every folder it must not be in, then
@@ -1083,6 +1177,7 @@ impl LocalServices {
         let waiting = Instant::now();
         {
             let mut st = self.0.state.lock().unwrap();
+            st.quitting.insert(key.clone());
             // A start still running is waited for (its own `start_s` bounds it, and so does
             // half the quit's time): what it brings up is the hub's, and is stopped below.
             if matches!(st.busy.get(&key), Some((Busy::Starting, _))) {
@@ -1090,6 +1185,30 @@ impl LocalServices {
                     .0
                     .idle
                     .wait_timeout_while(st, within / 2, |s| s.busy.contains_key(&key))
+                    .unwrap();
+                st = g;
+                // Still under way (#2102): a program being spawned is waited for, then the
+                // start is taken over. One already recording or cleaning up is waited for.
+                let left = within.saturating_sub(waiting.elapsed());
+                let (g, _) = self
+                    .0
+                    .idle
+                    .wait_timeout_while(st, left / 2, |s| {
+                        s.starting.get(&key).is_some_and(|x| x.spawning)
+                    })
+                    .unwrap();
+                st = g;
+                if st.starting.get(&key).is_some_and(|x| !x.settling) {
+                    let starting = st.starting.remove(&key).unwrap_or_default();
+                    drop(st);
+                    let left = within.saturating_sub(waiting.elapsed());
+                    return self.quit_start(&key, s, starting, left);
+                }
+                let left = within.saturating_sub(waiting.elapsed());
+                let (g, _) = self
+                    .0
+                    .idle
+                    .wait_timeout_while(st, left, |s| s.busy.contains_key(&key))
                     .unwrap();
                 st = g;
             }
@@ -1140,6 +1259,40 @@ impl LocalServices {
         } else {
             log::warn!(
                 "local services: {} did not stop at the quit; its record line is kept",
+                s.name
+            );
+            QuitStop::Failed
+        }
+    }
+
+    /// (#2102) The quit's end of a start it took over: what that start spawned is cleaned up
+    /// as when it runs out of `start_s`, within `limit`, and its record line goes.
+    fn quit_start(
+        &self,
+        key: &Key,
+        s: &LocalService,
+        starting: Starting,
+        limit: Duration,
+    ) -> QuitStop {
+        // A moment even when the quit's time is spent, so what must be done is still asked.
+        let limit = limit
+            .min(Duration::from_secs(u64::from(s.stop_s)))
+            .max(Duration::from_millis(100));
+        let done = !starting.spawned || self.clean_up_start(s, &starting.roots, limit);
+        let mut st = self.0.state.lock().unwrap();
+        st.busy.remove(key);
+        self.0.idle.notify_all();
+        if done {
+            st.ours.remove(key);
+            self.save(&st);
+            log::info!(
+                "local services: {}: its start was cut off at the quit",
+                s.name
+            );
+            QuitStop::Stopped
+        } else {
+            log::warn!(
+                "local services: {}: its start was cut off at the quit, but not all it spawned was ended",
                 s.name
             );
             QuitStop::Failed
