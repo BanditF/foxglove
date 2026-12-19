@@ -1126,6 +1126,27 @@ fn is_tight(n: &Node, d: &Draw) -> bool {
     n.kind == "column" && d.props(n).get("gap").and_then(Value::as_str) == Some("tight")
 }
 
+/// (v1.53) How wide a tight column in `row` may be, so that its words wrap under its picture and
+/// leave its neighbours their room: the picture's `width`; without one, that of the first such
+/// column beside it, else an even share of the row. `None` for any other node.
+fn tile_width(ui: &Ui, c: &Node, row: &Node, d: &Draw) -> Option<f32> {
+    if !is_tight(c, d) || d.view.cards.is_pending(&c.id) {
+        return None;
+    }
+    let picture = |c: &Node| {
+        let images = c.children.iter().filter(|i| i.kind == "image");
+        images.filter_map(|i| f(&d.props(i), "width")).next()
+    };
+    let beside = || {
+        let tiles = row.children.iter().filter(|c| is_tight(c, d));
+        tiles.filter_map(picture).next()
+    };
+    let of = row.children.len();
+    let gaps = ui.spacing().item_spacing.x * of.saturating_sub(1) as f32;
+    let share = (ui.max_rect().width() - gaps) / of.max(1) as f32;
+    Some(picture(c).or_else(beside).map_or(share, |w| w as f32))
+}
+
 /// (v1.53) After a tight column that has a sibling below it, one more of the style's gaps, so
 /// what belongs together stands closer than what does not. Only a vertical stack calls this.
 fn gap_after(ui: &mut Ui, c: &Node, last: bool, gap: f32, d: &Draw) {
@@ -1346,7 +1367,16 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
             ui.horizontal_wrapped(|ui| {
                 for c in &n.children {
                     line_for(ui, c, d);
-                    node(ui, c, d);
+                    match tile_width(ui, c, n, d) {
+                        Some(width) => {
+                            let room = width.min(ui.available_size_before_wrap().x);
+                            ui.vertical(|ui| {
+                                ui.set_max_width(room);
+                                node(ui, c, d);
+                            });
+                        }
+                        None => node(ui, c, d),
+                    }
                 }
             });
             d.beside = outer;

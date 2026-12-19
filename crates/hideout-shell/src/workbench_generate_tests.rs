@@ -301,16 +301,16 @@ impl Bench {
         (node.role(), node.label().unwrap_or_default().to_string())
     }
 
-    /// **Show 6 more** pressed from the keyboard, then the app's next page, where all 30 tiles
-    /// are shown and the button is gone.
-    fn gen_show_the_last(&mut self) {
-        let more = self.gen_role_node(Role::Button, "Show 6 more");
+    /// `label`'s Show more pressed from the keyboard, then the app's next page, `next`. The
+    /// page comes as a new registration: the focus lasts because the node ids don't change.
+    fn gen_show_more(&mut self, label: &str, next: &str) {
+        let more = self.gen_role_node(Role::Button, label);
         self.gen_press(Ak::Focus, more);
-        assert_eq!(self.gen_focused().1, "Show 6 more");
+        assert_eq!(self.gen_focused().1, label);
         self.gen_key(egui::Key::Enter);
         let params = serde_json::from_value(json!({"instance": "i1", "panels": [
             {"id": PAGE, "slot": "page", "title": "Workbench", "icon": "chat",
-             "tree": self.v["own"]["page_gallery_all"]}]}))
+             "tree": self.v["own"][next]}]}))
         .unwrap();
         self.router.push(Inbound::Register {
             call: 2,
@@ -326,12 +326,22 @@ impl Bench {
     }
 }
 
+/// (#1875) An earlier Show more stays, and keeps the keyboard.
+#[test]
+fn an_earlier_show_more_keeps_the_focus() {
+    let mut b = shown("showmore-early", "page_gallery_long", "list_gallery", TALL);
+    assert!(b.said().iter().any(|l| l == "Showing 24 of 60."));
+    b.gen_show_more("Show 24 more", "page_gallery_long_more");
+    assert!(b.said().iter().any(|l| l == "Showing 48 of 60."));
+    assert_eq!(b.gen_focused(), (Role::Button, "Show 12 more".to_string()));
+}
+
 /// (#1875) The last Show more removes its own button: the keyboard goes to the count line.
 #[test]
 fn the_last_show_more_leaves_the_focus_on_the_count_line() {
     let mut b = shown("showmore", "page_gallery_more", "list_gallery", TALL);
     assert!(b.said().iter().any(|l| l == "Showing 24 of 30."));
-    b.gen_show_the_last();
+    b.gen_show_more("Show 6 more", "page_gallery_all");
     assert!(
         !b.said().iter().any(|l| l == "Show 6 more"),
         "{:?}",
@@ -343,25 +353,40 @@ fn the_last_show_more_leaves_the_focus_on_the_count_line() {
     );
 }
 
-/// (#1875) Each tile's title line, as drawn, is one line no wider than its picture.
+/// (#1875) Each tile's title, as drawn, is whole and no wider than its picture: a long one
+/// wraps under it, also in a tile without a picture, and every picture keeps its size.
 #[test]
-fn a_tiles_title_line_stands_on_one_line() {
-    let b = shown("oneline", "page_gallery", "list_gallery", REVIEW);
-    let update = b.out.platform_output.accesskit_update.as_ref().unwrap();
-    let mut titles = Vec::new();
-    title_lines(&b.v["own"]["page_gallery"], &mut titles);
-    assert_eq!(titles.len(), 8);
-    for t in titles {
-        let (_, node) = update
-            .nodes
-            .iter()
-            .find(|(_, n)| {
-                n.role() == Role::Label && (n.value() == Some(&t) || n.label() == Some(&t))
-            })
-            .unwrap_or_else(|| panic!("{t:?} is not drawn"));
-        let at = node.bounds().unwrap();
-        assert!(at.height() < 26.0, "{t:?}: {at:?}");
-        assert!(at.width() <= 160.5, "{t:?}: {at:?}");
+fn a_tiles_title_wraps_under_its_picture() {
+    for (own, size) in [
+        ("page_gallery", REVIEW),
+        ("page_gallery_titles", REVIEW),
+        ("page_gallery_titles", NARROW),
+    ] {
+        let b = shown("wrap", own, "list_gallery", size);
+        let update = b.out.platform_output.accesskit_update.as_ref().unwrap();
+        let bounds = |role: Role, t: &str| {
+            let found: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == role && (n.value() == Some(t) || n.label() == Some(t)))
+                .map(|(_, n)| n.bounds().unwrap())
+                .collect();
+            assert!(!found.is_empty(), "{own}: {t:?} is not drawn");
+            found
+        };
+        let mut titles = Vec::new();
+        title_lines(&b.v["own"][own], &mut titles);
+        assert!(titles.len() >= 4, "{own}");
+        for t in &titles {
+            for at in bounds(Role::Label, t) {
+                assert!(at.width() <= 160.5, "{own}: {t:?}: {at:?}");
+            }
+        }
+        // A landscape picture is as wide as a tile.
+        if own == "page_gallery_titles" {
+            let wide = bounds(Role::Image, &"W".repeat(60))[0];
+            assert!((wide.width() - 160.0).abs() < 1.0, "{wide:?}");
+        }
     }
 }
 
@@ -456,10 +481,24 @@ fn renders_pictures_and_videos_for_review() {
         };
         save_png(&format!("g5-wb-gallery-focus-100-{tag}.png"), w, h, rgba);
     }
+    // The longest titles, wrapped under their tiles.
+    let mut b = shown("png-titles", "page_gallery_titles", "list_gallery", REVIEW);
+    if !draw_for_review("g5-wb-gallery-titles", &mut b) {
+        return;
+    }
+    let mut b = shown(
+        "png-narrow-titles",
+        "page_gallery_titles",
+        "list_gallery",
+        NARROW,
+    );
+    if !draw_narrow("g5-narrow-wb-gallery-titles", &mut b) {
+        return;
+    }
     // The count line holding the focus after the last Show more removed its button.
     let size = (REVIEW.0, 2600);
     let mut b = shown("png-showmore", "page_gallery_more", "list_gallery", size);
-    b.gen_show_the_last();
+    b.gen_show_more("Show 6 more", "page_gallery_all");
     if !draw_for_review("g5-wb-gallery-show-more-focus", &mut b) {
         return;
     }

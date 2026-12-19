@@ -598,7 +598,17 @@ fn check_tree(what: &str, tree: &Value) {
                 assert!(n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()));
             }
             // (#1875) The count line is a status line with no label: its words are its name.
-            "value" if n["id"] == page::COUNT => assert!(n["props"]["live"] == true, "{what}: {n}"),
+            "value" if n["id"] == page::COUNT => {
+                assert!(n["props"]["live"] == true, "{what}: {n}");
+                assert!(n["props"].get("label").is_none(), "{what}: {n}");
+                let words: Vec<&str> = n["props"]["value"].as_str().unwrap().split(' ').collect();
+                let number = |w: &str| w.parse::<usize>().is_ok();
+                assert!(
+                    matches!(words[..], ["Showing", a, "of", b]
+                        if number(a) && b.strip_suffix('.').is_some_and(number)),
+                    "{what}: {n}"
+                );
+            }
             "image" | "choice" | "value" => assert!(
                 n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()),
                 "{what}: {n}"
@@ -1111,9 +1121,9 @@ fn show_and_order_are_choices_and_a_kind_with_none_says_so() {
     // A video's tile is its poster; without one, only its caption.
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(2))).is_some());
     assert!(find(&page, &format!("wb-gen-t-{}-img", jid(4))).is_none());
-    // (contract 1.53) A tile with a picture keeps its caption close; a lone caption is plain.
+    // (contract 1.53) A tile keeps its lines close, with a picture or without.
     let tile = |n| find(&page, &format!("wb-gen-t-{}", jid(n))).unwrap()["props"]["gap"].clone();
-    assert_eq!((tile(2), tile(4)), (json!("tight"), Value::Null));
+    assert_eq!((tile(2), tile(4)), (json!("tight"), json!("tight")));
     assert_eq!(
         text_of(
             find(&page, &format!("wb-gen-t-{}-cap", jid(2))).unwrap(),
@@ -2454,8 +2464,8 @@ fn the_section_and_pages_follow_the_focus_order_of_the_plan() {
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
-/// (#1875) A tile's first caption line is its job's title, cut to one line, and the picture is
-/// named by the same words.
+/// (#1875) A tile's first caption line is its job's whole title, and the picture is named by
+/// the same words.
 #[test]
 fn every_tile_shows_its_title_above_the_size_and_is_named_by_it() {
     let long = "Mountains in morning light over a very still lake";
@@ -2487,35 +2497,47 @@ fn every_tile_shows_its_title_above_the_size_and_is_named_by_it() {
             Some(img) => assert_eq!(img["props"]["label"], shown.as_str(), "{title}"),
             None => assert_eq!(n, 3),
         }
-        if title == long {
-            let start = shown
-                .strip_suffix('\u{2026}')
-                .expect("cut with an ellipsis");
-            assert!(title.starts_with(start) && start.len() > 10, "{shown:?}");
-        } else {
-            assert_eq!(shown, title);
-        }
+        assert_eq!(shown, title);
     }
     check_tree("tile-title", &page);
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
+/// A tile past the list's rows opens its picture larger, which is then the only place but the
+/// tile that has its title: both say all of it.
 #[test]
-fn a_tile_line_is_cut_to_the_tile_whatever_its_letters() {
-    assert_eq!(page::tile_line("A red fox at dawn"), "A red fox at dawn");
-    assert_eq!(page::tile_line("Picture"), "Picture");
-    let wide = page::tile_line(&"W".repeat(60));
-    let thin = page::tile_line(&"i".repeat(60));
-    let han = page::tile_line(&"\u{5c71}".repeat(60));
-    for cut in [&wide, &thin, &han] {
-        assert!(cut.ends_with('\u{2026}'), "{cut:?}");
-    }
-    assert!(wide.chars().count() < han.chars().count() + 3);
-    assert!(thin.chars().count() > 2 * wide.chars().count());
-    // Already cut once, at 60 characters: one ellipsis, and no space before it.
-    let again = page::tile_line("Mountains in morning light over a very still\u{2026}");
-    assert_eq!(again.matches('\u{2026}').count(), 1);
-    assert!(!again.contains(" \u{2026}"), "{again:?}");
+fn a_tile_past_the_lists_rows_says_its_whole_title() {
+    let long = "Mountains in morning light over a very still lake";
+    let mut r = rig("tile-past", Some(Setup::Installed), |w, jobs| {
+        put(w, jobs, picture(1, long, 800, 450));
+        for k in 2..=101 {
+            put(w, jobs, picture(k, &format!("Picture number {k}"), 64, 64));
+        }
+    });
+    r.visible();
+    r.page_event(1, "wb-gen-order", "change", json!("Oldest first"));
+    let page = r.page();
+    let id = format!("wb-gen-t-{}", jid(1));
+    let img = find(&page, &format!("{id}-img")).expect("a thumbnail");
+    assert!(img["props"].get("opens").is_none(), "{img}");
+    assert_eq!(img["props"]["label"], long);
+    let line = find(&page, &format!("{id}-title")).unwrap();
+    assert_eq!(text_of(line, "text"), long);
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+/// Show more takes the keyboard to the count line only on the press that removes it.
+#[test]
+fn only_the_last_show_more_moves_the_focus() {
+    let mut r = rig("more-focus", Some(Setup::Installed), gallery(60));
+    let page = r.page();
+    let more = find(&page, "wb-gen-more").unwrap();
+    assert!(more["props"].get("focus_after").is_none(), "{more}");
+    r.page_event(1, "wb-gen-more", "click", Value::Null);
+    let page = r.page();
+    let more = find(&page, "wb-gen-more").unwrap();
+    assert_eq!(more["props"]["focus_after"], "wb-gen-count");
+    let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
 #[test]
@@ -2814,6 +2836,34 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
     keep_assets(&out, &mut assets);
     keep_assets(&r.visible(), &mut assets);
     own.insert("page_gallery_all".into(), r.page());
+    let _ = std::fs::remove_dir_all(&r.w.root);
+
+    // Sixty results, before and after a Show more that leaves more to come.
+    let mut r = case("long", Some(Setup::Installed), &|w, j| {
+        for k in 1..=60u64 {
+            put(w, j, picture(k, &format!("Picture number {k}"), 640, 640));
+        }
+    });
+    let out = r.visible();
+    keep_assets(&out, &mut assets);
+    own.insert("page_gallery_long".into(), r.page());
+    let out = r.page_event(1, "wb-gen-more", "click", Value::Null);
+    keep_assets(&out, &mut assets);
+    keep_assets(&r.visible(), &mut assets);
+    own.insert("page_gallery_long_more".into(), r.page());
+    let _ = std::fs::remove_dir_all(&r.w.root);
+
+    // Titles as long as they come, with a picture and without one.
+    let mut r = case("titles", Some(Setup::Installed), &|w, j| {
+        let long = "A lighthouse on a cliff at dusk, with gulls over the water";
+        put(w, j, picture(1, long, 450, 800));
+        put(w, j, picture(2, &"W".repeat(60), 800, 450));
+        put(w, j, video(3, long, 5, true, false));
+        put(w, j, picture(4, "Teacups on a shelf", 640, 640));
+    });
+    let out = r.visible();
+    keep_assets(&out, &mut assets);
+    own.insert("page_gallery_titles".into(), r.page());
     let _ = std::fs::remove_dir_all(&r.w.root);
 
     // Pictures only, Show = Videos.
