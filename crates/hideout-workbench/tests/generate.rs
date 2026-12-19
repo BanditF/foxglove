@@ -597,6 +597,8 @@ fn check_tree(what: &str, tree: &Value) {
                 assert!(n["props"].get("a11y_label").is_none(), "{what}: {n}");
                 assert!(n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()));
             }
+            // (#1875) The count line is a status line with no label: its words are its name.
+            "value" if n["id"] == page::COUNT => assert!(n["props"]["live"] == true, "{what}: {n}"),
             "image" | "choice" | "value" => assert!(
                 n["props"]["label"].as_str().is_some_and(|l| !l.is_empty()),
                 "{what}: {n}"
@@ -1025,7 +1027,7 @@ fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
     let sec = find(&page, "wb-gen").unwrap();
     assert_eq!(tiles(&page).len(), 24);
     assert_eq!(
-        text_of(find(sec, "wb-gen-count").unwrap(), "text"),
+        text_of(find(sec, "wb-gen-count").unwrap(), "value"),
         "Showing 24 of 30."
     );
     let more = find(sec, "wb-gen-more").unwrap();
@@ -1053,7 +1055,7 @@ fn the_gallery_holds_24_tiles_then_show_more_adds_24() {
     assert_eq!(tiles(&page).len(), 30);
     assert!(find(&page, "wb-gen-more").is_none());
     assert_eq!(
-        text_of(find(&page, "wb-gen-count").unwrap(), "text"),
+        text_of(find(&page, "wb-gen-count").unwrap(), "value"),
         "Showing 30 of 30."
     );
     assert_eq!(r.assets().len(), 30);
@@ -2452,6 +2454,70 @@ fn the_section_and_pages_follow_the_focus_order_of_the_plan() {
     let _ = std::fs::remove_dir_all(&r.w.root);
 }
 
+/// (#1875) A tile's first caption line is its job's title, cut to one line, and the picture is
+/// named by the same words.
+#[test]
+fn every_tile_shows_its_title_above_the_size_and_is_named_by_it() {
+    let long = "Mountains in morning light over a very still lake";
+    let mut r = rig("tile-title", Some(Setup::Installed), |w, jobs| {
+        put(w, jobs, picture(1, "A red fox at dawn", 640, 640));
+        put(w, jobs, picture(2, long, 800, 450));
+        // No poster: the tile is its two lines.
+        put(w, jobs, video(3, "Fox in snow", 5, true, false));
+    });
+    r.visible();
+    let page = r.page();
+    for (n, title) in [(1, "A red fox at dawn"), (2, long), (3, "Fox in snow")] {
+        let id = format!("wb-gen-t-{}", jid(n));
+        let tile = find(&page, &id).unwrap();
+        let kids: Vec<&str> = tile["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        let line = find(tile, &format!("{id}-title")).expect("a title line");
+        let shown = text_of(line, "text");
+        assert_eq!(line["props"]["tone"], "off");
+        assert_eq!(
+            kids[kids.len() - 2..],
+            [format!("{id}-title"), format!("{id}-cap")]
+        );
+        match find(tile, &format!("{id}-img")) {
+            Some(img) => assert_eq!(img["props"]["label"], shown.as_str(), "{title}"),
+            None => assert_eq!(n, 3),
+        }
+        if title == long {
+            let start = shown
+                .strip_suffix('\u{2026}')
+                .expect("cut with an ellipsis");
+            assert!(title.starts_with(start) && start.len() > 10, "{shown:?}");
+        } else {
+            assert_eq!(shown, title);
+        }
+    }
+    check_tree("tile-title", &page);
+    let _ = std::fs::remove_dir_all(&r.w.root);
+}
+
+#[test]
+fn a_tile_line_is_cut_to_the_tile_whatever_its_letters() {
+    assert_eq!(page::tile_line("A red fox at dawn"), "A red fox at dawn");
+    assert_eq!(page::tile_line("Picture"), "Picture");
+    let wide = page::tile_line(&"W".repeat(60));
+    let thin = page::tile_line(&"i".repeat(60));
+    let han = page::tile_line(&"\u{5c71}".repeat(60));
+    for cut in [&wide, &thin, &han] {
+        assert!(cut.ends_with('\u{2026}'), "{cut:?}");
+    }
+    assert!(wide.chars().count() < han.chars().count() + 3);
+    assert!(thin.chars().count() > 2 * wide.chars().count());
+    // Already cut once, at 60 characters: one ellipsis, and no space before it.
+    let again = page::tile_line("Mountains in morning light over a very still\u{2026}");
+    assert_eq!(again.matches('\u{2026}').count(), 1);
+    assert!(!again.contains(" \u{2026}"), "{again:?}");
+}
+
 #[test]
 fn only_the_listed_values_are_live_and_nothing_changes_per_step() {
     let mut r = rig("live", Some(Setup::Installed), |w, jobs| {
@@ -2470,7 +2536,7 @@ fn only_the_listed_values_are_live_and_nothing_changes_per_step() {
         }
     }
     walk(find(&r.page(), "wb-gen").unwrap(), &mut live);
-    assert_eq!(live, ["wb-gen-now"]);
+    assert_eq!(live, ["wb-gen-now", "wb-gen-count"]);
     r.open(10, &jid(2));
     r.job_event(11, &jid(2), "wb-job-delete");
     let mut live = Vec::new();
@@ -2743,6 +2809,11 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
     let out = r.visible();
     keep_assets(&out, &mut assets);
     own.insert("page_gallery_more".into(), r.page());
+    // Show 6 more pressed: all 30, and no button left.
+    let out = r.page_event(1, "wb-gen-more", "click", Value::Null);
+    keep_assets(&out, &mut assets);
+    keep_assets(&r.visible(), &mut assets);
+    own.insert("page_gallery_all".into(), r.page());
     let _ = std::fs::remove_dir_all(&r.w.root);
 
     // Pictures only, Show = Videos.

@@ -7,8 +7,8 @@
 //! ever has [`Surface::NORMAL`]; a private surface is one value, made later (G10b), and the tests
 //! list every control behind it.
 //!
-//! Every control's words are its accessible name. A picture is named by its job's title, and its
-//! caption is visible text beside it. Nothing here says a number or a time it doesn't have.
+//! Every control's words are its accessible name. A tile's picture is named by the title line
+//! under it (its job's title, cut to one line), and its caption is visible text beside it. Nothing here says a number or a time it doesn't have.
 
 use serde_json::{json, Value};
 
@@ -203,6 +203,44 @@ pub fn title_of(surface: &Surface, jobs: &[Job], job: &Job) -> String {
     }
 }
 
+/// The room of a tile's title line, in hundredths of the text's size: [`TILE_WIDTH`] is about
+/// 11.4 of them.
+const LINE_ROOM: u32 = 1100;
+
+/// The most a letter takes of [`LINE_ROOM`], by its kind. The hub has no one-line text, so the
+/// line is cut here, on the generous side.
+fn letter_width(c: char) -> u32 {
+    match c {
+        ' ' | 'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 28,
+        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | '/' => 42,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '\u{2026}' => 95,
+        'A'..='Z' | '&' => 72,
+        c if c.is_ascii() => 58,
+        c if u32::from(c) >= 0x1f000 => 140,
+        c if u32::from(c) >= 0x1100 => 105,
+        _ => 72,
+    }
+}
+
+/// A job's title as a tile says it: one line under its picture, ending "\u{2026}" when cut. The
+/// picture is named by the same words.
+pub fn tile_line(title: &str) -> String {
+    if title.chars().map(letter_width).sum::<u32>() <= LINE_ROOM {
+        return title.to_string();
+    }
+    let mut room = LINE_ROOM - letter_width('\u{2026}');
+    let cut: String = title
+        .chars()
+        .take_while(|c| {
+            let w = letter_width(*c);
+            let fits = w <= room;
+            room = if fits { room - w } else { 0 };
+            fits
+        })
+        .collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
 /// The caption of a result (S9).
 pub fn caption(job: &Job) -> String {
     match job.kind {
@@ -367,7 +405,12 @@ pub fn section(surface: &Surface, v: &SectionView) -> Value {
         return with_children(node("column", SECTION, json!({})), kids);
     }
     let n = v.shown.min(wanted.len());
-    kids.push(toned(COUNT, words::count(n, wanted.len()), "off"));
+    // Live, so the last Show more can leave it the keyboard when its button goes (#1875).
+    kids.push(node(
+        "value",
+        COUNT,
+        json!({"value": words::count(n, wanted.len()), "tone": "off", "live": true}),
+    ));
     let tiles: Vec<Value> = wanted
         .iter()
         .take(n)
@@ -397,13 +440,14 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
     let id = format!("wb-gen-t-{}", job.id);
     let mut kids = Vec::new();
     // A tile with no thumbnail (a video with no poster, a file that can't be shown, one not made
-    // yet) is its caption, never an empty box.
+    // yet) is its two lines, never an empty box.
+    let line = tile_line(&title_of(surface, v.jobs, job));
     let mut column = json!({});
     if let Some(t) = (v.thumb)(job) {
         // (contract 1.53) The caption stands close to its picture.
         column = json!({"gap": "tight"});
         let mut props = json!({"hash": t.hash, "aspect": aspect(t.width, t.height),
-                               "width": TILE_WIDTH, "label": title_of(surface, v.jobs, job)});
+                               "width": TILE_WIDTH, "label": line});
         // (contract 1.49) `opens` takes a click or Enter on the picture to the job's page, as
         // its list row does. Only for a job the list holds (its newest [`ROWS`]): a tile past
         // them keeps opening its picture larger, since the hub has no row to open.
@@ -412,6 +456,7 @@ fn tile(surface: &Surface, v: &SectionView, job: &Job) -> Value {
         }
         kids.push(node("image", format!("{id}-img"), props));
     }
+    kids.push(toned(format!("{id}-title"), line, "off"));
     kids.push(toned(format!("{id}-cap"), caption(job), "off"));
     with_children(node("column", id, column), kids)
 }

@@ -279,6 +279,104 @@ fn draw_narrow(name: &str, b: &mut Bench) -> bool {
     true
 }
 
+impl Bench {
+    /// One key, pressed and settled.
+    fn gen_key(&mut self, key: egui::Key) {
+        let event = Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let input = input(self.size.0 as f32, self.size.1 as f32, vec![event]);
+        self.out = self.ctx.run(input, |c| self.hub.frame(c));
+        self.frames();
+    }
+
+    fn gen_focused(&self) -> (Role, String) {
+        let update = self.out.platform_output.accesskit_update.as_ref().unwrap();
+        let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
+        let (_, node) = node.expect("the focus is on a node");
+        (node.role(), node.label().unwrap_or_default().to_string())
+    }
+
+    /// **Show 6 more** pressed from the keyboard, then the app's next page, where all 30 tiles
+    /// are shown and the button is gone.
+    fn gen_show_the_last(&mut self) {
+        let more = self.gen_role_node(Role::Button, "Show 6 more");
+        self.gen_press(Ak::Focus, more);
+        assert_eq!(self.gen_focused().1, "Show 6 more");
+        self.gen_key(egui::Key::Enter);
+        let params = serde_json::from_value(json!({"instance": "i1", "panels": [
+            {"id": PAGE, "slot": "page", "title": "Workbench", "icon": "chat",
+             "tree": self.v["own"]["page_gallery_all"]}]}))
+        .unwrap();
+        self.router.push(Inbound::Register {
+            call: 2,
+            module: APP.into(),
+            name: "Workbench".into(),
+            declared: None,
+            actions: None,
+            params,
+        });
+        for _ in 0..6 {
+            self.frames();
+        }
+    }
+}
+
+/// (#1875) The last Show more removes its own button: the keyboard goes to the count line.
+#[test]
+fn the_last_show_more_leaves_the_focus_on_the_count_line() {
+    let mut b = shown("showmore", "page_gallery_more", "list_gallery", TALL);
+    assert!(b.said().iter().any(|l| l == "Showing 24 of 30."));
+    b.gen_show_the_last();
+    assert!(
+        !b.said().iter().any(|l| l == "Show 6 more"),
+        "{:?}",
+        b.said()
+    );
+    assert_eq!(
+        b.gen_focused(),
+        (Role::Status, "Showing 30 of 30.".to_string())
+    );
+}
+
+/// (#1875) Each tile's title line, as drawn, is one line no wider than its picture.
+#[test]
+fn a_tiles_title_line_stands_on_one_line() {
+    let b = shown("oneline", "page_gallery", "list_gallery", REVIEW);
+    let update = b.out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut titles = Vec::new();
+    title_lines(&b.v["own"]["page_gallery"], &mut titles);
+    assert_eq!(titles.len(), 8);
+    for t in titles {
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == Role::Label && (n.value() == Some(&t) || n.label() == Some(&t))
+            })
+            .unwrap_or_else(|| panic!("{t:?} is not drawn"));
+        let at = node.bounds().unwrap();
+        assert!(at.height() < 26.0, "{t:?}: {at:?}");
+        assert!(at.width() <= 160.5, "{t:?}: {at:?}");
+    }
+}
+
+fn title_lines(node: &Value, out: &mut Vec<String>) {
+    if node["id"]
+        .as_str()
+        .is_some_and(|i| i.starts_with("wb-gen-t-") && i.ends_with("-title"))
+    {
+        out.extend(node["props"]["text"].as_str().map(str::to_string));
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        title_lines(child, out);
+    }
+}
+
 #[test]
 fn renders_pictures_and_videos_for_review() {
     for (file, own, list) in PAGES {
@@ -357,6 +455,13 @@ fn renders_pictures_and_videos_for_review() {
             return;
         };
         save_png(&format!("g5-wb-gallery-focus-100-{tag}.png"), w, h, rgba);
+    }
+    // The count line holding the focus after the last Show more removed its button.
+    let size = (REVIEW.0, 2600);
+    let mut b = shown("png-showmore", "page_gallery_more", "list_gallery", size);
+    b.gen_show_the_last();
+    if !draw_for_review("g5-wb-gallery-show-more-focus", &mut b) {
+        return;
     }
     let mut b = shown("png-narrow-gallery", "page_gallery", "list_gallery", NARROW);
     if !draw_narrow("g5-narrow-wb-gallery", &mut b) {
