@@ -132,7 +132,7 @@ SCRIPT_ALLOW = {
     ('scripts/lab/sitting.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
     ('scripts/release-test.ps1', "Start-Process -FilePath $p -ArgumentList '--tray'"): 'gives the user app back: ' + WIN,
     ('scripts/lab/quiet-launch-proof.ps1', 'cmd.exe /c ping'): 'the proof itself: a console grandchild that must not show',
-    ('scripts/run_limited.py', 'proc = subprocess.Popen(command)'): "the gate's test runs, on the gate's own console (#2093)",
+    ('scripts/run_limited.py', 'proc = subprocess.Popen(command, start_new_session='): "the gate's test runs, on the gate's own console (#2093)",
 }
 
 

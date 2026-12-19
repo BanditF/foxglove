@@ -7,6 +7,7 @@ SECONDS (a slow or very busy machine). The limit is for the run alone: build fir
 (`cargo test --no-run`), so compiling never counts against it.
 """
 import os
+import signal
 import subprocess
 import sys
 
@@ -18,12 +19,17 @@ def kill_tree(proc):
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     else:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     proc.wait()
 
 
 def run(seconds, command):
-    proc = subprocess.Popen(command)  # same console and handles: output goes where the gate's goes
+    # same console and handles: output goes where the gate's goes. Off Windows the command leads its
+    # own process group, so the limit can kill what it started too.
+    proc = subprocess.Popen(command, start_new_session=sys.platform != 'win32')
     try:
         return proc.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
