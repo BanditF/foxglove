@@ -111,7 +111,8 @@ try {
         Step 'HA6' 'old H5: the keyboard keeps the gold it follows' { python scripts/lab/wallpaper_check.py gold }
         Step 'HA4' 'lights follow the wallpaper (test hook)' { python scripts/lab/wallpaper_follow.py --app $LabApp --lab $Lab }
         # HA1: the devlog listener (bounded), Diagnostics on, the GAME layer on.
-        $devlog = 'C:\Users\fuchs\bandit-wallpapers\tools\devlog.py'
+        $wallpapers = if ($env:BANDIT_WALLPAPERS) { $env:BANDIT_WALLPAPERS } else { Join-Path $env:USERPROFILE 'bandit-wallpapers' }
+        $devlog = Join-Path $wallpapers 'tools\devlog.py'
         $listener = $null
         if (Test-Path -LiteralPath $devlog) {
             $listener = Start-Process python -ArgumentList @('-I', $devlog, '--minutes', '6', '--idle', '3') -PassThru -WindowStyle Hidden

@@ -42,7 +42,7 @@ refused. Without `--apply`, it only reads and prints what it would write (`WOULD
 Build it once in a worktree on the PR's commit, with your own pool target dir:
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'C:\Users\fuchs\splitkeeb\worktrees\_targets\pool-N'
+$env:CARGO_TARGET_DIR = 'C:\Users\you\splitkeeb\worktrees\_targets\pool-N'
 cargo build -p foxglove-via --features via-writes --example via_write_test
 $t = "$env:CARGO_TARGET_DIR\debug\examples\via_write_test.exe"
 ```

@@ -6,7 +6,7 @@
 #   scripts/merge-pr.sh fox-rm 124 release/0.1
 #
 # Steps: retarget the PR to <base> if it is stacked on another branch, check out the PR
-# head detached in C:\Users\fuchs\splitkeeb\worktrees\<worktree>, merge <base> in, run
+# head detached in <workspace>\worktrees\<worktree>, merge <base> in, run
 # scripts/check.ps1 (which takes its own build slot), push the merge to the PR branch,
 # `gh pr merge --squash` (one squash commit per PR), then run clean-worktrees.ps1 -Apply.
 # The local check.ps1 is the only merge gate here; GitHub cloud checks are advisory and are not waited for.
@@ -18,9 +18,13 @@ set -u
 wt=${1:?worktree}; n=${2:?PR}; base=${3:?base}
 R=BanditF/foxglove
 # Where the worktrees are: FOXGLOVE_WORKTREES, else tools/local.toml (scripts/local_config.py),
-# else this PC's folder.
+# else `worktrees` beside the main checkout.
 WT_ROOT=${FOXGLOVE_WORKTREES:-$(python "$(dirname "$0")/local_config.py" get worktrees.root 2>/dev/null)}
-WT_ROOT=${WT_ROOT:-/c/Users/fuchs/splitkeeb/worktrees}
+if [ -z "$WT_ROOT" ]; then
+  gd=$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir) && ws=$(cd "$gd/../.." && pwd) ||
+    { echo "cannot find the main checkout; set FOXGLOVE_WORKTREES" >&2; exit 1; }
+  WT_ROOT=$ws/worktrees
+fi
 WT_ROOT=$(cygpath -u "$WT_ROOT" 2>/dev/null || echo "$WT_ROOT")
 LOGS=${MERGE_PR_LOGS:-$WT_ROOT/.merge-logs}
 mkdir -p "$LOGS"

@@ -1,7 +1,7 @@
 """Mockups for the Hideout supervisor's states (#966). Python + Pillow, no app code.
 
 Run: python docs/design/mockups/hideout_supervisor_mockups.py [out_dir]
-Writes ux-supervisor-proposed-*.png (default: C:/Users/fuchs/splitkeeb/review/hideout-supervisor)
+Writes ux-supervisor-proposed-*.png (default: <workspace>/review/hideout-supervisor)
 and fails if any drawn label is under 4.5:1. Reuses the tab mockups' helpers and hideout-shell's
 DARK tokens (hideout_tabs_mockups.py).
 """
@@ -14,7 +14,11 @@ import hideout_tabs_mockups as m  # noqa: E402
 from hideout_tabs_mockups import (ACCENT, BG, BORDER, CANVAS, CHROME, DANGER, F, F_B, F_H, F_S,  # noqa: E402
                                   G, ICON, ICON_S, MUTED, ON_ACCENT, SURFACE, TEXT, PAIRS, rr, text)
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\review\hideout-supervisor"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "review", "hideout-supervisor")
 AMBER_BG = (0x3A, 0x2A, 0x14)
 AMBER = (0xFF, 0xC0, 0x6B)
 

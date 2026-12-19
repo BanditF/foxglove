@@ -1,7 +1,7 @@
 """Mockups for the Hideout tab strip (#953). Python + Pillow, no app code.
 
 Run: python docs/design/mockups/hideout_tabs_mockups.py [out_dir]
-Writes ux-tabs-proposed-*.png (default: C:/Users/fuchs/splitkeeb/review/hideout-tabs) and prints
+Writes ux-tabs-proposed-*.png (default: <workspace>/review/hideout-tabs) and prints
 the WCAG contrast of every text/fill pair it draws; it fails if one is under 4.5:1.
 Colours are hideout-shell's DARK tokens (crates/hideout-shell/src/theme.rs).
 """
@@ -11,7 +11,11 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\review\hideout-tabs"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "review", "hideout-tabs")
 FONTS = r"C:\Windows\Fonts"
 
 BG = (0x17, 0x15, 0x14)

@@ -33,6 +33,6 @@ Importers can also call `serials()`, which returns `{left_serial: 'left', right_
 ## Example
 
     python scripts/local_config.py get worktrees.root
-    C:\Users\fuchs\splitkeeb\worktrees
+    C:\Users\you\splitkeeb\worktrees
 
-The built-in default for `worktrees.root` is `C:\Users\fuchs\splitkeeb\worktrees`, so when no environment variable and no `tools/local.toml` override it, `get` prints that.
+The built-in default for `worktrees.root` is the `worktrees` folder beside the main checkout, so when no environment variable and no `tools/local.toml` override it, `get` prints that.

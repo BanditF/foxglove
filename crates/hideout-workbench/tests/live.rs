@@ -1137,7 +1137,7 @@ fn an_engine_nothing_points_at_is_not_set_up_and_the_hubs_log_says_where_it_look
     let env: BTreeMap<String, OsString> = [
         ("PATH", elsewhere.clone().into_os_string()),
         ("LOCALAPPDATA", local.clone().into_os_string()),
-        ("HIDEOUT_PIPE", OsString::from(r"\\.\pipe\hideout-fuchs")),
+        ("HIDEOUT_PIPE", OsString::from(r"\\.\pipe\hideout-someone")),
         ("ANTHROPIC_API_KEY", OsString::from(CANARY)),
     ]
     .into_iter()

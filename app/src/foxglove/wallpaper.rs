@@ -1111,7 +1111,7 @@ mod tests {
         );
     }
 
-    const CONFIG: &str = r#"{"fuchs":{"general":{"wallpaperconfig":{"selectedwallpapers":{
+    const CONFIG: &str = r#"{"someone":{"general":{"wallpaperconfig":{"selectedwallpapers":{
         "//?/DISPLAY#DEL40EA#x":{"file":"C:/Program Files (x86)/Steam/steamapps/common/wallpaper_engine/projects/myprojects/bandit-fury-stars/index.html"},
         "Monitor0":{"file":"C:/Program Files (x86)/Steam/steamapps/workshop/content/431960/3000562427/scene.pkg"}}}}}}"#;
 

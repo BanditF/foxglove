@@ -56,7 +56,7 @@ class ClickThrough(unittest.TestCase):
 
 
 CONFIG = '''{
- "fuchs": {"general": {"user": {"playbackfullscreen": "stop", "playbackmaximized": "stop",
+ "someone": {"general": {"user": {"playbackfullscreen": "stop", "playbackmaximized": "stop",
                                 "playbackfocus": "run", "pausevram": true},
    "wallpaperconfig": {"selectedwallpapers": {
      "Monitor0": {"file": "C:/w/workshop/scene.pkg"},

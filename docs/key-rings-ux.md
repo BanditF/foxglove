@@ -11,9 +11,9 @@ can't draw the rings, and whether the user is told who draws them.
 
 Mockups (Python + Pillow, [`design/mockups/key_rings_mockups.py`](design/mockups/key_rings_mockups.py),
 the Hideout mockups' dark tokens; the script fails under 4.5:1, lowest 4.95:1):
-- `C:\Users\fuchs\splitkeeb\review\key-rings\ux-key-rings-proposed-effect-card.png`: the Scenes
+- `C:\Users\you\splitkeeb\review\key-rings\ux-key-rings-proposed-effect-card.png`: the Scenes
   Effect card with Ripple and the new "Rings start" row, the hovers, and the right-half line
-- `C:\Users\fuchs\splitkeeb\review\key-rings\ux-key-rings-proposed-triggers.png`: the Triggers
+- `C:\Users\you\splitkeeb\review\key-rings\ux-key-rings-proposed-triggers.png`: the Triggers
   card when the keyboard draws the rings (A) and when Foxglove does (B)
 
 ## Research
@@ -169,6 +169,6 @@ or "SET_EFFECT" outside Diagnostics.
    the same?** Options: (a) **no, keep #489's ring across the room** (recommended: looks better,
    and the keyboard path is dev-only today; the difference shows only on a split keyboard with
    KEY_RINGS); (b) yes, clip the app's ring on the keyboard to the pressed half.
-   Image: `C:\Users\fuchs\splitkeeb\review\key-rings\ux-key-rings-proposed-effect-card.png`.
+   Image: `C:\Users\you\splitkeeb\review\key-rings\ux-key-rings-proposed-effect-card.png`.
 
 **Decided 11/11 (designer's pick, standing rule): (a)** — fallback rings keep #489's ring across the room.

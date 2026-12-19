@@ -15,8 +15,11 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves it out
+import local_config  # noqa: E402
 EFFECTS = ["solid", "breathe", "spectrum", "swirl"]  # index = the keyboard's effect number
 
 PRESETS = [
@@ -71,8 +74,9 @@ def chip(p):
 
 
 ART_LIMIT = 12 * 1024
-WALLPAPERS = os.environ.get("BANDIT_WALLPAPERS", r"C:\Users\fuchs\bandit-wallpapers")
-BANDIT_GIFS = os.environ.get("BANDIT_GIFS", r"C:\Users\fuchs\splitkeeb\art-src\bandit\gifs")
+WALLPAPERS = os.environ.get("BANDIT_WALLPAPERS", str(Path.home() / "bandit-wallpapers"))
+BANDIT_GIFS = os.environ.get("BANDIT_GIFS") or str(
+    Path(local_config.get("workspace.root")) / "art-src" / "bandit" / "gifs")
 
 
 def copy_art(res):

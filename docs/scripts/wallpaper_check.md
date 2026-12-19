@@ -23,7 +23,7 @@ python scripts/lab/wallpaper_check.py gold
 | `on` | `debug` | required: `on` or `off` | Diagnostics on or off. |
 | `--monitor KEY` | `debug` | required | a piece of Wallpaper Engine's monitor key, e.g. `SAM`. |
 | `--since TIME` | `game` | required | UTC time, e.g. `2026-10-29T09:00:00Z`. |
-| `--devlog PATH` | `game` | `C:\Users\fuchs\bandit-wallpapers\logs\devlog.jsonl` | the devlog snapshot file. |
+| `--devlog PATH` | `game` | `logs\devlog.jsonl` in `BANDIT_WALLPAPERS`, else in `%USERPROFILE%\bandit-wallpapers` | the devlog snapshot file. |
 | `--wallpaper NAME` | `game` | `Bandit HUD` | the snapshots' wallpaper title. |
 | `--game-blocked` | `game` | off | HA5 (the game) was BLOCKED: no game to tell. |
 | `--app PATH` | `presets` | the running Foxglove | a test app of this lab build (temp config, FOXGLOVE_APP_OK=1). |

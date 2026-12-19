@@ -36,8 +36,8 @@ the casual viewer"
 
 ## Images
 
-All PNGs are in `C:\Users\fuchs\splitkeeb\worktrees\_logs\review\ux-1105\`, with copies in
-`C:\Users\fuchs\splitkeeb\review\` as `ux-focus-*`. The proposed ones are also in this PR, under
+All PNGs are in `C:\Users\you\splitkeeb\worktrees\_logs\review\ux-1105\`, with copies in
+`C:\Users\you\splitkeeb\review\` as `ux-focus-*`. The proposed ones are also in this PR, under
 `docs/design/images/ux-1105/`.
 
 - **Proposed** (Python + Pillow, `docs/design/mockups/ux_1105_mockups.py`, drawn in the theme's
@@ -518,7 +518,7 @@ Each one follows the Feature template. Research and Scope are summarised from th
 
 Kept for the record; the answers are in Decisions at the top.
 
-1. **Where does the focus picker live?** (`C:\Users\fuchs\splitkeeb\worktrees\_logs\review\ux-1105\ux-1105-proposed-1-focus.png`)
+1. **Where does the focus picker live?** (`C:\Users\you\splitkeeb\worktrees\_logs\review\ux-1105\ux-1105-proposed-1-focus.png`)
    a) One global focus in the status strip's switcher; the overlay and feed can pin. *(recommended)*
    b) A picker in each view.
    c) A G HUB-style carousel on the Keyboard page only.

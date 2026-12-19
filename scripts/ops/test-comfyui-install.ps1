@@ -366,11 +366,11 @@ exit 1
         $f
     }
     function New-Part([string]$path, [bool]$reparse = $false, [bool]$ownerOk = $true, $others = @()) {
-        @{ Path = $path; Exists = $true; Reparse = $reparse; Owner = $(if ($ownerOk) { 'FURY\fuchs' } else { 'FURY\sandbox' }); OwnerTrusted = $ownerOk; Others = @($others) }
+        @{ Path = $path; Exists = $true; Reparse = $reparse; Owner = $(if ($ownerOk) { 'PC\someone' } else { 'PC\sandbox' }); OwnerTrusted = $ownerOk; Others = @($others) }
     }
     $modifyMask = 1245631   # Modify: includes Delete (65536)
     $readMask = 1179817     # Read and execute
-    $sandbox = @{ Name = 'FURY\CodexSandboxUsers'; Mask = $modifyMask }
+    $sandbox = @{ Name = 'PC\CodexSandboxUsers'; Mask = $modifyMask }
     $reader = @{ Name = 'BUILTIN\Users'; Mask = $readMask }
     $good = @((New-Part 'C:\'), (New-Part 'C:\Users'), (New-Part 'C:\Users\u\ai-runtimes' $false $true @($reader)), (New-Part 'C:\Users\u\ai-runtimes\comfyui'))
     $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-good.json' $good
@@ -379,7 +379,7 @@ exit 1
     $deletable = @((New-Part 'C:\'), (New-Part 'C:\AI' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes\hideout' $false $true @($sandbox)), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
     $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-deletable.json' $deletable
     $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-del')
-    Check 'an ancestor another account can delete or rename is refused (exit 2) before anything changes, naming each folder and where to move the root' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI lets FURY\\CodexSandboxUsers delete, rename or re-permission it' -and $r.Out -match 'C:\\AI\\runtimes\\hideout lets' -and $r.Out -match 'above' -and $r.Out -match 'ai-runtimes\\comfyui' -and $r.Out -notmatch 'lock: done' -and $r.Out -notmatch 'whole path is safe')
+    Check 'an ancestor another account can delete or rename is refused (exit 2) before anything changes, naming each folder and where to move the root' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI lets PC\\CodexSandboxUsers delete, rename or re-permission it' -and $r.Out -match 'C:\\AI\\runtimes\\hideout lets' -and $r.Out -match 'above' -and $r.Out -match 'ai-runtimes\\comfyui' -and $r.Out -notmatch 'lock: done' -and $r.Out -notmatch 'whole path is safe')
     $junction = @((New-Part 'C:\'), (New-Part 'C:\AI' $true), (New-Part 'C:\AI\runtimes'), (New-Part 'C:\AI\runtimes\hideout'), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
     $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-junction.json' $junction
     $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-junction')
@@ -387,7 +387,7 @@ exit 1
     $foreign = @((New-Part 'C:\'), (New-Part 'C:\AI'), (New-Part 'C:\AI\runtimes' $false $false), (New-Part 'C:\AI\runtimes\hideout'), (New-Part 'C:\AI\runtimes\hideout\comfyui'))
     $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-foreign.json' $foreign
     $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-foreign')
-    Check 'a folder owned by another account is refused (exit 2)' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI\\runtimes is owned by FURY\\sandbox' -and $r.Out -notmatch 'whole path is safe')
+    Check 'a folder owned by another account is refused (exit 2)' ($r.Code -eq 2 -and $r.Out -match 'C:\\AI\\runtimes is owned by PC\\sandbox' -and $r.Out -notmatch 'whole path is safe')
     $leafLink = @((New-Part 'C:\'), (New-Part 'C:\Users\u\ai-runtimes'), (New-Part 'C:\Users\u\ai-runtimes\comfyui' $true))
     $env:FOXGLOVE_TEST_CHAIN = New-Chain 'chain-leaf-link.json' $leafLink
     $r = Invoke-Script @('-Yes', 'lock', '-Apply') $pin (Join-Path $tmp 'root-chain-leaf')

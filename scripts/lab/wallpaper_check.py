@@ -50,7 +50,8 @@ STEAM_WE = Path(r'C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine
 APPDATA = Path(os.environ.get('APPDATA', str(Path.home())))
 FOXGLOVE_LOG = APPDATA / 'Foxglove' / 'logs' / 'foxglove.log'
 STORE = APPDATA / 'Foxglove' / 'foxglove.toml'
-DEVLOG = Path(r'C:\Users\fuchs\bandit-wallpapers\logs\devlog.jsonl')
+WALLPAPERS = Path(os.environ.get('BANDIT_WALLPAPERS') or Path.home() / 'bandit-wallpapers')
+DEVLOG = WALLPAPERS / 'logs' / 'devlog.jsonl'
 # The wallpaper posts every 2 s while it runs; a longer gap is Wallpaper Engine stopping or
 # reloading it (or pausing it: a paused wallpaper posts nothing either).
 GAP_S = 6.0

@@ -103,6 +103,8 @@ try {
     # A lab or test run opens no real keyboard or light it wasn't given, and every switch the sources read
     # is in a list of scripts/lab/lab_env.py (#1528).
     Step 'lint: device opens only behind the guard' { python scripts/check_lab_reach.py --self-test; if (!$LASTEXITCODE) { python scripts/check_lab_reach.py } }
+    # No tracked file names a real person's folder under C:\Users (#1839); made-up names only.
+    Step 'lint: no personal user folders' { python scripts/check_personal_paths.py --self-test; if (!$LASTEXITCODE) { python scripts/check_personal_paths.py } }
     Step 'scripts: python tests' { python -m unittest discover -s scripts -p "test_*.py" }
     # scripts/lab is not a package, so the step above never reaches its tests. They get APPDATA and
     # LOCALAPPDATA in a temp folder of this run: no lab test reads or writes the user's settings there.

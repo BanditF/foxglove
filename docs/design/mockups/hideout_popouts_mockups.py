@@ -1,7 +1,7 @@
 """Mockups for Hideout pop-out windows (H2.11, #998). Python + Pillow, no app code, no window.
 
 Run: python docs/design/mockups/hideout_popouts_mockups.py [out_dir]
-Writes ux-h211-proposed-*.png (default: C:/Users/fuchs/splitkeeb/worktrees/_review/h211) and fails
+Writes ux-h211-proposed-*.png (default: <workspace>/worktrees/_review/h211) and fails
 if any drawn label is under 4.5:1. Reuses the tab mockups' helpers and hideout-shell's DARK tokens
 (hideout_tabs_mockups.py) and the supervisor mockups' button and amber bar colours.
 """
@@ -15,7 +15,11 @@ from hideout_tabs_mockups import (ACCENT, BG, BORDER, CANVAS, CHROME, DANGER, F,
                                   G, ICON, ICON_S, MUTED, ON_ACCENT, SURFACE, TEXT, PAIRS, rr, text)
 from hideout_supervisor_mockups import AMBER, AMBER_BG, button  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\worktrees\_review\h211"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "worktrees", "_review", "h211")
 G.update({"pin": "\ue718", "pinned": "\ue840", "more": "\ue712", "min": "\ue921", "max": "\ue922",
           "x": "\ue8bb", "app": "\ue765"})
 

@@ -9,7 +9,7 @@ into firmware and app builds. Credit it in
 Anything marked UNCLEAR or DO NOT SHIP stays out until its flag below is resolved. This is a
 working register, not legal advice.
 
-Local sources live in `C:\Users\fuchs\splitkeeb\art-src` (not in any repo) unless noted.
+Local sources live in `C:\Users\you\splitkeeb\art-src` (not in any repo) unless noted.
 
 | Source | Where | Origin | Licence | Attribution | Status | Notes |
 |---|---|---|---|---|---|---|

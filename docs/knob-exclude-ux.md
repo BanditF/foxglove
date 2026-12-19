@@ -7,9 +7,9 @@ never wants there (a vendor control centre holding a stream) still come up. This
 
 Mockups (Python + Pillow, [`design/mockups/knob_exclude_mockups.py`](design/mockups/knob_exclude_mockups.py),
 Foxglove's DARK tokens; the script fails under 4.5:1, lowest 5.4:1):
-- `C:\Users\fuchs\splitkeeb\review\knob-exclude\ux-knob-exclude-proposed-tray-hide.png`: the
+- `C:\Users\you\splitkeeb\review\knob-exclude\ux-knob-exclude-proposed-tray-hide.png`: the
   card today, the tray panel's new Knob row with Hide from knob, and what both say after
-- `C:\Users\fuchs\splitkeeb\review\knob-exclude\ux-knob-exclude-proposed-settings-undo.png`: the
+- `C:\Users\you\splitkeeb\review\knob-exclude\ux-knob-exclude-proposed-settings-undo.png`: the
   Knob card in Settings (Keyboard page) with the hidden list, Show again, and the empty state
 
 ## Research

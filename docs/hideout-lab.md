@@ -282,8 +282,8 @@ Use a hub build from its own target dir and a lab folder outside `%LOCALAPPDATA%
 `HIDEOUT_CONFIG_DIR` at the user's hub. In PowerShell, from the checkout:
 
 ```powershell
-$lab = 'C:\Users\fuchs\splitkeeb\worktrees\_lab\hub-1001'   # any folder outside %LOCALAPPDATA%
-$env:CARGO_TARGET_DIR = 'C:\Users\fuchs\splitkeeb\worktrees\_targets\lab-1001'
+$lab = 'C:\Users\you\splitkeeb\worktrees\_lab\hub-1001'   # any folder outside %LOCALAPPDATA%
+$env:CARGO_TARGET_DIR = 'C:\Users\you\splitkeeb\worktrees\_targets\lab-1001'
 cargo build -p hideout -p plugin-focus-timer -p plugin-mic-mute -p plugin-icue-mirror `
   -p plugin-openrgb-e131 -p plugin-broadcast-status
 $bin = "$env:CARGO_TARGET_DIR\debug"

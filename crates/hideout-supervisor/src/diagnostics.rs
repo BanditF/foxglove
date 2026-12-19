@@ -502,12 +502,12 @@ mod tests {
         board.raise(
             hideout_diag::Code::HubUi001,
             hideout_diag::Because::Input("dialog_close"),
-            "ticket=Zq81xyAbCdEfGhIjKlMnOp12 in C:\\Users\\Fuchs\\Documents\\x.txt",
+            "ticket=Zq81xyAbCdEfGhIjKlMnOp12 in C:\\Users\\Someone\\Documents\\x.txt",
         );
         i.codes = board.report_lines();
         // And a line the board's own redaction never saw.
         i.codes
-            .push("ticket=abc123 token=def456 C:\\Users\\Fuchs\\Documents\\y.txt".into());
+            .push("ticket=abc123 token=def456 C:\\Users\\Someone\\Documents\\y.txt".into());
         let text = report(&i);
         assert!(
             text.contains("Error codes (where the trouble starts first):"),
@@ -524,7 +524,7 @@ mod tests {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         assert!(
-            !text.to_ascii_lowercase().contains("users\\fuchs"),
+            !text.to_ascii_lowercase().contains("users\\someone"),
             "{text}"
         );
     }
@@ -556,18 +556,18 @@ mod tests {
                 ),
             ],
             log_tail: Some(
-                "starting in C:\\Users\\Fuchs\\AppData\\Local\\Hideout\\modules\\m.art\n\
-                 pipe \\\\.\\pipe\\hideout-fuchs ok; HIDEOUT_TOKEN=abc123 set\n\
+                "starting in C:\\Users\\Someone\\AppData\\Local\\Hideout\\modules\\m.art\n\
+                 pipe \\\\.\\pipe\\hideout-someone ok; HIDEOUT_TOKEN=abc123 set\n\
                  {\"token\": \"s3cr3t\", \"n\": 1}\n\
                  Authorization: Bearer xyz.789\n\
                  pid 4242 runs; parent pid 999 gone; pid=123\n\
-                 read c:/users/fuchs/Documents/notes.txt\n\
+                 read c:/users/someone/Documents/notes.txt\n\
                  share \\\\DESKTOP-AB12\\x on desktop-ab12; process 5678 ended\n"
                     .into(),
             ),
             redact: vec![
-                ("C:\\Users\\fuchs".into(), "%USERPROFILE%".into()),
-                ("fuchs".into(), "<user>".into()),
+                ("C:\\Users\\someone".into(), "%USERPROFILE%".into()),
+                ("someone".into(), "<user>".into()),
             ],
             redact_words: vec![Word {
                 from: "DESKTOP-AB12".into(),
@@ -606,8 +606,8 @@ mod tests {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
         for never in [
-            "fuchs",
-            "Fuchs",
+            "someone",
+            "Someone",
             "abc123",
             "s3cr3t",
             "xyz.789",

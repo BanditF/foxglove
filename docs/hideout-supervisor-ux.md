@@ -7,9 +7,9 @@ where each shows. Clean-room: written from [hideout-contract.md](hideout-contrac
 
 Mockups (Python + Pillow, [`design/mockups/hideout_supervisor_mockups.py`](design/mockups/hideout_supervisor_mockups.py),
 the tab mockups' helpers and `hideout-shell` DARK tokens; the script fails under 4.5:1, lowest 5.4:1):
-- `C:\Users\fuchs\splitkeeb\review\hideout-supervisor\ux-supervisor-proposed-states.png`: sidebar
+- `C:\Users\you\splitkeeb\review\hideout-supervisor\ux-supervisor-proposed-states.png`: sidebar
   marks, the crash bar, the stopped card, tray menu and icon, the notification, the rollback note
-- `C:\Users\fuchs\splitkeeb\review\hideout-supervisor\ux-supervisor-proposed-safe-mode.png`: the
+- `C:\Users\you\splitkeeb\review\hideout-supervisor\ux-supervisor-proposed-safe-mode.png`: the
   safe-mode window and the two steps of finding the module that breaks Hideout
 
 ## Research

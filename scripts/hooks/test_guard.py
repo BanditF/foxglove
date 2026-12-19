@@ -182,7 +182,7 @@ class Cargo(unittest.TestCase):
     def test_raw_builds_blocked(self):
         for cmd in ['cargo build --release', 'cd app; cargo test', 'cargo clippy --workspace',
                     'cargo run -p foxglove-lab -- usb', 'cargo b', 'CARGO_TARGET_DIR=t timeout 3000 cargo test -q',
-                    r'C:\Users\fuchs\.cargo\bin\cargo.exe build', 'cat scripts/check.ps1; cargo build']:
+                    r'C:\Users\someone\.cargo\bin\cargo.exe build', 'cat scripts/check.ps1; cargo build']:
             self.assertIn('build-slot.ps1', blocked(cmd) or '', cmd)
 
     def test_text_about_cargo_fine(self):

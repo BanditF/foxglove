@@ -1,7 +1,7 @@
 """Mockups for key-press rings on the Scenes page (#490 UI, docs/key-rings-ux.md). Python + Pillow.
 
 Run: python docs/design/mockups/key_rings_mockups.py [out_dir]
-Writes ux-key-rings-proposed-*.png (default: C:/Users/fuchs/splitkeeb/review/key-rings) and fails
+Writes ux-key-rings-proposed-*.png (default: <workspace>/review/key-rings) and fails
 if any drawn label is under 4.5:1. Colours are the Hideout mockups' dark tokens with the Bandit
 orange; swatches are lights_page::SWATCHES.
 """
@@ -13,7 +13,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hideout_tabs_mockups as m  # noqa: E402  (fonts, contrast, rounded boxes)
 from hideout_tabs_mockups import F, F_B, F_H, F_S, F_TINY, rr  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r"C:\Users\fuchs\splitkeeb\review\key-rings"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import local_config  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    local_config.get("workspace.root"), "review", "key-rings")
 CANVAS, SURFACE, BORDER = m.CANVAS, m.SURFACE, m.BORDER
 TEXT, MUTED, ACCENT, ON_ACCENT, CHROME = m.TEXT, m.MUTED, m.ACCENT, m.ON_ACCENT, m.CHROME
 DISABLED = (0x9A, 0x93, 0x8D)

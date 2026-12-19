@@ -13,7 +13,7 @@ art, MIT under the repo's `LICENSE` since 2026-11-09 (see `LICENSING.md` and
   shipped blobs and on a fresh generator run (it's part of check.ps1's Python tests).
 
 The working copy, with its frame folders, GIF previews and review sheets, is
-`C:\Users\fuchs\splitkeeb\art-src\bandit`. Only the sources live here. Keep the two in step.
+`C:\Users\you\splitkeeb\art-src\bandit`. Only the sources live here. Keep the two in step.
 
 ## Regenerate the bundled set
 

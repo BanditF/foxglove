@@ -4,7 +4,7 @@
 #
 #   powershell -File tools\comfyui-install.ps1                      # dry run (same as -Plan): prints the questions, checks what is here, changes nothing
 #   powershell -File tools\comfyui-install.ps1 -Probe -Apply        # offline probe: which locked parts uv's cache lacks (no network; a scratch folder under the root)
-#   powershell -File tools\comfyui-install.ps1 -Yes lock -Apply     # after Q-D0's typed yes from Brandon: lock the install folder's access list (a system security change)
+#   powershell -File tools\comfyui-install.ps1 -Yes lock -Apply     # after Q-D0's typed yes from the owner: lock the install folder's access list (a system security change)
 #   powershell -File tools\comfyui-install.ps1 -Yes archive -Apply  # after Q-D1's yes: fetch the archive, check it, unpack it, set up the environment OFFLINE
 #   powershell -File tools\comfyui-install.ps1 -Yes wheels -Apply   # after Q-D2's yes: the same environment step with the network, for the parts the cache lacks
 #   powershell -File tools\comfyui-install.ps1 -Yes <download id> -Apply   # after Q-D3's yes: one model file (ids: comfyui.toml [[download]]; Q-D3 to Q-D12 are the files in the pin's order)
@@ -35,7 +35,7 @@
 # - The folder lock (-Yes lock, Q-D0): C:\AI lets other accounts write (Authenticated Users, the Codex sandbox account), and Hideout
 #   starts the programs inside the install root, so before the archive or the environment step the root's access list must allow
 #   only the current user, SYSTEM and Administrators (inheritance off). It changes the access list of ONLY the install root, prints
-#   exactly what it changes first, and runs only with -Yes lock -Apply. On-call runs it only with Brandon's typed yes. The archive
+#   exactly what it changes first, and runs only with -Yes lock -Apply. On-call runs it only with the owner's typed yes. The archive
 #   and environment steps refuse until the root is locked. It checks EVERY folder from the drive root down first and refuses (changing
 #   nothing, printing the folder to move the install root to) when one is a junction or link, is owned by another account, or can be
 #   deleted, renamed or re-permissioned by another account: a locked folder can be renamed away through an ancestor. It edits no
@@ -287,7 +287,7 @@ function Get-Free([string]$Path) {
     try { $r = [IO.Path]::GetPathRoot($Path); ([IO.DriveInfo]$r).AvailableFreeSpace } catch { -1 }
 }
 
-# ---- the install root's access list (a system security change: only with Brandon's typed yes, -Yes lock -Apply) ----
+# ---- the install root's access list (a system security change: only with the owner's typed yes, -Yes lock -Apply) ----
 $SidSystem = 'S-1-5-18'; $SidAdmins = 'S-1-5-32-544'
 function Get-LockPlanText {
     $me = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { 'the current user' }
@@ -374,7 +374,7 @@ function Assert-ChainSafe($Facts) {
 function Assert-RootLocked {
     if (Test-NetworkTestMode) { return }   # tests use scratch folders and never touch an access list
     Assert-ChainSafe (Get-ChainFacts $root)
-    if (-not (Test-RootLocked $root)) { Refuse "the install folder $root can be written by other accounts. Next step: Brandon's typed yes to Q-D0, then run -Yes lock -Apply; nothing was changed" }
+    if (-not (Test-RootLocked $root)) { Refuse "the install folder $root can be written by other accounts. Next step: the owner's typed yes to Q-D0, then run -Yes lock -Apply; nothing was changed" }
 }
 function Lock-Root {
     Write-Log ("lock: this will first check every folder from the drive root down to $root, and then " + (Get-LockPlanText))
@@ -399,7 +399,7 @@ function Lock-Root {
 # ---- the questions put to the user, through the Hub (one yes each) ----
 function Get-Questions {
     $q = @()
-    $q += @{ Id = 'Q-D0'; Yes = 'lock'; Text = "SYSTEM SECURITY CHANGE, needs Brandon's typed yes: may On-call lock the picture and video maker's folder? Other accounts on this PC can write under C:\AI today, and Hideout will start programs from this folder, so its access list must be closed first. Before changing anything it checks every folder from the drive root down, and it REFUSES, changing nothing, if one is a junction or link, is owned by another account, or can be deleted, renamed or re-permissioned by another account (today C:\AI, C:\AI\runtimes and C:\AI\runtimes\hideout can), and then prints the folder to move the install to. Only when the whole path is safe will it $(Get-LockPlanText)." }
+    $q += @{ Id = 'Q-D0'; Yes = 'lock'; Text = "SYSTEM SECURITY CHANGE, needs the owner's typed yes: may On-call lock the picture and video maker's folder? Other accounts on this PC can write under C:\AI today, and Hideout will start programs from this folder, so its access list must be closed first. Before changing anything it checks every folder from the drive root down, and it REFUSES, changing nothing, if one is a junction or link, is owned by another account, or can be deleted, renamed or re-permissioned by another account (today C:\AI, C:\AI\runtimes and C:\AI\runtimes\hideout can), and then prints the folder to move the install to. Only when the whole path is safe will it $(Get-LockPlanText)." }
     $archiveSize = if ($p.archive_bytes -gt 0) { Format-Size $p.archive_bytes } else { 'not known before it starts (GitHub does not say; an archive like this is tens of MB)' }
     $q += @{ Id = 'Q-D1'; Yes = 'archive'; Text = "May On-call download the picture and video maker, ComfyUI version $($p.version) plus 29 later changes (commit $($p.commit.Substring(0, 7)), the exact copy Thicket already runs on this PC)? File: $($p.archive_file), from github.com (it may be passed on to codeload.github.com). Size: $archiveSize. It's checked against the fingerprint Thicket recorded in October before anything is unpacked, and goes to $dl, then $dir. Set up, it takes about 4.3 GB." }
     $n = 3   # Q-D1 is the archive, Q-D2 the wheels: the model files are Q-D3, Q-D4, ... in the pin's order

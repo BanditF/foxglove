@@ -6,7 +6,7 @@ Nothing here is tagged or published until the last section, and that needs the u
 chat for the exact commit, artifacts and notes.
 
 The notes are [release-notes/0.2.md](release-notes/0.2.md). The rollback runbook is RESCUE.md
-(in `C:\Users\fuchs\splitkeeb`, outside the repo; read it each time, it changes with every
+(in `C:\Users\you\splitkeeb`, outside the repo; read it each time, it changes with every
 flash). The 0.1 checklist is at the end of [release-notes/0.1.md](release-notes/0.1.md).
 
 Status: **prepared, not started.** Candidate: not chosen yet (main 37953e9 or later, after the
