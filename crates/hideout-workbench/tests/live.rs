@@ -1124,9 +1124,10 @@ fn hub_logs(app: &mut Service) -> Vec<String> {
 #[test]
 fn an_engine_nothing_points_at_is_not_set_up_and_the_hubs_log_says_where_it_looked() {
     let w = world("realpc");
-    let (hub, local) = (w.root.join("hub"), w.root.join("local"));
-    std::fs::create_dir_all(&hub).unwrap();
-    std::fs::create_dir_all(&local).unwrap();
+    // Neither exists, and they are only looked at. Short on purpose: the hub line names them more
+    // than once and is capped, so a deep checkout would cut it (#2114).
+    let nowhere = PathBuf::from(r"C:\hideout-test-nowhere");
+    let (hub, local) = (nowhere.join("hub"), nowhere.join("local"));
     // The only copy: its own folder, on PATH, which the lookup never reads.
     let elsewhere = w.root.join("third-party");
     std::fs::create_dir_all(&elsewhere).unwrap();
