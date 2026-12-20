@@ -2770,13 +2770,7 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
 
     // One world for every state, a fixed set of fixtures.
     let case = |name: &str, setup: Option<Setup>, make: &dyn Fn(&World, &mut Jobs)| -> Rig {
-        let r = rig(&format!("vec-{name}"), setup, |w, j| make(w, j));
-        assert!(
-            r.w.outputs.display().to_string().len() < 100,
-            "the scratch path is too long for the group's note: {}",
-            r.w.outputs.display()
-        );
-        r
+        rig(&format!("vec-{name}"), setup, |w, j| make(w, j))
     };
 
     // Not set up.
@@ -3022,7 +3016,15 @@ fn the_g5a_states_pass_the_contract_and_are_kept() {
     // The scratch folders (with this run's process id) as one fixed folder.
     let sample = root_to_fix;
     let parent = Path::new(&sample).parent().unwrap().display().to_string();
-    let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    let mut text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+    // A deep checkout makes the list's note cut its path, so whole notes are swapped first.
+    for root in SCRATCH.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let folder = root.file_name().unwrap().to_string_lossy();
+        let note = words::saved_in(&files::shown_path(&root.join("outputs")));
+        let fixed = words::saved_in(&format!("C:\\AI\\{folder}\\outputs"));
+        let json = |s: &str| serde_json::to_string(s).unwrap();
+        text = text.replace(&json(&note), &json(&fixed));
+    }
     let escaped = serde_json::to_string(&parent).unwrap();
     let text = text.replace(escaped.trim_matches('"'), "C:\\\\AI");
     // The run's folder names (`wbgen-vec-<name>-<pid>`) as fixed ones.

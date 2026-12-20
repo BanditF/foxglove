@@ -63,7 +63,7 @@ function DropTargets($path) {
 # Hours since the worktree was last committed to, checked out or built.
 function IdleHours($path) {
     $stamps = @((Get-Item (Join-Path (git -C $path rev-parse --path-format=absolute --git-dir) 'index')).LastWriteTime)
-    foreach ($t in $targets) {
+    foreach ($t in $targets + 'target\wb') {
         $debug = Join-Path $path "$t\debug"
         if (Test-Path $debug) { $stamps += (Get-Item $debug).LastWriteTime }
     }

@@ -204,13 +204,20 @@ Step 'scripts: demo-up tests' { powershell -NoProfile -ExecutionPolicy Bypass -F
         # serde_json's preserve_order; see the root Cargo.toml), with the Workbench's crate
         # (hideout-workbench) as a member: format, licences and advisories with the root deny.toml,
         # clippy and the window-free tests of both (the fake ACP agent, hidden, in a job).
+        # Its tests reject words like 'acp' in what they show and cap some lines' length, scratch
+        # paths included, so with no CARGO_TARGET_DIR it builds in the short target\wb, not in
+        # crates\hideout-acp\target.
         Step 'workbench: ACP client' {
             $acp = '--manifest-path', 'crates/hideout-acp/Cargo.toml'
-            cargo fmt @acp --all --check
-            if (!$LASTEXITCODE) { cargo deny --log-level error @acp --workspace --config deny.toml check }
-            if (!$LASTEXITCODE) { cargo clippy @acp --workspace --all-targets -- -D warnings }
-            if (!$LASTEXITCODE) { cargo test @acp --workspace --no-run }
-            if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test @acp --workspace }
+            $targetWas = $env:CARGO_TARGET_DIR
+            if (-not $targetWas) { $env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'target\wb' }
+            try {
+                cargo fmt @acp --all --check
+                if (!$LASTEXITCODE) { cargo deny --log-level error @acp --workspace --config deny.toml check }
+                if (!$LASTEXITCODE) { cargo clippy @acp --workspace --all-targets -- -D warnings }
+                if (!$LASTEXITCODE) { cargo test @acp --workspace --no-run }
+                if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test @acp --workspace }
+            } finally { $env:CARGO_TARGET_DIR = $targetWas }
         }
         # The catalog signer (#785) is behind a feature the app never turns on.
         Step 'plugin-trust signer' { cargo clippy -p foxglove-plugin-trust --features sign --all-targets -- -D warnings; if (!$LASTEXITCODE) { cargo test -p foxglove-plugin-trust --features sign --no-run }; if (!$LASTEXITCODE) { python scripts/run_limited.py $testLimit cargo test -p foxglove-plugin-trust --features sign } }
