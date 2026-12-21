@@ -3226,8 +3226,8 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
     // The turn's line.
     assert_eq!(
         text_of(&t, "t0-closed"),
-        "Hideout closed during this reply, while a change was running. The step below says \
-         whether it finished. Send a message to continue. The conversation is kept."
+        "Hideout closed during this reply, while a change was running, so it may not have \
+         finished. Send a message to continue. The conversation is kept."
     );
     // Nothing ran: the file is as it was left and the engine isn't back. The list shows no
     // mark for this step yet: that mark is later work (plan section 1.9), not decided absent.

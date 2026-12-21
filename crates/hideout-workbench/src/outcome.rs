@@ -154,6 +154,7 @@ pub mod words {
             super::Why::Folder => "it's a folder now",
             super::Why::Link => "it's a link",
             super::Why::Online => "it's stored online only",
+            super::Why::ProjectLink => "the project folder is reached through a link",
             _ => "Windows wouldn't let Hideout read it",
         };
         format!(
@@ -394,12 +395,15 @@ pub fn closed_words(open: &[Open], c: &Conversation) -> Option<String> {
     if n == 0 {
         return None;
     }
-    let mut checkable = open
-        .iter()
-        .filter(|o| matches!(o.class, Class::File | Class::Move | Class::Delete))
-        .peekable();
-    let settled =
-        checkable.peek().is_some() && checkable.all(|o| c.outcomes.contains_key(&o.tool.id));
+    // "Each one below says whether it finished" only when each one does: every step that
+    // changes something has a result that settles it (done, or not made). A command, a step not
+    // read, one unknown or unreadable keeps the words that say it may not have finished.
+    let settled = open.iter().filter(|o| o.class.changes()).all(|o| {
+        matches!(
+            found(o, c).map(|k| k.verdict),
+            Some(Verdict::Done | Verdict::NotDone)
+        )
+    });
     Some(if settled {
         words::closed_checked(n)
     } else {
@@ -521,7 +525,7 @@ pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
         (
             _,
             Verdict::Unknown,
-            w @ (Why::Big | Why::Folder | Why::Link | Why::Online | Why::Cant),
+            w @ (Why::Big | Why::Folder | Why::Link | Why::Online | Why::Cant | Why::ProjectLink),
         ) => words::cant_check(what, &at, w),
         (Class::File, Verdict::Done, _) => words::file_done(&all),
         (Class::File, Verdict::NotDone, _) => words::file_not_done(&all),
@@ -692,6 +696,9 @@ pub enum Why {
     Link,
     Online,
     Cant,
+    /// The project folder is reached through a link (or a drive made with `subst`): files in it
+    /// are not read.
+    ProjectLink,
     /// A move: both places are there / neither / the destination isn't the moved file.
     Both,
     Neither,
@@ -723,7 +730,7 @@ const VERDICTS: [(Verdict, &str); 5] = [
     (Verdict::Unreadable, "unreadable"),
     (Verdict::Gone, "gone"),
 ];
-const WHYS: [(Why, &str); 15] = [
+const WHYS: [(Why, &str); 16] = [
     (Why::General, "general"),
     (Why::Outside, "outside"),
     (Why::NotRead, "not_read"),
@@ -732,6 +739,7 @@ const WHYS: [(Why, &str); 15] = [
     (Why::Link, "link"),
     (Why::Online, "online"),
     (Why::Cant, "cant"),
+    (Why::ProjectLink, "project_link"),
     (Why::Both, "both"),
     (Why::Neither, "neither"),
     (Why::NotMoved, "not_moved"),
@@ -878,6 +886,8 @@ fn read_now(p: &Path) -> Now {
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // An open that must not fetch a cloud file or folder.
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
     let meta = match std::fs::symlink_metadata(p) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Now::Absent,
@@ -888,7 +898,7 @@ fn read_now(p: &Path) -> Now {
     }
     let f = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
         .open(p)
     {
         Ok(f) => f,
@@ -908,6 +918,10 @@ fn read_now(p: &Path) -> Now {
         crate::pictures::key(&at) == crate::pictures::key(&crate::pictures::long_names(p))
     });
     if !same {
+        return Now::NotRead(Why::Link);
+    }
+    // A file with another name somewhere is not one Hideout can say it read as itself.
+    if crate::pictures::names(&f) != Some(1) {
         return Now::NotRead(Why::Link);
     }
     let mut buf = Vec::new();
@@ -930,26 +944,140 @@ fn read_now(p: &Path) -> Now {
     }
 }
 
+/// `p` as Windows names it: no `\\?\`, the 8.3 short names of the part that exists written as
+/// their long names (the part that does not is kept as given).
+fn normal(p: &Path) -> PathBuf {
+    let plain = PathBuf::from(hideout_contract::path::strip_verbatim(
+        &p.display().to_string(),
+    ));
+    #[cfg(windows)]
+    {
+        let mut tail = Vec::new();
+        let mut cur = plain.clone();
+        loop {
+            if std::fs::symlink_metadata(&cur).is_ok() {
+                let mut base = crate::pictures::long_names(&cur);
+                for t in tail.iter().rev() {
+                    base.push(t);
+                }
+                return base;
+            }
+            match (cur.file_name(), cur.parent()) {
+                (Some(n), Some(par)) => {
+                    tail.push(n.to_os_string());
+                    cur = par.to_path_buf();
+                }
+                _ => return plain,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    plain
+}
+
+/// A Windows device name (`NUL`, `COM1`, `LPT2`...), with or without an extension: never opened.
+fn is_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|d| {
+        stem.strip_prefix(d)
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+    })
+}
+
+/// Whether `p` or a folder above it, down from the drive to `stop` (or all the way), is a cloud
+/// file or folder that opening would fetch: looked at by its attributes only, nothing opened.
+fn recalled(p: &Path, stop: Option<&Path>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        for a in p.ancestors() {
+            if let Ok(m) = std::fs::symlink_metadata(a) {
+                if m.file_attributes() & RECALL != 0 {
+                    return true;
+                }
+            }
+            if stop.is_some_and(|s| undo::same_path(a, s)) {
+                break;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (p, stop);
+    false
+}
+
+/// Whether the project folder itself is reached through a link, junction or `subst` drive.
+fn folder_linked(folder: &Path) -> bool {
+    if folder
+        .ancestors()
+        .any(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()))
+    {
+        return true;
+    }
+    std::fs::canonicalize(folder)
+        .is_ok_and(|c| crate::pictures::key(&c) != crate::pictures::key(&normal(folder)))
+}
+
 /// A file's place: on a drive of this PC, and when it is below the conversation's folder, no link
 /// on the way and no way out of it (the Undo journal's rule). Outside the folder it must be on a
-/// fixed drive with no link or junction above it. `None`: not read at all. The bool: it is
-/// outside the folder.
-fn place(spec: &Spec, raw: &str) -> Option<(PathBuf, bool)> {
-    let folder = &spec.folder;
-    let p = local_path(folder, raw)?;
-    if undo::lower(&p).starts_with(&undo::lower(folder)) {
-        undo::inside(folder, &p).ok()?;
-        Some((p, false))
+/// fixed drive with no link or junction above it. Inside or outside is told on the long-name
+/// form (`\\?\C:\proj\x` and `C:\PROJEC~1\x` are inside `C:\proj`). Cloud files and folders
+/// are found by their attributes before anything is opened (the Undo journal's `inside` opens
+/// each folder it walks). `Err`: not read, and the reason the words give. Ok: the path, and
+/// whether it is outside the folder.
+fn place(spec: &Spec, raw: &str) -> Result<(PathBuf, bool), Why> {
+    let folder = normal(&spec.folder);
+    let p = normal(&local_path(&spec.folder, raw).ok_or(Why::NotRead)?);
+    if p.components()
+        .any(|c| is_device(&c.as_os_str().to_string_lossy()))
+    {
+        return Err(Why::NotRead);
+    }
+    if undo::lower(&p).starts_with(&undo::lower(&folder)) {
+        if recalled(&p, Some(&folder)) {
+            return Err(Why::Online);
+        }
+        undo::inside(&spec.folder, &p).map_err(|_| Why::NotRead)?;
+        Ok((p, false))
     } else {
         if !(spec.fixed)(&p) {
-            return None;
+            return Err(Why::NotRead);
+        }
+        if recalled(&p, None) {
+            return Err(Why::Online);
         }
         match crate::pictures::no_links_above(&p) {
             Ok(()) | Err(crate::pictures::Refused::Missing) => {}
-            Err(_) => return None,
+            Err(_) => return Err(Why::NotRead),
         }
-        Some((p, true))
+        Ok((p, true))
     }
+}
+
+/// [`read_now`] for a file of the step: a link found below a project folder that is itself
+/// reached through a link says so, not "it's a link".
+fn read_in(spec: &Spec, p: &Path, outside: bool) -> Now {
+    match read_now(p) {
+        Now::NotRead(Why::Link) if !outside && folder_linked(&spec.folder) => {
+            Now::NotRead(Why::ProjectLink)
+        }
+        n => n,
+    }
+}
+
+/// The copy the journal kept of `p`, found on the long-name form of both.
+fn kept_of<'a>(spec: &'a Spec, p: &Path) -> Option<&'a undo::Kept> {
+    spec.kept
+        .iter()
+        .find(|k| undo::same_path(&normal(&k.path), p))
 }
 
 /// `text` as bytes, and with `\r\n` for `\n` too (a Windows editor may have written it so).
@@ -970,7 +1098,9 @@ fn intended(spec: &Spec, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
         .tool
         .diffs
         .iter()
-        .filter(|d| local_path(&spec.folder, &d.path).is_some_and(|x| undo::same_path(&x, p)))
+        .filter(|d| {
+            local_path(&spec.folder, &d.path).is_some_and(|x| undo::same_path(&normal(&x), p))
+        })
         .collect();
     let [d] = diffs[..] else {
         return Vec::new();
@@ -1012,17 +1142,18 @@ fn intended(spec: &Spec, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
 }
 
 fn check_file(spec: &Spec, raw: &str) -> One {
-    let Some((p, outside)) = place(spec, raw) else {
-        return One::of(Verdict::Unknown, Why::NotRead);
+    let (p, outside) = match place(spec, raw) {
+        Ok(x) => x,
+        Err(why) => return One::of(Verdict::Unknown, why),
     };
-    let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
+    let kept = kept_of(spec, &p);
     let unknown = || {
         One::of(
             Verdict::Unknown,
             if outside { Why::Outside } else { Why::General },
         )
     };
-    match read_now(&p) {
+    match read_in(spec, &p, outside) {
         Now::Refused(why) => One::of(Verdict::Unreadable, why),
         Now::NotRead(why) => One::of(Verdict::Unknown, why),
         Now::Absent => match kept.map(|k| &k.before) {
@@ -1045,19 +1176,22 @@ fn check_file(spec: &Spec, raw: &str) -> One {
 }
 
 fn check_delete(spec: &Spec, raw: &str) -> One {
-    let Some((p, _)) = place(spec, raw) else {
-        return One::of(Verdict::Unknown, Why::NotRead);
+    let (p, outside) = match place(spec, raw) {
+        Ok(x) => x,
+        Err(why) => return One::of(Verdict::Unknown, why),
     };
-    let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
-    match read_now(&p) {
+    let kept = kept_of(spec, &p);
+    match read_in(spec, &p, outside) {
         Now::Refused(why) => One::of(Verdict::Unreadable, why),
         Now::Absent => One {
             after: Some(undo::State::Absent),
             ..One::of(Verdict::Done, Why::General)
         },
-        Now::NotRead(why) => match kept {
-            Some(_) => One::of(Verdict::Unknown, why),
-            None => One::of(Verdict::NotDone, Why::General),
+        // It is there, as far as anything says; with no copy and no way to look, it is not
+        // known to still be there, and "It's still there" would be a claim.
+        Now::NotRead(why) => match (kept, why) {
+            (Some(_), _) | (None, Why::Cant) => One::of(Verdict::Unknown, why),
+            (None, _) => One::of(Verdict::NotDone, Why::General),
         },
         Now::Bytes(b) => match kept {
             None => One::of(Verdict::NotDone, Why::General),
@@ -1088,8 +1222,10 @@ fn check_move(spec: &Spec, paths: &[String]) -> Checked {
     let [a, b] = paths else {
         return unknown(Why::General);
     };
-    let (Some((a, _)), Some((b, _))) = (place(spec, a), place(spec, b)) else {
-        return unknown(Why::NotRead);
+    let ((a, _), (b, out_b)) = match (place(spec, a), place(spec, b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(w), _) => return Checked::new(Verdict::Unknown, w, 0),
+        (_, Err(w)) => return Checked::new(Verdict::Unknown, w, 1),
     };
     let (ta, tb) = match (there(&a), there(&b)) {
         (Err(n), _) => return refused(n, 0),
@@ -1101,22 +1237,37 @@ fn check_move(spec: &Spec, paths: &[String]) -> Checked {
         (true, true) => unknown(Why::Both),
         (false, false) => unknown(Why::Neither),
         (false, true) => {
-            // A move into a folder: when the folder already has the name, nothing says it was
-            // this move that put it there.
-            if b.is_dir() && a.file_name().is_some_and(|n| b.join(n).exists()) {
-                return unknown(Why::NotMoved);
+            let copy = kept_of(spec, &a).map(|k| &k.before);
+            // What the destination is, looked at without following a link or fetching a cloud
+            // file.
+            let Ok(meta) = std::fs::symlink_metadata(&b) else {
+                return unknown(Why::Cant);
+            };
+            let kind = kind_of(&meta);
+            if matches!(kind, Some(Why::Link | Why::Online | Why::Cant)) {
+                let why = kind.unwrap_or(Why::Cant);
+                return Checked::new(Verdict::Unknown, why, 1);
             }
-            // When a copy of the source was kept, the destination must be that file.
-            let copy = spec.kept.iter().find(|k| undo::same_path(&k.path, &a));
-            match copy.map(|k| &k.before) {
-                Some(want @ undo::State::File { .. }) => match read_now(&b) {
+            // The file the move was of, where the destination is: the destination itself, or
+            // inside it when it is a folder (a move into a folder).
+            let (at_b, into) = match (kind, a.file_name()) {
+                (Some(Why::Folder), Some(n)) => (b.join(n), true),
+                (Some(Why::Folder), None) => return unknown(Why::General),
+                _ => (b.clone(), false),
+            };
+            match copy {
+                Some(want @ undo::State::File { .. }) => match read_in(spec, &at_b, out_b) {
                     Now::Bytes(x) if &undo::State::of(Some(&x)) == want => {
                         Checked::new(Verdict::Done, Why::General, 0)
                     }
                     Now::Refused(w) => Checked::new(Verdict::Unreadable, w, 1),
                     Now::NotRead(w) if w != Why::Folder => Checked::new(Verdict::Unknown, w, 1),
+                    Now::Absent if into => unknown(Why::General),
                     _ => unknown(Why::NotMoved),
                 },
+                // No copy to compare with: a file that went and a file that is there is a move
+                // (the plan's rule); into a folder, a file that went could as well be gone.
+                _ if into => unknown(Why::General),
                 _ => Checked::new(Verdict::Done, Why::General, 0),
             }
         }

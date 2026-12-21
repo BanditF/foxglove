@@ -354,7 +354,7 @@ pub(crate) fn long_names(path: &Path) -> std::path::PathBuf {
 
 /// How many names the file `f` has (more than one: a hard link).
 #[cfg(windows)]
-fn names(f: &std::fs::File) -> Option<u32> {
+pub(crate) fn names(f: &std::fs::File) -> Option<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,

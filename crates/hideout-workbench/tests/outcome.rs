@@ -489,26 +489,158 @@ fn a_move_is_checked_by_which_paths_exist_and_the_copy_of_the_source() {
 }
 
 #[test]
-fn a_move_into_a_folder_that_already_has_the_name_is_not_called_done() {
+fn a_move_into_a_folder_is_done_only_when_the_file_in_it_is_the_one_that_was_moved() {
     let w = world("move-into");
     let a = w.den.join("a.txt");
     let dest = w.den.join("sub");
     std::fs::create_dir_all(&dest).unwrap();
-    let s = spec(
-        &w,
-        Class::Move,
+    let t = || {
         tool(
             ToolKind::Move,
             vec![],
             vec![a.display().to_string(), dest.display().to_string()],
-        ),
-        vec![],
-    );
-    // The folder is there and has no a.txt: the file went somewhere, the move can be said done.
-    assert_eq!(result(&check(&s)).0, Verdict::Done);
-    // It has an a.txt: nothing says this move put it there.
+        )
+    };
+    // No copy of the source, the file gone, a folder with no such name: a file that vanished
+    // looks the same, so it is not called done.
+    let bare = spec(&w, Class::Move, t(), vec![]);
+    assert_eq!(result(&check(&bare)), (Verdict::Unknown, Why::General));
+    // With a copy of the source: the file in the folder must be it.
+    let with = spec(&w, Class::Move, t(), vec![kept(&w, 1, &a, Some(b"x"))]);
+    assert_eq!(result(&check(&with)), (Verdict::Unknown, Why::General));
     std::fs::write(dest.join("a.txt"), "x").unwrap();
-    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotMoved));
+    assert_eq!(result(&check(&with)), (Verdict::Done, Why::General));
+    std::fs::write(dest.join("a.txt"), "another").unwrap();
+    assert_eq!(result(&check(&with)), (Verdict::Unknown, Why::NotMoved));
+    // Without a copy, a name that was there says nothing about this move.
+    assert_eq!(result(&check(&bare)), (Verdict::Unknown, Why::General));
+}
+
+#[test]
+fn a_move_never_follows_a_link_at_the_destination_or_leaves_a_fixed_drive() {
+    let w = world("move-link");
+    let a = w.den.join("a.txt");
+    let behind = w.root.join("behind");
+    std::fs::create_dir_all(&behind).unwrap();
+    std::fs::write(behind.join("a.txt"), "x").unwrap();
+    let jn = w.den.join("jn");
+    junction(&jn, &behind);
+    let mv = |b: &str| {
+        spec(
+            &w,
+            Class::Move,
+            tool(
+                ToolKind::Move,
+                vec![],
+                vec![a.display().to_string(), b.to_string()],
+            ),
+            vec![kept(&w, 1, &a, Some(b"x"))],
+        )
+    };
+    // A link inside the project is not looked through.
+    let r = check(&mv(&jn.display().to_string()));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::NotRead), 1)
+    );
+    let r = check(&mv(r"Q:\dest.txt"));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::NotRead), 1)
+    );
+    // The destination outside the project, under a linked folder.
+    let out = w.root.join("lnk");
+    junction(&out, &behind);
+    let r = check(&mv(&out.join("a.txt").display().to_string()));
+    assert_eq!(result(&r), (Verdict::Unknown, Why::NotRead));
+    // The destination itself a link outside the project: seen as a link, never followed.
+    let r = check(&mv(&out.display().to_string()));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::Link), 1)
+    );
+    for j in [&jn, &out] {
+        let _ = std::fs::remove_dir(j);
+    }
+}
+
+#[test]
+fn a_cloud_file_or_folder_inside_the_project_is_found_before_anything_is_opened() {
+    let w = world("recall-in");
+    std::fs::create_dir_all(w.den.join("sub")).unwrap();
+    std::fs::write(w.den.join("sub").join("x.txt"), "x").unwrap();
+    // The offline attribute stands for what a cloud folder has: nothing below it is opened.
+    attrib_dir("+O", &w.den.join("sub"));
+    let s = file_step(&w, "sub/x.txt", None, "x", None);
+    let r = check(&s);
+    attrib_dir("-O", &w.den.join("sub"));
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Online));
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+}
+
+fn attrib_dir(flag: &str, p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("attrib")
+        .creation_flags(0x0800_0000)
+        .args([flag, "/D"])
+        .arg(p)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "attrib {flag}: {out:?}");
+}
+
+#[test]
+fn a_project_reached_through_a_link_says_so_and_other_spellings_of_the_folder_are_inside() {
+    let w = world("projlink");
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    let pj = w.root.join("pj");
+    junction(&pj, &w.den);
+    let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+    s.folder = pj.clone();
+    s.tool.diffs[0].path = pj.join("hello.txt").display().to_string();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::ProjectLink));
+    let _ = std::fs::remove_dir(&pj);
+    // `\\?\C:\...` is the same file as `C:\...`: inside, read, done.
+    let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+    s.tool.diffs[0].path = format!(r"\\?\{}", w.den.join("hello.txt").display());
+    assert_eq!(result(&check(&s)), (Verdict::Done, Why::General));
+    // The 8.3 spelling, where the volume makes one (the folder's name has a space).
+    let short = short_name(&w.den.join("hello.txt"));
+    if short.contains('~') {
+        let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+        s.tool.diffs[0].path = short;
+        assert_eq!(result(&check(&s)), (Verdict::Done, Why::General));
+    } else {
+        eprintln!("this volume makes no 8.3 names: {short:?}");
+    }
+}
+
+fn short_name(p: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and lives for the call; the buffer is as long as said.
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(1024)])
+}
+
+#[test]
+fn a_hard_linked_file_and_a_device_name_are_not_read() {
+    let w = world("hard");
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    let s = file_step(&w, "hello.txt", None, "hello\n", None);
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    std::fs::hard_link(w.den.join("hello.txt"), w.root.join("other.txt")).unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Link));
+    for name in ["NUL", "com1.txt", "Lpt3", "CON", "aux.log"] {
+        let s = file_step(&w, name, None, "x", None);
+        assert_eq!(
+            result(&check(&s)),
+            (Verdict::Unknown, Why::NotRead),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -573,6 +705,7 @@ fn a_result_is_one_transcript_line_and_reads_back() {
             Why::Link,
             Why::Online,
             Why::Cant,
+            Why::ProjectLink,
             Why::Half,
             Why::Both,
             Why::Neither,
@@ -656,6 +789,7 @@ fn every_line_the_check_can_say_uses_no_word_the_user_does_not_know() {
                 Why::Link,
                 Why::Online,
                 Why::Cant,
+                Why::ProjectLink,
                 Why::Half,
                 Why::Both,
                 Why::Neither,
@@ -704,4 +838,59 @@ fn every_line_the_check_can_say_uses_no_word_the_user_does_not_know() {
             assert!(!line.contains(later), "{later} in {line}");
         }
     }
+}
+
+#[test]
+fn the_turn_line_says_each_step_tells_whether_it_finished_only_when_every_one_does() {
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let file = open_of(
+        tool(
+            ToolKind::Edit,
+            vec![diff(Path::new("C:\\dev\\P1\\a.txt"), None, "x")],
+            vec![],
+        ),
+        Class::File,
+    );
+    let mut cmd = open_of(tool(ToolKind::Execute, vec![], vec![]), Class::Command);
+    cmd.tool.id = "t2".into();
+    let said = |c: &Conversation, o: &[Open]| hideout_workbench::outcome::closed_words(o, c);
+    let may = words::closed(1);
+    // Not checked yet.
+    assert_eq!(said(&c, std::slice::from_ref(&file)), Some(may.clone()));
+    for (v, y, settled) in [
+        (Verdict::Done, Why::General, true),
+        (Verdict::NotDone, Why::General, true),
+        (Verdict::Unknown, Why::General, false),
+        (Verdict::Unknown, Why::NotRead, false),
+        (Verdict::Unreadable, Why::Busy, false),
+        (Verdict::Gone, Why::General, false),
+    ] {
+        c.outcomes.insert(
+            "t1".into(),
+            Checked {
+                verdict: v,
+                why: y,
+                at: 0,
+                also: 0,
+            },
+        );
+        let want = if settled {
+            words::closed_checked(1)
+        } else {
+            may.clone()
+        };
+        assert_eq!(said(&c, std::slice::from_ref(&file)), Some(want), "{v:?}");
+    }
+    // A command is never settled: with a done file beside it the words say it may not have.
+    c.outcomes.insert(
+        "t1".into(),
+        Checked {
+            verdict: Verdict::Done,
+            why: Why::General,
+            at: 0,
+            also: 0,
+        },
+    );
+    assert_eq!(said(&c, &[file.clone(), cmd]), Some(words::closed(2)),);
+    assert_eq!(said(&c, &[]), None);
 }
