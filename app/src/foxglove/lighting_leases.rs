@@ -1055,6 +1055,10 @@ mod tests {
         log: RefCell<Vec<String>>,
         /// Unplugged: every write fails.
         offline: RefCell<bool>,
+        /// A LampArray: its lights come back by `release`, never by a written snapshot.
+        lamp: RefCell<bool>,
+        /// How often `release` handed the lights to their owner (a LampArray only).
+        released: RefCell<u32>,
     }
 
     impl Fake {
@@ -1076,6 +1080,8 @@ mod tests {
                 stuck_effect: RefCell::new(false),
                 log: RefCell::new(Vec::new()),
                 offline: RefCell::new(false),
+                lamp: RefCell::new(false),
+                released: RefCell::new(0),
             }
         }
         /// Notes a write; an unplugged keyboard refuses it.
@@ -1135,6 +1141,16 @@ mod tests {
             self.write(format!("speed {speed}"))?;
             self.state.borrow_mut().speed = speed;
             Ok(())
+        }
+        fn release(&self) -> foxglove_devices::Result<()> {
+            if !*self.lamp.borrow() {
+                return Err(DeviceError::Unsupported);
+            }
+            *self.released.borrow_mut() += 1;
+            Ok(())
+        }
+        fn restores_by_release(&self) -> bool {
+            *self.lamp.borrow()
         }
     }
 
@@ -1858,5 +1874,86 @@ mod tests {
         }
         assert_eq!(all(&kb).4, "3");
         assert_eq!(all(&kb).3, 60);
+    }
+
+    /// #1645: who has the lights after a copy of the app quits, and a late hand-back from an old
+    /// copy. Two arbiters stand for two copies of the app on one keyboard (the fake). The real
+    /// ordering lives in the exit paths (`quit.rs`: the hand-back is done before the guard is
+    /// let go or the pipe closes); these rows are what the arbiter itself does if an old copy's
+    /// retry still comes after a newer copy took the lights.
+    #[test]
+    fn an_old_copys_late_restore_retry_leaves_a_newer_copys_lights_alone() {
+        let kb = Fake::new();
+        let mut old = Arbiter::default();
+        // The old copy's quit: its restore didn't take, so its snapshot is still on file.
+        stale_snapshot_on_file(&kb, &mut old);
+        assert!(old.base.contains_key("kb"));
+        // The newer copy starts and takes the lights with its own lease.
+        let mut new = Arbiter::default();
+        new.add(lease(1, Priority::High, 200), &kb).unwrap();
+        let shown = look(&kb);
+        kb.writes();
+        // The old copy's late hand-back: the connect retry and the re-apply.
+        old.connected("kb", &kb).unwrap();
+        assert_eq!(old.reassert("kb", &kb, false), Ok(false));
+        assert_eq!(kb.writes(), Vec::<String>::new(), "nothing written");
+        assert_eq!(look(&kb), shown, "the newer copy's lights stay");
+        assert!(old.base.is_empty(), "the old snapshot is dropped, not kept");
+        assert!(new.shows(1), "and the newer copy still holds them");
+    }
+
+    /// A quit gives a LampArray back to its owner (Windows' controller) and writes nothing over
+    /// it; nobody is left holding the lights.
+    #[test]
+    fn a_quit_hands_a_lamp_array_to_its_owner_and_leaves_no_holder() {
+        let kb = Fake::new();
+        *kb.lamp.borrow_mut() = true;
+        let mut a = Arbiter::default();
+        a.add(lease(1, Priority::High, 0), &kb).unwrap();
+        a.add(lease(2, Priority::Low, 90), &kb).unwrap();
+        kb.writes();
+        for d in a.end(|_| true) {
+            a.apply(&d, &kb).unwrap();
+        }
+        assert_eq!(
+            kb.writes(),
+            Vec::<String>::new(),
+            "no snapshot written over it"
+        );
+        assert_eq!(*kb.released.borrow(), 1, "handed back once");
+        assert!(a.leases.is_empty() && a.base.is_empty() && a.devices().is_empty());
+        assert!(!a.shows(1) && !a.shows(2));
+    }
+
+    /// A restart: the old copy has handed back before the next takes the lights, so the next
+    /// copy keeps the user's look as what comes back, and an old retry after it is a no-op.
+    #[test]
+    fn a_restart_hands_back_before_the_next_copy_takes_and_the_user_keeps_their_look() {
+        let kb = Fake::new();
+        kb.set(USERS.0, USERS.1, USERS.2, USERS.3);
+        let mut old = Arbiter::default();
+        old.add(lease(1, Priority::Low, 0), &kb).unwrap();
+        for d in old.end(|_| true) {
+            old.apply(&d, &kb).unwrap();
+        }
+        assert_eq!(look(&kb), users(), "the old copy's quit gave them back");
+        assert!(old.devices().is_empty());
+        let mut new = Arbiter::default();
+        let id = new.add(lease(1, Priority::High, 200), &kb).unwrap();
+        assert_eq!(
+            new.base["kb"].hue, USERS.1 .0,
+            "the user's look is what comes back"
+        );
+        kb.writes();
+        old.connected("kb", &kb).unwrap();
+        assert_eq!(kb.writes(), Vec::<String>::new());
+        for d in new.end(|l| l.id == id) {
+            new.apply(&d, &kb).unwrap();
+        }
+        assert_eq!(
+            look(&kb),
+            users(),
+            "the newer copy's quit leaves the user's look"
+        );
     }
 }
