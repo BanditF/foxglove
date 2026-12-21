@@ -134,6 +134,12 @@ pub fn guard_clear_line(tool: &str, why: &str) -> Value {
     json!({"dir": "out", "kind": "guard_clear", "tool": tool, "why": why})
 }
 
+/// Hideout stopped the reply because Claude started step `tool` without asking, about a target
+/// it is asked about again (#2117 slice 6). Written before the stop.
+pub fn unasked_line(tool: &str) -> Value {
+    json!({"dir": "out", "kind": "unasked", "tool": tool})
+}
+
 /// An update a load replayed that the transcript lacked.
 pub fn recovered_line(update: &Value) -> Value {
     json!({"dir": "in", "kind": "recovered", "update": update})
@@ -269,6 +275,11 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
                     c.cleared.insert(t.to_string());
                 }
             }
+            (Some("out"), "unasked") => {
+                if let Some(t) = l["tool"].as_str() {
+                    c.unasked.insert(t.to_string());
+                }
+            }
             (Some("out"), "outcome") => {
                 if let Some((tool, k)) = crate::outcome::Checked::from_line(l) {
                     c.outcomes.insert(tool, k);
@@ -331,6 +342,7 @@ pub struct Carried {
     /// back, the steps cleared, the results of the file checks.
     back: Option<(String, Option<String>)>,
     cleared: std::collections::HashSet<String>,
+    unasked: std::collections::HashSet<String>,
     outcomes: std::collections::HashMap<String, crate::outcome::Checked>,
 }
 
@@ -379,6 +391,11 @@ impl Carried {
             "guard_clear" if out => {
                 if let Some(t) = l["tool"].as_str() {
                     self.cleared.insert(t.to_string());
+                }
+            }
+            "unasked" if out => {
+                if let Some(t) = l["tool"].as_str() {
+                    self.unasked.insert(t.to_string());
                 }
             }
             "outcome" if out => {
@@ -461,6 +478,7 @@ impl Carried {
             c.back_name = name.clone();
         }
         c.cleared.extend(self.cleared.iter().cloned());
+        c.unasked.extend(self.unasked.iter().cloned());
         c.outcomes
             .extend(self.outcomes.iter().map(|(t, k)| (t.clone(), *k)));
         c.thread.mode = self.thread.mode.clone();

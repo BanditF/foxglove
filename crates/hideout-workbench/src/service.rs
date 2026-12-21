@@ -526,6 +526,8 @@ pub struct Service {
     /// (#2117 slice 5) Conversations whose message waits for the check of the file or files it
     /// asks Claude about again, read just before it goes (off this thread, with a limit).
     send_wait: HashMap<String, outcome::SendWait>,
+    /// (#2117 slice 6) What the backstop Stop has seen of the reply that runs, by conversation.
+    backstop: HashMap<String, outcome::Backstop>,
     send_seq: u64,
     /// (#2117 slice 5) How long a message waits for the check before it goes.
     send_limit: Duration,
@@ -933,6 +935,7 @@ impl Service {
             start_roles: HashMap::new(),
             reloading: HashMap::new(),
             send_wait: HashMap::new(),
+            backstop: HashMap::new(),
             send_seq: 0,
             send_limit: outcome::SEND_CHECK_LIMIT,
             undo: Undo::new(undo_root),
@@ -3350,6 +3353,7 @@ impl Service {
 
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
+        self.backstop.remove(id);
         // (#1848) A press still waiting for its start goes with the turn.
         self.unload_press.remove(id);
         self.warm_turn_ended(id);

@@ -765,7 +765,14 @@ fn card(
     if let Some(g) = again {
         kids.push(toned(
             format!("{id}-again"),
-            crate::outcome::words::again_line(g.last.class),
+            {
+                let w = crate::outcome::words::again_line(g.last.class);
+                if g.stopped {
+                    crate::outcome::stopped_words(&w)
+                } else {
+                    w
+                }
+            },
             "attention",
         ));
         kids.push(last_time(id, g, c));
@@ -1245,6 +1252,8 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         ));
         let mut said = false;
         let closed = interrupted(turn.end.as_ref());
+        // (#2117 slice 6) Hideout stopped this reply: it did not close during it.
+        let stopped = crate::outcome::stopped_by(c, n);
         // (#2117) The steps that were running when Hideout closed.
         let open = if closed {
             crate::outcome::open_steps(turn)
@@ -1324,7 +1333,7 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                         &id,
                         approval,
                         answer.as_ref(),
-                        closed,
+                        closed && stopped.is_none(),
                         c,
                         named,
                         again,
@@ -1388,6 +1397,15 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 node("column", format!("{p}-failed"), json!({})),
                 lines,
             ));
+        } else if let Some(t) = stopped {
+            // Said once when it is drawn, and announced.
+            let mut line = toned(
+                format!("{p}-closed"),
+                crate::outcome::unasked_words(t),
+                "attention",
+            );
+            line["props"]["live"] = json!(true);
+            kids.push(line);
         } else if closed {
             let words = crate::outcome::closed_words(&open, c)
                 .unwrap_or_else(|| INTERRUPTED_WORDS.to_string());

@@ -417,6 +417,20 @@ pub mod words {
         }
     }
 
+    /// (#2117 slice 6) The line under a reply Hideout stopped because Claude started a step it
+    /// is asked about again without asking. `what` is the target as the line says it
+    /// ("changing hello.txt", "running npm test").
+    pub fn unasked(what: &str, class: super::Class) -> String {
+        let end = match class {
+            super::Class::Command => "Press Show folder to look, then send a message to go on.",
+            super::Class::Delete => {
+                "Check whether it is still there, then send a message to go on."
+            }
+            _ => "Press Show file to check it, then send a message to go on.",
+        };
+        format!("Claude started {what} again without asking, so Hideout stopped this reply. {end}")
+    }
+
     /// The short refusal of a message that was not sent because Manual could not be set
     /// (`engine`: its name in sentences, `manual`: its safe Mode's name).
     pub fn not_manual(engine: &str, manual: &str) -> String {
@@ -827,6 +841,10 @@ pub fn rows(
     // A press that failed says so, in place of the line; a check on its way says so first, so
     // every press changes the line and is announced.
     let mut line = said.map(str::to_string).or(line);
+    // A reply Hideout stopped did not close with Hideout.
+    if stopped_step(c, tool) {
+        line = line.map(|l| stopped_words(&l));
+    }
     let mut tone = if said.is_some() { "attention" } else { tone };
     if checking && pressed {
         line = Some(words::checking(&undo::names(&paths_of(&o.tool))));
@@ -1826,6 +1844,9 @@ pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
         }
     };
     body.retain(|c| c != '\r' && c != '\n');
+    if stopped_turn(c, at) {
+        body = stopped_note(&body);
+    }
     let counted = steps
         .iter()
         .skip(NOTE_STEPS)
@@ -1892,6 +1913,8 @@ pub struct Again {
     pub last: Last,
     /// The Mode, or an earlier "Always allow", would not have asked: which.
     pub why: Option<AgainWhy>,
+    /// The step it asks again about was stopped by Hideout (slice 6), not by a close.
+    pub stopped: bool,
 }
 
 /// Why a card that asks again would not have been asked.
@@ -2111,6 +2134,7 @@ pub fn again_for(c: &Conversation, a: &Approval) -> Option<Again> {
             class: first.open.class,
             chose: card.map(|o| o.label()),
         },
+        stopped: stopped_turn(c, first.turn),
         why: {
             let mode = c
                 .back
@@ -2144,6 +2168,138 @@ pub fn because(guards: &[Guard]) -> (String, String) {
         words::because_of(file.as_deref(), class, guards.len()),
         words::about_of(file.as_deref(), guards.len()),
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The backstop Stop (slice 6, plan section 3.4).
+
+/// What a step Claude started with no card is: its class, for the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unasked {
+    pub class: Class,
+}
+
+/// Whether tool call `tool` of the reply that runs now is a step Claude is asked about again
+/// that it started without a card: it changes something, its target is one a guard is about
+/// (the normalised path or the exact command, the file's name alone as the fallback), and the
+/// reply holds no card for that step or for that target, answered or not. Read-only steps, other
+/// targets and a reply that is not running are never it. `any_status`: a step that was
+/// announced pending and has since moved on (ended) still counts; otherwise only one that
+/// is pending or running.
+pub fn unasked(c: &Conversation, tool: &str, any_status: bool) -> Option<Unasked> {
+    let turn = c.thread.turns.last().filter(|t| t.end.is_none())?;
+    let t = c.thread.tool(tool)?;
+    if !any_status && !t.running() {
+        return None;
+    }
+    // An update may come without what the card has.
+    let class = Class::of(t);
+    if !class.changes() {
+        return None;
+    }
+    let mine = target_keys(&c.folder, t, class);
+    if mine.is_empty() {
+        return None;
+    }
+    // A card for this step, or for this target, in this reply: the card path decides.
+    let card = turn.items.iter().any(|i| match i {
+        Item::Approval { approval, .. } => {
+            approval.tool.id == tool || {
+                let k = Class::of(&approval.tool);
+                k.changes()
+                    && target_keys(&c.folder, &approval.tool, k)
+                        .iter()
+                        .any(|x| mine.contains(x))
+            }
+        }
+        _ => false,
+    });
+    if card {
+        return None;
+    }
+    guards(c)
+        .iter()
+        .any(|g| g.keys.iter().any(|k| mine.contains(k)))
+        .then_some(Unasked { class })
+}
+
+/// The line under a reply Hideout stopped because step `t` was started without asking.
+pub fn unasked_words(t: &ToolCall) -> String {
+    let class = Class::of(t);
+    let paths = paths_of(t);
+    let what = match class {
+        Class::Command => {
+            let cmd = t
+                .command()
+                .map(|x| visible::cut(&visible::one_line(&x), 60))
+                .unwrap_or_else(|| visible::cut(&t.shown_title(), 60));
+            format!("running {cmd}")
+        }
+        Class::Move if !paths.is_empty() => format!("moving {}", undo::names(&paths[..1])),
+        Class::Delete if !paths.is_empty() => format!("deleting {}", undo::names(&paths)),
+        Class::File if !paths.is_empty() => format!("changing {}", undo::names(&paths)),
+        Class::Move => "a move".to_string(),
+        Class::Delete => "a delete".to_string(),
+        _ => "a change".to_string(),
+    };
+    words::unasked(&what, class)
+}
+
+/// The step of turn `n` that Hideout stopped the reply for, when it did (slice 6).
+pub fn stopped_by(c: &Conversation, n: usize) -> Option<&ToolCall> {
+    let turn = c.thread.turns.get(n)?;
+    if !matches!(turn.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == INTERRUPTED) {
+        return None;
+    }
+    let mut found: Option<&ToolCall> = None;
+    for i in &turn.items {
+        match i {
+            Item::Tool(t) if c.unasked.contains(&t.id) => return Some(t),
+            Item::Approval { approval, .. } if c.unasked.contains(&approval.tool.id) => {
+                found.get_or_insert(&approval.tool);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether turn `n` was stopped by the backstop.
+pub fn stopped_turn(c: &Conversation, n: usize) -> bool {
+    stopped_by(c, n).is_some()
+}
+
+/// Whether step `tool` is in a turn Hideout stopped by the backstop.
+pub fn stopped_step(c: &Conversation, tool: &str) -> bool {
+    c.thread.turns.iter().enumerate().any(|(n, t)| {
+        stopped_turn(c, n)
+            && t.items.iter().any(|i| match i {
+                Item::Tool(x) => x.id == tool,
+                Item::Approval { approval, .. } => approval.tool.id == tool,
+                _ => false,
+            })
+    })
+}
+
+/// The words of a step in a reply Hideout stopped, which say "closed" of a close: they say
+/// the stop instead.
+pub fn stopped_words(s: &str) -> String {
+    s.replace(
+        "Hideout closed during your last reply.",
+        "Hideout stopped your last reply.",
+    )
+    .replace("Hideout closed", "Hideout stopped this reply")
+}
+
+/// The same for the note to Claude, whose words are about "your" reply.
+fn stopped_note(s: &str) -> String {
+    s.replace(
+        "Hideout closed during your last reply.",
+        "Hideout stopped your last reply.",
+    )
+    .replace("Hideout closed", "Hideout stopped your reply")
+    .replace("; when Hideout opened again it checked", "; it checked")
+    .replace(" when Hideout opened again", "")
 }
 
 #[cfg(test)]

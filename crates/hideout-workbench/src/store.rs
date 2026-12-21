@@ -868,17 +868,19 @@ impl Store {
         let reader = io::BufReader::new(self.open_transcript(id)?);
         let mut marks = Vec::new();
         each_line(reader, |raw| {
-            let Some(mut v) = event(raw) else {
+            let Some(v) = event(raw) else {
                 return;
             };
             if v["kind"] != "update" && v["kind"] != "recovered" {
                 return;
             }
-            let u = &mut v["update"];
+            // Read, never taken from: a step's `content` is a list (its diffs), which a
+            // mutable index would panic on.
+            let u = &v["update"];
             marks.push(json!({"kind": "update", "update": {
-                "sessionUpdate": u["sessionUpdate"].take(),
-                "content": {"text": u["content"]["text"].take()},
-                "toolCallId": u["toolCallId"].take(),
+                "sessionUpdate": u["sessionUpdate"].clone(),
+                "content": {"text": u["content"]["text"].clone()},
+                "toolCallId": u["toolCallId"].clone(),
             }}));
         })?;
         Ok(marks)

@@ -5881,3 +5881,345 @@ fn a_send_time_check_that_finds_the_change_done_ends_the_line_and_gives_the_mode
     );
     a.shutdown();
 }
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 6) The backstop Stop: Claude starts a step Hideout asks about again without
+// asking (the helper kept a rule, or ignored the Mode), and Hideout stops the reply.
+
+const STOPPED_LINE: &str = "Claude started changing hello.txt again without asking, so Hideout \
+                            stopped this reply. Press Show file to check it, then send a message \
+                            to go on.";
+
+/// A card for step `tool` writing `path`.
+fn edit_card_for(tool: &str, path: &Path) -> Step {
+    Step::Permission(json!({
+    "toolCall": {"toolCallId": tool, "title": "Write hello.txt", "kind": "edit",
+        "content": [{"type": "diff", "path": path.display().to_string(), "oldText": null,
+                     "newText": "hello\n"}]},
+    "options": [
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}
+    ]}))
+}
+
+fn lines_of_kind(a: &Service, id: &str, kind: &str) -> Vec<Value> {
+    lines(a, id)
+        .into_iter()
+        .filter(|l| l["kind"] == kind)
+        .collect()
+}
+
+fn turn_stop(a: &Service, id: &str, n: usize) -> Option<TurnEnd> {
+    a.conversation(id)
+        .and_then(|c| c.thread.turns.get(n))
+        .and_then(|t| t.end.clone())
+}
+
+/// A conversation asked about again (hello.txt is neither), the user's Mode Accept edits, and
+/// the engine playing `second` for the message after "Hi".
+fn backstop_app(name: &str, second: impl Fn(&Path) -> Vec<Step>) -> (World, String, Service) {
+    let (w, id) = asks_again_world(name);
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![vec![Step::EchoMode], second(&file)]);
+    let mut a = reopen_sc(&w, &id, "bs", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    (w, id, a)
+}
+
+#[test]
+fn a_step_started_without_asking_stops_the_reply_and_reads_as_one_hideout_stopped() {
+    let (w, id, mut a) = backstop_app("bs-core", |f| {
+        vec![
+            Step::EchoMode,
+            tool_update(
+                "t-new",
+                "Write hello.txt",
+                "edit",
+                "in_progress",
+                diff_of(f),
+            ),
+            // A second one, in the same reply: the stop is once.
+            tool_update(
+                "t-new2",
+                "Write hello.txt",
+                "edit",
+                "in_progress",
+                diff_of(f),
+            ),
+            Step::Stall,
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 2));
+    until(&mut a, "the checks", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| c.outcomes.contains_key("t-new") && c.outcomes.contains_key("t-new2"))
+    });
+    // Stopped as Stop does it: one stop line, one marker, ended as a close would end it.
+    assert_eq!(
+        turn_stop(&a, &id, 2),
+        Some(TurnEnd::Stopped(INTERRUPTED.into()))
+    );
+    let marks = lines_of_kind(&a, &id, "unasked");
+    assert_eq!(marks.len(), 1, "once for one reply");
+    assert_eq!(marks[0]["tool"], "t-new");
+    assert_eq!(lines_of_kind(&a, &id, "stop").len(), 1);
+    // The line, attention and live; the step the §1 rows with a fresh check.
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t2-closed"), STOPPED_LINE);
+    assert_eq!(find(&t, "t2-closed").unwrap()["props"]["tone"], "attention");
+    assert_eq!(find(&t, "t2-closed").unwrap()["props"]["live"], true);
+    clean(&text_of(&t, "t2-closed"));
+    let mut ids = Vec::new();
+    ids_of(&t, &mut ids);
+    let line = ids
+        .iter()
+        .find(|i| i.starts_with("t2-") && i.ends_with("-o-line"))
+        .expect("the step's line")
+        .clone();
+    let step = line.trim_end_matches("-o-line").to_string();
+    // The fresh check: the file is as it was before (the fake agent wrote nothing), so the
+    // change was not made. The words are the stop's, never a close's.
+    assert_eq!(text_of(&t, &step), "Didn't happen: Changes to hello.txt");
+    assert!(find(&t, &format!("{step}-o-show")).is_some());
+    let said = text_of(&t, &line);
+    assert_eq!(
+        said,
+        "Hideout stopped this reply before this change was made. hello.txt is as it was before."
+    );
+    clean(&said);
+    // The guard stays: the earlier step is still asked about, nothing cleared by this stop.
+    let c = a.conversation(&id).unwrap();
+    assert!(hideout_workbench::outcome::guards(c)
+        .iter()
+        .any(|g| g.open.tool.id == "t-write"));
+    // Only the new step's own is settled by its check; the older one is not touched.
+    let cleared = guard_clears(&a, &id);
+    assert!(cleared
+        .iter()
+        .all(|(t, why)| t != "t-write" && why == "not_done"));
+    assert!(cleared.iter().any(|(t, _)| t == "t-new"));
+    // The Mode is given back as after a Stop.
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    assert_eq!(c.back, None);
+    assert_eq!(
+        a.store().get(&id).unwrap().user_mode.as_deref(),
+        Some("acceptEdits")
+    );
+    // No card is waiting, and nothing is said about a close.
+    assert!(!waiting(&a, &id));
+    assert!(!t.to_string().contains(INTERRUPTED_WORDS));
+    // A restart keeps the same page: the line, the rows, nothing run again.
+    let page = text_of(&t, "t2-closed");
+    let n = lines(&a, &id).len();
+    drop(a);
+    let mut a = app(&w, "bs2", &scenario(vec![vec![Step::EchoMode]]), None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    a.pump(Duration::from_millis(500));
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t2-closed"), page);
+    assert!(find(&t, &format!("{step}-o-show")).is_some());
+    assert_eq!(text_of(&t, &step), "Didn't happen: Changes to hello.txt");
+    assert_eq!(lines_of_kind(&a, &id, "unasked").len(), 1);
+    assert_eq!(
+        kinds(&lines(&a, &id)[n..]),
+        Vec::<String>::new(),
+        "reading it again writes nothing"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn the_next_message_after_a_stop_asks_first_and_tells_claude_the_stop_not_a_close() {
+    let (w, id, mut a) = backstop_app("bs-next", |f| {
+        vec![
+            Step::EchoMode,
+            tool_update(
+                "t-new",
+                "Write hello.txt",
+                "edit",
+                "in_progress",
+                diff_of(f),
+            ),
+            Step::Stall,
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 2));
+    until(&mut a, "the check", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| c.outcomes.contains_key("t-new"))
+    });
+    drop(a);
+    let sc = scenario(vec![vec![Step::EchoPrompt, Step::EchoMode]]);
+    let mut a = app(&w, "bs3", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    send(&mut a, &id, "Go on");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 3));
+    let said = reply(&a, &id, 3);
+    assert!(said.contains("Hideout stopped your reply"), "{said}");
+    assert!(!said.contains("Hideout closed"), "{said}");
+    assert!(said.contains("mode: default"), "asks first again: {said}");
+    a.shutdown();
+}
+
+#[test]
+fn a_step_that_waits_for_its_card_is_not_stopped_in_either_order() {
+    // The card follows the announcement (what a Manual reply does): the card asks again.
+    let (_w, id, mut a) = backstop_app("bs-card", |f| {
+        vec![
+            tool_update("t-new", "Write hello.txt", "edit", "pending", diff_of(f)),
+            edit_card_for("t-new", f),
+            tool_update(
+                "t-new",
+                "Write hello.txt",
+                "edit",
+                "in_progress",
+                diff_of(f),
+            ),
+            Step::EchoMode,
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(again_card(&a, &id).is_some(), "the card asks again");
+    assert!(lines_of_kind(&a, &id, "unasked").is_empty());
+    hub(&mut a, event(&id, "t2-1-o0", "click", Value::Null));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert_eq!(
+        turn_stop(&a, &id, 2),
+        Some(TurnEnd::Stopped("end_turn".into()))
+    );
+    assert!(lines_of_kind(&a, &id, "unasked").is_empty());
+    assert!(find(&tree(&a, &id), "t2-closed").is_none());
+    a.shutdown();
+
+    // The step goes ahead first and its card comes after: the step began without asking, so
+    // the reply is stopped, and the card that follows is answered no, never waiting.
+    let (_w, id, mut a) = backstop_app("bs-late", |f| {
+        vec![
+            tool_update(
+                "t-new",
+                "Write hello.txt",
+                "edit",
+                "in_progress",
+                diff_of(f),
+            ),
+            edit_card_for("t-new", f),
+            Step::Stall,
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 2));
+    assert_eq!(lines_of_kind(&a, &id, "unasked").len(), 1);
+    assert!(!waiting(&a, &id));
+    assert_eq!(text_of(&tree(&a, &id), "t2-closed"), STOPPED_LINE);
+    a.shutdown();
+}
+
+#[test]
+fn a_step_announced_pending_that_goes_ahead_with_no_card_is_stopped_when_it_does() {
+    let (_w, id, mut a) = backstop_app("bs-pending", |f| {
+        vec![
+            tool_update("t-new", "Write hello.txt", "edit", "pending", diff_of(f)),
+            chunk("working"),
+            tool_update("t-new", "Write hello.txt", "edit", "completed", json!({})),
+            Step::Stall,
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 2));
+    assert_eq!(lines_of_kind(&a, &id, "unasked").len(), 1);
+    assert_eq!(text_of(&tree(&a, &id), "t2-closed"), STOPPED_LINE);
+    a.shutdown();
+}
+
+#[test]
+fn a_read_another_file_or_a_card_answered_in_this_reply_is_never_stopped() {
+    let (w, id, mut a) = backstop_app("bs-ctl", |f| {
+        let other = f.with_file_name("other.txt");
+        vec![
+            tool_update(
+                "t-read",
+                "Read hello.txt",
+                "read",
+                "in_progress",
+                json!({"locations": [{"path": f.display().to_string()}]}),
+            ),
+            tool_update(
+                "t-other",
+                "Write other.txt",
+                "edit",
+                "in_progress",
+                diff_of(&other),
+            ),
+            chunk("done"),
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert_eq!(
+        turn_stop(&a, &id, 2),
+        Some(TurnEnd::Stopped("end_turn".into()))
+    );
+    assert!(lines_of_kind(&a, &id, "unasked").is_empty());
+    assert!(lines_of_kind(&a, &id, "stop").is_empty());
+    a.shutdown();
+
+    // A card for the file, answered in this reply, then the step: the user decided.
+    let file = w.den.join("hello.txt");
+    let _ = file;
+    let (_w, id, mut a) = backstop_app("bs-ans", |f| {
+        vec![
+            edit_card_for("t-a", f),
+            tool_update("t-b", "Write hello.txt", "edit", "in_progress", diff_of(f)),
+            chunk("done"),
+        ]
+    });
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    hub(&mut a, event(&id, "t2-0-o0", "click", Value::Null));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert_eq!(
+        turn_stop(&a, &id, 2),
+        Some(TurnEnd::Stopped("end_turn".into()))
+    );
+    assert!(lines_of_kind(&a, &id, "unasked").is_empty());
+    a.shutdown();
+}
+
+#[test]
+fn an_update_replayed_while_loading_the_history_is_never_a_step_started_without_asking() {
+    let (w, id) = asks_again_world("bs-replay");
+    let file = w.den.join("hello.txt");
+    let mut sc = scenario(vec![vec![Step::EchoMode], vec![Step::EchoMode]]);
+    sc.resume_only_error = Some(RpcError {
+        code: -32603,
+        message: "no resume here".into(),
+    });
+    sc.replay = vec![
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t-replayed",
+        "title": "Write hello.txt", "kind": "edit", "status": "in_progress",
+        "content": [{"type": "diff", "path": file.display().to_string(), "oldText": null,
+                     "newText": "hello\n"}]}),
+    ];
+    let mut a = reopen_sc(&w, &id, "rp", &sc);
+    got(&mut a, &id, "Hi", 1);
+    assert_eq!(
+        turn_stop(&a, &id, 1),
+        Some(TurnEnd::Stopped("end_turn".into()))
+    );
+    assert!(lines_of_kind(&a, &id, "unasked").is_empty());
+    assert!(lines_of_kind(&a, &id, "stop").is_empty());
+    a.shutdown();
+}
