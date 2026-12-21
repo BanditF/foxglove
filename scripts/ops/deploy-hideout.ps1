@@ -42,6 +42,7 @@ function Say([string]$m) { Write-Host $m }
 function Fail([string]$m) { Write-Host "REFUSED: $m"; exit 1 }
 
 if (-not (Enter-SwapLock $paths.Root)) { Fail 'another deploy or rollback is running for this install folder; wait for it to finish' }
+try {   # the lock is given back on every way out (finally), also when the script ran with & in a long-lived shell
 # A swap that was killed or failed halfway left <Root>\swap.json: put the previous set back first (not under -WhatIf).
 try { $null = Invoke-StartupRecovery $paths -WhatIf:$WhatIf } catch { Fail "an interrupted swap could not be undone: $($_.Exception.Message)" }
 
@@ -176,7 +177,7 @@ try {
     }
     foreach ($a in $appsChange) {
         # A program left over (no exe to keep it beside, on a first deploy) is moved aside next to itself, never deleted.
-        if (Test-Path -LiteralPath $a.At.Program) { Move-Item -LiteralPath $a.At.Program -Destination ($a.At.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+        if (Test-Path -LiteralPath $a.At.Program) { Move-Item -LiteralPath $a.At.Program -Destination ($a.At.Program + '.old-' + (New-Stamp)) }
         Install-File $a.From $a.At.Program
         Invoke-Fault 'deploy-after-app-program'
         Install-File $a.App.Manifest $a.At.Manifest
@@ -195,3 +196,4 @@ Complete-Swap $paths
 if ($kept) { Say "kept previous : $kept" }
 Say "deployed Hideout $Version to $($paths.Root). Rollback: scripts\ops\rollback-hideout.ps1."
 exit 0
+} finally { Exit-SwapLock }

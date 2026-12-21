@@ -289,8 +289,15 @@ try {
     if (-not $proc.HasExited) { $proc.Kill() }; $proc.WaitForExit(10000) | Out-Null
     Set-Content "$app3\hideout-workbench.exe" 'someone else wrote this'
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
-    Check '2120 M2: a live app that is not the placed file stops the recovery: refused, file and swap.json kept' ($LASTEXITCODE -eq 1 -and $o -match 'could not be undone' -and (Test-Path "$root3\swap.json") -and (Get-Content -Raw "$app3\hideout-workbench.exe") -match 'someone else')
+    Check '2120 M2: a live app that is not the placed file stops the recovery: refused, file and swap.json kept' ($LASTEXITCODE -eq 1 -and $o -match 'could not be undone' -and (Test-Path "$root3\swap.json") -and (Get-Content -Raw "$app3\hideout-workbench.exe") -match 'someone else' -and $o -match [regex]::Escape("To discard it (only if you are sure the live files are right), delete $root3\swap.json, then run again"))
     Remove-Item "$root3\swap.json" -Force
+
+    # the lock is given back when the script ends, also run with & in a shell that stays alive
+    $common = Join-Path $here 'deploy-hideout-common.ps1'
+    foreach ($sc in @(@($deploy, "-Exe '$v1' -Version 0.1.0 -AppExe 'workbench=$wb1' -WhatIf"), @($back, '-WhatIf -StartupDir ' + "'$startup'"), @($back, '-Remove -WhatIf -StartupDir ' + "'$startup'"), @($deploy, "-Exe '$tmp\nope.exe' -Version 0.1.0"))) {
+        $o = Invoke-HiddenText $ps @('-NoProfile', '-Command', "`$null = & '$($sc[0])' $($sc[1]) -Root '$root3' -RegistryRoot '$regRoot3' -StartMenuDir '$menu3'; . '$common'; `"LOCK=`" + (Enter-SwapLock '$root3')")
+        Check "2120 lock released after a run of $(Split-Path -Leaf $sc[0]) $($sc[1].Split(' ')[0]) with & in a live shell" ($o -match 'LOCK=True')
+    }
 
     # (5) swap.json that is not usable or not this install's
     Reset3
@@ -301,7 +308,7 @@ try {
     $else = Join-Path $tmp 'elsewhere'; New-Item -ItemType Directory $else -Force | Out-Null
     ([ordered]@{ op = 'deploy'; kept = $else; copyExe = $false; apps = @(); installing = @(); placed = @(); record = @{ Exe = "$root3\hideout.exe" } } | ConvertTo-Json -Depth 4) | Set-Content "$root3\swap.json"
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
-    Check '2120 L5: a swap.json whose kept folder is outside <Root>\previous is refused, kept, nothing changed' ($LASTEXITCODE -eq 1 -and $o -match "not this install" -and (Test-Path "$root3\swap.json") -and (Text-Of "$root3\hideout.exe") -eq $t1 -and (Test-Path $else))
+    Check '2120 L5: a swap.json whose kept folder is outside <Root>\previous is refused, kept, nothing changed' ($LASTEXITCODE -eq 1 -and $o -match "not this install" -and $o -match 'To discard it' -and (Test-Path "$root3\swap.json") -and (Text-Of "$root3\hideout.exe") -eq $t1 -and (Test-Path $else))
     $kk = New-Item -ItemType Directory "$root3\previous\x" -Force
     ([ordered]@{ op = 'deploy'; kept = $kk.FullName; copyExe = $false; apps = @(); installing = @(); placed = @(); record = @{ Exe = 'C:\Other\hideout.exe' } } | ConvertTo-Json -Depth 4) | Set-Content "$root3\swap.json"
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"

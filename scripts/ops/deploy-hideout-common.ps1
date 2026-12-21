@@ -151,6 +151,12 @@ function Test-KeptComplete([string]$Dir) {
         ((Test-Path -LiteralPath (Join-Path $Dir 'complete.marker')) -or (Test-Path -LiteralPath (Join-Path $Dir 'record.json')))
 }
 
+# A stamp for names of files moved aside: seconds, milliseconds and 4 random hex digits, so two never collide.
+function New-Stamp { (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + (Get-Random -Maximum 65536).ToString('x4') }
+
+# What to tell the user when a restore refuses and swap.json stays.
+function Get-DiscardHint { "swap.json is at $script:SwapJsonPath. To discard it (only if you are sure the live files are right), delete $script:SwapJsonPath, then run again" }
+
 function Get-Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 
 # Puts $Src at $Dst (move, or copy with -Copy). A live $Dst is replaced only when it is the file the swap placed
@@ -160,7 +166,7 @@ function Restore-File([string]$Src, [string]$Dst, $Placed, [switch]$Copy) {
     if (-not (Test-Path -LiteralPath $Src)) { return }
     if (Test-Path -LiteralPath $Dst) {
         if (Test-SameFile $Src $Dst) { return }
-        if ((Get-Sha $Dst) -ne $Placed[$Dst.ToLowerInvariant()]) { throw "$Dst is neither the file this swap placed nor the kept one: not replaced. Quit Hideout and the Workbench, check the file, then run again" }
+        if ((Get-Sha $Dst) -ne $Placed[$Dst.ToLowerInvariant()]) { throw "$Dst is neither the file this swap placed nor the kept one: not replaced. Quit Hideout and the Workbench, check the file, then run again. $(Get-DiscardHint)" }
         Move-Item -LiteralPath $Dst -Destination ($Dst + '.interrupted-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     }
     $null = New-Item -ItemType Directory -Path (Split-Path -Parent $Dst) -Force
@@ -177,19 +183,20 @@ function Restore-File([string]$Src, [string]$Dst, $Placed, [switch]$Copy) {
 # the one the swap placed.
 function Restore-Swap($Paths) {
     $f = Join-Path $Paths.Root 'swap.json'
+    $script:SwapJsonPath = $f
     if (-not (Test-Path -LiteralPath $f)) { return 'none' }
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $stamp = New-Stamp
     $s = $null
     try { $s = Get-Content -Raw -Encoding UTF8 -LiteralPath $f | ConvertFrom-Json } catch {}
     if (-not $s -or -not $s.kept) { Move-Item -LiteralPath $f -Destination ($f + '.unreadable-' + $stamp); return 'unreadable' }
     # it must be this install's: the kept folder under <Root>\previous (no link), the record naming this exe
     $prev = [IO.Path]::GetFullPath($Paths.Previous).TrimEnd('\') + '\'
     $k = [IO.Path]::GetFullPath([string]$s.kept).TrimEnd('\')
-    if (-not ($k + '\').StartsWith($prev, [StringComparison]::OrdinalIgnoreCase) -or ($k + '\').Length -le $prev.Length) { throw "swap.json is not this install's (its kept folder $k is not under $($Paths.Previous)); nothing restored, swap.json kept" }
-    if ($s.record -and $s.record.Exe -and ([string]$s.record.Exe -ine $Paths.Exe)) { throw "swap.json is not this install's (it names $($s.record.Exe), this is $($Paths.Exe)); nothing restored, swap.json kept" }
+    if (-not ($k + '\').StartsWith($prev, [StringComparison]::OrdinalIgnoreCase) -or ($k + '\').Length -le $prev.Length) { throw "swap.json is not this install's (its kept folder $k is not under $($Paths.Previous)); nothing restored, swap.json kept. $(Get-DiscardHint)" }
+    if ($s.record -and $s.record.Exe -and ([string]$s.record.Exe -ine $Paths.Exe)) { throw "swap.json is not this install's (it names $($s.record.Exe), this is $($Paths.Exe)); nothing restored, swap.json kept. $(Get-DiscardHint)" }
     $ki = Get-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue
     if (-not $ki -or -not $ki.PSIsContainer) { Move-Item -LiteralPath $f -Destination ($f + '.unreadable-' + $stamp); return 'unreadable' }
-    if ($ki.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "swap.json's kept folder is a link (never followed): $k; nothing restored, swap.json kept" }
+    if ($ki.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "swap.json's kept folder is a link (never followed): $k; nothing restored, swap.json kept. $(Get-DiscardHint)" }
     if (Test-Path -LiteralPath (Join-Path $k 'interrupted.marker')) { Remove-Item -LiteralPath $f -Force; return 'none' }   # already undone
     $placed = @{}
     foreach ($e in @($s.placed)) { if ($e -and $e.path) { $placed[([string]$e.path).ToLowerInvariant()] = [string]$e.sha256 } }
@@ -205,7 +212,7 @@ function Restore-Swap($Paths) {
         } elseif (@($s.installing) -contains $app.Folder -and @($s.had) -notcontains $app.Folder) {
             foreach ($live in $at.Program, $at.Manifest) {
                 if (-not (Test-Path -LiteralPath $live)) { continue }
-                if ((Get-Sha $live) -ne $placed[$live.ToLowerInvariant()]) { throw "$live is not the file this swap placed: not moved. Quit Hideout and the Workbench, check the file, then run again" }
+                if ((Get-Sha $live) -ne $placed[$live.ToLowerInvariant()]) { throw "$live is not the file this swap placed: not moved. Quit Hideout and the Workbench, check the file, then run again. $(Get-DiscardHint)" }
                 Move-Item -LiteralPath $live -Destination ($live + '.old-' + $stamp)
             }
         }
@@ -228,10 +235,10 @@ function Undo-FailedSwap($Paths, $Err) {
     try {
         $r = Restore-Swap $Paths
         if ($r -eq 'restored') { Write-Host 'the previous set (hub, apps, manifests, record) was put back. You can run the same command again.' }
-        else { Write-Host 'nothing had been moved yet. You can run the same command again.' }
+        else { Write-Host 'no swap.json was written for this failure (it came before the first backup, or in a swap that keeps none), so the new hub or app may already be in place. Check Hideout; run deploy-hideout.ps1 again to finish the deploy, or rollback-hideout.ps1 to go back.' }
     } catch {
         Write-Host "putting the previous set back failed too: $($_.Exception.Message)"
-        Write-Host 'swap.json is kept. Quit Hideout and the Workbench, then run the command again: it finishes the undo first.'
+        Write-Host "swap.json is kept. Quit Hideout and the Workbench, then run the command again: it finishes the undo first. To discard it (only if you are sure the live files are right), delete $(Join-Path $Paths.Root 'swap.json'), then run again."
     }
 }
 
@@ -259,7 +266,14 @@ function Complete-Swap($Paths) {
 function Enter-SwapLock([string]$Root) {
     $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Root.ToLowerInvariant()))).Replace('-', '').Substring(0, 16)
     $script:SwapMutex = New-Object System.Threading.Mutex($false, "Local\HideoutSwap-$h")
-    try { $script:SwapMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $true }
+    $got = try { $script:SwapMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $true }
+    if (-not $got) { $script:SwapMutex.Dispose(); $script:SwapMutex = $null }
+    $got
+}
+
+# Gives the lock back (the scripts call it in a finally, so a run with & in a long-lived shell does not keep it).
+function Exit-SwapLock {
+    if ($script:SwapMutex) { try { $script:SwapMutex.ReleaseMutex() } catch {}; $script:SwapMutex.Dispose(); $script:SwapMutex = $null }
 }
 
 # Copies one file into place by way of <file>.new, checked against its source first. A program already there must have

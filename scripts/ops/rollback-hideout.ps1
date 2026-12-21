@@ -28,6 +28,7 @@ $paths = Resolve-DeployPaths -Root $Root -RegistryRoot $RegistryRoot -StartMenuD
 function Say([string]$m) { Write-Host $m }
 function Fail([string]$m) { Write-Host "REFUSED: $m"; exit 1 }
 if (-not (Enter-SwapLock $paths.Root)) { Fail 'another deploy or rollback is running for this install folder; wait for it to finish' }
+try {   # the lock is given back on every way out (finally), also when the script ran with & in a long-lived shell
 # A swap that was killed or failed halfway left <Root>\swap.json: put the previous set back first (not under -WhatIf).
 try { $recovered = Invoke-StartupRecovery $paths -WhatIf:$WhatIf } catch { Fail "an interrupted swap could not be undone: $($_.Exception.Message)" }
 if ($recovered -eq 'restored' -and -not $To -and -not $Remove) {
@@ -131,7 +132,7 @@ try {
         $from = Join-Path $pick.FullName "apps\$($app.Folder)"
         if (Test-Path -LiteralPath (Join-Path $from $app.Program)) {
             # The current program was moved into the rolled-back folder above; one left (no exe to keep it beside) is moved aside.
-            if (Test-Path -LiteralPath $at.Program) { Move-Item -LiteralPath $at.Program -Destination ($at.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+            if (Test-Path -LiteralPath $at.Program) { Move-Item -LiteralPath $at.Program -Destination ($at.Program + '.old-' + (New-Stamp)) }
             Install-File (Join-Path $from $app.Program) $at.Program
             Invoke-Fault 'rollback-after-app-program'
             if (Test-Path -LiteralPath (Join-Path $from 'module.toml')) { Install-File (Join-Path $from 'module.toml') $at.Manifest }
@@ -153,3 +154,4 @@ try {
 Complete-Swap $paths
 Say "rolled back to $($pick.Name); the exe it replaced is kept in $kept"
 exit 0
+} finally { Exit-SwapLock }
