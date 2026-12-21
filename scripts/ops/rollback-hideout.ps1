@@ -27,10 +27,14 @@ $ErrorActionPreference = 'Stop'
 $paths = Resolve-DeployPaths -Root $Root -RegistryRoot $RegistryRoot -StartMenuDir $StartMenuDir -StartupDir $StartupDir
 function Say([string]$m) { Write-Host $m }
 function Fail([string]$m) { Write-Host "REFUSED: $m"; exit 1 }
+if (-not (Enter-SwapLock $paths.Root)) { Fail 'another deploy or rollback is running for this install folder; wait for it to finish' }
 # A swap that was killed or failed halfway left <Root>\swap.json: put the previous set back first (not under -WhatIf).
-if (Test-Path -LiteralPath (Join-Path $paths.Root 'swap.json')) {
-    if ($WhatIf) { Say 'note: an interrupted swap is pending (swap.json); a real run puts the previous set back first' }
-    else { $null = Restore-Swap $paths; Say 'recovered: an interrupted swap was undone (previous exe, apps, manifests and record put back)' }
+try { $recovered = Invoke-StartupRecovery $paths -WhatIf:$WhatIf } catch { Fail "an interrupted swap could not be undone: $($_.Exception.Message)" }
+if ($recovered -eq 'restored' -and -not $To -and -not $Remove) {
+    # the recovery already put the previous version back: going on would roll back one version too far
+    $r = Get-InstallerRecord $paths.InstallerKey
+    Say "recovered to $(if ($r -and $r['Version']) { $r['Version'] } else { 'the version that was installed' }); run rollback again to go further back."
+    exit 0
 }
 $was = Get-InstallerRecord $paths.InstallerKey
 $haveExe = Test-Path -LiteralPath $paths.Exe -PathType Leaf
@@ -111,31 +115,38 @@ if ($WhatIf) { Say 'dry run done.'; exit 0 }
 $new = $paths.Exe + '.new'
 Copy-Item -LiteralPath (Join-Path $pick.FullName 'hideout.exe') -Destination $new -Force
 $kept = $null
+$placed = @(@{ path = $paths.Exe; sha256 = (Get-Sha (Join-Path $pick.FullName 'hideout.exe')) })
+$installing = @()
+foreach ($app in Get-ShippedApps) {
+    $pf = Join-Path $pick.FullName "apps\$($app.Folder)"; $at = Get-AppPlace $paths $app
+    if (Test-Path -LiteralPath (Join-Path $pf $app.Program)) { $installing += $app.Folder; $placed += @{ path = $at.Program; sha256 = (Get-Sha (Join-Path $pf $app.Program)) } }
+    if (Test-Path -LiteralPath (Join-Path $pf 'module.toml')) { $placed += @{ path = $at.Manifest; sha256 = (Get-Sha (Join-Path $pf 'module.toml')) } }
+}
 try {
-    if ($haveExe) { $kept = Save-Previous $paths $was '-rolled-back' -Apps @(Get-ShippedApps | ForEach-Object Folder) -Op rollback }
+    if ($haveExe) { $kept = Save-Previous $paths $was '-rolled-back' -Apps @(Get-ShippedApps | ForEach-Object Folder) -Op rollback -Placed $placed -Installing $installing }
     Invoke-Fault 'rollback-after-save'
     Move-Item -LiteralPath $new -Destination $paths.Exe
-foreach ($app in Get-ShippedApps) {
-    $at = Get-AppPlace $paths $app
-    $from = Join-Path $pick.FullName "apps\$($app.Folder)"
-    if (Test-Path -LiteralPath (Join-Path $from $app.Program)) {
-        # The current program was moved into the rolled-back folder above; one left (no exe to keep it beside) is moved aside.
-        if (Test-Path -LiteralPath $at.Program) { Move-Item -LiteralPath $at.Program -Destination ($at.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
-        Install-File (Join-Path $from $app.Program) $at.Program
-        Invoke-Fault 'rollback-after-app-program'
-        if (Test-Path -LiteralPath (Join-Path $from 'module.toml')) { Install-File (Join-Path $from 'module.toml') $at.Manifest }
-    } elseif ($kept -and (Test-Path -LiteralPath $at.Manifest)) {
-        # That version had no such app: its manifest (kept in the rolled-back folder) goes too, so the hub offers nothing.
-        Remove-Item -LiteralPath $at.Manifest -Force
-        if (-not @(Get-ChildItem -LiteralPath $at.Dir -Force).Count) { Remove-Item -LiteralPath $at.Dir -Force }
+    foreach ($app in Get-ShippedApps) {
+        $at = Get-AppPlace $paths $app
+        $from = Join-Path $pick.FullName "apps\$($app.Folder)"
+        if (Test-Path -LiteralPath (Join-Path $from $app.Program)) {
+            # The current program was moved into the rolled-back folder above; one left (no exe to keep it beside) is moved aside.
+            if (Test-Path -LiteralPath $at.Program) { Move-Item -LiteralPath $at.Program -Destination ($at.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+            Install-File (Join-Path $from $app.Program) $at.Program
+            Invoke-Fault 'rollback-after-app-program'
+            if (Test-Path -LiteralPath (Join-Path $from 'module.toml')) { Install-File (Join-Path $from 'module.toml') $at.Manifest }
+        } elseif ($kept -and (Test-Path -LiteralPath $at.Manifest)) {
+            # That version had no such app: its manifest (kept in the rolled-back folder) goes too, so the hub offers nothing.
+            Remove-Item -LiteralPath $at.Manifest -Force
+            if (-not @(Get-ChildItem -LiteralPath $at.Dir -Force).Count) { Remove-Item -LiteralPath $at.Dir -Force }
+        }
     }
-}
-$newVer = if ($ver) { $ver } elseif ($was) { $was['Version'] } else { $null }
-$rec = [ordered]@{ App = $paths.Root + '\'; Exe = $paths.Exe; Version = $newVer; Shortcut = $(if ($was -and $null -ne $was['Shortcut']) { $was['Shortcut'] } else { 1 }) }
-Set-InstallerRecord $paths.InstallerKey $rec
+    $newVer = if ($ver) { $ver } elseif ($was) { $was['Version'] } else { $null }
+    $rec = [ordered]@{ App = $paths.Root + '\'; Exe = $paths.Exe; Version = $newVer; Shortcut = $(if ($was -and $null -ne $was['Shortcut']) { $was['Shortcut'] } else { 1 }) }
+    Set-InstallerRecord $paths.InstallerKey $rec
 } catch {
     # any step after the first live move: put the hub, the apps, their manifests and the record back as one set
-    $null = Restore-Swap $paths
+    Undo-FailedSwap $paths $_
     Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
     throw
 }

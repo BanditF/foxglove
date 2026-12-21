@@ -218,7 +218,7 @@ try {
     Check '2120 D1: failure after the old hub moved: the catch puts the whole v1 set back (hub exists, record agrees)' ($LASTEXITCODE -ne 0 -and (Set3 $t1 $a1 '0.1.0') -and (Test-Path "$app3\notes.txt"))
     $env:FOXGLOVE_FAULT = $null
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
-    Check '2120 D1: the next deploy goes through; the half-made kept folder is not a rollback target' ($LASTEXITCODE -eq 0 -and (Set3 $t2 $a2 '0.2.0'))
+    Check '2120 D1: the next deploy goes through; the half-made kept folder is not a rollback target, no stray .old file' ($LASTEXITCODE -eq 0 -and (Set3 $t2 $a2 '0.2.0') -and -not @(Get-ChildItem $app3 -Filter '*.old-*').Count)
     $o = B3
     Check '2120 D1: rollback picks the complete folder (v1 set back), a second rollback is harmless and never removes the live app' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
     $o = B3
@@ -234,13 +234,16 @@ try {
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
     Check '2120 D3: failure after the new app installs, before its manifest: v1 hub, app, manifest and record back together' ($LASTEXITCODE -ne 0 -and (Set3 $t1 $a1 '0.1.0') -and (Get-FileHash "$app3\module.toml").Hash -eq (Get-FileHash $repoManifest).Hash)
     $env:FOXGLOVE_FAULT = $null
+    Reset3; $env:FOXGLOVE_FAULT = 'deploy-after-app-program'
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"; $env:FOXGLOVE_FAULT = $null
+    $o = B3; $c1 = $LASTEXITCODE; $o = B3
+    Check '2120 D3: rollback twice after the undone deploy: nothing complete to go to, refused, live set untouched' ($c1 -eq 1 -and $LASTEXITCODE -eq 1 -and (Set3 $t1 $a1 '0.1.0'))
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
     Check '2120 D3: a second recovery (plain redeploy) is harmless and converges on v2' ($LASTEXITCODE -eq 0 -and (Set3 $t2 $a2 '0.2.0'))
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
     Check '2120 D3: and then a no-op' ($o -match 'already deployed' -and (Set3 $t2 $a2 '0.2.0'))
 
     # rollback with the apps already moved (the new hub is in, the app program is gone): the catch restores hub AND app
-    $o = B3 -To (Get-ChildItem "$root3\previous" -Directory | Where-Object { $_.Name -notmatch 'rolled-back' } | Sort-Object Name | Select-Object -First 1).Name
     Reset3
     $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
     $env:FOXGLOVE_FAULT = 'rollback-after-save'
@@ -253,8 +256,77 @@ try {
     $o = B3
     Check '2120 R1: the rollback then goes through to v1' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
 
+
+    # (1) app-only deploy that fails, then a plain rollback: the voided kept folder is never a target, the live app stays
+    Reset3
+    $env:FOXGLOVE_FAULT = 'deploy-after-app-program'
+    $o = D3 -Exe $v1 -Version 0.1.0 -AppExe "workbench=$wb2"; $env:FOXGLOVE_FAULT = $null
+    Check '2120 H1: app-only deploy fails: v1 set back' ($LASTEXITCODE -ne 0 -and (Set3 $t1 $a1 '0.1.0'))
+    $kv = @(Get-ChildItem "$root3\previous" -Directory)
+    Check '2120 H1: its kept folder is voided (interrupted.marker, no complete.marker)' ($kv.Count -eq 1 -and (Test-Path "$($kv[0].FullName)\interrupted.marker") -and -not (Test-Path "$($kv[0].FullName)\complete.marker"))
+    $o = B3; $o2 = B3
+    Check '2120 H1: plain rollback twice refuses; the live app and manifest stay' ($LASTEXITCODE -eq 1 -and (Set3 $t1 $a1 '0.1.0') -and -not @(Get-ChildItem "$root3\previous" -Directory | Where-Object { $_.Name -match 'rolled-back' }).Count)
+
+    # (2) a swap.json left after a completed swap: loud failure, and what the next run does
+    Reset3
+    $env:FOXGLOVE_FAULT = 'complete-swap'
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"; $env:FOXGLOVE_FAULT = $null
+    Check '2120 M2: swap.json that cannot be removed after a good swap: loud failure naming the file' ($LASTEXITCODE -ne 0 -and $o -match 'could not be removed' -and (Test-Path "$root3\swap.json") -and (Text-Of "$root3\hideout.exe") -eq $t2)
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 M2: the next run undoes it, then deploys again: one whole v2 set, swap.json gone' ($LASTEXITCODE -eq 0 -and $o -match 'recovered' -and (Set3 $t2 $a2 '0.2.0'))
+    # a live file that is neither the placed one nor the kept one is never overwritten
+    Reset3
+    $hang = Join-Path $tmp 'hang-m2'
+    $env:FOXGLOVE_FAULT = 'deploy-after-app-program'; $env:FOXGLOVE_FAULT_HANG = $hang
+    $proc = Start-Hidden -File $ps -Arguments @('-NoProfile', '-File', $deploy, '-Exe', $v2, '-Version', '0.2.0', '-AppExe', "workbench=$wb2", '-Root', $root3, '-RegistryRoot', $regRoot3, '-StartMenuDir', $menu3)
+    $until = (Get-Date).AddSeconds(60); while (-not (Test-Path $hang) -and -not $proc.HasExited -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+    # (3) a second run while the first holds the swap: refused, nothing undone
+    $env:FOXGLOVE_FAULT = $null; $env:FOXGLOVE_FAULT_HANG = $null
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 M3: a second deploy while one runs is refused and does not undo it' ($LASTEXITCODE -eq 1 -and $o -match 'another deploy or rollback is running' -and (Test-Path "$root3\swap.json"))
+    $o = B3
+    Check '2120 M3: a rollback while a deploy runs is refused too' ($LASTEXITCODE -eq 1 -and $o -match 'another deploy or rollback is running' -and (Test-Path "$root3\swap.json"))
+    if (-not $proc.HasExited) { $proc.Kill() }; $proc.WaitForExit(10000) | Out-Null
+    Set-Content "$app3\hideout-workbench.exe" 'someone else wrote this'
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 M2: a live app that is not the placed file stops the recovery: refused, file and swap.json kept' ($LASTEXITCODE -eq 1 -and $o -match 'could not be undone' -and (Test-Path "$root3\swap.json") -and (Get-Content -Raw "$app3\hideout-workbench.exe") -match 'someone else')
+    Remove-Item "$root3\swap.json" -Force
+
+    # (5) swap.json that is not usable or not this install's
+    Reset3
+    Set-Content "$root3\swap.json" '{ not json'
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 L5: a corrupt swap.json is moved aside, never reported as recovered; the deploy goes on' ($LASTEXITCODE -eq 0 -and $o -match 'unreadable' -and $o -notmatch 'recovered:' -and @(Get-ChildItem $root3 -Filter 'swap.json.unreadable-*').Count -eq 1 -and (Set3 $t2 $a2 '0.2.0'))
+    Reset3
+    $else = Join-Path $tmp 'elsewhere'; New-Item -ItemType Directory $else -Force | Out-Null
+    ([ordered]@{ op = 'deploy'; kept = $else; copyExe = $false; apps = @(); installing = @(); placed = @(); record = @{ Exe = "$root3\hideout.exe" } } | ConvertTo-Json -Depth 4) | Set-Content "$root3\swap.json"
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 L5: a swap.json whose kept folder is outside <Root>\previous is refused, kept, nothing changed' ($LASTEXITCODE -eq 1 -and $o -match "not this install" -and (Test-Path "$root3\swap.json") -and (Text-Of "$root3\hideout.exe") -eq $t1 -and (Test-Path $else))
+    $kk = New-Item -ItemType Directory "$root3\previous\x" -Force
+    ([ordered]@{ op = 'deploy'; kept = $kk.FullName; copyExe = $false; apps = @(); installing = @(); placed = @(); record = @{ Exe = 'C:\Other\hideout.exe' } } | ConvertTo-Json -Depth 4) | Set-Content "$root3\swap.json"
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    Check '2120 L5: a swap.json naming another exe is refused, kept' ($LASTEXITCODE -eq 1 -and $o -match 'not this install' -and (Test-Path "$root3\swap.json"))
+    Remove-Item "$root3\swap.json" -Force
+
+    # (6) an app new in this deploy plus a hub change: undone together (the new app moved aside, never deleted)
+    Reset3
+    Remove-Item "$app3\hideout-workbench.exe", "$app3\module.toml", "$app3\notes.txt" -Force -ErrorAction SilentlyContinue
+    $env:FOXGLOVE_FAULT = 'deploy-after-app-program'
+    $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"; $env:FOXGLOVE_FAULT = $null
+    Check '2120 L6: new app + hub change fails: old hub and record back, the new app program moved aside (.old), not left beside the old hub' ($LASTEXITCODE -ne 0 -and (Text-Of "$root3\hideout.exe") -eq $t1 -and (Get-ItemProperty $key3).Version -eq '0.1.0' -and -not (Test-Path "$app3\hideout-workbench.exe") -and -not (Test-Path "$app3\module.toml") -and @(Get-ChildItem $app3 -Filter '*.old-*').Count -eq 1)
+
+    # rollback failing inside Save-Previous after the hub moved
+    Reset3; $null = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    $env:FOXGLOVE_FAULT = 'save-after-hub'
+    $o = B3; $env:FOXGLOVE_FAULT = $null
+    Check '2120 R2: rollback fails inside Save-Previous after the hub moved: the v2 set is whole again' ($LASTEXITCODE -ne 0 -and (Set3 $t2 $a2 '0.2.0'))
+    $o = B3
+    Check '2120 R2: the rollback then works and a second one is harmless' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
+    $o = B3
+    Check '2120 R2: second rollback leaves the v1 set' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
+
     # a kill mid-swap bypasses every catch: swap.json stays and the next deploy undoes it first
-    foreach ($case in @(@{ Fault = 'save-after-hub'; Op = 'deploy' }, @{ Fault = 'deploy-after-app-program'; Op = 'deploy' }, @{ Fault = 'rollback-after-app-program'; Op = 'rollback' })) {
+    foreach ($case in @(@{ Fault = 'save-after-hub'; Op = 'deploy' }, @{ Fault = 'save-after-apps'; Op = 'deploy' }, @{ Fault = 'deploy-after-app-program'; Op = 'deploy' }, @{ Fault = 'rollback-after-app-program'; Op = 'rollback' })) {
         Reset3
         if ($case.Op -eq 'rollback') { $null = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2" }
         $flag = Join-Path $tmp ('hang-' + $case.Fault)
@@ -273,7 +345,21 @@ try {
         Check "2120 kill ($($case.Fault)): the next deploy recovers, then converges on one whole v2 set" ($LASTEXITCODE -eq 0 -and $o -match 'recovered' -and (Set3 $t2 $a2 '0.2.0'))
         $o = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
         Check "2120 kill ($($case.Fault)): a second recovery is harmless (no-op)" ($LASTEXITCODE -eq 0 -and $o -match 'already deployed' -and $o -notmatch 'recovered' -and (Set3 $t2 $a2 '0.2.0'))
+        $o = B3; $c1 = $LASTEXITCODE; $s1 = Set3 $t1 $a1 '0.1.0'; $o = B3
+        Check "2120 kill ($($case.Fault)): rollback twice afterwards: v1 set, then harmless again" ($c1 -eq 0 -and $s1 -and $LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
     }
+    # (4) rollback right after an interrupted deploy: the recovery is the step back; it stops there
+    Reset3; $null = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
+    $flag = Join-Path $tmp 'hang-m4'
+    $env:FOXGLOVE_FAULT = 'deploy-after-app-program'; $env:FOXGLOVE_FAULT_HANG = $flag
+    $proc = Start-Hidden -File $ps -Arguments @('-NoProfile', '-File', $deploy, '-Exe', $v3, '-Version', '0.3.0', '-AppExe', "workbench=$wb1", '-Root', $root3, '-RegistryRoot', $regRoot3, '-StartMenuDir', $menu3)
+    $until = (Get-Date).AddSeconds(60); while (-not (Test-Path $flag) -and -not $proc.HasExited -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+    if (-not $proc.HasExited) { $proc.Kill() }; $proc.WaitForExit(10000) | Out-Null
+    $env:FOXGLOVE_FAULT = $null; $env:FOXGLOVE_FAULT_HANG = $null
+    $o = B3
+    Check '2120 M4: rollback after an interrupted deploy recovers to v2 and stops (exit 0, says run again), no extra step back' ($LASTEXITCODE -eq 0 -and $o -match 'recovered to 0\.2\.0; run rollback again' -and (Set3 $t2 $a2 '0.2.0'))
+    $o = B3
+    Check '2120 M4: the next rollback goes back to v1' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
     # a killed rollback: the next ROLLBACK recovers too, then rolls back
     Reset3; $null = D3 -Exe $v2 -Version 0.2.0 -AppExe "workbench=$wb2"
     $flag = Join-Path $tmp 'hang-rb2'
@@ -285,7 +371,9 @@ try {
     $proc.WaitForExit(10000) | Out-Null
     $env:FOXGLOVE_FAULT = $null; $env:FOXGLOVE_FAULT_HANG = $null
     $o = B3
-    Check '2120 kill (rollback-after-save): the next rollback recovers the v2 set, then rolls back to v1' ($LASTEXITCODE -eq 0 -and $o -match 'recovered' -and (Set3 $t1 $a1 '0.1.0'))
+    Check '2120 kill (rollback-after-save): the next rollback recovers the v2 set and stops there' ($LASTEXITCODE -eq 0 -and $o -match 'recovered' -and (Set3 $t2 $a2 '0.2.0'))
+    $o = B3
+    Check '2120 kill (rollback-after-save): the rollback after that goes back to v1' ($LASTEXITCODE -eq 0 -and (Set3 $t1 $a1 '0.1.0'))
     $o = B3 -WhatIf
     Check '2120: dry run with nothing pending says nothing about recovery and changes nothing' ($LASTEXITCODE -eq 0 -and $o -notmatch 'interrupted' -and (Set3 $t1 $a1 '0.1.0'))
     $env:FOXGLOVE_TEST_MODE = $null

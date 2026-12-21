@@ -41,11 +41,9 @@ $paths = Resolve-DeployPaths -Root $Root -RegistryRoot $RegistryRoot -StartMenuD
 function Say([string]$m) { Write-Host $m }
 function Fail([string]$m) { Write-Host "REFUSED: $m"; exit 1 }
 
+if (-not (Enter-SwapLock $paths.Root)) { Fail 'another deploy or rollback is running for this install folder; wait for it to finish' }
 # A swap that was killed or failed halfway left <Root>\swap.json: put the previous set back first (not under -WhatIf).
-if (Test-Path -LiteralPath (Join-Path $paths.Root 'swap.json')) {
-    if ($WhatIf) { Say 'note: an interrupted swap is pending (swap.json); a real run puts the previous set back first' }
-    else { $null = Restore-Swap $paths; Say 'recovered: an interrupted swap was undone (previous exe, apps, manifests and record put back)' }
-}
+try { $null = Invoke-StartupRecovery $paths -WhatIf:$WhatIf } catch { Fail "an interrupted swap could not be undone: $($_.Exception.Message)" }
 
 if (-not $Version) {
     $m = Select-String -LiteralPath (Join-Path $repo 'crates\hideout\Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -158,17 +156,23 @@ if ($same -and $recordOk -and $lnkOk -and -not $appsChange.Count) { Say 'already
 $null = New-Item -ItemType Directory -Path $paths.Root -Force
 $kept = $null
 $movedApps = @($appsChange | Where-Object { $_.Old } | ForEach-Object { $_.App.Folder })
+$placed = @()   # what this swap puts in place, with its hash: Restore-Swap replaces only those
+if (-not $same) { $placed += @{ path = $paths.Exe; sha256 = (Get-Sha $src) } }
+foreach ($a in $appsChange) {
+    $placed += @{ path = $a.At.Program; sha256 = (Get-Sha $a.From) }, @{ path = $a.At.Manifest; sha256 = (Get-Sha $a.App.Manifest) }
+}
+$installing = @($appsChange | ForEach-Object { $_.App.Folder })
 try {
     if (-not $same) {
         $new = $paths.Exe + '.new'
         Copy-Item -LiteralPath $src -Destination $new -Force
         if (-not (Test-SameFile $src $new)) { Remove-Item -LiteralPath $new -Force; throw 'the copy does not match the source; nothing was changed' }
-        if ($haveExe) { $kept = Save-Previous $paths $was '' -Apps $movedApps -Op deploy }
+        if ($haveExe) { $kept = Save-Previous $paths $was '' -Apps $movedApps -Op deploy -Placed $placed -Installing $installing }
         Move-Item -LiteralPath $new -Destination $paths.Exe
         Copy-Item -LiteralPath $licence -Destination (Join-Path $paths.Root 'LICENSE-hideout') -Force
     } elseif ($movedApps.Count -and $haveExe) {
         # Only an app changed: its old files are kept beside a copy of the unchanged exe, so a rollback has both.
-        $kept = Save-Previous $paths $was '' -CopyExe -Apps $movedApps -Op deploy
+        $kept = Save-Previous $paths $was '' -CopyExe -Apps $movedApps -Op deploy -Placed $placed -Installing $installing
     }
     foreach ($a in $appsChange) {
         # A program left over (no exe to keep it beside, on a first deploy) is moved aside next to itself, never deleted.
@@ -183,7 +187,7 @@ try {
     if (-not $lnkOk) { New-StartMenuShortcut $paths.StartMenuLnk $paths.Exe $paths.Root }
 } catch {
     # any step after the first live move: put the hub, the apps, their manifests and the record back as one set
-    $null = Restore-Swap $paths
+    Undo-FailedSwap $paths $_
     Remove-Item -LiteralPath ($paths.Exe + '.new') -Force -ErrorAction SilentlyContinue
     throw
 }
