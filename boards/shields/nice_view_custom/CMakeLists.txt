@@ -113,5 +113,11 @@ if(CONFIG_FOXGLOVE_ENDPOINT_RELEASE AND CONFIG_ZMK_POINTING AND (NOT CONFIG_ZMK_
   zephyr_library_sources(widgets/endpoint_release.c)
 endif()
 
+# &bt_sel (#2097): a Bluetooth profile change lets go of what is held on the host being left.
+# Central only, like &knob.
+if(CONFIG_ZMK_BLE AND (NOT CONFIG_ZMK_SPLIT OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+  zephyr_library_sources(widgets/bt_select.c)
+endif()
+
 # Version, SHA and half marker, shared with the foxglove_link shield.
 include(${CMAKE_CURRENT_LIST_DIR}/foxglove_common.cmake)

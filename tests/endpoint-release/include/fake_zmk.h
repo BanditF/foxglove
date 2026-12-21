@@ -64,6 +64,35 @@ struct zmk_hid_mouse_report {
 };
 struct zmk_hid_mouse_report *zmk_hid_get_mouse_report(void);
 
+void zmk_hid_keyboard_clear(void);
+void zmk_hid_consumer_clear(void);
+void zmk_hid_mouse_clear(void);
+#define HID_USAGE_KEY 0x07
+#define HID_USAGE_CONSUMER 0x0C
+
+/* zmk/endpoints.h */
+struct zmk_endpoint_instance zmk_endpoints_selected(void);
+int zmk_endpoints_send_report(uint16_t usage_page);
+int zmk_endpoints_send_mouse_report(void);
+
+/* zephyr/kernel.h: work items */
+struct k_work;
+typedef void (*k_work_handler_t)(struct k_work *work);
+struct k_work {
+    k_work_handler_t handler;
+};
+struct k_work_q {
+    int unused;
+};
+#define K_WORK_DEFINE(name, work_handler) struct k_work name = {work_handler}
+int k_work_submit(struct k_work *work);
+int k_work_submit_to_queue(struct k_work_q *queue, struct k_work *work);
+
+/* zmk/ble.h (profile) */
+#define ZMK_BLE_PROFILE_COUNT 5
+uint8_t zmk_ble_active_profile_index(void);
+int zmk_ble_prof_select(uint8_t index);
+
 /* zephyr/usb/usb_device.h, zmk/usb.h, zmk/usb_hid.h */
 enum usb_dc_status_code {
     USB_DC_ERROR,
