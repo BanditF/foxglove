@@ -572,3 +572,84 @@ text) and, where marked, one tray shot. Each row is one action and one expected 
 | 17 | Open the Workbench Engines page in row 16's state | `Hideout can't check for games right now, so nothing pauses for them. Turn on Gaming mode in the tray menu while you play.` |
 | 18 | With the keyboard's game layer on and no game, open the tray menu | Item `Gaming mode`, unchecked; `hideout --gaming` prints `off (keyboard game layer is on; it pauses nothing)`, exit 0 |
 | 19 | Install the Workbench update that adds the two reads | The update review lists two new read permissions (`hub.gaming.why`, `hub.gaming.games`); Allow works; the paused lines above name the game |
+
+## Journey check (#2121)
+
+A small, repeatable check of the moments where a user can lose work, control of an input device,
+or a working installation. It reuses the lanes above (A gate, B hidden desktop, C real desktop);
+it adds no tool and no tracker. Run it when a merged batch is installed, after a swap or a flash,
+or after a reported symptom, never on a timer and never while the user is gaming.
+
+**Where results go:** one comment per run on #1848. Steps only Brandon can do go to #90 as one
+action each. Add a one-line note on a row's own issue only when its status changes.
+
+```
+Journey check, run <n> · build <hub short sha> / <Foxglove short sha> / firmware L <sha> R <sha or "not read">
+Environment: <real install | lab hub | hidden desktop | real desktop> · PC idle <s> · game-check <0|3> · keyboard <USB|BT|none>
+Trigger: <merged batch | swap | flash | symptom #...>
+
+| Row | Step | Lane | Status | Evidence | Carried from |
+```
+
+- **Status** is PASS, FAIL, BLOCKED or UNVERIFIED. BLOCKED means a precondition outside the test is
+  missing (no keyboard, a game running, firmware not built, needs Brandon) and says what it waits
+  for. UNVERIFIED means the step ran but its evidence cannot decide. Neither counts as a pass.
+- A BLOCKED or UNVERIFIED row is copied into every later run with the run numbers, until it gets
+  PASS or FAIL or is cut on purpose.
+- **Evidence** is a log line, test name, file path or screenshot path, never chat text.
+- A reading that was not taken says "not read", never 0, "off" or blank.
+- The run is FAIL if any row failed, BLOCKED if none failed but one is blocked, else PASS.
+
+### J1 Sign in, reconnect the keyboard, sleep and resume (#1837, #1645, #1650)
+
+| # | One action | Expected | Lane |
+|---|---|---|---|
+| 1.1 | Read the Startup folder and the HKCU Run key | Entries match the #1837 decision: one owner of sign-in | A (read) |
+| 1.2 | Sign out of Windows, then sign in | One tray icon per the decision; the keyboard's screens show within 30 s | Brandon |
+| 1.3 | Unplug the keyboard's USB cable | "Keyboard not connected"; battery and layer "not read", never 0 | Brandon, hardware |
+| 1.4 | Plug it back in | Reconnected within 10 s; lights owner back to the one that held it | Brandon, hardware |
+| 1.5 | Display off, then on (`scripts/lab/pc_away.py`) | Both halves dark, then lit | C, hardware |
+| 1.6 | Sleep, then wake with a key | Keyboard lit and typing works; no key is held | Brandon, hardware |
+| 1.7 | Type one letter in a text box | A lowercase letter (no stuck Shift) | Brandon |
+| 1.8 | Tray > Quit, wait 30 s, read the lights owner with `foxglove-lab` | Owner is the keyboard's own | C, hardware |
+| 1.9 | Start the app again | Owner is the app's within 10 s, or the keyboard's own if the app has no look set | C, hardware |
+
+1.8 is BLOCKED (not FAIL) while Windows Dynamic Lighting holds the keyboard; say "Dynamic Lighting on".
+
+### J2 Start a game during background work, then exit (#1994, #2093)
+
+| # | One action | Expected | Lane |
+|---|---|---|---|
+| 2.1 | Gaming-hold tests (`crates/hideout-workbench/tests/gaming.rs`, `spindown.rs`) | No load while gaming; a running reply finishes; Retry loads once after | A |
+| 2.2 | Keyboard GAME layer alone (`crates/hideout-router/tests/gaming.rs`) | Compute is not held | A |
+| 2.3 | After the user's own game session, read the logs only | The hang watchdog is quiet; wake rate within the #2093 baseline; no model load or queue run inside the hold; nothing restarts without a Send or Retry | C (read) |
+| 2.4 | During a game, Alt+Tab to Hideout | The window answers within 1 s | Brandon, only when gaming anyway |
+
+### J3 Cancel, switch conversations, quit during startup, reopen (#2086, #2102, #2108, #2110, #2111)
+
+| # | One action | Expected | Lane |
+|---|---|---|---|
+| 3.1 | Local service and spin-down tests (`crates/hideout-services/tests/local.rs`, `crates/hideout-workbench/tests/spindown.rs`) | A start under way is ended on quit; a new conversation keeps its model | A |
+| 3.2 | Reopen and stop tests (`crates/hideout-acp/tests/fake_agent.rs`, `generate.rs`) | No step runs again; a stopped job leaves nothing running | A |
+| 3.3 | Lab hub: Send on a new conversation, quit within 5 s | The quit ends within its limit | C |
+| 3.4 | Read the process list and port 1234 | No stray model server; the record matches | C (read) |
+| 3.5 | Restart the lab hub, then Send again | Conversation list intact; the draft is kept or shown as not kept; the engine starts once | C |
+
+### J4 Upgrade and recover after an interruption (#2120, #2112, #1840)
+
+| # | One action | Expected | Lane |
+|---|---|---|---|
+| 4.1 | `scripts/ops/test-deploy-hideout.ps1`: fail the swap at each step, in deploy and in rollback, and kill it midway | The next run or recovery leaves a whole set (hub, apps, manifests, record agree); an incomplete backup is never offered; a second run changes nothing | A |
+| 4.2 | After each real swap, read the build marks of hub, apps and the installer record (`scripts/hideout_build_mark.py`) | All the same build; settings unchanged | C (read) |
+
+Until 4.1 covers every case it is UNVERIFIED, not PASS.
+
+### J5 Bluetooth host change with keys held (#2097)
+
+| # | One action | Expected | Lane |
+|---|---|---|---|
+| 5.1 | Simulated host-change test (`tests/zmk-sim`) | Released reports reach the host being left, and the new host starts clean | A |
+| 5.2 | Hold a mouse-button key on PC A, switch to profile 2, move the mouse on PC A | Nothing is held on PC A | Brandon, hardware |
+| 5.3 | Type one letter on PC B | One letter, no stray click | Brandon, hardware |
+
+Rows 5.2-5.3 are BLOCKED until the firmware change is flashed and a second Bluetooth host is at hand.
