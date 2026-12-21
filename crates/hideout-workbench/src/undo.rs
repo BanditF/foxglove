@@ -1497,7 +1497,11 @@ impl Journal {
             self.untold
                 .values()
                 .filter(|u| u.redo == redo)
-                .flat_map(|u| u.paths.iter().map(|p| p.display().to_string()))
+                .flat_map(|u| {
+                    u.paths
+                        .iter()
+                        .map(|p| crate::outcome::told_path(&self.folder, &p.display().to_string()))
+                })
                 .collect()
         };
         let join = |v: &[String]| match v {
@@ -2014,10 +2018,7 @@ pub(crate) mod tests {
         let note = j.note().unwrap();
         assert_eq!(
             note,
-            format!(
-                "Note from Hideout: the user undid your edit to {}.",
-                f.display()
-            )
+            "Note from Hideout: the user undid your edit to `a.txt`."
         );
         j.noted();
         assert!(j.note().is_none());

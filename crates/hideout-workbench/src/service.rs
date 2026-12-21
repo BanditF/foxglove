@@ -336,8 +336,9 @@ struct Told {
     note: String,
     /// An Undo or Redo was told in it.
     undo: bool,
-    /// The open steps it told about.
+    /// The open steps it told about, and those only counted.
     tools: Vec<String>,
+    counted: Vec<String>,
 }
 
 /// A new conversation nothing was sent in yet.
@@ -3736,6 +3737,10 @@ impl Service {
             Some(Told {
                 note,
                 undo: undo.is_some(),
+                counted: steps
+                    .as_ref()
+                    .map(|s| s.counted.clone())
+                    .unwrap_or_default(),
                 tools: steps.map(|s| s.tools).unwrap_or_default(),
             }),
         )
@@ -3747,14 +3752,15 @@ impl Service {
         let Some(told) = told else {
             return;
         };
-        self.record(id, &transcript::note_line(&told.note));
-        if !told.tools.is_empty() {
-            self.record(id, &transcript::told_line(&told.tools));
-        }
+        self.record(
+            id,
+            &transcript::note_line(&told.note, &told.tools, &told.counted),
+        );
         let Some(c) = self.convs.get_mut(id) else {
             return;
         };
         c.told.extend(told.tools);
+        c.counted.extend(told.counted);
         let folder = c.folder.clone();
         if told.undo {
             if let Some(j) = self.undo.journal(id, &folder) {

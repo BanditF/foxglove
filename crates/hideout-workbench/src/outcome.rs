@@ -98,10 +98,15 @@ pub mod words {
     }
 
     /// A file change: the change is there.
-    pub fn file_done(file: &str) -> String {
+    pub fn file_done(file: &str, told: bool) -> String {
         format!(
             "Hideout closed while this change was running. It checked {file} afterwards: the \
-             change is there, so it won't be made again."
+             change is there{}",
+            if told {
+                "; Claude is told not to make it again."
+            } else {
+                "."
+            }
         )
     }
 
@@ -178,9 +183,15 @@ pub mod words {
         format!("Checking {file}\u{2026}")
     }
 
-    pub fn move_done(a: &str, b: &str) -> String {
+    pub fn move_done(a: &str, b: &str, told: bool) -> String {
         format!(
-            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}, so it won't be moved again."
+            "Hideout closed while this move was running. It checked afterwards: {a} is now \
+             {b}{}",
+            if told {
+                "; Claude is told not to move it again."
+            } else {
+                "."
+            }
         )
     }
 
@@ -209,9 +220,15 @@ pub mod words {
         )
     }
 
-    pub fn delete_done(file: &str) -> String {
+    pub fn delete_done(file: &str, told: bool) -> String {
         format!(
-            "Hideout closed while this was being deleted. It checked afterwards: {file} is gone, so it won't be deleted again."
+            "Hideout closed while this was being deleted. It checked afterwards: {file} is \
+             gone{}",
+            if told {
+                "; Claude is told not to delete it again."
+            } else {
+                "."
+            }
         )
     }
 
@@ -227,71 +244,92 @@ pub mod words {
     }
 
     /// The note to Claude about one step (the plan's section 5): what it was, and what Hideout
-    /// knows of it.
-    pub(super) fn note_one(
-        what: &str,
-        said: super::Said,
-        class: super::Class,
-        project: &str,
-    ) -> String {
+    /// knows of it. `look` is the quoted file or files, `many` whether there are several.
+    pub(super) fn note_one(p: &super::Part, project: &str) -> String {
         use super::{Class, Said};
-        match (said, class) {
+        let (what, look, many) = (&p.what, &p.look, p.many);
+        match (p.said, p.class) {
             (Said::May, Class::File) => format!(
                 "Hideout closed while your {what} was running, so it may not have finished. \
-                 Read the file before changing it again."
+                 Read {} before changing {} again.",
+                if many { "the files" } else { "the file" },
+                if many { "them" } else { "it" },
             ),
             (Said::May, Class::Move) => format!(
                 "Hideout closed while your {what} was running, so it may not have finished. \
-                 Read the files before moving it again."
+                 Check where the file is before moving it again."
             ),
             (Said::May, Class::Delete) => format!(
                 "Hideout closed while your {what} was running, so it may not have finished. \
-                 Check whether the file is there before deleting it again."
+                 Check whether {} before deleting {} again.",
+                if many {
+                    "the files are there"
+                } else {
+                    "the file is there"
+                },
+                if many { "them" } else { "it" },
             ),
             (Said::May, _) => format!(
                 "Hideout closed while your {what} was running in {project}, so it may not have \
                  finished. Check its results before running it again."
             ),
             (Said::Done, Class::File) => format!(
-                "Hideout closed while your {what} was running; it checked the file and the \
-                 change is there. Don't make it again."
+                "Hideout closed while your {what} was running; when Hideout opened again it \
+                 checked {look} and the change was there. Don't make it again."
             ),
             (Said::Done, Class::Move) => format!(
-                "Hideout closed while your {what} was running; it checked and the move is \
-                 there. Don't move it again."
+                "Hideout closed while your {what} was running; when Hideout opened again it \
+                 checked and the move was there. Don't move it again."
             ),
             (Said::Done, Class::Delete) => format!(
-                "Hideout closed while your {what} was running; it checked and the file is \
-                 gone. Don't delete it again."
+                "Hideout closed while your {what} was running; when Hideout opened again it \
+                 checked and {} gone. Don't delete {} again.",
+                if many {
+                    "the files were"
+                } else {
+                    "the file was"
+                },
+                if many { "them" } else { "it" },
             ),
-            (Said::NotDone, Class::Delete) => {
-                format!("Hideout closed before your {what} was made; the file is still there.")
-            }
+            (Said::NotDone, Class::Delete) => format!(
+                "Hideout closed before your {what} ran; {} still there.",
+                if many { "the files are" } else { "the file is" },
+            ),
             (Said::NotDone, Class::Move) => {
-                format!("Hideout closed before your {what} was made; the file is where it was.")
+                format!("Hideout closed before your {what} ran; the file is where it was.")
             }
-            // A command is never checked; a step with nothing to compare is as "may not".
-            (Said::NotDone, _) => {
-                format!("Hideout closed before your {what} was made; the file is as it was before.")
-            }
+            (Said::NotDone, _) => format!(
+                "Hideout closed before your {what} was made; {} as {} was before.",
+                if many { "the files are" } else { "the file is" },
+                if many { "they" } else { "it" },
+            ),
+            // A command is never checked.
             (Said::Done, _) => format!(
-                "Hideout closed while your {what} was running, so it may not have finished. \
-                 Check its results before running it again."
+                "Hideout closed while your {what} was running in {project}, so it may not have \
+                 finished. Check its results before running it again."
             ),
         }
     }
 
     /// One step's sentence in a note about several, starting "your ...".
-    pub(super) fn note_part(what: &str, said: super::Said, class: super::Class) -> String {
+    pub(super) fn note_part(p: &super::Part) -> String {
         use super::{Class, Said};
-        match (said, class) {
-            (Said::May, _) | (Said::Done, Class::Command) => {
+        let what = &p.what;
+        match (p.said, p.class) {
+            (Said::May, _) | (Said::Done, Class::Command) | (Said::NotDone, Class::Command) => {
                 format!("your {what} may not have finished.")
             }
-            (Said::Done, Class::Move) => format!("your {what} is there; don't move it again."),
-            (Said::Done, Class::Delete) => format!("your {what} is done; don't delete it again."),
-            (Said::Done, _) => format!("your {what} is there; don't make it again."),
-            (Said::NotDone, _) => format!("your {what} was not made."),
+            (Said::Done, Class::Move) => {
+                format!("your {what} was there when Hideout opened again; don't move it again.")
+            }
+            (Said::Done, Class::Delete) => {
+                format!("your {what} was done when Hideout opened again; don't delete it again.")
+            }
+            (Said::Done, _) => {
+                format!("your {what} was there when Hideout opened again; don't make it again.")
+            }
+            (Said::NotDone, Class::File) => format!("your {what} was not made."),
+            (Said::NotDone, _) => format!("your {what} did not run."),
         }
     }
 
@@ -598,19 +636,19 @@ pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
             Verdict::Unknown,
             w @ (Why::Big | Why::Folder | Why::Link | Why::Online | Why::Cant | Why::ProjectLink),
         ) => words::cant_check(what, &at, w),
-        (Class::File, Verdict::Done, _) => words::file_done(&all),
+        (Class::File, Verdict::Done, _) => words::file_done(&all, named(c, &o.tool.id)),
         (Class::File, Verdict::NotDone, _) => words::file_not_done(&all),
         (Class::File, Verdict::Gone, _) => words::file_missing(&at),
         (Class::File, Verdict::Unreadable, w) => words::unreadable(&at, w),
         (Class::File, Verdict::Unknown, Why::Half) => words::file_half(&one(k.at), &one(k.also)),
         (Class::File, Verdict::Unknown, Why::Outside) => words::file_outside(&at, &project_of(c)),
         (Class::File, Verdict::Unknown, _) => words::file_unknown(&at),
-        (Class::Move, Verdict::Done, _) => words::move_done(&one(0), &one(1)),
+        (Class::Move, Verdict::Done, _) => words::move_done(&one(0), &one(1), named(c, &o.tool.id)),
         (Class::Move, Verdict::NotDone, _) => words::move_not_done(&one(0)),
         (Class::Move, Verdict::Unknown, Why::Both) => words::move_both(&one(0), &one(1)),
         (Class::Move, Verdict::Unknown, Why::Neither) => words::move_neither(&one(0), &one(1)),
         (Class::Move, Verdict::Unknown, Why::NotMoved) => words::move_other(&one(1)),
-        (Class::Delete, Verdict::Done, _) => words::delete_done(&all),
+        (Class::Delete, Verdict::Done, _) => words::delete_done(&all, named(c, &o.tool.id)),
         (Class::Delete, Verdict::NotDone, _) => words::delete_not_done(&all),
         (Class::Delete, Verdict::Unknown, Why::Changed) => words::delete_changed(&at),
         (Class::Move | Class::Delete, Verdict::Unreadable, w) => words::unreadable(&at, w),
@@ -1477,7 +1515,7 @@ pub fn waits_note(c: &Conversation) -> Option<String> {
 pub const NOTE_LEAD: &str = "Note from Hideout: ";
 
 /// The most steps a note names one by one.
-const NOTE_STEPS: usize = 6;
+pub const NOTE_STEPS: usize = 6;
 
 /// The note about steps that were running when Hideout closed, with the steps it tells about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1485,8 +1523,10 @@ pub struct StepNote {
     /// The words after [`NOTE_LEAD`]: one plain line. Empty when every step was undone or
     /// redone since: they are marked told and nothing more is said.
     pub body: String,
-    /// The steps it tells about, by tool call id.
+    /// The steps it tells about, by tool call id, named or counted.
     pub tools: Vec<String>,
+    /// Those of them only counted ("2 more steps were running"), never named.
+    pub counted: Vec<String>,
 }
 
 /// What Hideout can tell Claude of one open step.
@@ -1500,18 +1540,48 @@ enum Said {
     NotDone,
 }
 
-/// A path as Claude is told it: relative to the conversation's folder when inside it, else as
-/// given, on one line.
-fn told_path(folder: &Path, raw: &str) -> String {
-    let p = Path::new(raw);
-    let shown = match p.strip_prefix(folder) {
+/// One step as the note says it.
+pub struct Part {
+    /// "change to `src\hello.txt`", "command `npm test`".
+    what: String,
+    /// The quoted file or files.
+    look: String,
+    many: bool,
+    said: Said,
+    class: Class,
+}
+
+/// `s` as a code span: the fence is longer than any run of backticks inside, so no file name
+/// or command can end the span and read as Hideout's own words.
+pub fn span(s: &str) -> String {
+    let (mut run, mut most) = (0, 0);
+    for ch in s.chars() {
+        if ch == '`' {
+            run += 1;
+            most = most.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(most + 1);
+    let pad = if s.starts_with('`') || s.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{s}{pad}{fence}")
+}
+
+/// A path as Claude is told it, in both halves of a note (Undo's too): relative to the
+/// conversation's folder when inside it, else as given; one line, hidden characters written
+/// out, cut in the middle so the file name stays, and quoted as a code span.
+pub fn told_path(folder: &Path, raw: &str) -> String {
+    let shown = match Path::new(raw).strip_prefix(folder) {
         Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
         _ => raw.to_string(),
     };
-    cut_safe(
-        &visible::one_line(hideout_acp::mask_text(&shown).trim()),
-        200,
-    )
+    let one = visible::one_line(hideout_acp::mask_text(&shown).trim());
+    span(&cut_middle(&one, 200))
 }
 
 fn told_paths(folder: &Path, raw: &[String]) -> String {
@@ -1523,32 +1593,55 @@ fn told_paths(folder: &Path, raw: &[String]) -> String {
     }
 }
 
-/// The steps of the newest interrupted turn that the next message must tell Claude about: those
-/// that change something, were not told yet, and sit in a turn nothing delivered a message
-/// after (only the message going out now, or a send that failed). None when no step waits.
-/// Steps in `skip` are marked told but not named: the user undid or redid them since, and the
-/// note about that says what is true.
-pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
-    let at =
-        c.thread.turns.iter().rposition(
-            |t| matches!(t.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == INTERRUPTED),
-        )?;
-    // A message sent after it went out with its note (or none was due, before this note existed).
-    if !c.thread.turns[at + 1..]
+/// `s` as one quoted line cut to `max` characters; the cut marker sits outside the span.
+fn told_text(s: &str, max: usize) -> String {
+    let one = visible::one_line(hideout_acp::mask_text(s).trim());
+    if one.chars().count() <= max {
+        return span(&one);
+    }
+    let mut cut = cut_safe(&one, max);
+    if cut.ends_with('\u{2026}') {
+        cut.pop();
+    }
+    format!("{}\u{2026}", span(&cut))
+}
+
+/// The steps of the newest turn the close stopped that the next message must tell Claude about:
+/// those that change something and weren't told yet, with the turn's index. Turns after it that
+/// Claude said nothing in (a Stop before the message went, a close while it started, a send
+/// that failed) delivered nothing, so they are walked back over; a turn with anything in it
+/// did, and the note is not due. None when no step waits.
+fn pending(c: &Conversation) -> Option<(usize, Vec<Open>)> {
+    let (at, turn) = c
+        .thread
+        .turns
         .iter()
-        .all(|t| matches!(t.end, None | Some(TurnEnd::Failed(_))))
-    {
+        .enumerate()
+        .rev()
+        .find(|(_, t)| !t.items.is_empty())?;
+    if !matches!(turn.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == INTERRUPTED) {
         return None;
     }
-    let steps: Vec<Open> = open_steps(&c.thread.turns[at])
+    let steps: Vec<Open> = open_steps(turn)
         .into_iter()
         .filter(|o| o.class.changes() && !c.told.contains(&o.tool.id))
         .collect();
-    if steps.is_empty() {
-        return None;
-    }
-    let project = cut_safe(
-        &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
+    (!steps.is_empty()).then_some((at, steps))
+}
+
+/// Whether Claude was told of step `tool` (or will be named in the next note): a step past
+/// [`NOTE_STEPS`] is only counted, never named, and the page doesn't say Claude is told.
+pub fn named(c: &Conversation, tool: &str) -> bool {
+    (c.told.contains(tool) && !c.counted.contains(tool))
+        || pending(c).is_some_and(|(_, s)| s.iter().take(NOTE_STEPS).any(|o| o.tool.id == tool))
+}
+
+/// The note: see [`pending`]. Steps in `skip` are marked told but not named: the user undid or
+/// redid them since, and the note about that says what is true.
+pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
+    let (at, steps) = pending(c)?;
+    let project = told_text(
+        &crate::page::file_name(&c.folder.display().to_string()),
         120,
     );
     let tools = steps.iter().map(|o| o.tool.id.clone()).collect();
@@ -1560,9 +1653,10 @@ pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
         return Some(StepNote {
             body: String::new(),
             tools,
+            counted: Vec::new(),
         });
     }
-    let says: Vec<(String, Said, Class)> = steps
+    let parts: Vec<Part> = steps
         .iter()
         .map(|o| {
             let paths = o.tool.paths();
@@ -1571,15 +1665,11 @@ pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
                 Some(Verdict::NotDone) => Said::NotDone,
                 _ => Said::May,
             };
+            let look = told_paths(&c.folder, &paths);
+            let many = paths.len() > 1;
             let (what, class) = match o.class {
-                Class::File if !paths.is_empty() => (
-                    format!("change to {}", told_paths(&c.folder, &paths)),
-                    Class::File,
-                ),
-                Class::Delete if !paths.is_empty() => (
-                    format!("delete of {}", told_paths(&c.folder, &paths)),
-                    Class::Delete,
-                ),
+                Class::File if !paths.is_empty() => (format!("change to {look}"), Class::File),
+                Class::Delete if !paths.is_empty() => (format!("delete of {look}"), Class::Delete),
                 Class::Move if paths.len() == 2 => (
                     format!(
                         "move of {} to {}",
@@ -1590,65 +1680,86 @@ pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
                 ),
                 _ => (
                     match command_of(&c.thread.turns[at], o) {
-                        Some(cmd) => format!("command `{cmd}`"),
-                        None => format!("step \"{}\"", cut_safe(&o.tool.shown_title(), 80)),
+                        Some(cmd) => format!("command {}", told_text(&cmd, 120)),
+                        None => format!("step {}", told_text(&o.tool.shown_title(), 80)),
                     },
                     Class::Command,
                 ),
             };
-            (what, said, class)
+            Part {
+                what,
+                look,
+                many: many && class != Class::Move,
+                said: if class == Class::Command {
+                    Said::May
+                } else {
+                    said
+                },
+                class,
+            }
         })
         .collect();
-    let body = match says.as_slice() {
-        [(what, said, class)] => words::note_one(what, *said, *class, &project),
+    let mut body = match parts.as_slice() {
+        [one] => words::note_one(one, &project),
         many => {
-            let mut parts: Vec<String> = Vec::new();
-            for (what, said, class) in many.iter().take(NOTE_STEPS) {
-                parts.push(words::note_part(what, *said, *class));
-            }
             let mut s = String::from("Hideout closed during your last reply.");
-            for (i, p) in parts.iter().enumerate() {
-                let sentence = if i == 0 {
-                    p.clone()
-                } else {
-                    format!("Also, {p}")
-                };
+            for (i, p) in many.iter().take(NOTE_STEPS).enumerate() {
+                let sentence = words::note_part(p);
                 s.push(' ');
-                s.push_str(&capital_first(&sentence, i == 0));
+                if i == 0 {
+                    s.push_str(&capital_first(&sentence));
+                } else {
+                    s.push_str("Also, ");
+                    s.push_str(&sentence);
+                }
             }
             if many.len() > NOTE_STEPS {
-                s.push_str(&format!(
-                    " Also, {} more steps were running; check them before changing anything again.",
-                    many.len() - NOTE_STEPS
-                ));
+                let n = many.len() - NOTE_STEPS;
+                if n == 1 {
+                    s.push_str(
+                        " Also, 1 more step was running; check it before changing anything again.",
+                    );
+                } else {
+                    s.push_str(&format!(
+                        " Also, {n} more steps were running; check them before changing anything again."
+                    ));
+                }
             }
             s
         }
     };
-    let mut body = body;
     body.retain(|c| c != '\r' && c != '\n');
-    Some(StepNote { body, tools })
+    let counted = steps
+        .iter()
+        .skip(NOTE_STEPS)
+        .map(|o| o.tool.id.clone())
+        .collect();
+    Some(StepNote {
+        body,
+        tools,
+        counted,
+    })
 }
 
 /// The step's command as one line: from its own line, else from its card (an update may come
 /// without the input).
 fn command_of(turn: &Turn, o: &Open) -> Option<String> {
-    o.tool.shown_command(120).or_else(|| {
+    o.tool.command().or_else(|| {
         turn.items.iter().find_map(|i| match i {
             Item::Approval { approval, .. } if approval.tool.id == o.tool.id => {
-                approval.tool.shown_command(120)
+                approval.tool.command()
             }
             _ => None,
         })
     })
 }
 
-/// `s` with its first letter capital when `up` (the first sentence), as it is otherwise.
-fn capital_first(s: &str, up: bool) -> String {
+/// `s` with its first letter capital (the first sentence).
+fn capital_first(s: &str) -> String {
     let mut cs = s.chars();
     match cs.next() {
-        Some(f) if up => f.to_uppercase().chain(cs).collect(),
-        _ => s.to_string(),
+        Some(f) => f.to_uppercase().chain(cs).collect(),
+        None => String::new(),
     }
 }
 

@@ -155,6 +155,8 @@ pub struct Conversation {
     /// (#2117 slice 4) Open steps the next message to Claude already told about, by tool call
     /// id: read from the transcript's `told` lines, and set as the note goes out.
     pub told: std::collections::HashSet<String>,
+    /// Of those, the steps the note only counted ("2 more steps were running"), not named.
+    pub counted: std::collections::HashSet<String>,
     /// Open steps a check is reading the files of now. Never saved.
     pub checking: std::collections::HashSet<String>,
     /// Open steps whose Check again found what was said before: the line says so. Never saved.
@@ -212,6 +214,7 @@ impl Conversation {
             open_said: HashMap::new(),
             outcomes: HashMap::new(),
             told: Default::default(),
+            counted: Default::default(),
             checking: Default::default(),
             rechecked: Default::default(),
             pressed: Default::default(),

@@ -3693,7 +3693,7 @@ fn the_row_note_never_splits_a_hidden_character_and_says_files_when_names_do_not
 // (#2117 slice 3) The file check: what the page says once Hideout has read the target.
 
 const DONE_LINE: &str = "Hideout closed while this change was running. It checked hello.txt \
-                         afterwards: the change is there, so it won't be made again.";
+                         afterwards: the change is there; Claude is told not to make it again.";
 const UNKNOWN_LINE: &str = "Hideout closed while this change was running, and hello.txt matches \
                             neither how it was before nor the change. Press Show file to check it.";
 
@@ -3941,7 +3941,7 @@ fn a_move_is_checked_by_which_paths_exist() {
     assert_eq!(
         text_of(&t, "t0-2-o-line"),
         "Hideout closed while this move was running. It checked afterwards: a.txt is now \
-         b.txt, so it won't be moved again."
+         b.txt; Claude is told not to move it again."
     );
     assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
     assert!(find(&t, "t0-2-o-check").is_none() && find(&t, "t0-2-u-undo").is_none());
@@ -4015,7 +4015,7 @@ fn a_delete_is_checked_by_whether_the_target_is_there() {
     assert_eq!(
         text_of(&t, "t0-2-o-line"),
         "Hideout closed while this was being deleted. It checked afterwards: old.txt is \
-         gone, so it won't be deleted again."
+         gone; Claude is told not to delete it again."
     );
     assert!(find(&t, "t0-2-o-show").is_none() && find(&t, "t0-2-o-check").is_none());
     assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
@@ -4421,16 +4421,20 @@ fn got(a: &mut Service, id: &str, text: &str, n: usize) -> String {
     reply(a, id, n)
 }
 
+/// Notes in the transcript that told of open steps.
 fn told_lines(a: &Service, id: &str) -> usize {
-    lines(a, id).iter().filter(|l| l["kind"] == "told").count()
+    lines(a, id)
+        .iter()
+        .filter(|l| l["kind"] == "note" && l["tools"].is_array())
+        .count()
 }
 
-const MAY_NOTE: &str = "Note from Hideout: Hideout closed while your change to hello.txt was \
+const MAY_NOTE: &str = "Note from Hideout: Hideout closed while your change to `hello.txt` was \
                         running, so it may not have finished. Read the file before changing it \
                         again.";
-const DONE_NOTE: &str = "Note from Hideout: Hideout closed while your change to hello.txt was \
-                         running; it checked the file and the change is there. Don't make it \
-                         again.";
+const DONE_NOTE: &str = "Note from Hideout: Hideout closed while your change to `hello.txt` was \
+                         running; when Hideout opened again it checked `hello.txt` and the \
+                         change was there. Don't make it again.";
 
 #[test]
 fn an_unknown_result_starts_the_next_message_with_one_note_and_the_one_after_has_none() {
@@ -4511,7 +4515,7 @@ fn a_change_that_was_not_made_is_told_as_not_made() {
     let mut a = reopen_echo(&w, &id, "echo", true);
     assert_eq!(
         got(&mut a, &id, "Next", 1),
-        "prompt: Note from Hideout: Hideout closed before your change to hello.txt was made; \
+        "prompt: Note from Hideout: Hideout closed before your change to `hello.txt` was made; \
          the file is as it was before.\n\nNext"
     );
     assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
@@ -4542,7 +4546,7 @@ fn a_command_that_was_never_checked_gets_the_may_not_have_finished_note() {
     assert_eq!(
         got(&mut a, &id, "Next", 1),
         "prompt: Note from Hideout: Hideout closed while your command `npm test` was running in \
-         fox den, so it may not have finished. Check its results before running it again.\n\nNext"
+         `fox den`, so it may not have finished. Check its results before running it again.\n\nNext"
     );
     assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
     a.shutdown();
@@ -4614,12 +4618,9 @@ fn an_undo_note_and_this_note_are_one_line_in_the_plans_order() {
     assert!(!first.exists());
     assert_eq!(
         got(&mut a, &id, "Third", 2),
-        format!(
-            "prompt: Note from Hideout: the user undid your edit to {}. Also, Hideout closed \
-             while your change to hello.txt was running, so it may not have finished. Read the \
-             file before changing it again.\n\nThird",
-            first.display()
-        )
+        "prompt: Note from Hideout: the user undid your edit to `first.txt`. Also, Hideout \
+             closed while your change to `hello.txt` was running, so it may not have finished. \
+             Read the file before changing it again.\n\nThird"
     );
     assert_eq!(got(&mut a, &id, "Fourth", 3), "prompt: Fourth");
     assert_eq!(
@@ -4651,5 +4652,106 @@ fn a_step_the_user_undid_is_not_told_as_there() {
         "{said}"
     );
     assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
+    a.shutdown();
+}
+
+#[test]
+fn a_stop_before_the_prompt_or_a_close_while_it_starts_keeps_the_note_due() {
+    for (name, end) in [
+        ("note-stop", json!({"Stopped": "cancelled"})),
+        ("note-start", json!({"Stopped": "interrupted"})),
+    ] {
+        let (w, a, id) = open_step_after(name, file_steps, |w| {
+            std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+        });
+        drop(a);
+        // The next message was written, then the Stop (or the close) came before it went out:
+        // its turn has nothing in it.
+        {
+            let store = Store::open(&w.data).0;
+            store
+                .append(
+                    &id,
+                    &json!({"dir": "out", "kind": "prompt", "text": "Lost"}),
+                )
+                .unwrap();
+            store
+                .append(&id, &json!({"dir": "in", "kind": "turn_end", "end": end}))
+                .unwrap();
+        }
+        let mut a = reopen_echo(&w, &id, "echo", false);
+        assert_eq!(
+            got(&mut a, &id, "Next", 2),
+            format!("prompt: {MAY_NOTE}\n\nNext"),
+            "{name}"
+        );
+        assert_eq!(got(&mut a, &id, "Again", 3), "prompt: Again", "{name}");
+        a.shutdown();
+    }
+}
+
+#[test]
+fn past_six_steps_the_rest_are_counted_and_the_page_says_told_only_of_those_named() {
+    let w = world("note-many");
+    let steps: Vec<Step> = (1..=7)
+        .map(|i| {
+            let f = w.den.join(format!("f{i}.txt"));
+            tool_update(
+                &format!("s{i}"),
+                &format!("Write f{i}.txt"),
+                "edit",
+                "in_progress",
+                diff_of(&f),
+            )
+        })
+        .chain([Step::Stall])
+        .collect();
+    let sc = scenario(vec![steps]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the steps running", |a| running(a, &id, "s7"));
+    drop(a);
+    for i in 1..=7 {
+        std::fs::write(w.den.join(format!("f{i}.txt")), "hello\n").unwrap();
+    }
+    let mut a = reopen_echo(&w, &id, "echo", false);
+    until(&mut a, "the checks", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| (1..=7).all(|i| c.outcomes.contains_key(&format!("s{i}"))))
+    });
+    let lines_of = |a: &Service| -> Vec<String> {
+        let t = tree(a, &id);
+        let mut ids = Vec::new();
+        ids_of(&t, &mut ids);
+        ids.iter()
+            .filter(|i| i.ends_with("-o-line"))
+            .map(|i| text_of(&t, i))
+            .collect()
+    };
+    let said = lines_of(&a);
+    assert_eq!(said.len(), 7);
+    assert!(
+        said[0].ends_with("Claude is told not to make it again."),
+        "{}",
+        said[0]
+    );
+    assert!(said[6].ends_with("the change is there."), "{}", said[6]);
+    let prompt = got(&mut a, &id, "Next", 1);
+    assert!(
+        prompt.contains("`f6.txt`") && !prompt.contains("`f7.txt`"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(
+            "Also, 1 more step was running; check it before changing anything again.\n\nNext"
+        ),
+        "{prompt}"
+    );
+    let said = lines_of(&a);
+    assert!(said[5].ends_with("Claude is told not to make it again."));
+    assert!(
+        said[6].ends_with("the change is there."),
+        "the counted step isn't named"
+    );
     a.shutdown();
 }
