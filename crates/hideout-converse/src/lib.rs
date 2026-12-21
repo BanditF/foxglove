@@ -3,3 +3,7 @@
 //! leaves no sidecar file behind. No product wiring, no migration of existing conversations.
 
 pub mod store;
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;

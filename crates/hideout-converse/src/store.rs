@@ -219,8 +219,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("hideout-converse-{name}-{}", std::process::id()));
+        let d = crate::scratch::temp_dir().join(format!("hideout-converse-{name}"));
         let _ = fs::remove_dir_all(&d);
         d
     }
