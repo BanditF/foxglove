@@ -305,6 +305,7 @@ mod tests {
             assert!(!layer.iter().any(|binding| {
                 [
                     "bt ",
+                    "bt_sel ",
                     "out ",
                     "bootloader",
                     "sys_reset",
@@ -321,7 +322,7 @@ mod tests {
         assert_eq!(bindings[6][28], "bt BT_CLR");
         assert_eq!(bindings[6][41], "bt BT_CLR_ALL");
         for profile in 0..5 {
-            assert_eq!(bindings[6][profile + 1], format!("bt BT_SEL {profile}"));
+            assert_eq!(bindings[6][profile + 1], format!("bt_sel {profile}"));
         }
         // Neither reset, bootloader nor soft-off belongs on the home row.
         assert!(!bindings[6][13..28].iter().any(|binding| {
