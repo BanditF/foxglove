@@ -13,8 +13,9 @@ impl Service {
         id: &str,
         turn: usize,
         item: usize,
-        folder: bool,
+        what: OpenPress,
     ) -> Result<Value, RpcError> {
+        let folder = what == OpenPress::Folder;
         if !self.convs.contains_key(id) {
             let Some(e) = self.store.get(id).cloned() else {
                 return Err(gone());
@@ -39,6 +40,31 @@ impl Service {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         }
         let tool = open.tool.id.clone();
+        if what == OpenPress::Check {
+            // Only the newest turn's steps, with no reply running: a later message may have
+            // changed the files.
+            let latest = turn + 1 == c.thread.turns.len();
+            let busy = matches!(c.phase, Phase::Starting | Phase::Working);
+            // A result that settled the step has no Check again (a press of the button that
+            // went is stale), and nor has one that read nothing.
+            let settled = c.outcomes.get(&tool).is_some_and(|k| {
+                matches!(
+                    k.verdict,
+                    outcome::Verdict::Done | outcome::Verdict::NotDone
+                ) || k.why == outcome::Why::NotRead
+            });
+            let checkable = matches!(
+                open.class,
+                outcome::Class::File | outcome::Class::Move | outcome::Class::Delete
+            );
+            if !latest || busy || settled || !checkable {
+                return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+            }
+            if !c.checking.contains(&tool) {
+                self.run_check(id, &tool, true);
+            }
+            return Ok(json!({}));
+        }
         let folder_path = c.folder.clone();
         let project = visible::cut(
             &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
@@ -150,6 +176,133 @@ impl Service {
             }
             Some(l) => {
                 c.open_said.insert(tool.to_string(), l);
+            }
+        }
+        self.changed(id);
+    }
+}
+
+impl Service {
+    /// The steps of the newest turn that were running when Hideout closed and have no result
+    /// yet (nothing in the transcript, no check on the way) are checked, each on a thread of its
+    /// own. Opening a conversation again finds a result and starts nothing.
+    pub(super) fn start_checks(&mut self, id: &str) {
+        let Some(c) = self.convs.get(id) else {
+            return;
+        };
+        if matches!(c.phase, Phase::Starting | Phase::Working) {
+            return;
+        }
+        let todo: Vec<String> = c
+            .thread
+            .turns
+            .last()
+            .filter(|t| matches!(t.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == hideout_acp::model::INTERRUPTED))
+            .map(crate::outcome::open_steps)
+            .into_iter()
+            .flatten()
+            .filter(|o| {
+                matches!(
+                    o.class,
+                    outcome::Class::File | outcome::Class::Move | outcome::Class::Delete
+                ) && !c.outcomes.contains_key(&o.tool.id)
+                    && !c.checking.contains(&o.tool.id)
+            })
+            .map(|o| o.tool.id)
+            .collect();
+        for tool in todo {
+            self.run_check(id, &tool, false);
+        }
+    }
+
+    /// Starts the file check of open step `tool` of `id`'s newest turn. False when it could
+    /// not start (the page then keeps the words that say it may not have finished).
+    pub(super) fn run_check(&mut self, id: &str, tool: &str, again: bool) -> bool {
+        let Some(c) = self.convs.get(id) else {
+            return false;
+        };
+        let Some(open) = c
+            .thread
+            .turns
+            .last()
+            .map(crate::outcome::open_steps)
+            .and_then(|o| o.into_iter().find(|o| o.tool.id == tool))
+        else {
+            return false;
+        };
+        let folder = c.folder.clone();
+        let kept = self
+            .undo
+            .journal(id, &folder)
+            .map(|j| j.kept(tool))
+            .unwrap_or_default();
+        let spec = outcome::Spec {
+            tool: open.tool,
+            class: open.class,
+            folder,
+            kept,
+        };
+        let (tx, conv, tool_id) = (self.tx.clone(), id.to_string(), tool.to_string());
+        let started = live::background("workbench-check", move || {
+            let report = outcome::check(&spec);
+            let _ = tx.send(Input::StepChecked {
+                id: conv,
+                tool: tool_id,
+                report: Box::new(report),
+                again,
+            });
+        });
+        if started {
+            if let Some(c) = self.convs.get_mut(id) {
+                c.checking.insert(tool.to_string());
+            }
+        }
+        started
+    }
+
+    /// A check ended. A result for a conversation that went on meanwhile (a reply runs, or the
+    /// step is no longer in the newest turn) is dropped: the files may have changed since.
+    pub(super) fn step_checked(
+        &mut self,
+        id: &str,
+        tool: &str,
+        report: outcome::Report,
+        again: bool,
+    ) {
+        let Some(c) = self.convs.get_mut(id) else {
+            return;
+        };
+        c.checking.remove(tool);
+        let open = !matches!(c.phase, Phase::Starting | Phase::Working)
+            && c.thread
+                .turns
+                .last()
+                .filter(|t| matches!(t.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == hideout_acp::model::INTERRUPTED))
+                .map(crate::outcome::open_steps)
+                .is_some_and(|o| o.iter().any(|o| o.tool.id == tool));
+        if !open {
+            self.changed(id);
+            return;
+        }
+        let found = report.checked;
+        let was = c.outcomes.insert(tool.to_string(), found);
+        // The press's own line (Explorer didn't open) gives way to what was found.
+        c.open_said.remove(tool);
+        let changed = was != Some(found);
+        if changed {
+            c.rechecked.remove(tool);
+        } else if again {
+            c.rechecked.insert(tool.to_string());
+        }
+        let folder = c.folder.clone();
+        if changed {
+            self.record(id, &found.line(tool));
+        }
+        if found.verdict == outcome::Verdict::Done {
+            if let Some(j) = self.undo.journal(id, &folder) {
+                for (p, after) in report.after {
+                    j.set_after(tool, &p, after);
+                }
             }
         }
         self.changed(id);

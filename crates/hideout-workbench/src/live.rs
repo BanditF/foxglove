@@ -131,6 +131,13 @@ pub enum Input {
         failed: String,
         gone: String,
     },
+    /// (#2117) The file check of an open step of `id` ended (`again`: a press on Check again).
+    StepChecked {
+        id: String,
+        tool: String,
+        report: Box<crate::outcome::Report>,
+        again: bool,
+    },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
     /// (#1848) A batch of the pictures of replies and steps is made.

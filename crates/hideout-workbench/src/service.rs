@@ -754,18 +754,30 @@ fn undo_button(node: &str) -> Option<(usize, usize, UndoButton)> {
     Some((turn.parse().ok()?, item.parse().ok()?, what))
 }
 
+/// A button under a step that was running when Hideout closed (#2117).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenPress {
+    /// Show file.
+    File,
+    /// Show folder (a command).
+    Folder,
+    /// Check again.
+    Check,
+}
+
 /// A button under a step that was running when Hideout closed (#2117): `t{turn}-{item}-o-show`
-/// (Show file) or `-o-folder` (Show folder), read as (turn, item, is the folder one).
-fn open_button(node: &str) -> Option<(usize, usize, bool)> {
+/// (Show file), `-o-folder` (Show folder) or `-o-check` (Check again), read.
+fn open_button(node: &str) -> Option<(usize, usize, OpenPress)> {
     let rest = node.strip_prefix('t')?;
     let (turn, rest) = rest.split_once('-')?;
     let (item, what) = rest.split_once("-o-")?;
-    let folder = match what {
-        "show" => false,
-        "folder" => true,
+    let what = match what {
+        "show" => OpenPress::File,
+        "folder" => OpenPress::Folder,
+        "check" => OpenPress::Check,
         _ => return None,
     };
-    Some((turn.parse().ok()?, item.parse().ok()?, folder))
+    Some((turn.parse().ok()?, item.parse().ok()?, what))
 }
 
 /// A picture's button node id, `t{turn}-{item}-{what}` (a reply's) or
@@ -2468,7 +2480,14 @@ impl Service {
         let Some(j) = self.undo.journal(id, &c.folder) else {
             return;
         };
-        let mut view = j.view(&c.thread);
+        // (#2117) A step whose check found the change there has its Undo like a step that ended.
+        let done: std::collections::HashSet<String> = c
+            .outcomes
+            .iter()
+            .filter(|(_, k)| k.verdict == crate::outcome::Verdict::Done)
+            .map(|(t, _)| t.clone())
+            .collect();
+        let mut view = j.view_with(&c.thread, &done);
         for (tool, r) in self.undo_refused.get(id).into_iter().flatten() {
             if let Some(v) = view.get_mut(tool) {
                 v.refusal = Some(r.clone());
@@ -3569,6 +3588,12 @@ impl Service {
                 failed,
                 gone,
             } => self.step_shown(&id, &tool, shown, failed, gone),
+            Input::StepChecked {
+                id,
+                tool,
+                report,
+                again,
+            } => self.step_checked(&id, &tool, *report, again),
             Input::Earlier(made) => {
                 self.earlier.made(made);
                 self.earlier_effects();
@@ -5080,8 +5105,8 @@ impl Service {
             (memory::HEADER, "change") => self.memory_picked(&id, &event.value),
             (crate::page::RECORD_SHOW, "click") => self.record_show(&id),
             (n, "click") => {
-                if let Some((turn, item, folder)) = open_button(n) {
-                    return self.open_press(&id, turn, item, folder);
+                if let Some((turn, item, what)) = open_button(n) {
+                    return self.open_press(&id, turn, item, what);
                 }
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);

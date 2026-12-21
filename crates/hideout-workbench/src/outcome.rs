@@ -1,9 +1,14 @@
 //! A step that was running when Hideout closed (#2117, UX plan `ux-plan-2117.md` §1, §1.8, §1.9).
 //!
-//! Slice 2: words only. Hideout does not check the result yet, so every step that changes
-//! something and never ended reads "May not have finished: ..." and nothing says it finished,
-//! failed or is blank. A read-only step "Stopped when Hideout closed". Opening the conversation
-//! again never runs a step again: this module only reads the thread.
+//! Slice 2: a step that changes something and never ended reads "May not have finished: ...",
+//! never finished, failed or blank. A read-only step "Stopped when Hideout closed". Opening the
+//! conversation again never runs a step again: this module only reads the thread.
+//!
+//! Slice 3: the file check (plan section 2). Of a file change, a move or a delete, Hideout reads
+//! the target (only the step's own paths, local drives only, at most [`undo::FILE_CAP`] each,
+//! never written) and compares it with the copy Undo keeps. [`check`] does the reading and is
+//! run on a thread of its own, once when the conversation is opened and once per press on
+//! Check again; the page only reads the result ([`Checked`]). A command is never checked.
 //!
 //! The row note of a card that waits ("Waits for you: change hello.txt") is here too (slice 1).
 
@@ -27,6 +32,27 @@ pub mod words {
     pub const SHOW_FOLDER: &str = "Show folder";
     /// The row note of a card that waits: "Waits for you: " and what.
     pub const WAITS_LEAD: &str = "Waits for you: ";
+
+    pub const CHECK_AGAIN: &str = "Check again";
+    /// The lead of a step the check found was not made.
+    pub const DIDNT: &str = "Didn't happen: ";
+    /// Added to a line when Check again found what it said before.
+    pub const CHECKED_AGAIN: &str = " (checked again just now)";
+
+    /// The line under a turn whose open steps each say whether they finished.
+    pub fn closed_checked(n: usize) -> String {
+        if n == 1 {
+            "Hideout closed during this reply, while a change was running. The step below says \
+             whether it finished. Send a message to continue. The conversation is kept."
+                .into()
+        } else {
+            format!(
+                "Hideout closed during this reply, while {n} changes were running. Each one \
+                 below says whether it finished. Send a message to continue. The conversation \
+                 is kept."
+            )
+        }
+    }
 
     /// The line under a turn that had open steps (`n` of them that change something).
     pub fn closed(n: usize) -> String {
@@ -66,6 +92,107 @@ pub mod words {
         format!(
             "Hideout closed while this command was running in {project}, so it may not have \
              finished. Hideout can't check what a command changed. Press Show folder to look."
+        )
+    }
+
+    /// A file change: the change is there.
+    pub fn file_done(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running. It checked {file} afterwards: the \
+             change is there, so it won't be made again."
+        )
+    }
+
+    /// A file change: the file is as it was.
+    pub fn file_not_done(file: &str) -> String {
+        format!("Hideout closed before this change was made. {file} is as it was before.")
+    }
+
+    /// A file change: the file is neither.
+    pub fn file_unknown(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and {file} matches neither how it \
+             was before nor the change. Press Show file to check it."
+        )
+    }
+
+    /// A file change: the file is outside the project, with no copy.
+    pub fn file_outside(file: &str, project: &str) -> String {
+        format!(
+            "Hideout closed while this change was running. {file} is outside {project}, so \
+             Hideout can only compare it with the change itself. Press Show file to check it."
+        )
+    }
+
+    /// A file change: the file was there before and isn't now.
+    pub fn file_missing(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and {file} isn't there now. Ask \
+             Claude to make it again if you need it."
+        )
+    }
+
+    /// Windows refused the read: what and what to do.
+    pub fn unreadable(file: &str, why: super::Why) -> String {
+        let (reason, fix) = match why {
+            super::Why::Denied => (
+                "Windows denied access",
+                "Check the file's permissions in File Explorer",
+            ),
+            _ => ("another app has it open", "Close that app"),
+        };
+        format!(
+            "Hideout couldn't read {file} to check it: {reason}. {fix}, then press Check again."
+        )
+    }
+
+    pub fn move_done(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}, \
+             so it won't be moved again."
+        )
+    }
+
+    pub fn move_not_done(a: &str) -> String {
+        format!("Hideout closed before this move was made. {a} is where it was.")
+    }
+
+    pub fn move_both(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and both {a} and {b} are there now. \
+             Press Show file to check them."
+        )
+    }
+
+    pub fn move_neither(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and neither {a} nor {b} is there now. \
+             Press Show file to check them."
+        )
+    }
+
+    pub fn move_other(b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and {b} is there but isn't the file \
+             that was moved. Press Show file to check it."
+        )
+    }
+
+    pub fn delete_done(file: &str) -> String {
+        format!(
+            "Hideout closed while this was being deleted. It checked afterwards: {file} is \
+             gone, so it won't be deleted again."
+        )
+    }
+
+    pub fn delete_not_done(file: &str) -> String {
+        format!("Hideout closed before {file} was deleted. It's still there.")
+    }
+
+    pub fn delete_changed(file: &str) -> String {
+        format!(
+            "Hideout closed while this was being deleted, and {file} is there but has changed. \
+             Press Show file to check it."
         )
     }
 
@@ -183,9 +310,18 @@ fn paths_of(t: &ToolCall) -> Vec<PathBuf> {
     t.paths().into_iter().map(PathBuf::from).collect()
 }
 
-/// The step's line as it reads after a restart: "May not have finished: Changes to hello.txt".
-/// Its accessible name is the same text, prefix included.
-pub fn title(o: &Open) -> String {
+/// What the file check found, if it ran and the step is one it can check.
+fn found<'a>(o: &Open, c: &'a Conversation) -> Option<&'a Checked> {
+    matches!(o.class, Class::File | Class::Move | Class::Delete)
+        .then(|| c.outcomes.get(&o.tool.id))
+        .flatten()
+}
+
+/// The step's line as it reads after a restart: "May not have finished: Changes to hello.txt",
+/// "Changes to hello.txt" when the check found the change there, "Didn't happen: Changes to
+/// hello.txt" when it found it was not made. Its accessible name is the same text, prefix
+/// included.
+pub fn title(o: &Open, c: &Conversation) -> String {
     let t = &o.tool;
     let paths = paths_of(t);
     let plain = {
@@ -207,17 +343,41 @@ pub fn title(o: &Open) -> String {
         ),
         _ => plain,
     };
-    format!("{}{what}", words::MAY_NOT)
+    match found(o, c).map(|k| k.verdict) {
+        Some(Verdict::Done) => what,
+        Some(Verdict::NotDone) => format!("{}{what}", words::DIDNT),
+        _ => format!("{}{what}", words::MAY_NOT),
+    }
 }
 
 /// The tone of the step's line: attention when it may not have finished, quiet when it only
-/// stopped.
-pub fn tone(o: &Open) -> &'static str {
-    if o.class.changes() {
-        "attention"
-    } else {
-        "off"
+/// stopped or the check settled it.
+pub fn tone(o: &Open, c: &Conversation) -> &'static str {
+    match found(o, c).map(|k| k.verdict) {
+        Some(Verdict::Done | Verdict::NotDone) => "off",
+        _ if o.class.changes() => "attention",
+        _ => "off",
     }
+}
+
+/// The line under a turn with open steps: each step says whether it finished once every step
+/// the check covers has its result; until then the words say it may not have.
+pub fn closed_words(open: &[Open], c: &Conversation) -> Option<String> {
+    let n = consequential(open);
+    if n == 0 {
+        return None;
+    }
+    let mut checkable = open
+        .iter()
+        .filter(|o| matches!(o.class, Class::File | Class::Move | Class::Delete))
+        .peekable();
+    let settled =
+        checkable.peek().is_some() && checkable.all(|o| c.outcomes.contains_key(&o.tool.id));
+    Some(if settled {
+        words::closed_checked(n)
+    } else {
+        words::closed(n)
+    })
 }
 
 /// Whether the step has a file for Show file to open. No disk is read.
@@ -309,11 +469,50 @@ fn outside_escape(chars: &[char], at: usize, back: bool) -> usize {
     at
 }
 
-/// The rows under an open step: its button and, for a command or after a press that failed, the
-/// line. `id` is the item the rows go under: nodes are `{id}-o-show`, `-o-folder`, `-o-row` and
-/// `-o-line`. The button hands the keyboard to the line (`focus_after`). A read-only step has
-/// none.
-pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Value> {
+/// The project's name as a line says it.
+fn project_of(c: &Conversation) -> String {
+    visible::cut(
+        &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
+        120,
+    )
+}
+
+/// The words of what the check found, for the line under the step.
+pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
+    let paths = paths_of(&o.tool);
+    let one = |i: usize| undo::names(paths.get(i..=i).unwrap_or(&[]));
+    let all = undo::names(&paths);
+    let at = one(k.at.min(paths.len().saturating_sub(1)));
+    let generic = words::FILE.to_string();
+    match (o.class, k.verdict, k.why) {
+        (_, Verdict::Unknown, Why::NotRead) => generic,
+        (Class::File, Verdict::Done, _) => words::file_done(&all),
+        (Class::File, Verdict::NotDone, _) => words::file_not_done(&all),
+        (Class::File, Verdict::Gone, _) => words::file_missing(&at),
+        (Class::File, Verdict::Unreadable, w) => words::unreadable(&at, w),
+        (Class::File, Verdict::Unknown, Why::Outside) => words::file_outside(&at, &project_of(c)),
+        (Class::File, Verdict::Unknown, _) => words::file_unknown(&at),
+        (Class::Move, Verdict::Done, _) => words::move_done(&one(0), &one(1)),
+        (Class::Move, Verdict::NotDone, _) => words::move_not_done(&one(0)),
+        (Class::Move, Verdict::Unknown, Why::Both) => words::move_both(&one(0), &one(1)),
+        (Class::Move, Verdict::Unknown, Why::Neither) => words::move_neither(&one(0), &one(1)),
+        (Class::Move, Verdict::Unknown, Why::NotMoved) => words::move_other(&one(1)),
+        (Class::Delete, Verdict::Done, _) => words::delete_done(&all),
+        (Class::Delete, Verdict::NotDone, _) => words::delete_not_done(&all),
+        (Class::Delete, Verdict::Unknown, Why::Changed) => words::delete_changed(&at),
+        (Class::Move | Class::Delete, Verdict::Unreadable | Verdict::Gone, w) => {
+            words::unreadable(&at, w)
+        }
+        _ => generic,
+    }
+}
+
+/// The rows under an open step: its buttons and its line. `id` is the item the rows go under:
+/// nodes are `{id}-o-show`, `-o-folder`, `-o-check`, `-o-row` and `-o-line`. A button hands the
+/// keyboard to the line (`focus_after`). A read-only step has none. `latest`: this is the newest
+/// turn, the only one Check again may read the files for (a later message may have changed
+/// them).
+pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bool) -> Vec<Value> {
     let line_id = format!("{id}-o-line");
     let button = |suffix: &str, w: &str| {
         node(
@@ -322,24 +521,57 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
             json!({"label": w, "focus_after": line_id}),
         )
     };
-    let (buttons, line) = match o.class {
+    let tool = &o.tool.id;
+    let (buttons, line, tone) = match o.class {
         Class::ReadOnly => return vec![],
-        Class::Command => {
-            let folder = c.folder.display().to_string();
-            let project = visible::cut(&visible::one_line(&crate::page::file_name(&folder)), 120);
-            (
-                vec![button("folder", words::SHOW_FOLDER)],
-                Some(words::command(&project)),
-            )
-        }
-        _ if has_files(o) => (
-            vec![button("show", words::SHOW_FILE)],
-            Some(words::FILE.to_string()),
+        Class::Command => (
+            vec![button("folder", words::SHOW_FOLDER)],
+            Some(words::command(&project_of(c))),
+            "attention",
         ),
-        _ => (vec![], None),
+        _ if !has_files(o) => (vec![], None, "attention"),
+        _ => match found(o, c) {
+            None => {
+                let mut b = vec![button("show", words::SHOW_FILE)];
+                if latest && !c.checking.contains(tool) {
+                    b.push(button("check", words::CHECK_AGAIN));
+                }
+                (b, Some(words::FILE.to_string()), "attention")
+            }
+            Some(k) => {
+                let show = !matches!(
+                    (o.class, k.verdict),
+                    (Class::Delete, Verdict::Done) | (_, Verdict::Gone)
+                );
+                let check = latest
+                    && k.why != Why::NotRead
+                    && matches!(
+                        k.verdict,
+                        Verdict::Unknown | Verdict::Unreadable | Verdict::Gone
+                    );
+                let mut b = Vec::new();
+                if show {
+                    b.push(button("show", words::SHOW_FILE));
+                }
+                if check {
+                    b.push(button("check", words::CHECK_AGAIN));
+                }
+                let mut line = found_line(o, c, k);
+                if c.rechecked.contains(tool) {
+                    line.push_str(words::CHECKED_AGAIN);
+                }
+                let tone = if matches!(k.verdict, Verdict::Done | Verdict::NotDone) {
+                    "off"
+                } else {
+                    "attention"
+                };
+                (b, Some(line), tone)
+            }
+        },
     };
     // A press that failed says so, in place of the line.
     let line = said.map(str::to_string).or(line);
+    let tone = if said.is_some() { "attention" } else { tone };
     let mut out = Vec::new();
     if !buttons.is_empty() {
         out.push(with_children(
@@ -351,10 +583,396 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
         out.push(node(
             "value",
             line_id,
-            json!({"value": line, "tone": "attention", "live": true}),
+            json!({"value": line, "tone": tone, "live": true}),
         ));
     }
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// The file check (slice 3, plan section 2).
+
+/// What the check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Neither the change nor the copy from before (or it can't be told).
+    Unknown,
+    /// The change is there.
+    Done,
+    /// The file is as it was before.
+    NotDone,
+    /// Windows refused the read.
+    Unreadable,
+    /// The file is not there, and it was before.
+    Gone,
+}
+
+/// What the words say besides the verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    General,
+    /// The file is outside the project, with no copy.
+    Outside,
+    /// A path that is not on a drive of this PC (or has a link on the way in the project): not
+    /// read at all, so there is nothing to say but that it may not have finished.
+    NotRead,
+    /// A move: both places are there / neither / the destination isn't the moved file.
+    Both,
+    Neither,
+    NotMoved,
+    /// A delete: the file is there but has changed.
+    Changed,
+    /// Unreadable: another app has it open / Windows denied access.
+    Busy,
+    Denied,
+}
+
+/// The result of one check, as kept in the transcript (`outcome` line) and read by the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub verdict: Verdict,
+    pub why: Why,
+    /// The step's file the words name (an index into its paths).
+    pub at: usize,
+}
+
+const VERDICTS: [(Verdict, &str); 5] = [
+    (Verdict::Unknown, "unknown"),
+    (Verdict::Done, "done"),
+    (Verdict::NotDone, "not_done"),
+    (Verdict::Unreadable, "unreadable"),
+    (Verdict::Gone, "gone"),
+];
+const WHYS: [(Why, &str); 9] = [
+    (Why::General, "general"),
+    (Why::Outside, "outside"),
+    (Why::NotRead, "not_read"),
+    (Why::Both, "both"),
+    (Why::Neither, "neither"),
+    (Why::NotMoved, "not_moved"),
+    (Why::Changed, "changed"),
+    (Why::Busy, "busy"),
+    (Why::Denied, "denied"),
+];
+
+impl Checked {
+    fn new(verdict: Verdict, why: Why, at: usize) -> Checked {
+        Checked { verdict, why, at }
+    }
+
+    /// The transcript line for this result of the check of step `tool`.
+    pub fn line(&self, tool: &str) -> Value {
+        let state = VERDICTS
+            .iter()
+            .find(|(v, _)| *v == self.verdict)
+            .map(|x| x.1);
+        let why = WHYS.iter().find(|(w, _)| *w == self.why).map(|x| x.1);
+        json!({"dir": "out", "kind": "outcome", "tool": tool, "state": state,
+               "why": why, "at": self.at})
+    }
+
+    /// A result read back from an `outcome` line; None when the line isn't one this reads.
+    pub fn from_line(l: &Value) -> Option<(String, Checked)> {
+        let tool = l["tool"].as_str()?.to_string();
+        let verdict = VERDICTS
+            .iter()
+            .find(|(_, n)| Some(*n) == l["state"].as_str())?
+            .0;
+        let why = WHYS
+            .iter()
+            .find(|(_, n)| Some(*n) == l["why"].as_str())
+            .map_or(Why::General, |x| x.0);
+        let at = l["at"].as_u64().unwrap_or(0).min(64) as usize;
+        Some((tool, Checked::new(verdict, why, at)))
+    }
+}
+
+/// Everything [`check`] needs, taken from the page's thread so the check reads no state of
+/// the app: the step, its folder and the copies the journal keeps of it.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub tool: ToolCall,
+    pub class: Class,
+    pub folder: PathBuf,
+    pub kept: Vec<undo::Kept>,
+}
+
+/// A result, with the files as Claude left them where the change is there (the journal's mark,
+/// so Undo works).
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub checked: Checked,
+    pub after: Vec<(PathBuf, undo::State)>,
+}
+
+/// One file's result.
+struct One {
+    verdict: Verdict,
+    why: Why,
+    after: Option<undo::State>,
+}
+
+impl One {
+    fn of(verdict: Verdict, why: Why) -> One {
+        One {
+            verdict,
+            why,
+            after: None,
+        }
+    }
+}
+
+/// A file as the check found it.
+enum Now {
+    Absent,
+    Bytes(Vec<u8>),
+    /// Refused: why.
+    Refused(Why),
+    /// Too big, a folder, a link, or any other refusal Windows gave: not read.
+    Other,
+}
+
+fn read_now(p: &Path) -> Now {
+    match undo::read_file(p, undo::FILE_CAP) {
+        undo::Fetched::Absent => Now::Absent,
+        undo::Fetched::Bytes(b) => Now::Bytes(b),
+        undo::Fetched::Failed(e) => match undo::plain_reason(&e) {
+            undo::Reason::Busy => Now::Refused(Why::Busy),
+            undo::Reason::Denied => Now::Refused(Why::Denied),
+            _ => Now::Other,
+        },
+        undo::Fetched::TooBig | undo::Fetched::NotFile | undo::Fetched::Link => Now::Other,
+    }
+}
+
+/// A file's place: on a drive of this PC, and when it is below the conversation's folder, no link
+/// on the way and no way out of it (the Undo journal's rule). `None`: not read at all. The bool:
+/// it is outside the folder.
+fn place(folder: &Path, raw: &str) -> Option<(PathBuf, bool)> {
+    let p = local_path(folder, raw)?;
+    if undo::lower(&p).starts_with(&undo::lower(folder)) {
+        undo::inside(folder, &p).ok()?;
+        Some((p, false))
+    } else {
+        Some((p, true))
+    }
+}
+
+/// `text` as bytes, and with `\r\n` for `\n` too (a Windows editor may have written it so).
+fn variants(text: &str) -> Vec<Vec<u8>> {
+    let mut v = vec![text.as_bytes().to_vec()];
+    if text.contains('\n') && !text.contains('\r') {
+        v.push(text.replace('\n', "\r\n").into_bytes());
+    }
+    v
+}
+
+/// What the file should read as when the change is there: from the copy from before and the
+/// step's one diff of it, else from the diff alone when it is the whole file. Empty: can't say.
+fn intended(tool: &ToolCall, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
+    let diffs = undo::diffs_for(tool, p);
+    let [d] = diffs[..] else {
+        return Vec::new();
+    };
+    let Some(old) = &d.old_text else {
+        // A whole file, written new or over what was there.
+        return variants(&d.new_text);
+    };
+    // A part of the file, or all of it: needs the copy from before, checked against what was kept.
+    let Some(k) = kept else {
+        return Vec::new();
+    };
+    let undo::State::File { size, .. } = &k.before else {
+        return Vec::new();
+    };
+    if *size > undo::FILE_CAP {
+        return Vec::new();
+    }
+    let Ok(before) = std::fs::read(&k.file) else {
+        return Vec::new();
+    };
+    if undo::State::of(Some(&before)) != k.before {
+        return Vec::new();
+    }
+    let Ok(before) = String::from_utf8(before) else {
+        return Vec::new();
+    };
+    let (old, new) = match undo::crlf(&d.new_text, &before) {
+        Some(n) => (undo::crlf(old, &before).unwrap_or_else(|| old.clone()), n),
+        None => (old.clone(), d.new_text.clone()),
+    };
+    if before == old {
+        variants(&new)
+    } else if !old.is_empty() && before.matches(old.as_str()).count() == 1 {
+        vec![before.replacen(old.as_str(), &new, 1).into_bytes()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn check_file(spec: &Spec, raw: &str) -> One {
+    let Some((p, outside)) = place(&spec.folder, raw) else {
+        return One::of(Verdict::Unknown, Why::NotRead);
+    };
+    let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
+    let unknown = || {
+        One::of(
+            Verdict::Unknown,
+            if outside { Why::Outside } else { Why::General },
+        )
+    };
+    match read_now(&p) {
+        Now::Refused(why) => One::of(Verdict::Unreadable, why),
+        Now::Other => unknown(),
+        Now::Absent => match kept.map(|k| &k.before) {
+            Some(undo::State::Absent) => One::of(Verdict::NotDone, Why::General),
+            Some(_) => One::of(Verdict::Gone, Why::General),
+            None => unknown(),
+        },
+        Now::Bytes(b) => {
+            if intended(&spec.tool, &p, kept).contains(&b) {
+                One {
+                    after: Some(undo::State::of(Some(&b))),
+                    ..One::of(Verdict::Done, Why::General)
+                }
+            } else if kept.is_some_and(|k| k.before == undo::State::of(Some(&b))) {
+                One::of(Verdict::NotDone, Why::General)
+            } else {
+                unknown()
+            }
+        }
+    }
+}
+
+fn check_delete(spec: &Spec, raw: &str) -> One {
+    let Some((p, _)) = place(&spec.folder, raw) else {
+        return One::of(Verdict::Unknown, Why::NotRead);
+    };
+    let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
+    match read_now(&p) {
+        Now::Refused(why) => One::of(Verdict::Unreadable, why),
+        Now::Absent => One {
+            after: Some(undo::State::Absent),
+            ..One::of(Verdict::Done, Why::General)
+        },
+        Now::Other => match kept {
+            Some(_) => One::of(Verdict::Unknown, Why::Changed),
+            None => One::of(Verdict::NotDone, Why::General),
+        },
+        Now::Bytes(b) => match kept {
+            None => One::of(Verdict::NotDone, Why::General),
+            Some(k) if k.before == undo::State::of(Some(&b)) => {
+                One::of(Verdict::NotDone, Why::General)
+            }
+            Some(_) => One::of(Verdict::Unknown, Why::Changed),
+        },
+    }
+}
+
+/// Whether a path is there: no read of it, and a link counts as there.
+fn there(p: &Path) -> Result<bool, Why> {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => match undo::plain_reason(&e) {
+            undo::Reason::Busy => Err(Why::Busy),
+            _ => Err(Why::Denied),
+        },
+    }
+}
+
+fn check_move(spec: &Spec, paths: &[String]) -> Checked {
+    let unknown = |why| Checked::new(Verdict::Unknown, why, 0);
+    let [a, b] = paths else {
+        return unknown(Why::General);
+    };
+    let (Some((a, _)), Some((b, _))) = (place(&spec.folder, a), place(&spec.folder, b)) else {
+        return unknown(Why::NotRead);
+    };
+    let (ta, tb) = match (there(&a), there(&b)) {
+        (Err(w), _) => return Checked::new(Verdict::Unreadable, w, 0),
+        (_, Err(w)) => return Checked::new(Verdict::Unreadable, w, 1),
+        (Ok(x), Ok(y)) => (x, y),
+    };
+    match (ta, tb) {
+        (true, false) => Checked::new(Verdict::NotDone, Why::General, 0),
+        (true, true) => unknown(Why::Both),
+        (false, false) => unknown(Why::Neither),
+        (false, true) => {
+            // When a copy of the source was kept, the destination must be that file.
+            let copy = spec.kept.iter().find(|k| undo::same_path(&k.path, &a));
+            match copy.map(|k| &k.before) {
+                Some(want @ undo::State::File { .. }) => match read_now(&b) {
+                    Now::Bytes(x) if &undo::State::of(Some(&x)) == want => {
+                        Checked::new(Verdict::Done, Why::General, 0)
+                    }
+                    Now::Refused(w) => Checked::new(Verdict::Unreadable, w, 1),
+                    _ => unknown(Why::NotMoved),
+                },
+                _ => Checked::new(Verdict::Done, Why::General, 0),
+            }
+        }
+    }
+}
+
+/// Of each file's result, the step's: Done only when every file is, Not done only when every
+/// file is, else the first file that is neither (or, when some are done and some not, the first
+/// that differs from the first).
+fn together(ones: Vec<One>, spec: &Spec, paths: &[String]) -> Report {
+    let first = ones.first().map(|o| o.verdict);
+    let checked = if ones.is_empty() {
+        Checked::new(Verdict::Unknown, Why::General, 0)
+    } else if ones.iter().all(|o| o.verdict == Verdict::Done)
+        || ones.iter().all(|o| o.verdict == Verdict::NotDone)
+    {
+        Checked::new(first.unwrap_or(Verdict::Unknown), Why::General, 0)
+    } else if let Some((i, o)) = ones
+        .iter()
+        .enumerate()
+        .find(|(_, o)| !matches!(o.verdict, Verdict::Done | Verdict::NotDone))
+    {
+        Checked::new(o.verdict, o.why, i)
+    } else {
+        let i = ones
+            .iter()
+            .position(|o| Some(o.verdict) != first)
+            .unwrap_or(0);
+        Checked::new(Verdict::Unknown, Why::General, i)
+    };
+    let after = if checked.verdict == Verdict::Done {
+        ones.into_iter()
+            .zip(paths)
+            .filter_map(|(o, raw)| Some((local_path(&spec.folder, raw)?, o.after?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Report { checked, after }
+}
+
+/// Checks a file change, a move or a delete (plan section 2). Reads the step's own paths only
+/// (bounded, local drives only, links refused) and writes nothing. A command, or a read-only
+/// step, is never checked: it is always unknown.
+pub fn check(spec: &Spec) -> Report {
+    let paths = spec.tool.paths();
+    match spec.class {
+        Class::File => {
+            let ones = paths.iter().map(|p| check_file(spec, p)).collect();
+            together(ones, spec, &paths)
+        }
+        Class::Delete => {
+            let ones = paths.iter().map(|p| check_delete(spec, p)).collect();
+            together(ones, spec, &paths)
+        }
+        Class::Move => Report {
+            checked: check_move(spec, &paths),
+            after: Vec::new(),
+        },
+        Class::Command | Class::ReadOnly => Report {
+            checked: Checked::new(Verdict::Unknown, Why::General, 0),
+            after: Vec::new(),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

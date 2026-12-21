@@ -74,6 +74,8 @@ impl Handler for Service {
             self.convs.insert(id.clone(), c);
         }
         self.refresh_undo(&id);
+        // (#2117) A step that was running when Hideout closed is checked, once, off this thread.
+        self.start_checks(&id);
         self.sync_turn_words(&id);
         // (#1848) An opened page is in sight. Its pictures: the made ones the hub has are drawn
         // now; the rest are put, and the tree that names them follows.

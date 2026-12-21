@@ -1227,6 +1227,14 @@
                 "label": "Show file",
                 "focus_after": "t0-2-o-line"
               }
+            },
+            {
+              "type": "button",
+              "id": "t0-2-o-check",
+              "props": {
+                "label": "Check again",
+                "focus_after": "t0-2-o-line"
+              }
             }
           ]
         },

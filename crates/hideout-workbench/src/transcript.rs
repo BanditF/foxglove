@@ -19,6 +19,7 @@
 //! | `turn_end` | in | `stop` (the stop reason, `failed` or `interrupted`), `end` |
 //! | `ended` | in | (the engine's process ended) |
 //! | `undo`, `redo` | out | `tool`, `path`: the user undid (or redid) Claude's edit to that file (A3 S4) |
+//! | `outcome` | out | `tool`, `state` (`unknown`, `done`, `not_done`, `unreadable`, `gone`), `why`, `at`: what the file check found for a step that was running when Hideout closed, written when the result changed (#2117) |
 //! | `note` | out | `text`: the note the next message to Claude started with, after an Undo (A3 S4) |
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
@@ -219,6 +220,11 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
             (Some("out"), "mode") => {
                 if let Some(m) = l["mode"].as_str() {
                     c.picked_mode(m);
+                }
+            }
+            (Some("out"), "outcome") => {
+                if let Some((tool, k)) = crate::outcome::Checked::from_line(l) {
+                    c.outcomes.insert(tool, k);
                 }
             }
             (_, "recovered") => recover(c, std::slice::from_ref(&l["update"])),
