@@ -1143,13 +1143,13 @@ mod tests {
         assert_eq!(e.socket_addr(), "[::1]:8080".parse().unwrap());
         assert_eq!(e.chat_path(), "/api/v1/chat/completions");
         for bad in [
-            "http://192.168.1.5:1234",
-            "http://example.com",
-            "http://127.0.0.1.evil.com:1234",
-            "http://localhost.evil.com",
-            "http://localhost@evil.com",
-            "http://evil.com@127.0.0.1",
-            "http://127.0.0.1@evil.com:1234/",
+            "http://lan-box.test:1234",
+            "http://example.test",
+            "http://127.0.0.1.evil.test:1234",
+            "http://localhost.evil.invalid",
+            "http://localhost@evil.test",
+            "http://evil.test@127.0.0.1",
+            "http://127.0.0.1@evil.test:1234/",
             "http://0.0.0.0:1234",
             "http://127.0.0.2:1234",
             "http://[::1]x",
@@ -1161,7 +1161,7 @@ mod tests {
             "http://127.0.0.1:12a",
             "http://127.0.0.1:1234/../x",
             "http://127.0.0.1:1234/v1?x=1",
-            "http://127.0.0.1:1234\\@evil.com",
+            "http://127.0.0.1:1234\\@evil.test",
             "http://127.0.0.1 :1234",
             "",
         ] {
@@ -1224,7 +1224,7 @@ mod tests {
     #[test]
     fn review1_endpoint_path_is_plain() {
         for bad in [
-            "http://127.0.0.1:1234//evil.com/v1",
+            "http://127.0.0.1:1234//evil.test/v1",
             "http://127.0.0.1:1234///v1",
             "http://127.0.0.1:1234/v1//x",
             "http://127.0.0.1:1234/a/./b",
