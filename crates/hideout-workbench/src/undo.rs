@@ -99,7 +99,7 @@ pub enum State {
 }
 
 impl State {
-    fn of(bytes: Option<&[u8]>) -> State {
+    pub fn of(bytes: Option<&[u8]>) -> State {
         match bytes {
             None => State::Absent,
             Some(b) => State::File {
@@ -122,6 +122,16 @@ fn sha256(b: &[u8]) -> String {
         .iter()
         .map(|x| format!("{x:02x}"))
         .collect()
+}
+
+/// A copy of one file of a step as the file check (#2117) needs it: no journal, no disk read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub path: PathBuf,
+    pub before: State,
+    /// Where the bytes of the copy are (`before` is `State::File`); nothing is there for a
+    /// file that was not there.
+    pub file: PathBuf,
 }
 
 /// One file of one step.
@@ -399,7 +409,7 @@ pub fn plain_reason(e: &io::Error) -> Reason {
 }
 
 /// A file read for a copy or a check.
-enum Fetched {
+pub(crate) enum Fetched {
     Absent,
     Bytes(Vec<u8>),
     /// Bigger than the cap.
@@ -417,7 +427,7 @@ fn is_link(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-fn read_file(path: &Path, cap: u64) -> Fetched {
+pub(crate) fn read_file(path: &Path, cap: u64) -> Fetched {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Fetched::Absent,
@@ -453,7 +463,7 @@ pub enum Unsafe {
     NoFolder,
 }
 
-fn lower(p: &Path) -> Vec<String> {
+pub(crate) fn lower(p: &Path) -> Vec<String> {
     p.components()
         .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
         .collect()
@@ -612,7 +622,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// `text` with `\n` written as `\r\n`, when the file uses those and the diff doesn't.
-fn crlf(text: &str, file: &str) -> Option<String> {
+pub(crate) fn crlf(text: &str, file: &str) -> Option<String> {
     (file.contains("\r\n") && !text.contains('\r') && text.contains('\n'))
         .then(|| text.replace('\n', "\r\n"))
 }
@@ -656,12 +666,12 @@ fn written_already(d: &Diff, current: &[u8]) -> bool {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     lower(a) == lower(b)
 }
 
 /// The diffs of `tool` that name `path`.
-fn diffs_for<'a>(tool: &'a ToolCall, path: &Path) -> Vec<&'a Diff> {
+pub(crate) fn diffs_for<'a>(tool: &'a ToolCall, path: &Path) -> Vec<&'a Diff> {
     tool.diffs
         .iter()
         .filter(|d| same_path(Path::new(&d.path), path))
@@ -1215,7 +1225,23 @@ impl Journal {
     /// The Undo rows of `thread`'s completed steps that changed files (or that have copies),
     /// by tool call id.
     pub fn view(&self, thread: &Thread) -> HashMap<String, StepView> {
+        self.view_with(thread, &HashSet::new())
+    }
+
+    /// [`Journal::view`], where the steps in `done` ended without a word (Hideout closed) and
+    /// the file check found their change there (#2117): they get a row like a completed step's,
+    /// when a copy was kept.
+    pub fn view_with(&self, thread: &Thread, done: &HashSet<String>) -> HashMap<String, StepView> {
         let mut out = HashMap::new();
+        let lines: HashSet<&str> = thread
+            .turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|i| match i {
+                Item::Tool(t) => Some(t.id.as_str()),
+                _ => None,
+            })
+            .collect();
         // A step whose line came only from its end keeps its kind and files on its card.
         let asked: HashMap<&str, &ToolCall> = thread
             .turns
@@ -1229,8 +1255,19 @@ impl Journal {
             })
             .collect();
         for t in thread.turns.iter().flat_map(|t| &t.items) {
-            let Item::Tool(line) = t else { continue };
-            if line.status != ToolStatus::Completed {
+            let line = match t {
+                Item::Tool(line) => line,
+                // A step known only by its card.
+                Item::Approval { approval, .. }
+                    if done.contains(&approval.tool.id)
+                        && !lines.contains(approval.tool.id.as_str()) =>
+                {
+                    &approval.tool
+                }
+                _ => continue,
+            };
+            let ended = done.contains(&line.id);
+            if line.status != ToolStatus::Completed && !ended {
                 continue;
             }
             let tool = match asked.get(line.id.as_str()) {
@@ -1250,6 +1287,10 @@ impl Journal {
                 continue;
             }
             let state = if !self.complete(tool) {
+                // A step that never said it ended has a row only when Undo is there.
+                if line.status != ToolStatus::Completed {
+                    continue;
+                }
                 StepState::NoCopy(self.why(&tool.id, &paths))
             } else if self.undone.contains(&tool.id) {
                 StepState::Undone {
@@ -1500,6 +1541,40 @@ impl Journal {
             log::warn!("workbench: undo journal: {e}");
         }
         self.untold.clear();
+    }
+
+    /// The copies of `tool`'s step still kept, for the file check (#2117).
+    pub fn kept(&self, tool: &str) -> Vec<Kept> {
+        self.live(tool)
+            .into_iter()
+            .map(|c| Kept {
+                path: c.path.clone(),
+                before: c.before.clone(),
+                file: self.file(c.seq, "before"),
+            })
+            .collect()
+    }
+
+    /// The file check found `tool`'s change there: `path` is as Claude left it (`after`, read
+    /// by the check). With this mark Undo works as on any step that ended. A copy equal to the
+    /// file means nothing changed, and Undo would say it undid what it didn't: that copy goes.
+    pub fn set_after(&mut self, tool: &str, path: &Path, after: State) {
+        let Some(i) = self.live_at(tool, path) else {
+            return;
+        };
+        if self.copies[i].after.is_some() {
+            return;
+        }
+        if self.copies[i].before == after {
+            self.drop_copy(i);
+            return;
+        }
+        let seq = self.copies[i].seq;
+        if let Err(e) = self.write(json!({"kind": "after", "seq": seq, "after": after})) {
+            log::info!("workbench: undo journal: {e}");
+            return;
+        }
+        self.copies[i].after = Some(after);
     }
 
     /// The files of `tool`'s step that have copies.

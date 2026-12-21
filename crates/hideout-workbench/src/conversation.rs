@@ -149,6 +149,15 @@ pub struct Conversation {
     /// (#2117) The line a press on an open step's button left (Explorer didn't open), by tool
     /// call id. Never saved.
     pub open_said: HashMap<String, String>,
+    /// (#2117) What the file check found for each open step, by tool call id: read from the
+    /// transcript's `outcome` lines, and set as each check ends.
+    pub outcomes: HashMap<String, crate::outcome::Checked>,
+    /// Open steps a check is reading the files of now. Never saved.
+    pub checking: std::collections::HashSet<String>,
+    /// Open steps whose Check again found what was said before: the line says so. Never saved.
+    pub rechecked: std::collections::HashSet<String>,
+    /// Open steps whose Check again was pressed in this session: their line is announced.
+    pub pressed: std::collections::HashSet<String>,
     /// (#1848) The pictures of replies and steps, as this conversation knows them: set from the
     /// updates, and by the service as they are made.
     pub pics: HashMap<PictureKey, Pic>,
@@ -198,6 +207,10 @@ impl Conversation {
             model_name: None,
             undo: HashMap::new(),
             open_said: HashMap::new(),
+            outcomes: HashMap::new(),
+            checking: Default::default(),
+            rechecked: Default::default(),
+            pressed: Default::default(),
             pics: HashMap::new(),
             pic_more: HashMap::new(),
             pic_made: HashMap::new(),

@@ -1,9 +1,14 @@
 //! A step that was running when Hideout closed (#2117, UX plan `ux-plan-2117.md` §1, §1.8, §1.9).
 //!
-//! Slice 2: words only. Hideout does not check the result yet, so every step that changes
-//! something and never ended reads "May not have finished: ..." and nothing says it finished,
-//! failed or is blank. A read-only step "Stopped when Hideout closed". Opening the conversation
-//! again never runs a step again: this module only reads the thread.
+//! Slice 2: a step that changes something and never ended reads "May not have finished: ...",
+//! never finished, failed or blank. A read-only step "Stopped when Hideout closed". Opening the
+//! conversation again never runs a step again: this module only reads the thread.
+//!
+//! Slice 3: the file check (plan section 2). Of a file change, a move or a delete, Hideout reads
+//! the target (only the step's own paths, local drives only, at most [`undo::FILE_CAP`] each,
+//! never written) and compares it with the copy Undo keeps. [`check`] does the reading and is
+//! run on a thread of its own, once when the conversation is opened and once per press on
+//! Check again; the page only reads the result ([`Checked`]). A command is never checked.
 //!
 //! The row note of a card that waits ("Waits for you: change hello.txt") is here too (slice 1).
 
@@ -27,6 +32,27 @@ pub mod words {
     pub const SHOW_FOLDER: &str = "Show folder";
     /// The row note of a card that waits: "Waits for you: " and what.
     pub const WAITS_LEAD: &str = "Waits for you: ";
+
+    pub const CHECK_AGAIN: &str = "Check again";
+    /// The lead of a step the check found was not made.
+    pub const DIDNT: &str = "Didn't happen: ";
+    /// Added to a line when Check again found what it said before.
+    pub const CHECKED_AGAIN: &str = " (checked again just now)";
+
+    /// The line under a turn whose open steps each say whether they finished.
+    pub fn closed_checked(n: usize) -> String {
+        if n == 1 {
+            "Hideout closed during this reply, while a change was running. The step below says \
+             whether it finished. Send a message to continue. The conversation is kept."
+                .into()
+        } else {
+            format!(
+                "Hideout closed during this reply, while {n} changes were running. Each one \
+                 below says whether it finished. Send a message to continue. The conversation \
+                 is kept."
+            )
+        }
+    }
 
     /// The line under a turn that had open steps (`n` of them that change something).
     pub fn closed(n: usize) -> String {
@@ -66,6 +92,135 @@ pub mod words {
         format!(
             "Hideout closed while this command was running in {project}, so it may not have \
              finished. Hideout can't check what a command changed. Press Show folder to look."
+        )
+    }
+
+    /// A file change: the change is there.
+    pub fn file_done(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running. It checked {file} afterwards: the \
+             change is there."
+        )
+    }
+
+    /// A file change: the file is as it was.
+    pub fn file_not_done(file: &str) -> String {
+        format!("Hideout closed before this change was made. {file} is as it was before.")
+    }
+
+    /// A file change: the file is neither.
+    pub fn file_unknown(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and {file} matches neither how it \
+             was before nor the change. Press Show file to check it."
+        )
+    }
+
+    /// A file change: the file is outside the project, with no copy.
+    pub fn file_outside(file: &str, project: &str) -> String {
+        format!(
+            "Hideout closed while this change was running. {file} is outside {project}, so \
+             Hideout can only compare it with the change itself. Press Show file to check it."
+        )
+    }
+
+    /// A file change: the file was there before and isn't now.
+    pub fn file_missing(file: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and {file} isn't there now. Ask \
+             Claude to make it again if you need it."
+        )
+    }
+
+    /// Windows refused the read: what and what to do.
+    pub fn unreadable(file: &str, why: super::Why) -> String {
+        let (reason, fix) = match why {
+            super::Why::Denied => (
+                "Windows denied access",
+                "Check the file's permissions in File Explorer",
+            ),
+            _ => ("another app has it open", "Close that app"),
+        };
+        format!(
+            "Hideout couldn't read {file} to check it: {reason}. {fix}, then press Check again."
+        )
+    }
+
+    /// Hideout could not read the file, for a reason of its own: `what` is "this change was
+    /// running" or "this move was running" or "this was being deleted".
+    pub fn cant_check(what: &str, file: &str, why: super::Why) -> String {
+        let reason = match why {
+            super::Why::Big => "it's over 16 MB",
+            super::Why::Folder => "it's a folder now",
+            super::Why::Link => "it's a link",
+            super::Why::Online => "it's stored online only",
+            super::Why::ProjectLink => "the project folder is reached through a link",
+            _ => "Windows wouldn't let Hideout read it",
+        };
+        format!(
+            "Hideout closed while {what}, so it may not have finished. Hideout can't check \
+             {file}: {reason}. Press Show file to check it."
+        )
+    }
+
+    /// Several files, some with the change and some as they were.
+    pub fn file_half(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and only some of its files changed: \
+             {a} has the change, {b} is as it was before. Press Show file to check them."
+        )
+    }
+
+    /// The line while Check again reads the files.
+    pub fn checking(file: &str) -> String {
+        format!("Checking {file}\u{2026}")
+    }
+
+    pub fn move_done(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}."
+        )
+    }
+
+    pub fn move_not_done(a: &str) -> String {
+        format!("Hideout closed before this move was made. {a} is where it was.")
+    }
+
+    pub fn move_both(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and both {a} and {b} are there now. \
+             Press Show file to check them."
+        )
+    }
+
+    pub fn move_neither(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and neither {a} nor {b} is there now. \
+             Press Show file to check them."
+        )
+    }
+
+    pub fn move_other(b: &str) -> String {
+        format!(
+            "Hideout closed while this move was running, and {b} is there but isn't the file \
+             that was moved. Press Show file to check it."
+        )
+    }
+
+    pub fn delete_done(file: &str) -> String {
+        format!(
+            "Hideout closed while this was being deleted. It checked afterwards: {file} is gone."
+        )
+    }
+
+    pub fn delete_not_done(file: &str) -> String {
+        format!("Hideout closed before {file} was deleted. It's still there.")
+    }
+
+    pub fn delete_changed(file: &str) -> String {
+        format!(
+            "Hideout closed while this was being deleted, and {file} is there but has changed. \
+             Press Show file to check it."
         )
     }
 
@@ -183,9 +338,18 @@ fn paths_of(t: &ToolCall) -> Vec<PathBuf> {
     t.paths().into_iter().map(PathBuf::from).collect()
 }
 
-/// The step's line as it reads after a restart: "May not have finished: Changes to hello.txt".
-/// Its accessible name is the same text, prefix included.
-pub fn title(o: &Open) -> String {
+/// What the file check found, if it ran and the step is one it can check.
+fn found<'a>(o: &Open, c: &'a Conversation) -> Option<&'a Checked> {
+    matches!(o.class, Class::File | Class::Move | Class::Delete)
+        .then(|| c.outcomes.get(&o.tool.id))
+        .flatten()
+}
+
+/// The step's line as it reads after a restart: "May not have finished: Changes to hello.txt",
+/// "Changes to hello.txt" when the check found the change there, "Didn't happen: Changes to
+/// hello.txt" when it found it was not made. Its accessible name is the same text, prefix
+/// included.
+pub fn title(o: &Open, c: &Conversation) -> String {
     let t = &o.tool;
     let paths = paths_of(t);
     let plain = {
@@ -207,17 +371,44 @@ pub fn title(o: &Open) -> String {
         ),
         _ => plain,
     };
-    format!("{}{what}", words::MAY_NOT)
+    match found(o, c).map(|k| k.verdict) {
+        Some(Verdict::Done) => what,
+        Some(Verdict::NotDone) => format!("{}{what}", words::DIDNT),
+        _ => format!("{}{what}", words::MAY_NOT),
+    }
 }
 
 /// The tone of the step's line: attention when it may not have finished, quiet when it only
-/// stopped.
-pub fn tone(o: &Open) -> &'static str {
-    if o.class.changes() {
-        "attention"
-    } else {
-        "off"
+/// stopped or the check settled it.
+pub fn tone(o: &Open, c: &Conversation) -> &'static str {
+    match found(o, c).map(|k| k.verdict) {
+        Some(Verdict::Done | Verdict::NotDone) => "off",
+        _ if o.class.changes() => "attention",
+        _ => "off",
     }
+}
+
+/// The line under a turn with open steps: each step says whether it finished once every step
+/// the check covers has its result; until then the words say it may not have.
+pub fn closed_words(open: &[Open], c: &Conversation) -> Option<String> {
+    let n = consequential(open);
+    if n == 0 {
+        return None;
+    }
+    // "Each one below says whether it finished" only when each one does: every step that
+    // changes something has a result that settles it (done, or not made). A command, a step not
+    // read, one unknown or unreadable keeps the words that say it may not have finished.
+    let settled = open.iter().filter(|o| o.class.changes()).all(|o| {
+        matches!(
+            found(o, c).map(|k| k.verdict),
+            Some(Verdict::Done | Verdict::NotDone)
+        )
+    });
+    Some(if settled {
+        words::closed_checked(n)
+    } else {
+        words::closed(n)
+    })
 }
 
 /// Whether the step has a file for Show file to open. No disk is read.
@@ -309,11 +500,68 @@ fn outside_escape(chars: &[char], at: usize, back: bool) -> usize {
     at
 }
 
-/// The rows under an open step: its button and, for a command or after a press that failed, the
-/// line. `id` is the item the rows go under: nodes are `{id}-o-show`, `-o-folder`, `-o-row` and
-/// `-o-line`. The button hands the keyboard to the line (`focus_after`). A read-only step has
-/// none.
-pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Value> {
+/// The project's name as a line says it.
+fn project_of(c: &Conversation) -> String {
+    visible::cut(
+        &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
+        120,
+    )
+}
+
+/// The words of what the check found, for the line under the step.
+pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
+    let paths = paths_of(&o.tool);
+    let one = |i: usize| undo::names(paths.get(i..=i).unwrap_or(&[]));
+    let all = undo::names(&paths);
+    let at = one(k.at.min(paths.len().saturating_sub(1)));
+    let generic = words::FILE.to_string();
+    let what = match o.class {
+        Class::Move => "this move was running",
+        Class::Delete => "this was being deleted",
+        _ => "this change was running",
+    };
+    match (o.class, k.verdict, k.why) {
+        (_, Verdict::Unknown, Why::NotRead) => generic,
+        (
+            _,
+            Verdict::Unknown,
+            w @ (Why::Big | Why::Folder | Why::Link | Why::Online | Why::Cant | Why::ProjectLink),
+        ) => words::cant_check(what, &at, w),
+        (Class::File, Verdict::Done, _) => words::file_done(&all),
+        (Class::File, Verdict::NotDone, _) => words::file_not_done(&all),
+        (Class::File, Verdict::Gone, _) => words::file_missing(&at),
+        (Class::File, Verdict::Unreadable, w) => words::unreadable(&at, w),
+        (Class::File, Verdict::Unknown, Why::Half) => words::file_half(&one(k.at), &one(k.also)),
+        (Class::File, Verdict::Unknown, Why::Outside) => words::file_outside(&at, &project_of(c)),
+        (Class::File, Verdict::Unknown, _) => words::file_unknown(&at),
+        (Class::Move, Verdict::Done, _) => words::move_done(&one(0), &one(1)),
+        (Class::Move, Verdict::NotDone, _) => words::move_not_done(&one(0)),
+        (Class::Move, Verdict::Unknown, Why::Both) => words::move_both(&one(0), &one(1)),
+        (Class::Move, Verdict::Unknown, Why::Neither) => words::move_neither(&one(0), &one(1)),
+        (Class::Move, Verdict::Unknown, Why::NotMoved) => words::move_other(&one(1)),
+        (Class::Delete, Verdict::Done, _) => words::delete_done(&all),
+        (Class::Delete, Verdict::NotDone, _) => words::delete_not_done(&all),
+        (Class::Delete, Verdict::Unknown, Why::Changed) => words::delete_changed(&at),
+        (Class::Move | Class::Delete, Verdict::Unreadable, w) => words::unreadable(&at, w),
+        _ => generic,
+    }
+}
+
+/// The rows under an open step: its buttons and its line. `id` is the item the rows go under:
+/// nodes are `{id}-o-show`, `-o-folder`, `-o-check`, `-o-row` and `-o-line`. A button hands the
+/// keyboard to the line (`focus_after`). A read-only step has none. `latest`: this is the newest
+/// turn, the only one Check again may read the files for (a later message may have changed
+/// them). `undo`: the step's Undo row, drawn after these: what it says, and the Show file it
+/// has, are not said twice. The line is announced (`live`) only after a press in this session
+/// (Check again, or a Show file that failed), never on first draw.
+pub fn rows(
+    id: &str,
+    o: &Open,
+    c: &Conversation,
+    said: Option<&str>,
+    latest: bool,
+    undo: Option<&undo::StepView>,
+) -> Vec<Value> {
     let line_id = format!("{id}-o-line");
     let button = |suffix: &str, w: &str| {
         node(
@@ -322,24 +570,80 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
             json!({"label": w, "focus_after": line_id}),
         )
     };
-    let (buttons, line) = match o.class {
+    let tool = &o.tool.id;
+    let pressed = c.pressed.contains(tool);
+    let checking = c.checking.contains(tool);
+    let (buttons, line, tone) = match o.class {
         Class::ReadOnly => return vec![],
-        Class::Command => {
-            let folder = c.folder.display().to_string();
-            let project = visible::cut(&visible::one_line(&crate::page::file_name(&folder)), 120);
-            (
-                vec![button("folder", words::SHOW_FOLDER)],
-                Some(words::command(&project)),
-            )
-        }
-        _ if has_files(o) => (
-            vec![button("show", words::SHOW_FILE)],
-            Some(words::FILE.to_string()),
+        Class::Command => (
+            vec![button("folder", words::SHOW_FOLDER)],
+            Some(words::command(&project_of(c))),
+            "attention",
         ),
-        _ => (vec![], None),
+        _ if !has_files(o) => (vec![], None, "attention"),
+        _ => match found(o, c) {
+            None => {
+                let mut b = vec![button("show", words::SHOW_FILE)];
+                if latest && !checking {
+                    b.push(button("check", words::CHECK_AGAIN));
+                }
+                (b, Some(words::FILE.to_string()), "attention")
+            }
+            Some(k) => {
+                let show = !matches!(
+                    (o.class, k.verdict),
+                    (Class::Delete, Verdict::Done) | (_, Verdict::Gone)
+                );
+                let check = latest
+                    && !checking
+                    && k.why != Why::NotRead
+                    && matches!(
+                        k.verdict,
+                        Verdict::Unknown | Verdict::Unreadable | Verdict::Gone
+                    );
+                let mut b = Vec::new();
+                if show {
+                    b.push(button("show", words::SHOW_FILE));
+                }
+                if check {
+                    b.push(button("check", words::CHECK_AGAIN));
+                }
+                let mut line = found_line(o, c, k);
+                if c.rechecked.contains(tool) {
+                    line.push_str(words::CHECKED_AGAIN);
+                }
+                let tone = if matches!(k.verdict, Verdict::Done | Verdict::NotDone) {
+                    "off"
+                } else {
+                    "attention"
+                };
+                (b, Some(line), tone)
+            }
+        },
     };
-    // A press that failed says so, in place of the line.
-    let line = said.map(str::to_string).or(line);
+    // A press that failed says so, in place of the line; a check on its way says so first, so
+    // every press changes the line and is announced.
+    let mut line = said.map(str::to_string).or(line);
+    let mut tone = if said.is_some() { "attention" } else { tone };
+    if checking && pressed {
+        line = Some(words::checking(&undo::names(&paths_of(&o.tool))));
+        tone = "off";
+    }
+    let mut buttons = buttons;
+    if let Some(v) = undo {
+        // The Undo row says what became of the change, and has its own Show file when it was
+        // refused: neither is said twice.
+        let undone = matches!(
+            v.state,
+            undo::StepState::Undone { .. } | undo::StepState::Redone
+        );
+        if undone || v.refusal.is_some() {
+            line = None;
+        }
+        if v.refusal.is_some() {
+            buttons.retain(|b| b["id"] != format!("{id}-o-show"));
+        }
+    }
     let mut out = Vec::new();
     if !buttons.is_empty() {
         out.push(with_children(
@@ -348,13 +652,686 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
         ));
     }
     if let Some(line) = line {
+        let live = pressed || said.is_some();
         out.push(node(
             "value",
             line_id,
-            json!({"value": line, "tone": "attention", "live": true}),
+            json!({"value": line, "tone": tone, "live": live}),
         ));
     }
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// The file check (slice 3, plan section 2).
+
+/// What the check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Neither the change nor the copy from before (or it can't be told).
+    Unknown,
+    /// The change is there.
+    Done,
+    /// The file is as it was before.
+    NotDone,
+    /// Windows refused the read.
+    Unreadable,
+    /// The file is not there, and it was before (or there is no copy to say).
+    Gone,
+}
+
+/// What the words say besides the verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    General,
+    /// The file is outside the project, with no copy.
+    Outside,
+    /// A path Hideout does not read at all: not on a fixed drive of this PC, or a link on the
+    /// way. Nothing was compared, and the words say only that it may not have finished.
+    NotRead,
+    /// Not read: the file is over the cap / is a folder now / is a link / is stored online only
+    /// / Windows wouldn't let it be read.
+    Big,
+    Folder,
+    Link,
+    Online,
+    Cant,
+    /// The project folder is reached through a link (or a drive made with `subst`): files in it
+    /// are not read.
+    ProjectLink,
+    /// A move: both places are there / neither / the destination isn't the moved file.
+    Both,
+    Neither,
+    NotMoved,
+    /// A delete: the file is there but has changed.
+    Changed,
+    /// Several files: some have the change and some are as they were.
+    Half,
+    /// Unreadable: another app has it open / Windows denied access.
+    Busy,
+    Denied,
+}
+
+/// The result of one check, as kept in the transcript (`outcome` line) and read by the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub verdict: Verdict,
+    pub why: Why,
+    /// The step's file the words name (an index into its paths).
+    pub at: usize,
+    /// A second file the words name (half done: the one that is as it was).
+    pub also: usize,
+}
+
+const VERDICTS: [(Verdict, &str); 5] = [
+    (Verdict::Unknown, "unknown"),
+    (Verdict::Done, "done"),
+    (Verdict::NotDone, "not_done"),
+    (Verdict::Unreadable, "unreadable"),
+    (Verdict::Gone, "gone"),
+];
+const WHYS: [(Why, &str); 16] = [
+    (Why::General, "general"),
+    (Why::Outside, "outside"),
+    (Why::NotRead, "not_read"),
+    (Why::Big, "big"),
+    (Why::Folder, "folder"),
+    (Why::Link, "link"),
+    (Why::Online, "online"),
+    (Why::Cant, "cant"),
+    (Why::ProjectLink, "project_link"),
+    (Why::Both, "both"),
+    (Why::Neither, "neither"),
+    (Why::NotMoved, "not_moved"),
+    (Why::Changed, "changed"),
+    (Why::Half, "half"),
+    (Why::Busy, "busy"),
+    (Why::Denied, "denied"),
+];
+
+impl Checked {
+    fn new(verdict: Verdict, why: Why, at: usize) -> Checked {
+        Checked {
+            verdict,
+            why,
+            at,
+            also: 0,
+        }
+    }
+
+    /// The transcript line for this result of the check of step `tool`.
+    pub fn line(&self, tool: &str) -> Value {
+        let state = VERDICTS
+            .iter()
+            .find(|(v, _)| *v == self.verdict)
+            .map(|x| x.1);
+        let why = WHYS.iter().find(|(w, _)| *w == self.why).map(|x| x.1);
+        json!({"dir": "out", "kind": "outcome", "tool": tool, "state": state,
+               "why": why, "at": self.at, "also": self.also})
+    }
+
+    /// A result read back from an `outcome` line; None when the line isn't one this reads.
+    pub fn from_line(l: &Value) -> Option<(String, Checked)> {
+        let tool = l["tool"].as_str()?.to_string();
+        let verdict = VERDICTS
+            .iter()
+            .find(|(_, n)| Some(*n) == l["state"].as_str())?
+            .0;
+        let why = WHYS
+            .iter()
+            .find(|(_, n)| Some(*n) == l["why"].as_str())
+            .map_or(Why::General, |x| x.0);
+        let at = l["at"].as_u64().unwrap_or(0).min(64) as usize;
+        let also = l["also"].as_u64().unwrap_or(0).min(64) as usize;
+        Some((
+            tool,
+            Checked {
+                verdict,
+                why,
+                at,
+                also,
+            },
+        ))
+    }
+}
+
+/// Everything [`check`] needs, taken from the page's thread so the check reads no state of
+/// the app: the step, its folder and the copies the journal keeps of it.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub tool: ToolCall,
+    pub class: Class,
+    pub folder: PathBuf,
+    pub kept: Vec<undo::Kept>,
+    /// Whether a path outside the folder is on a fixed drive of this PC (tests put another
+    /// answer here; the app puts [`crate::pictures::fixed_drive`]).
+    pub fixed: fn(&Path) -> bool,
+}
+
+/// A result, with the files as Claude left them where the change is there (the journal's mark,
+/// so Undo works).
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub checked: Checked,
+    pub after: Vec<(PathBuf, undo::State)>,
+}
+
+/// One file's result.
+struct One {
+    verdict: Verdict,
+    why: Why,
+    after: Option<undo::State>,
+}
+
+impl One {
+    fn of(verdict: Verdict, why: Why) -> One {
+        One {
+            verdict,
+            why,
+            after: None,
+        }
+    }
+}
+
+/// A file as the check found it.
+enum Now {
+    Absent,
+    Bytes(Vec<u8>),
+    /// Windows refused the read: another app has it open / access denied.
+    Refused(Why),
+    /// Not read, and why: too big, a folder, a link, online only, or any other refusal.
+    NotRead(Why),
+}
+
+/// The attributes of a file that is not read: a link or junction, a cloud file that would be
+/// fetched on a read or an open, an offline file.
+const REPARSE: u32 = 0x400;
+const RECALL: u32 = 0x0004_0000 | 0x0040_0000 | 0x1000;
+
+/// Why an error from Windows stopped a read.
+fn classify(e: &std::io::Error) -> Now {
+    match e.raw_os_error() {
+        Some(32 | 33) => Now::Refused(Why::Busy),
+        Some(5) => Now::Refused(Why::Denied),
+        _ => Now::NotRead(Why::Cant),
+    }
+}
+
+/// What the attributes of a file say about reading it, if they say no.
+#[cfg(windows)]
+fn kind_of(meta: &std::fs::Metadata) -> Option<Why> {
+    use std::os::windows::fs::MetadataExt;
+    let a = meta.file_attributes();
+    if a & RECALL != 0 {
+        Some(Why::Online)
+    } else if a & REPARSE != 0 || meta.file_type().is_symlink() {
+        Some(Why::Link)
+    } else if meta.is_dir() {
+        Some(Why::Folder)
+    } else if !meta.is_file() {
+        Some(Why::Cant)
+    } else if meta.len() > undo::FILE_CAP {
+        Some(Why::Big)
+    } else {
+        None
+    }
+}
+
+/// Reads `p` for the check: never a link or a cloud file (looked at before the open, since an
+/// open would fetch it), opened without following a link at it, the attributes looked at again
+/// on the handle, the path Windows opened confirmed against the path asked for, at most
+/// [`undo::FILE_CAP`] bytes.
+#[cfg(windows)]
+fn read_now(p: &Path) -> Now {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // An open that must not fetch a cloud file or folder.
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Now::Absent,
+        Err(e) => return classify(&e),
+    };
+    if let Some(why) = kind_of(&meta) {
+        return Now::NotRead(why);
+    }
+    let f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+        .open(p)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Now::Absent,
+        Err(e) => return classify(&e),
+    };
+    match f.metadata() {
+        Ok(m) => {
+            if let Some(why) = kind_of(&m) {
+                return Now::NotRead(why);
+            }
+        }
+        Err(e) => return classify(&e),
+    }
+    // The file Windows opened is the file asked for: no folder on the way led elsewhere.
+    let same = crate::pictures::final_path(&f).is_some_and(|at| {
+        crate::pictures::key(&at) == crate::pictures::key(&crate::pictures::long_names(p))
+    });
+    if !same {
+        return Now::NotRead(Why::Link);
+    }
+    // A file with another name somewhere is not one Hideout can say it read as itself.
+    if crate::pictures::names(&f) != Some(1) {
+        return Now::NotRead(Why::Link);
+    }
+    let mut buf = Vec::new();
+    match f.take(undo::FILE_CAP + 1).read_to_end(&mut buf) {
+        Ok(_) if buf.len() as u64 > undo::FILE_CAP => Now::NotRead(Why::Big),
+        Ok(_) => Now::Bytes(buf),
+        Err(e) => classify(&e),
+    }
+}
+
+#[cfg(not(windows))]
+fn read_now(p: &Path) -> Now {
+    match undo::read_file(p, undo::FILE_CAP) {
+        undo::Fetched::Absent => Now::Absent,
+        undo::Fetched::Bytes(b) => Now::Bytes(b),
+        undo::Fetched::Failed(e) => classify(&e),
+        undo::Fetched::TooBig => Now::NotRead(Why::Big),
+        undo::Fetched::NotFile => Now::NotRead(Why::Folder),
+        undo::Fetched::Link => Now::NotRead(Why::Link),
+    }
+}
+
+/// `p` as Windows names it: no `\\?\`, the 8.3 short names of the part that exists written as
+/// their long names (the part that does not is kept as given).
+fn normal(p: &Path) -> PathBuf {
+    let plain = PathBuf::from(hideout_contract::path::strip_verbatim(
+        &p.display().to_string(),
+    ));
+    #[cfg(windows)]
+    {
+        let mut tail = Vec::new();
+        let mut cur = plain.clone();
+        loop {
+            if std::fs::symlink_metadata(&cur).is_ok() {
+                let mut base = crate::pictures::long_names(&cur);
+                for t in tail.iter().rev() {
+                    base.push(t);
+                }
+                return base;
+            }
+            match (cur.file_name(), cur.parent()) {
+                (Some(n), Some(par)) => {
+                    tail.push(n.to_os_string());
+                    cur = par.to_path_buf();
+                }
+                _ => return plain,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    plain
+}
+
+/// A Windows device name (`NUL`, `COM1`, `LPT2`...), with or without an extension: never opened.
+fn is_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|d| {
+        stem.strip_prefix(d)
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+    })
+}
+
+/// Whether `p` or a folder above it, down from the drive to `stop` (or all the way), is a cloud
+/// file or folder that opening would fetch: looked at by its attributes only, nothing opened.
+fn recalled(p: &Path, stop: Option<&Path>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        for a in p.ancestors() {
+            if let Ok(m) = std::fs::symlink_metadata(a) {
+                if m.file_attributes() & RECALL != 0 {
+                    return true;
+                }
+            }
+            if stop.is_some_and(|s| undo::same_path(a, s)) {
+                break;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (p, stop);
+    false
+}
+
+/// Whether the project folder itself is reached through a link, junction or `subst` drive.
+fn folder_linked(folder: &Path) -> bool {
+    if folder
+        .ancestors()
+        .any(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink()))
+    {
+        return true;
+    }
+    std::fs::canonicalize(folder)
+        .is_ok_and(|c| crate::pictures::key(&c) != crate::pictures::key(&normal(folder)))
+}
+
+/// A file's place: on a drive of this PC, and when it is below the conversation's folder, no link
+/// on the way and no way out of it (the Undo journal's rule). Outside the folder it must be on a
+/// fixed drive with no link or junction above it. Inside or outside is told on the long-name
+/// form (`\\?\C:\proj\x` and `C:\PROJEC~1\x` are inside `C:\proj`). Cloud files and folders
+/// are found by their attributes before anything is opened (the Undo journal's `inside` opens
+/// each folder it walks). `Err`: not read, and the reason the words give. Ok: the path, and
+/// whether it is outside the folder.
+fn place(spec: &Spec, raw: &str) -> Result<(PathBuf, bool), Why> {
+    let folder = normal(&spec.folder);
+    let p = normal(&local_path(&spec.folder, raw).ok_or(Why::NotRead)?);
+    if p.components()
+        .any(|c| is_device(&c.as_os_str().to_string_lossy()))
+    {
+        return Err(Why::NotRead);
+    }
+    if undo::lower(&p).starts_with(&undo::lower(&folder)) {
+        if recalled(&p, Some(&folder)) {
+            return Err(Why::Online);
+        }
+        undo::inside(&spec.folder, &p).map_err(|_| Why::NotRead)?;
+        Ok((p, false))
+    } else {
+        if !(spec.fixed)(&p) {
+            return Err(Why::NotRead);
+        }
+        if recalled(&p, None) {
+            return Err(Why::Online);
+        }
+        match crate::pictures::no_links_above(&p) {
+            Ok(()) | Err(crate::pictures::Refused::Missing) => {}
+            Err(_) => return Err(Why::NotRead),
+        }
+        Ok((p, true))
+    }
+}
+
+/// [`read_now`] for a file of the step: a link found below a project folder that is itself
+/// reached through a link says so, not "it's a link".
+fn read_in(spec: &Spec, p: &Path, outside: bool) -> Now {
+    match read_now(p) {
+        Now::NotRead(Why::Link) if !outside && folder_linked(&spec.folder) => {
+            Now::NotRead(Why::ProjectLink)
+        }
+        n => n,
+    }
+}
+
+/// The copy the journal kept of `p`, found on the long-name form of both.
+fn kept_of<'a>(spec: &'a Spec, p: &Path) -> Option<&'a undo::Kept> {
+    spec.kept
+        .iter()
+        .find(|k| undo::same_path(&normal(&k.path), p))
+}
+
+/// `text` as bytes, and with `\r\n` for `\n` too (a Windows editor may have written it so).
+fn variants(text: &str) -> Vec<Vec<u8>> {
+    let mut v = vec![text.as_bytes().to_vec()];
+    if text.contains('\n') && !text.contains('\r') {
+        v.push(text.replace('\n', "\r\n").into_bytes());
+    }
+    v
+}
+
+/// What the file should read as when the change is there: from the copy from before and the
+/// step's one diff of it, else from the diff alone when it is the whole file. Empty: can't say.
+/// A diff names the file as the step did: a relative path is the same file as its place below
+/// the folder.
+fn intended(spec: &Spec, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
+    let diffs: Vec<_> = spec
+        .tool
+        .diffs
+        .iter()
+        .filter(|d| {
+            local_path(&spec.folder, &d.path).is_some_and(|x| undo::same_path(&normal(&x), p))
+        })
+        .collect();
+    let [d] = diffs[..] else {
+        return Vec::new();
+    };
+    let Some(old) = &d.old_text else {
+        // A whole file, written new or over what was there.
+        return variants(&d.new_text);
+    };
+    // A part of the file, or all of it: needs the copy from before, checked against what was kept.
+    let Some(k) = kept else {
+        return Vec::new();
+    };
+    let undo::State::File { size, .. } = &k.before else {
+        return Vec::new();
+    };
+    if *size > undo::FILE_CAP {
+        return Vec::new();
+    }
+    let undo::Fetched::Bytes(before) = undo::read_file(&k.file, undo::FILE_CAP) else {
+        return Vec::new();
+    };
+    if undo::State::of(Some(&before)) != k.before {
+        return Vec::new();
+    }
+    let Ok(before) = String::from_utf8(before) else {
+        return Vec::new();
+    };
+    let (old, new) = match undo::crlf(&d.new_text, &before) {
+        Some(n) => (undo::crlf(old, &before).unwrap_or_else(|| old.clone()), n),
+        None => (old.clone(), d.new_text.clone()),
+    };
+    if before == old {
+        variants(&new)
+    } else if !old.is_empty() && before.matches(old.as_str()).count() == 1 {
+        vec![before.replacen(old.as_str(), &new, 1).into_bytes()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn check_file(spec: &Spec, raw: &str) -> One {
+    let (p, outside) = match place(spec, raw) {
+        Ok(x) => x,
+        Err(why) => return One::of(Verdict::Unknown, why),
+    };
+    let kept = kept_of(spec, &p);
+    let unknown = || {
+        One::of(
+            Verdict::Unknown,
+            if outside { Why::Outside } else { Why::General },
+        )
+    };
+    match read_in(spec, &p, outside) {
+        Now::Refused(why) => One::of(Verdict::Unreadable, why),
+        Now::NotRead(why) => One::of(Verdict::Unknown, why),
+        Now::Absent => match kept.map(|k| &k.before) {
+            Some(undo::State::Absent) => One::of(Verdict::NotDone, Why::General),
+            _ => One::of(Verdict::Gone, Why::General),
+        },
+        Now::Bytes(b) => {
+            if intended(spec, &p, kept).contains(&b) {
+                One {
+                    after: Some(undo::State::of(Some(&b))),
+                    ..One::of(Verdict::Done, Why::General)
+                }
+            } else if kept.is_some_and(|k| k.before == undo::State::of(Some(&b))) {
+                One::of(Verdict::NotDone, Why::General)
+            } else {
+                unknown()
+            }
+        }
+    }
+}
+
+fn check_delete(spec: &Spec, raw: &str) -> One {
+    let (p, outside) = match place(spec, raw) {
+        Ok(x) => x,
+        Err(why) => return One::of(Verdict::Unknown, why),
+    };
+    let kept = kept_of(spec, &p);
+    match read_in(spec, &p, outside) {
+        Now::Refused(why) => One::of(Verdict::Unreadable, why),
+        Now::Absent => One {
+            after: Some(undo::State::Absent),
+            ..One::of(Verdict::Done, Why::General)
+        },
+        // It is there, as far as anything says; with no copy and no way to look, it is not
+        // known to still be there, and "It's still there" would be a claim.
+        Now::NotRead(why) => match (kept, why) {
+            (Some(_), _) | (None, Why::Cant) => One::of(Verdict::Unknown, why),
+            (None, _) => One::of(Verdict::NotDone, Why::General),
+        },
+        Now::Bytes(b) => match kept {
+            None => One::of(Verdict::NotDone, Why::General),
+            Some(k) if k.before == undo::State::of(Some(&b)) => {
+                One::of(Verdict::NotDone, Why::General)
+            }
+            Some(_) => One::of(Verdict::Unknown, Why::Changed),
+        },
+    }
+}
+
+/// Whether a path is there: no read of it, and a link counts as there.
+fn there(p: &Path) -> Result<bool, Now> {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(classify(&e)),
+    }
+}
+
+fn check_move(spec: &Spec, paths: &[String]) -> Checked {
+    let unknown = |why| Checked::new(Verdict::Unknown, why, 0);
+    let refused = |n: Now, at: usize| match n {
+        Now::Refused(w) => Checked::new(Verdict::Unreadable, w, at),
+        Now::NotRead(w) => Checked::new(Verdict::Unknown, w, at),
+        _ => Checked::new(Verdict::Unknown, Why::Cant, at),
+    };
+    let [a, b] = paths else {
+        return unknown(Why::General);
+    };
+    let ((a, _), (b, out_b)) = match (place(spec, a), place(spec, b)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(w), _) => return Checked::new(Verdict::Unknown, w, 0),
+        (_, Err(w)) => return Checked::new(Verdict::Unknown, w, 1),
+    };
+    let (ta, tb) = match (there(&a), there(&b)) {
+        (Err(n), _) => return refused(n, 0),
+        (_, Err(n)) => return refused(n, 1),
+        (Ok(x), Ok(y)) => (x, y),
+    };
+    match (ta, tb) {
+        (true, false) => Checked::new(Verdict::NotDone, Why::General, 0),
+        (true, true) => unknown(Why::Both),
+        (false, false) => unknown(Why::Neither),
+        (false, true) => {
+            let copy = kept_of(spec, &a).map(|k| &k.before);
+            // What the destination is, looked at without following a link or fetching a cloud
+            // file.
+            let Ok(meta) = std::fs::symlink_metadata(&b) else {
+                return unknown(Why::Cant);
+            };
+            let kind = kind_of(&meta);
+            if matches!(kind, Some(Why::Link | Why::Online | Why::Cant)) {
+                let why = kind.unwrap_or(Why::Cant);
+                return Checked::new(Verdict::Unknown, why, 1);
+            }
+            // The file the move was of, where the destination is: the destination itself, or
+            // inside it when it is a folder (a move into a folder).
+            let (at_b, into) = match (kind, a.file_name()) {
+                (Some(Why::Folder), Some(n)) => (b.join(n), true),
+                (Some(Why::Folder), None) => return unknown(Why::General),
+                _ => (b.clone(), false),
+            };
+            match copy {
+                Some(want @ undo::State::File { .. }) => match read_in(spec, &at_b, out_b) {
+                    Now::Bytes(x) if &undo::State::of(Some(&x)) == want => {
+                        Checked::new(Verdict::Done, Why::General, 0)
+                    }
+                    Now::Refused(w) => Checked::new(Verdict::Unreadable, w, 1),
+                    Now::NotRead(w) if w != Why::Folder => Checked::new(Verdict::Unknown, w, 1),
+                    Now::Absent if into => unknown(Why::General),
+                    _ => unknown(Why::NotMoved),
+                },
+                // No copy to compare with: a file that went and a file that is there is a move
+                // (the plan's rule); into a folder, a file that went could as well be gone.
+                _ if into => unknown(Why::General),
+                _ => Checked::new(Verdict::Done, Why::General, 0),
+            }
+        }
+    }
+}
+
+/// Of each file's result, the step's: Done only when every file is, Not done only when every
+/// file is, the first file that is neither when there is one, else (some done, some as they
+/// were) half done, naming the first of each.
+fn together(ones: Vec<One>, spec: &Spec, paths: &[String]) -> Report {
+    let checked = if ones.is_empty() {
+        Checked::new(Verdict::Unknown, Why::General, 0)
+    } else if ones.iter().all(|o| o.verdict == Verdict::Done) {
+        Checked::new(Verdict::Done, Why::General, 0)
+    } else if ones.iter().all(|o| o.verdict == Verdict::NotDone) {
+        Checked::new(Verdict::NotDone, Why::General, 0)
+    } else if let Some((i, o)) = ones
+        .iter()
+        .enumerate()
+        .find(|(_, o)| !matches!(o.verdict, Verdict::Done | Verdict::NotDone))
+    {
+        Checked::new(o.verdict, o.why, i)
+    } else {
+        let at = ones.iter().position(|o| o.verdict == Verdict::Done);
+        let also = ones.iter().position(|o| o.verdict == Verdict::NotDone);
+        Checked {
+            also: also.unwrap_or(0),
+            ..Checked::new(Verdict::Unknown, Why::Half, at.unwrap_or(0))
+        }
+    };
+    let after = if checked.verdict == Verdict::Done {
+        ones.into_iter()
+            .zip(paths)
+            .filter_map(|(o, raw)| Some((local_path(&spec.folder, raw)?, o.after?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Report { checked, after }
+}
+
+/// Checks a file change, a move or a delete (plan section 2). Reads the step's own paths only
+/// (bounded, fixed local drives only, links and cloud files refused) and writes nothing. A
+/// command, or a read-only step, is never checked: it is always unknown.
+pub fn check(spec: &Spec) -> Report {
+    let paths = spec.tool.paths();
+    match spec.class {
+        Class::File => {
+            let ones = paths.iter().map(|p| check_file(spec, p)).collect();
+            together(ones, spec, &paths)
+        }
+        Class::Delete => {
+            let ones = paths.iter().map(|p| check_delete(spec, p)).collect();
+            together(ones, spec, &paths)
+        }
+        Class::Move => Report {
+            checked: check_move(spec, &paths),
+            after: Vec::new(),
+        },
+        Class::Command | Class::ReadOnly => Report {
+            checked: Checked::new(Verdict::Unknown, Why::General, 0),
+            after: Vec::new(),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

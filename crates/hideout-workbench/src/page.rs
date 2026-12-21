@@ -696,8 +696,8 @@ fn card(
     let mut kids = vec![match open {
         Some(o) => toned(
             format!("{id}-title"),
-            crate::outcome::title(o),
-            crate::outcome::tone(o),
+            crate::outcome::title(o, c),
+            crate::outcome::tone(o, c),
         ),
         None => label(format!("{id}-title"), step_words(t)),
     }];
@@ -1121,8 +1121,8 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                     match open_at(&t.id) {
                         Some(o) => kids.push(toned(
                             id.clone(),
-                            crate::outcome::title(o),
-                            crate::outcome::tone(o),
+                            crate::outcome::title(o, c),
+                            crate::outcome::tone(o, c),
                         )),
                         None => kids.push(label(id.clone(), step_words(t))),
                     }
@@ -1145,12 +1145,21 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 }
                 Item::Mode(m) => kids.push(label(id.clone(), format!("Mode: {}", c.mode_name(m)))),
             }
-            if let Some(v) = undo_after.get(&i) {
-                kids.extend(undo_rows(&id, v, &c.engine));
-            }
+            // (#2117) What the check found comes first, then Undo when the change is there.
             if let Some(o) = open.iter().find(|o| o.last == i) {
                 let said = c.open_said.get(&o.tool.id).map(String::as_str);
-                kids.extend(crate::outcome::rows(&id, o, c, said));
+                let latest = n + 1 == c.thread.turns.len();
+                kids.extend(crate::outcome::rows(
+                    &id,
+                    o,
+                    c,
+                    said,
+                    latest,
+                    c.undo.get(&o.tool.id),
+                ));
+            }
+            if let Some(v) = undo_after.get(&i) {
+                kids.extend(undo_rows(&id, v, &c.engine));
             }
         }
         kids.extend(crate::reply_pictures::more_node(c, n));
@@ -1193,12 +1202,8 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 lines,
             ));
         } else if closed {
-            let n = crate::outcome::consequential(&open);
-            let words = if n == 0 {
-                INTERRUPTED_WORDS.to_string()
-            } else {
-                crate::outcome::words::closed(n)
-            };
+            let words = crate::outcome::closed_words(&open, c)
+                .unwrap_or_else(|| INTERRUPTED_WORDS.to_string());
             kids.push(toned(format!("{p}-closed"), words, "attention"));
         }
     }

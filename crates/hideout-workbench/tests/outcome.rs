@@ -1,0 +1,896 @@
+//! The file check of a step that was running when Hideout closed (#2117 slice 3, plan section 2),
+//! window-free, on scratch folders next to the test binary (never %TEMP%): every row of the
+//! plan's tables, the files it reads and the files it must never read, and the words.
+
+use std::path::{Path, PathBuf};
+
+use hideout_acp::model::{Diff, ToolCall, ToolKind, ToolStatus};
+use hideout_workbench::conversation::Conversation;
+use hideout_workbench::outcome::{
+    check, found_line, words, Checked, Class, Open, Report, Spec, Verdict, Why,
+};
+use hideout_workbench::undo::{Kept, State};
+use serde_json::json;
+
+fn scratch(name: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().join(format!(
+        "hideout-workbench-outcome-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A conversation's folder and a copies folder.
+struct W {
+    den: PathBuf,
+    copies: PathBuf,
+    root: PathBuf,
+}
+
+fn world(name: &str) -> W {
+    let root = scratch(name);
+    let (den, copies) = (root.join("fox den"), root.join("copies"));
+    std::fs::create_dir_all(&den).unwrap();
+    std::fs::create_dir_all(&copies).unwrap();
+    W { den, copies, root }
+}
+
+fn tool(kind: ToolKind, diffs: Vec<Diff>, locations: Vec<String>) -> ToolCall {
+    let mut t: ToolCall = serde_json::from_value(json!({"id": "t1", "title": "Edit",
+        "kind": "edit", "status": "in_progress", "diffs": [], "text": [], "locations": [],
+        "raw_input": null}))
+    .unwrap();
+    t.kind = kind;
+    t.status = ToolStatus::InProgress;
+    t.diffs = diffs;
+    t.locations = locations;
+    t
+}
+
+fn diff(path: &Path, old: Option<&str>, new: &str) -> Diff {
+    Diff {
+        path: path.display().to_string(),
+        old_text: old.map(str::to_string),
+        new_text: new.into(),
+    }
+}
+
+/// The copy Undo keeps of `path` as it was: `before` None is a file that was not there.
+fn kept(w: &W, n: u32, path: &Path, before: Option<&[u8]>) -> Kept {
+    let file = w.copies.join(format!("{n}.before"));
+    if let Some(b) = before {
+        std::fs::write(&file, b).unwrap();
+    }
+    Kept {
+        path: path.to_path_buf(),
+        before: State::of(before),
+        file,
+    }
+}
+
+fn spec(w: &W, class: Class, t: ToolCall, kept: Vec<Kept>) -> Spec {
+    Spec {
+        tool: t,
+        class,
+        folder: w.den.clone(),
+        kept,
+        fixed: hideout_workbench::pictures::fixed_drive,
+    }
+}
+
+fn file_step(w: &W, name: &str, old: Option<&str>, new: &str, k: Option<Option<&[u8]>>) -> Spec {
+    let p = w.den.join(name);
+    let kept_ = k.map(|b| kept(w, 1, &p, b)).into_iter().collect();
+    spec(
+        w,
+        Class::File,
+        tool(ToolKind::Edit, vec![diff(&p, old, new)], vec![]),
+        kept_,
+    )
+}
+
+fn result(r: &Report) -> (Verdict, Why) {
+    (r.checked.verdict, r.checked.why)
+}
+
+#[test]
+fn a_new_file_that_is_the_change_is_done_and_one_not_there_is_not_done() {
+    let w = world("new");
+    let s = file_step(&w, "hello.txt", None, "hello\n", Some(None));
+    assert_eq!(result(&check(&s)).0, Verdict::NotDone, "absent, and was");
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    let r = check(&s);
+    assert_eq!(result(&r), (Verdict::Done, Why::General));
+    assert_eq!(
+        r.after.len(),
+        1,
+        "the file as Claude left it, for Undo's mark"
+    );
+    assert_eq!(r.after[0].1, State::of(Some(b"hello\n")));
+    // Written with Windows line ends by an editor: still the change.
+    std::fs::write(w.den.join("hello.txt"), "a\r\nb\r\n").unwrap();
+    let s = file_step(&w, "hello.txt", None, "a\nb\n", Some(None));
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // Neither the change nor absent: unknown.
+    std::fs::write(w.den.join("hello.txt"), "else").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::General));
+}
+
+#[test]
+fn a_part_of_a_file_is_checked_against_the_copy_with_the_diff_applied() {
+    let w = world("part");
+    let before = b"one\ntwo\nthree\n";
+    let s = file_step(&w, "f.txt", Some("two"), "2", Some(Some(before)));
+    std::fs::write(w.den.join("f.txt"), "one\n2\nthree\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // As it was before: not done.
+    std::fs::write(w.den.join("f.txt"), before).unwrap();
+    let r = check(&s);
+    assert_eq!(result(&r).0, Verdict::NotDone);
+    assert!(r.after.is_empty());
+    // Neither.
+    std::fs::write(w.den.join("f.txt"), "one\nTWO\nthree\n").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::General));
+    // The text occurs twice in the copy: no intended content, so only "as before" can be said.
+    let twice = b"two\ntwo\n";
+    let s = file_step(&w, "g.txt", Some("two"), "2", Some(Some(twice)));
+    std::fs::write(w.den.join("g.txt"), "2\ntwo\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    std::fs::write(w.den.join("g.txt"), twice).unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::NotDone);
+    // A fragment and no copy: the diff alone is not a whole file.
+    let s = file_step(&w, "h.txt", Some("two"), "2", None);
+    std::fs::write(w.den.join("h.txt"), "one\n2\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    // The copy of the file Hideout kept was changed on its disk: not trusted.
+    let s = file_step(&w, "i.txt", Some("two"), "2", Some(Some(before)));
+    std::fs::write(w.copies.join("1.before"), "tampered").unwrap();
+    std::fs::write(w.den.join("i.txt"), "one\n2\nthree\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+}
+
+#[test]
+fn an_overwrite_with_no_old_text_can_be_done_but_never_not_done_without_a_copy() {
+    let w = world("over");
+    let s = file_step(&w, "o.txt", None, "new\n", None);
+    std::fs::write(w.den.join("o.txt"), "new\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    std::fs::write(w.den.join("o.txt"), "old\n").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    // With a copy, as it was is not done.
+    let s = file_step(&w, "o.txt", None, "new\n", Some(Some(b"old\n")));
+    assert_eq!(result(&check(&s)).0, Verdict::NotDone);
+}
+
+#[test]
+fn a_file_that_is_not_there_is_gone_unless_it_was_not_there_before() {
+    let w = world("gone");
+    let s = file_step(&w, "g.txt", Some("a"), "b", Some(Some(b"a")));
+    assert_eq!(result(&check(&s)), (Verdict::Gone, Why::General));
+    // No copy to say it was there: still not there, so the words say so.
+    let s = file_step(&w, "n.txt", None, "b", None);
+    assert_eq!(result(&check(&s)).0, Verdict::Gone);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_another_app_holds_is_unreadable_with_the_reason_and_nothing_is_written() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = world("busy");
+    let p = w.den.join("held.txt");
+    std::fs::write(&p, "hello\n").unwrap();
+    // Opened with no sharing: Windows refuses every other read.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&p)
+        .unwrap();
+    let s = file_step(&w, "held.txt", None, "hello\n", Some(None));
+    let r = check(&s);
+    assert_eq!(result(&r), (Verdict::Unreadable, Why::Busy));
+    assert!(r.after.is_empty());
+    drop(_held);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello\n");
+}
+
+#[test]
+fn a_file_over_the_cap_is_not_read_and_is_unknown() {
+    let w = world("big");
+    let p = w.den.join("big.bin");
+    let f = std::fs::File::create(&p).unwrap();
+    f.set_len(hideout_workbench::undo::FILE_CAP + 1).unwrap();
+    drop(f);
+    let s = file_step(&w, "big.bin", None, "x", Some(None));
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Big));
+    // A folder where the file should be is not read either.
+    std::fs::create_dir_all(w.den.join("dir")).unwrap();
+    let s = file_step(&w, "dir", None, "x", Some(None));
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Folder));
+}
+
+#[test]
+fn a_file_outside_the_folder_is_compared_with_the_change_alone() {
+    let w = world("outside");
+    let p = w.root.join("elsewhere.txt");
+    let s = spec(
+        &w,
+        Class::File,
+        tool(ToolKind::Edit, vec![diff(&p, None, "x\n")], vec![]),
+        vec![],
+    );
+    std::fs::write(&p, "x\n").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Done, Why::General));
+    std::fs::write(&p, "y\n").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Outside));
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Gone);
+}
+
+#[test]
+fn paths_off_this_pcs_drives_and_ways_out_of_the_folder_are_never_read() {
+    let w = world("never");
+    for raw in [
+        r"\\server\share\x.txt",
+        r"\\.\C:\x.txt",
+        r"\x.txt",
+        r"..\x.txt",
+        "",
+    ] {
+        let s = spec(
+            &w,
+            Class::File,
+            tool(
+                ToolKind::Edit,
+                vec![Diff {
+                    path: raw.into(),
+                    old_text: None,
+                    new_text: "x".into(),
+                }],
+                vec![],
+            ),
+            vec![],
+        );
+        assert_eq!(
+            result(&check(&s)),
+            (Verdict::Unknown, Why::NotRead),
+            "{raw}"
+        );
+    }
+    // A junction inside the folder that leads out of it: the file behind it is not read.
+    let out = w.root.join("behind");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("x.txt"), "x").unwrap();
+    let jn = w.den.join("jn");
+    junction(&jn, &out);
+    let s = file_step(&w, "jn/x.txt", None, "x", None);
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+    // A link on the file itself inside the folder is not followed either.
+    let lf = w.den.join("lf.txt");
+    junction(&lf, &out);
+    let s = file_step(&w, "lf.txt", None, "x", None);
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    // Outside the folder: a file under a linked folder is not read, a link at the file is a link.
+    let lnk = w.root.join("lnk");
+    junction(&lnk, &out);
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![diff(&lnk.join("x.txt"), None, "x")],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+    let s = spec(
+        &w,
+        Class::File,
+        tool(ToolKind::Edit, vec![diff(&lnk, None, "x")], vec![]),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Link));
+    for j in [&jn, &lf, &lnk] {
+        let _ = std::fs::remove_dir(j);
+    }
+}
+
+/// A junction at `at` to the folder `to`; the test fails when it can't be made.
+fn junction(at: &Path, to: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
+        .args(["/C", "mklink", "/J"])
+        .arg(at)
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "no junction: {out:?}");
+    assert!(std::fs::symlink_metadata(at)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+fn attrib(flag: &str, p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("attrib")
+        .creation_flags(0x0800_0000)
+        .arg(flag)
+        .arg(p)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "attrib {flag}: {out:?}");
+}
+
+#[test]
+fn a_file_stored_online_only_is_not_read_so_it_is_not_fetched() {
+    let w = world("online");
+    let p = w.den.join("cloud.txt");
+    std::fs::write(&p, "hello\n").unwrap();
+    // The offline attribute is one of those a cloud file has: it is never opened.
+    attrib("+O", &p);
+    let s = file_step(&w, "cloud.txt", None, "hello\n", Some(None));
+    let r = check(&s);
+    attrib("-O", &p);
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Online));
+    assert!(r.after.is_empty());
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+}
+
+#[test]
+fn a_path_off_a_fixed_drive_is_not_read_whatever_is_there() {
+    let w = world("drive");
+    let p = w.root.join("elsewhere.txt");
+    std::fs::write(&p, "x\n").unwrap();
+    let mk = |fixed: fn(&Path) -> bool| {
+        let mut s = spec(
+            &w,
+            Class::File,
+            tool(ToolKind::Edit, vec![diff(&p, None, "x\n")], vec![]),
+            vec![],
+        );
+        s.fixed = fixed;
+        s
+    };
+    assert_eq!(result(&check(&mk(|_| true))).0, Verdict::Done);
+    // The drive says it is a network drive (a mapped one answers so): nothing is read.
+    assert_eq!(
+        result(&check(&mk(|_| false))),
+        (Verdict::Unknown, Why::NotRead)
+    );
+    // A letter no drive has.
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![diff(Path::new(r"Q:\x.txt"), None, "x")],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+}
+
+#[test]
+fn a_file_denied_to_this_user_says_denied_and_a_relative_path_can_be_done() {
+    let w = world("denied");
+    let p = w.den.join("secret.txt");
+    std::fs::write(&p, "hello\n").unwrap();
+    // Deny read to everyone; the guard puts the file back as it was.
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            icacls(&self.0, &["/remove:d", "*S-1-1-0"]);
+        }
+    }
+    fn icacls(p: &Path, args: &[&str]) {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("icacls")
+            .creation_flags(0x0800_0000)
+            .arg(p)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?}: {out:?}");
+    }
+    icacls(&p, &["/deny", "*S-1-1-0:(RD)"]);
+    let _g = Guard(p.clone());
+    let s = file_step(&w, "secret.txt", None, "hello\n", Some(None));
+    let r = check(&s);
+    assert_eq!(result(&r), (Verdict::Unreadable, Why::Denied));
+    drop(_g);
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // The step named the file by a relative path: it is the same file.
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![Diff {
+                path: "secret.txt".into(),
+                old_text: None,
+                new_text: "hello\n".into(),
+            }],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+}
+
+#[test]
+fn several_files_are_done_only_when_every_one_is() {
+    let w = world("many");
+    let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+    let t = tool(
+        ToolKind::Edit,
+        vec![diff(&a, None, "A"), diff(&b, None, "B")],
+        vec![],
+    );
+    let ks = vec![kept(&w, 1, &a, None), kept(&w, 2, &b, None)];
+    let s = spec(&w, Class::File, t, ks);
+    assert_eq!(result(&check(&s)).0, Verdict::NotDone);
+    std::fs::write(&a, "A").unwrap();
+    // One done, one as it was: half done, naming the first of each.
+    let r = check(&s);
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Half));
+    assert_eq!((r.checked.at, r.checked.also), (0, 1));
+    assert!(r.after.is_empty(), "no mark for a step half done");
+    std::fs::write(&b, "B").unwrap();
+    let r = check(&s);
+    assert_eq!(result(&r).0, Verdict::Done);
+    assert_eq!(r.after.len(), 2);
+    // One done, the other neither: the first file that is neither.
+    std::fs::write(&b, "else").unwrap();
+    let r = check(&s);
+    assert_eq!((result(&r).0, r.checked.at), (Verdict::Unknown, 1));
+    std::fs::write(&a, "else").unwrap();
+    let r = check(&s);
+    assert_eq!((result(&r).0, r.checked.at), (Verdict::Unknown, 0));
+}
+
+fn move_spec(w: &W, copy: Option<&[u8]>) -> Spec {
+    let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+    let ks = copy.map(|c| kept(w, 1, &a, Some(c))).into_iter().collect();
+    spec(
+        w,
+        Class::Move,
+        tool(
+            ToolKind::Move,
+            vec![],
+            vec![a.display().to_string(), b.display().to_string()],
+        ),
+        ks,
+    )
+}
+
+#[test]
+fn a_move_is_checked_by_which_paths_exist_and_the_copy_of_the_source() {
+    let w = world("move");
+    let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+    let s = move_spec(&w, None);
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Neither));
+    std::fs::write(&a, "x").unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::NotDone);
+    std::fs::write(&b, "x").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Both));
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // With a copy of the source, the destination must be that file.
+    let s = move_spec(&w, Some(b"x"));
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    std::fs::write(&b, "another file").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotMoved));
+}
+
+#[test]
+fn a_move_into_a_folder_is_done_only_when_the_file_in_it_is_the_one_that_was_moved() {
+    let w = world("move-into");
+    let a = w.den.join("a.txt");
+    let dest = w.den.join("sub");
+    std::fs::create_dir_all(&dest).unwrap();
+    let t = || {
+        tool(
+            ToolKind::Move,
+            vec![],
+            vec![a.display().to_string(), dest.display().to_string()],
+        )
+    };
+    // No copy of the source, the file gone, a folder with no such name: a file that vanished
+    // looks the same, so it is not called done.
+    let bare = spec(&w, Class::Move, t(), vec![]);
+    assert_eq!(result(&check(&bare)), (Verdict::Unknown, Why::General));
+    // With a copy of the source: the file in the folder must be it.
+    let with = spec(&w, Class::Move, t(), vec![kept(&w, 1, &a, Some(b"x"))]);
+    assert_eq!(result(&check(&with)), (Verdict::Unknown, Why::General));
+    std::fs::write(dest.join("a.txt"), "x").unwrap();
+    assert_eq!(result(&check(&with)), (Verdict::Done, Why::General));
+    std::fs::write(dest.join("a.txt"), "another").unwrap();
+    assert_eq!(result(&check(&with)), (Verdict::Unknown, Why::NotMoved));
+    // Without a copy, a name that was there says nothing about this move.
+    assert_eq!(result(&check(&bare)), (Verdict::Unknown, Why::General));
+}
+
+#[test]
+fn a_move_never_follows_a_link_at_the_destination_or_leaves_a_fixed_drive() {
+    let w = world("move-link");
+    let a = w.den.join("a.txt");
+    let behind = w.root.join("behind");
+    std::fs::create_dir_all(&behind).unwrap();
+    std::fs::write(behind.join("a.txt"), "x").unwrap();
+    let jn = w.den.join("jn");
+    junction(&jn, &behind);
+    let mv = |b: &str| {
+        spec(
+            &w,
+            Class::Move,
+            tool(
+                ToolKind::Move,
+                vec![],
+                vec![a.display().to_string(), b.to_string()],
+            ),
+            vec![kept(&w, 1, &a, Some(b"x"))],
+        )
+    };
+    // A link inside the project is not looked through.
+    let r = check(&mv(&jn.display().to_string()));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::NotRead), 1)
+    );
+    let r = check(&mv(r"Q:\dest.txt"));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::NotRead), 1)
+    );
+    // The destination outside the project, under a linked folder.
+    let out = w.root.join("lnk");
+    junction(&out, &behind);
+    let r = check(&mv(&out.join("a.txt").display().to_string()));
+    assert_eq!(result(&r), (Verdict::Unknown, Why::NotRead));
+    // The destination itself a link outside the project: seen as a link, never followed.
+    let r = check(&mv(&out.display().to_string()));
+    assert_eq!(
+        (result(&r), r.checked.at),
+        ((Verdict::Unknown, Why::Link), 1)
+    );
+    for j in [&jn, &out] {
+        let _ = std::fs::remove_dir(j);
+    }
+}
+
+#[test]
+fn a_cloud_file_or_folder_inside_the_project_is_found_before_anything_is_opened() {
+    let w = world("recall-in");
+    std::fs::create_dir_all(w.den.join("sub")).unwrap();
+    std::fs::write(w.den.join("sub").join("x.txt"), "x").unwrap();
+    // The offline attribute stands for what a cloud folder has: nothing below it is opened.
+    attrib_dir("+O", &w.den.join("sub"));
+    let s = file_step(&w, "sub/x.txt", None, "x", None);
+    let r = check(&s);
+    attrib_dir("-O", &w.den.join("sub"));
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Online));
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+}
+
+fn attrib_dir(flag: &str, p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("attrib")
+        .creation_flags(0x0800_0000)
+        .args([flag, "/D"])
+        .arg(p)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "attrib {flag}: {out:?}");
+}
+
+#[test]
+fn a_project_reached_through_a_link_says_so_and_other_spellings_of_the_folder_are_inside() {
+    let w = world("projlink");
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    let pj = w.root.join("pj");
+    junction(&pj, &w.den);
+    let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+    s.folder = pj.clone();
+    s.tool.diffs[0].path = pj.join("hello.txt").display().to_string();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::ProjectLink));
+    let _ = std::fs::remove_dir(&pj);
+    // `\\?\C:\...` is the same file as `C:\...`: inside, read, done.
+    let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+    s.tool.diffs[0].path = format!(r"\\?\{}", w.den.join("hello.txt").display());
+    assert_eq!(result(&check(&s)), (Verdict::Done, Why::General));
+    // The 8.3 spelling, where the volume makes one (the folder's name has a space).
+    let short = short_name(&w.den.join("hello.txt"));
+    if short.contains('~') {
+        let mut s = file_step(&w, "hello.txt", None, "hello\n", None);
+        s.tool.diffs[0].path = short;
+        assert_eq!(result(&check(&s)), (Verdict::Done, Why::General));
+    } else {
+        eprintln!("this volume makes no 8.3 names: {short:?}");
+    }
+}
+
+fn short_name(p: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and lives for the call; the buffer is as long as said.
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(1024)])
+}
+
+#[test]
+fn a_hard_linked_file_and_a_device_name_are_not_read() {
+    let w = world("hard");
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    let s = file_step(&w, "hello.txt", None, "hello\n", None);
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    std::fs::hard_link(w.den.join("hello.txt"), w.root.join("other.txt")).unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Link));
+    for name in ["NUL", "com1.txt", "Lpt3", "CON", "aux.log"] {
+        let s = file_step(&w, name, None, "x", None);
+        assert_eq!(
+            result(&check(&s)),
+            (Verdict::Unknown, Why::NotRead),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_delete_is_done_when_gone_and_unknown_only_when_present_and_changed() {
+    let w = world("delete");
+    let f = w.den.join("old.txt");
+    let t = || tool(ToolKind::Delete, vec![], vec![f.display().to_string()]);
+    let with = spec(&w, Class::Delete, t(), vec![kept(&w, 1, &f, Some(b"bye"))]);
+    let without = spec(&w, Class::Delete, t(), vec![]);
+    let r = check(&with);
+    assert_eq!(result(&r).0, Verdict::Done);
+    assert_eq!(r.after, vec![(f.clone(), State::Absent)]);
+    std::fs::write(&f, "bye").unwrap();
+    assert_eq!(result(&check(&with)).0, Verdict::NotDone);
+    assert_eq!(result(&check(&without)).0, Verdict::NotDone);
+    std::fs::write(&f, "edited").unwrap();
+    assert_eq!(result(&check(&with)), (Verdict::Unknown, Why::Changed));
+    assert_eq!(result(&check(&without)).0, Verdict::NotDone);
+}
+
+#[test]
+fn a_command_is_never_checked() {
+    let w = world("cmd");
+    let f = w.den.join("x.txt");
+    std::fs::write(&f, "x").unwrap();
+    for class in [Class::Command, Class::ReadOnly] {
+        let s = spec(
+            &w,
+            class,
+            tool(
+                ToolKind::Execute,
+                vec![diff(&f, None, "x")],
+                vec![f.display().to_string()],
+            ),
+            vec![],
+        );
+        let r = check(&s);
+        assert_eq!(result(&r), (Verdict::Unknown, Why::General));
+        assert!(r.after.is_empty());
+    }
+    assert_eq!(
+        Class::of(&tool(ToolKind::Execute, vec![], vec![])),
+        Class::Command
+    );
+}
+
+#[test]
+fn a_result_is_one_transcript_line_and_reads_back() {
+    for v in [
+        Verdict::Unknown,
+        Verdict::Done,
+        Verdict::NotDone,
+        Verdict::Unreadable,
+        Verdict::Gone,
+    ] {
+        for y in [
+            Why::General,
+            Why::Outside,
+            Why::NotRead,
+            Why::Big,
+            Why::Folder,
+            Why::Link,
+            Why::Online,
+            Why::Cant,
+            Why::ProjectLink,
+            Why::Half,
+            Why::Both,
+            Why::Neither,
+            Why::NotMoved,
+            Why::Changed,
+            Why::Busy,
+            Why::Denied,
+        ] {
+            let k = Checked {
+                verdict: v,
+                why: y,
+                at: 3,
+                also: 2,
+            };
+            let l = k.line("t9");
+            assert_eq!(l["kind"], "outcome");
+            assert_eq!(l["dir"], "out");
+            assert_eq!(l["tool"], "t9");
+            assert_eq!(Checked::from_line(&l), Some(("t9".into(), k)));
+        }
+    }
+    // A line with a state this build doesn't know is skipped, not guessed.
+    assert_eq!(
+        Checked::from_line(&json!({"tool": "t", "state": "weird", "why": "general"})),
+        None
+    );
+}
+
+fn open_of(t: ToolCall, class: Class) -> Open {
+    Open {
+        tool: t,
+        class,
+        line: None,
+        last: 0,
+    }
+}
+
+#[test]
+fn every_line_the_check_can_say_uses_no_word_the_user_does_not_know() {
+    let c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let p = |n: &str| format!("C:\\dev\\P1\\{n}");
+    let opens = [
+        open_of(
+            tool(
+                ToolKind::Edit,
+                vec![diff(Path::new(&p("hello.txt")), None, "x")],
+                vec![],
+            ),
+            Class::File,
+        ),
+        open_of(
+            tool(ToolKind::Move, vec![], vec![p("a.txt"), p("b.txt")]),
+            Class::Move,
+        ),
+        open_of(
+            tool(ToolKind::Delete, vec![], vec![p("old.txt")]),
+            Class::Delete,
+        ),
+    ];
+    let mut said = vec![
+        words::closed_checked(1),
+        words::closed_checked(3),
+        words::CHECK_AGAIN.to_string(),
+        words::DIDNT.to_string(),
+        words::CHECKED_AGAIN.to_string(),
+    ];
+    for o in &opens {
+        for (v, _) in [
+            (Verdict::Unknown, ()),
+            (Verdict::Done, ()),
+            (Verdict::NotDone, ()),
+            (Verdict::Unreadable, ()),
+            (Verdict::Gone, ()),
+        ] {
+            for y in [
+                Why::General,
+                Why::Outside,
+                Why::NotRead,
+                Why::Big,
+                Why::Folder,
+                Why::Link,
+                Why::Online,
+                Why::Cant,
+                Why::ProjectLink,
+                Why::Half,
+                Why::Both,
+                Why::Neither,
+                Why::NotMoved,
+                Why::Changed,
+                Why::Busy,
+                Why::Denied,
+            ] {
+                let k = Checked {
+                    verdict: v,
+                    why: y,
+                    at: 0,
+                    also: 1,
+                };
+                said.push(found_line(o, &c, &k));
+            }
+        }
+    }
+    for line in said {
+        assert!(!line.trim().is_empty());
+        let l = line.to_lowercase();
+        for bad in [
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "hub",
+            "lm studio",
+            "vram",
+        ] {
+            assert!(!l.contains(bad), "{bad} in {line}");
+        }
+        // No promise of what slices 4 to 6 build.
+        for later in [
+            "asked first",
+            "ask again",
+            "asking again",
+            "Note from Hideout",
+        ] {
+            assert!(!line.contains(later), "{later} in {line}");
+        }
+    }
+}
+
+#[test]
+fn the_turn_line_says_each_step_tells_whether_it_finished_only_when_every_one_does() {
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let file = open_of(
+        tool(
+            ToolKind::Edit,
+            vec![diff(Path::new("C:\\dev\\P1\\a.txt"), None, "x")],
+            vec![],
+        ),
+        Class::File,
+    );
+    let mut cmd = open_of(tool(ToolKind::Execute, vec![], vec![]), Class::Command);
+    cmd.tool.id = "t2".into();
+    let said = |c: &Conversation, o: &[Open]| hideout_workbench::outcome::closed_words(o, c);
+    let may = words::closed(1);
+    // Not checked yet.
+    assert_eq!(said(&c, std::slice::from_ref(&file)), Some(may.clone()));
+    for (v, y, settled) in [
+        (Verdict::Done, Why::General, true),
+        (Verdict::NotDone, Why::General, true),
+        (Verdict::Unknown, Why::General, false),
+        (Verdict::Unknown, Why::NotRead, false),
+        (Verdict::Unreadable, Why::Busy, false),
+        (Verdict::Gone, Why::General, false),
+    ] {
+        c.outcomes.insert(
+            "t1".into(),
+            Checked {
+                verdict: v,
+                why: y,
+                at: 0,
+                also: 0,
+            },
+        );
+        let want = if settled {
+            words::closed_checked(1)
+        } else {
+            may.clone()
+        };
+        assert_eq!(said(&c, std::slice::from_ref(&file)), Some(want), "{v:?}");
+    }
+    // A command is never settled: with a done file beside it the words say it may not have.
+    c.outcomes.insert(
+        "t1".into(),
+        Checked {
+            verdict: Verdict::Done,
+            why: Why::General,
+            at: 0,
+            also: 0,
+        },
+    );
+    assert_eq!(said(&c, &[file.clone(), cmd]), Some(words::closed(2)),);
+    assert_eq!(said(&c, &[]), None);
+}

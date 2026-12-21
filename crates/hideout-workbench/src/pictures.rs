@@ -242,7 +242,7 @@ fn shaped_as(path: &Path, shape: Shape) -> Result<(), Refused> {
 }
 
 /// A path as compared: no `\\?\`, lower case, `\` separators, no trailing `\`.
-fn key(p: &Path) -> String {
+pub(crate) fn key(p: &Path) -> String {
     let s = hideout_contract::path::strip_verbatim(&p.display().to_string());
     s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
@@ -266,7 +266,7 @@ fn bad(meta: &std::fs::Metadata) -> bool {
 /// Whether the drive of `path` (a plain path, `X:\…`) is a fixed drive of this PC: not a
 /// network, removable, optical or RAM drive. Asked of the drive's root only.
 #[cfg(windows)]
-pub(crate) fn fixed_drive(path: &Path) -> bool {
+pub fn fixed_drive(path: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_FIXED: u32 = 3;
     let Some(Component::Prefix(p)) = path.components().next() else {
@@ -284,13 +284,13 @@ pub(crate) fn fixed_drive(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn fixed_drive(_: &Path) -> bool {
+pub fn fixed_drive(_: &Path) -> bool {
     true
 }
 
 /// The final path of the file `f` is open on, as Windows names it.
 #[cfg(windows)]
-fn final_path(f: &std::fs::File) -> Option<std::path::PathBuf> {
+pub(crate) fn final_path(f: &std::fs::File) -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -323,7 +323,7 @@ fn final_path(f: &std::fs::File) -> Option<std::path::PathBuf> {
 /// A link or junction on the way is not followed (this only renames); a path it can't read is
 /// returned as it is, and the caller's comparison then refuses it.
 #[cfg(windows)]
-fn long_names(path: &Path) -> std::path::PathBuf {
+pub(crate) fn long_names(path: &Path) -> std::path::PathBuf {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
@@ -354,7 +354,7 @@ fn long_names(path: &Path) -> std::path::PathBuf {
 
 /// How many names the file `f` has (more than one: a hard link).
 #[cfg(windows)]
-fn names(f: &std::fs::File) -> Option<u32> {
+pub(crate) fn names(f: &std::fs::File) -> Option<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -445,7 +445,7 @@ fn open(path: &Path, shape: Shape) -> Result<std::fs::File, Refused> {
 
 /// Refuses a path with a link or junction among the folders above the file, looked at from the
 /// drive down, so that nothing behind one is ever asked about (a link may lead to another PC).
-fn no_links_above(path: &Path) -> Result<(), Refused> {
+pub(crate) fn no_links_above(path: &Path) -> Result<(), Refused> {
     let mut above: Vec<&Path> = path.ancestors().skip(1).collect();
     above.pop(); // The drive itself.
     for folder in above.into_iter().rev() {

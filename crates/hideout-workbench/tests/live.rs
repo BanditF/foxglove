@@ -3126,6 +3126,26 @@ fn a_file_card_says_where_the_change_goes_and_an_outside_path_is_attention() {
 
 /// A reply with an Allowed step that never ended, Hideout closed, opened again.
 fn open_step_world(name: &str, ask: impl Fn(&World) -> Vec<Step>) -> (World, Service, String) {
+    open_step_after(name, ask, |_| {})
+}
+
+/// [`open_step_world`], with `after_close` run between the close and the reopening (what happens
+/// to the files while Hideout closed), and the file check's result waited for.
+fn open_step_after(
+    name: &str,
+    ask: impl Fn(&World) -> Vec<Step>,
+    after_close: impl Fn(&World),
+) -> (World, Service, String) {
+    let (w, a, id, _) = open_step_full(name, ask, after_close);
+    (w, a, id)
+}
+
+/// [`open_step_after`], and the scenario the engine plays (for a second reopening).
+fn open_step_full(
+    name: &str,
+    ask: impl Fn(&World) -> Vec<Step>,
+    after_close: impl Fn(&World),
+) -> (World, Service, String, Scenario) {
     let w = world(name);
     let sc = scenario(vec![ask(&w)]);
     let mut a = app(&w, "sc", &sc, None);
@@ -3135,12 +3155,26 @@ fn open_step_world(name: &str, ask: impl Fn(&World) -> Vec<Step>) -> (World, Ser
     until(&mut a, "the step running", |a| running(a, &id, "t-write"));
     // The app stops without a word.
     drop(a);
-    let mut a = app(&w, "sc", &sc, None);
+    after_close(&w);
+    let a = reopen(&w, &sc, &id);
+    (w, a, id, sc)
+}
+
+/// The app again on `w`'s store, the conversation `id` opened, and the file check's result
+/// waited for when the step is one it reads.
+fn reopen(w: &World, sc: &Scenario, id: &str) -> Service {
+    let mut a = app(w, "sc", sc, None);
     hub(
         &mut a,
         call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
     );
-    (w, a, id)
+    if find(&tree(&a, id), "t0-2-o-show").is_some() {
+        until(&mut a, "the check", |a| {
+            a.conversation(id)
+                .is_some_and(|c| c.outcomes.contains_key("t-write"))
+        });
+    }
+    a
 }
 
 fn file_steps(w: &World) -> Vec<Step> {
@@ -3160,7 +3194,10 @@ fn file_steps(w: &World) -> Vec<Step> {
 
 #[test]
 fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
-    let (w, mut a, id) = open_step_world("open-file", file_steps);
+    // The file is there, and is neither the change nor how it was before (it was not there).
+    let (w, mut a, id) = open_step_after("open-file", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+    });
     let t = tree(&a, &id);
     // Cards: 0 the card, 1 "answer: a1", 2 the step's line.
     assert_eq!(
@@ -3172,16 +3209,15 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
         assert!(!text_of(&t, "t0-2").contains(bad));
     }
     assert!(!text_of(&t, "t0-2").trim().is_empty());
-    // Show file, no Undo and no check yet.
+    // Show file and Check again, no Undo.
     let show = find(&t, "t0-2-o-show").expect("Show file");
     assert_eq!(show["type"], "button");
     assert_eq!(show["props"]["label"], "Show file");
-    for no in [
-        "t0-2-o-undo",
-        "t0-2-o-check",
-        "t0-2-u-undo",
-        "t0-2-o-folder",
-    ] {
+    assert_eq!(
+        find(&t, "t0-2-o-check").unwrap()["props"]["label"],
+        "Check again"
+    );
+    for no in ["t0-2-o-undo", "t0-2-u-undo", "t0-2-o-folder"] {
         assert!(find(&t, no).is_none(), "{no}");
     }
     // The card keeps what it was: Allow was chosen.
@@ -3193,9 +3229,10 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
         "Hideout closed during this reply, while a change was running, so it may not have \
          finished. Send a message to continue. The conversation is kept."
     );
-    // Nothing ran: the file was never written and the engine isn't back. The list shows no
+    // Nothing ran: the file is as it was left and the engine isn't back. The list shows no
     // mark for this step yet: that mark is later work (plan section 1.9), not decided absent.
-    assert!(!w.den.join("hello.txt").exists());
+    let kept = || std::fs::read_to_string(w.den.join("hello.txt")).unwrap();
+    assert_eq!(kept(), "something else");
     assert_eq!(phase(&a, &id), Some(Phase::Closed));
     assert_eq!(mark(&a, &id), None);
 
@@ -3206,16 +3243,15 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
         log.lock().unwrap().push(p.to_path_buf());
         Ok(())
     }));
-    // The file isn't there: its folder is selected instead.
     let out = hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
     assert!(answer(&out).get("error").is_none(), "{out:?}");
     until(&mut a, "Show file", |_| !seen.lock().unwrap().is_empty());
-    assert_eq!(*seen.lock().unwrap(), vec![w.den.clone()]);
+    assert_eq!(*seen.lock().unwrap(), vec![w.den.join("hello.txt")]);
     // The line that says what to do next stays.
     assert_eq!(
         text_of(&tree(&a, &id), "t0-2-o-line"),
-        "Hideout closed while this change was running, so it may not have finished. Press \
-         Show file to check it."
+        "Hideout closed while this change was running, and hello.txt matches neither how it \
+         was before nor the change. Press Show file to check it."
     );
     // When Explorer won't open, the line says what to open by hand: live, attention.
     a.set_reveal(Arc::new(|_: &Path| Err(io::Error::other("no"))));
@@ -3261,7 +3297,7 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
         1
     );
     assert_eq!(phase(&a, &id), Some(Phase::Closed));
-    assert!(!w.den.join("hello.txt").exists());
+    assert_eq!(kept(), "something else");
     assert_eq!(
         text_of(&tree(&a, &id), "t0-2"),
         "May not have finished: Changes to hello.txt"
@@ -3294,7 +3330,8 @@ fn a_command_running_at_the_close_reads_may_not_have_finished_with_show_folder()
         "Hideout closed while this command was running in fox den, so it may not have \
          finished. Hideout can't check what a command changed. Press Show folder to look."
     );
-    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["live"], true);
+    // Nothing was pressed: the line is read, not announced.
+    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["live"], false);
     assert_eq!(
         find(&t, "t0-2-o-folder").unwrap()["props"]["label"],
         "Show folder"
@@ -3394,7 +3431,9 @@ fn two_open_changes_are_counted_and_an_unanswered_card_is_not_open() {
 
 #[test]
 fn the_open_step_page_has_names_equal_to_what_is_shown_and_no_banned_words() {
-    let (_w, a, id) = open_step_world("open-names", file_steps);
+    let (_w, a, id) = open_step_after("open-names", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+    });
     let t = tree(&a, &id);
     let mut all = Vec::new();
     walk(&t, &mut all);
@@ -3647,5 +3686,708 @@ fn the_row_note_never_splits_a_hidden_character_and_says_files_when_names_do_not
     assert!(
         cut.chars().count() <= 60 && cut.ends_with("keep-me.txt") && cut.contains('\u{2026}'),
         "{cut}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 3) The file check: what the page says once Hideout has read the target.
+
+const DONE_LINE: &str = "Hideout closed while this change was running. It checked hello.txt \
+                         afterwards: the change is there.";
+const UNKNOWN_LINE: &str = "Hideout closed while this change was running, and hello.txt matches \
+                            neither how it was before nor the change. Press Show file to check it.";
+
+/// The words, names and buttons of the open step's rows: no word the user doesn't know, every
+/// button's name its visible text, no empty line.
+fn sweep_open(t: &Value) {
+    let mut all = Vec::new();
+    walk(t, &mut all);
+    for n in &all {
+        let (id, p) = (n["id"].as_str().unwrap_or_default(), &n["props"]);
+        match n["type"].as_str().unwrap_or_default() {
+            "button" if id.contains("-o-") || id.contains("-u-") => {
+                let label = p["label"].as_str().expect("a button has words");
+                assert!(!label.trim().is_empty());
+                for other in ["name", "aria_label", "accessible_name", "title"] {
+                    assert!(p.get(other).is_none(), "{id} has {other}");
+                }
+                clean(label);
+            }
+            "label" | "value" if id.contains("-o-") || id == "t0-2" || id == "t0-closed" => {
+                let text = p["text"].as_str().or_else(|| p["value"].as_str());
+                let text = text.expect("words");
+                assert!(!text.trim().is_empty(), "{id}");
+                clean(text);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn outcome_lines(a: &Service, id: &str) -> Vec<Value> {
+    lines(a, id)
+        .into_iter()
+        .filter(|l| l["kind"] == "outcome")
+        .collect()
+}
+
+fn order_of(t: &Value, id: &str) -> usize {
+    let mut ids = Vec::new();
+    ids_of(t, &mut ids);
+    ids.iter()
+        .position(|i| i == id)
+        .unwrap_or_else(|| panic!("no {id}"))
+}
+
+#[test]
+fn a_change_that_is_there_says_done_offers_undo_and_undo_puts_the_file_back() {
+    let (w, mut a, id) = open_step_after("chk-done", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
+    assert_eq!(find(&t, "t0-2").unwrap()["props"]["tone"], "off");
+    let line = find(&t, "t0-2-o-line").unwrap();
+    assert_eq!(line["props"]["value"], DONE_LINE);
+    assert_eq!(line["props"]["tone"], "off");
+    // Read on opening, not announced.
+    assert_eq!(line["props"]["live"], false);
+    assert_eq!(
+        text_of(&t, "t0-closed"),
+        "Hideout closed during this reply, while a change was running. The step below says \
+         whether it finished. Send a message to continue. The conversation is kept."
+    );
+    // Show file, then Undo; no Check again.
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
+    assert!(find(&t, "t0-2-o-check").is_none());
+    assert!(order_of(&t, "t0-2-o-show") < order_of(&t, "t0-2-u-undo"));
+    sweep_open(&t);
+    // One line in the transcript says what was found.
+    let found = outcome_lines(&a, &id);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["state"], "done");
+    assert_eq!(found[0]["dir"], "out");
+    // Undo: the file was not there before, so it goes.
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    assert!(!w.den.join("hello.txt").exists());
+    assert!(lines(&a, &id).iter().any(|l| l["kind"] == "undo"));
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+}
+
+#[test]
+fn a_change_that_was_not_made_says_it_didnt_happen_with_show_file_only() {
+    let (w, a, id) = open_step_world("chk-not", file_steps);
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Didn't happen: Changes to hello.txt");
+    assert_eq!(find(&t, "t0-2").unwrap()["props"]["tone"], "off");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed before this change was made. hello.txt is as it was before."
+    );
+    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["tone"], "off");
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    for no in ["t0-2-o-check", "t0-2-u-undo", "t0-2-o-folder"] {
+        assert!(find(&t, no).is_none(), "{no}");
+    }
+    sweep_open(&t);
+    assert_eq!(outcome_lines(&a, &id)[0]["state"], "not_done");
+    assert!(!w.den.join("hello.txt").exists());
+}
+
+#[test]
+fn check_again_says_the_result_and_marks_a_repeat_and_done_brings_undo() {
+    let (w, mut a, id) = open_step_after("chk-again", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+    });
+    assert_eq!(text_of(&tree(&a, &id), "t0-2-o-line"), UNKNOWN_LINE);
+    assert!(find(&tree(&a, &id), "t0-2-u-undo").is_none());
+    let was = lines(&a, &id).len();
+    // Nothing changed: the line is replaced by the same words and a note, and announced.
+    // On opening nothing is announced; the press says it is checking, and announces it.
+    assert_eq!(
+        find(&tree(&a, &id), "t0-2-o-line").unwrap()["props"]["live"],
+        false
+    );
+    hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2-o-line"), "Checking hello.txt\u{2026}");
+    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["live"], true);
+    assert!(
+        find(&t, "t0-2-o-check").is_none(),
+        "no second press meanwhile"
+    );
+    let want = format!("{UNKNOWN_LINE} (checked again just now)");
+    until(&mut a, "the line", |a| {
+        text_of(&tree(a, &id), "t0-2-o-line") == want
+    });
+    let t = tree(&a, &id);
+    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["live"], true);
+    assert_eq!(
+        find(&t, "t0-2-o-check").unwrap()["props"]["focus_after"],
+        "t0-2-o-line"
+    );
+    assert_eq!(
+        lines(&a, &id).len(),
+        was,
+        "an unchanged result writes nothing"
+    );
+    // The file is now the change: done, Undo is there, Check again is not.
+    std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap();
+    hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    until(&mut a, "done", |a| {
+        text_of(&tree(a, &id), "t0-2-o-line") == DONE_LINE
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
+    assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
+    assert!(find(&t, "t0-2-o-check").is_none());
+    assert_eq!(
+        lines(&a, &id).len(),
+        was + 1,
+        "a changed result is one line"
+    );
+    let states: Vec<_> = outcome_lines(&a, &id)
+        .iter()
+        .map(|l| l["state"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(states, ["unknown", "done"]);
+    sweep_open(&t);
+    // A stale press of the button that went is refused, and nothing runs.
+    let out = hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    assert!(answer(&out).get("error").is_some(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(w.den.join("hello.txt")).unwrap(),
+        "hello\n"
+    );
+}
+
+#[test]
+fn a_result_is_kept_and_reopening_runs_no_step_and_writes_nothing() {
+    let (w, a, id, sc) = open_step_full("chk-parity", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    assert_eq!(text_of(&tree(&a, &id), "t0-2"), "Changes to hello.txt");
+    drop(a);
+    // The file goes while Hideout is closed again: the kept result is read, not made again.
+    std::fs::remove_file(w.den.join("hello.txt")).unwrap();
+    let mut a = reopen(&w, &sc, &id);
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
+    assert_eq!(text_of(&t, "t0-2-o-line"), DONE_LINE);
+    assert_eq!(outcome_lines(&a, &id).len(), 1);
+    assert!(a.conversation(&id).unwrap().checking.is_empty());
+    // Reopened twice more: nothing is written, nothing runs (R6).
+    let before = lines(&a, &id).len();
+    for _ in 0..2 {
+        hub(
+            &mut a,
+            json!({"jsonrpc": "2.0", "method": "ui.visibility",
+                   "params": {"panel": format!("{PANEL}.{id}"), "state": "closed"}}),
+        );
+        hub(
+            &mut a,
+            call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+        );
+        a.pump(Duration::from_millis(100));
+    }
+    assert_eq!(lines(&a, &id).len(), before);
+    assert_eq!(
+        lines(&a, &id)
+            .iter()
+            .filter(|l| l["kind"] == "turn_end")
+            .count(),
+        1
+    );
+    assert_eq!(
+        lines(&a, &id)
+            .iter()
+            .filter(|l| l["kind"] == "prompt")
+            .count(),
+        1
+    );
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+    assert!(!w.den.join("hello.txt").exists(), "nothing wrote the file");
+}
+
+fn move_steps(w: &World) -> Vec<Step> {
+    let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+    let locs = json!([{"path": a.display().to_string()}, {"path": b.display().to_string()}]);
+    vec![
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-write", "title": "Move a.txt to b.txt", "kind": "move",
+                         "locations": locs},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+        tool_update(
+            "t-write",
+            "Move a.txt to b.txt",
+            "move",
+            "in_progress",
+            json!({"locations": locs}),
+        ),
+        Step::Stall,
+    ]
+}
+
+#[test]
+fn a_move_is_checked_by_which_paths_exist() {
+    // Done: a is gone, b is there.
+    let (_w, a, id) = open_step_after("chk-mv-done", move_steps, |w| {
+        std::fs::write(w.den.join("b.txt"), "x").unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Move a.txt to b.txt");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this move was running. It checked afterwards: a.txt is now \
+         b.txt."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    assert!(find(&t, "t0-2-o-check").is_none() && find(&t, "t0-2-u-undo").is_none());
+    sweep_open(&t);
+    // Not done: a is there, b is not.
+    let (_w, a, id) = open_step_after("chk-mv-not", move_steps, |w| {
+        std::fs::write(w.den.join("a.txt"), "x").unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Didn't happen: Move a.txt to b.txt");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed before this move was made. a.txt is where it was."
+    );
+    assert!(find(&t, "t0-2-o-check").is_none());
+    // Both there: unknown, with Show file and Check again.
+    let (w, mut a, id) = open_step_after("chk-mv-both", move_steps, |w| {
+        std::fs::write(w.den.join("a.txt"), "x").unwrap();
+        std::fs::write(w.den.join("b.txt"), "x").unwrap();
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Move a.txt to b.txt"
+    );
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this move was running, and both a.txt and b.txt are there \
+         now. Press Show file to check them."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-check"), "Check again");
+    sweep_open(&t);
+    // The source goes: Check again now says done.
+    std::fs::remove_file(w.den.join("a.txt")).unwrap();
+    hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    until(&mut a, "done", |a| {
+        text_of(&tree(a, &id), "t0-2").starts_with("Move a.txt")
+    });
+    assert!(w.den.join("b.txt").exists());
+}
+
+fn delete_steps(w: &World) -> Vec<Step> {
+    let f = w.den.join("old.txt");
+    std::fs::write(&f, "bye").unwrap();
+    let locs = json!([{"path": f.display().to_string()}]);
+    vec![
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-write", "title": "Delete old.txt", "kind": "delete",
+                         "locations": locs},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+        tool_update(
+            "t-write",
+            "Delete old.txt",
+            "delete",
+            "in_progress",
+            json!({"locations": locs}),
+        ),
+        Step::Stall,
+    ]
+}
+
+#[test]
+fn a_delete_is_checked_by_whether_the_target_is_there() {
+    // Done: gone. Undo is offered because a copy was kept, and puts it back.
+    let (w, mut a, id) = open_step_after("chk-del-done", delete_steps, |w| {
+        std::fs::remove_file(w.den.join("old.txt")).unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Delete old.txt");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this was being deleted. It checked afterwards: old.txt is \
+         gone."
+    );
+    assert!(find(&t, "t0-2-o-show").is_none() && find(&t, "t0-2-o-check").is_none());
+    assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
+    sweep_open(&t);
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    assert_eq!(
+        std::fs::read_to_string(w.den.join("old.txt")).unwrap(),
+        "bye"
+    );
+    // Not done: still there, as it was.
+    let (_w, a, id) = open_step_world("chk-del-not", delete_steps);
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Didn't happen: Delete old.txt");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed before old.txt was deleted. It's still there."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    assert!(find(&t, "t0-2-o-check").is_none() && find(&t, "t0-2-u-undo").is_none());
+    // Unknown: there, but changed.
+    let (_w, a, id) = open_step_after("chk-del-changed", delete_steps, |w| {
+        std::fs::write(w.den.join("old.txt"), "someone's edit").unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "May not have finished: Delete old.txt");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this was being deleted, and old.txt is there but has \
+         changed. Press Show file to check it."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-check"), "Check again");
+    sweep_open(&t);
+}
+
+#[test]
+fn a_command_is_never_checked() {
+    let (_w, a, id) = open_step_world("chk-cmd", |_| {
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Run npm test", "kind": "execute",
+                             "rawInput": {"command": "npm test"}},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Run npm test",
+                "execute",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    });
+    // Give a check every chance to start: none does.
+    let mut a = a;
+    a.pump(Duration::from_millis(300));
+    let t = tree(&a, &id);
+    assert!(find(&t, "t0-2-o-check").is_none());
+    assert_eq!(text_of(&t, "t0-2"), "May not have finished: Run npm test");
+    assert!(a.conversation(&id).unwrap().outcomes.is_empty());
+    assert!(a.conversation(&id).unwrap().checking.is_empty());
+    assert!(outcome_lines(&a, &id).is_empty());
+    // A press that names a check anyway is refused.
+    let out = hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    assert!(answer(&out).get("error").is_some(), "{out:?}");
+    assert!(outcome_lines(&a, &id).is_empty());
+}
+
+#[test]
+fn a_path_off_this_pcs_drives_is_not_read_and_keeps_the_may_not_have_finished_words() {
+    let (_w, a, id) = open_step_world("chk-unc", edit_at(r"\\server\share\x.txt"));
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Changes to x.txt"
+    );
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this change was running, so it may not have finished. Press \
+         Show file to check it."
+    );
+    // Nothing was read, so there is nothing to check again.
+    assert!(find(&t, "t0-2-o-check").is_none());
+}
+
+/// A write over a file that was there (the copy from before is kept at the card).
+fn overwrite_steps(w: &World) -> Vec<Step> {
+    std::fs::write(w.den.join("hello.txt"), "old\n").unwrap();
+    file_steps(w)
+}
+
+#[test]
+fn a_file_that_is_gone_or_held_by_another_app_says_what_to_do_with_check_again() {
+    // Gone: it was there before, it is not now. Check again only.
+    let (w, mut a, id) = open_step_after("chk-gone", overwrite_steps, |w| {
+        std::fs::remove_file(w.den.join("hello.txt")).unwrap()
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this change was running, and hello.txt isn't there now. Ask \
+         Claude to make it again if you need it."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-check"), "Check again");
+    assert!(find(&t, "t0-2-o-show").is_none() && find(&t, "t0-2-u-undo").is_none());
+    sweep_open(&t);
+    // It comes back as it was: not done.
+    std::fs::write(w.den.join("hello.txt"), "old\n").unwrap();
+    hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    until(&mut a, "not done", |a| {
+        text_of(&tree(a, &id), "t0-2").starts_with("Didn't happen")
+    });
+    // Held by another app: the reason and what to do.
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = Mutex::new(None);
+    let (w, mut a, id) = open_step_after("chk-held", overwrite_steps, |w| {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(w.den.join("hello.txt"))
+            .unwrap();
+        *held.lock().unwrap() = Some(f);
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout couldn't read hello.txt to check it: another app has it open. Close that \
+         app, then press Check again."
+    );
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    assert_eq!(text_of(&t, "t0-2-o-check"), "Check again");
+    sweep_open(&t);
+    // The app lets go: Check again reads it.
+    *held.lock().unwrap() = None;
+    hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    until(&mut a, "read", |a| {
+        text_of(&tree(a, &id), "t0-2").starts_with("Didn't happen")
+    });
+    assert_eq!(
+        std::fs::read_to_string(w.den.join("hello.txt")).unwrap(),
+        "old\n"
+    );
+}
+
+fn junction_at(at: &Path, to: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
+        .args(["/C", "mklink", "/J"])
+        .arg(at)
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "no junction: {out:?}");
+}
+
+const CANT: &str = "Hideout closed while this change was running, so it may not have finished. \
+                    Hideout can't check hello.txt: ";
+
+#[test]
+fn a_file_that_is_too_big_a_folder_or_a_link_is_not_read_and_says_why() {
+    let (w, a, id) = open_step_after("chk-big", file_steps, |w| {
+        let f = std::fs::File::create(w.den.join("hello.txt")).unwrap();
+        f.set_len(16 * 1024 * 1024 + 1).unwrap();
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        format!("{CANT}it's over 16 MB. Press Show file to check it.")
+    );
+    assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
+    assert_eq!(text_of(&t, "t0-2-o-check"), "Check again");
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+    sweep_open(&t);
+    drop(w);
+    let (_w, a, id) = open_step_after("chk-dir", file_steps, |w| {
+        std::fs::create_dir_all(w.den.join("hello.txt")).unwrap()
+    });
+    assert_eq!(
+        text_of(&tree(&a, &id), "t0-2-o-line"),
+        format!("{CANT}it's a folder now. Press Show file to check it.")
+    );
+    // A link at the file inside the folder is not looked through: the words only say it may
+    // not have finished, and there is nothing to check again.
+    let (_w, a, id) = open_step_after("chk-link", file_steps, |w| {
+        let behind = w.root.join("behind");
+        std::fs::create_dir_all(&behind).unwrap();
+        junction_at(&w.den.join("hello.txt"), &behind);
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this change was running, so it may not have finished. Press \
+         Show file to check it."
+    );
+    assert!(find(&t, "t0-2-o-check").is_none());
+}
+
+/// A path outside the project under a linked folder is never read.
+#[test]
+fn an_outside_file_under_a_linked_folder_is_not_read() {
+    let (_w, a, id) = open_step_after(
+        "chk-outlink",
+        |w| {
+            let real = w.root.join("behind");
+            std::fs::create_dir_all(&real).unwrap();
+            std::fs::write(real.join("x.txt"), "x").unwrap();
+            let lnk = w.root.join("lnk");
+            junction_at(&lnk, &real);
+            edit_at(&lnk.join("x.txt").display().to_string())(w)
+        },
+        |_| {},
+    );
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this change was running, so it may not have finished. Press \
+         Show file to check it."
+    );
+    assert!(find(&t, "t0-2-o-check").is_none());
+}
+
+#[test]
+fn a_result_that_comes_after_a_reply_started_is_dropped_and_check_again_is_refused() {
+    let w = world("chk-drop");
+    let sc = scenario(vec![file_steps(&w)]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t0-0");
+    until(&mut a, "the step running", |a| running(a, &id, "t-write"));
+    drop(a);
+    std::fs::write(w.den.join("hello.txt"), "something else").unwrap();
+    let mut a = app(&w, "sc", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    // The reply starts before the check's answer is read.
+    send(&mut a, &id, "go on");
+    let out = hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    assert!(
+        answer(&out).get("error").is_some(),
+        "refused while it runs: {out:?}"
+    );
+    // The reply runs (the engine starts again and stalls); the check's answer is read now.
+    a.pump(Duration::from_millis(500));
+    assert!(a.conversation(&id).unwrap().outcomes.is_empty());
+    assert!(outcome_lines(&a, &id).is_empty());
+    assert!(a.conversation(&id).unwrap().checking.is_empty());
+    // The first turn is not the newest now: no Check again for it, and a press is refused.
+    let t = tree(&a, &id);
+    assert!(find(&t, "t0-2-o-check").is_none());
+    let out = hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    assert!(answer(&out).get("error").is_some(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(w.den.join("hello.txt")).unwrap(),
+        "something else"
+    );
+}
+
+/// Every file under `dir`, recursively.
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            files_under(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn a_close_between_the_journal_mark_and_the_outcome_line_checks_again_without_a_second_mark() {
+    let (w, a, id, sc) = open_step_full("chk-order", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    assert_eq!(outcome_lines(&a, &id).len(), 1);
+    drop(a);
+    let mut files = Vec::new();
+    files_under(&w.data, &mut files);
+    let marks = |files: &[PathBuf]| -> usize {
+        files
+            .iter()
+            .filter(|f| f.file_name().is_some_and(|n| n == "journal.jsonl"))
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .matches("\"kind\":\"after\"")
+                    .count()
+            })
+            .sum()
+    };
+    assert_eq!(marks(&files), 1, "the mark is on the disk with the line");
+    // The line is the one a close could lose: take it out of the transcript.
+    let mut cut = 0;
+    for f in &files {
+        if f.file_name().is_some_and(|n| n == "journal.jsonl") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        if text.contains("\"kind\":\"outcome\"") {
+            let kept: Vec<&str> = text
+                .lines()
+                .filter(|l| !l.contains("\"kind\":\"outcome\""))
+                .collect();
+            cut += text.lines().count() - kept.len();
+            std::fs::write(f, kept.join("\n") + "\n").unwrap();
+        }
+    }
+    assert_eq!(cut, 1);
+    let mut a = reopen(&w, &sc, &id);
+    assert_eq!(
+        outcome_lines(&a, &id).len(),
+        1,
+        "checked again, written once"
+    );
+    let mut files = Vec::new();
+    files_under(&w.data, &mut files);
+    assert_eq!(marks(&files), 1, "no second mark");
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    assert!(!w.den.join("hello.txt").exists(), "Undo works on the mark");
+}
+
+#[test]
+fn after_undo_the_page_says_undone_only_and_a_refused_undo_keeps_one_show_file() {
+    let (w, mut a, id) = open_step_after("chk-undo", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    let t = tree(&a, &id);
+    assert!(
+        find(&t, "t0-2-o-line").is_none(),
+        "the change is there is not said after Undo"
+    );
+    assert!(text_of(&t, "t0-2-u-line").starts_with("Undone"), "{t:#}");
+    assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
+    drop(w);
+    // Undo refused: the file changed since. One Show file, in the Undo row.
+    let (w, mut a, id) = open_step_after("chk-undo2", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    std::fs::write(w.den.join("hello.txt"), "edited by hand").unwrap();
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    let t = tree(&a, &id);
+    let mut all = Vec::new();
+    walk(&t, &mut all);
+    let shows = all
+        .iter()
+        .filter(|n| n["type"] == "button" && n["props"]["label"] == "Show file")
+        .count();
+    assert_eq!(shows, 1, "{t:#}");
+    assert!(find(&t, "t0-2-u-show").is_some());
+    assert!(find(&t, "t0-2-o-line").is_none());
+    assert_eq!(
+        std::fs::read_to_string(w.den.join("hello.txt")).unwrap(),
+        "edited by hand"
     );
 }
