@@ -17,7 +17,7 @@
 
 static int bt_sel_pressed(struct zmk_behavior_binding *binding,
                           struct zmk_behavior_binding_event event) {
-    return bt_select_release_first((uint8_t)binding->param1);
+    return bt_select_release_first(binding->param1);
 }
 
 static int bt_sel_released(struct zmk_behavior_binding *binding,

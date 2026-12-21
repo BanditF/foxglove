@@ -5,6 +5,7 @@
  *   build.ps1 (MSVC) or run.sh (gcc); exit 0 when every case passes.
  * SPDX-License-Identifier: MIT */
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -260,6 +261,7 @@ static void reset(void) {
     memset(ble_kb, 0, sizeof(ble_kb));
     memset(ble_cons, 0, sizeof(ble_cons));
     hog_n = sys_n = 0;
+    bt_sel_is_pending = false;
     usb_kb = usb_cons = kb_held = cons_held = 0;
     active_profile = 0;
     send_log[0] = 0;
@@ -416,11 +418,36 @@ int main(void) {
     run_queues();
     CHECK(active_profile == 3 && ble_sends == 0 && warnings == 0 && ble_kb[0] == 0);
 
+    printf("case: &bt_sel 1 then &bt_sel 0 before the barrier runs: ends on 0, old host released\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    kb_held = 1;
+    zmk_endpoints_send_report(HID_USAGE_KEY);
+    mb4(true);
+    CHECK(bt_select_release_first(1) == 0);
+    CHECK(bt_select_release_first(0) == 0);
+    CHECK(active_profile == 0);
+    run_queues();
+    CHECK(active_profile == 0 && ble_kb[0] == 0 && ble_hosts[0].buttons == 0);
+    CHECK(ble_kb[1] == 0 && ble_hosts[1].buttons == 0);
+    /* and a later press works again */
+    CHECK(bt_select_release_first(2) == 0);
+    run_queues();
+    CHECK(active_profile == 2);
+
+    printf("case: &bt_sel 1 then &bt_sel 2 before the barrier runs: ends on 2\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    CHECK(bt_select_release_first(1) == 0 && bt_select_release_first(2) == 0);
+    run_queues();
+    CHECK(active_profile == 2);
+
     printf("case: &bt_sel out of range: -ERANGE before anything is cleared\n");
     reset();
     current = ZMK_TRANSPORT_BLE;
     kb_held = 1;
     CHECK(bt_select_release_first(5) == -ERANGE && bt_select_release_first(255) == -ERANGE);
+    CHECK(bt_select_release_first(256) == -ERANGE && bt_select_release_first(4096) == -ERANGE);
     CHECK(kb_held == 1 && hog_n == 0 && sys_n == 0 && active_profile == 0);
 
     printf("case: a report that isn't zero is never sent to the old output\n");
