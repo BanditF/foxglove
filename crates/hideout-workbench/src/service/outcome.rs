@@ -2,6 +2,8 @@
 //! Neither runs the step again or writes anything: they only open Explorer.
 
 use super::*;
+use crate::outcome;
+use hideout_acp::visible;
 
 impl Service {
     /// Show file (`folder` false) or Show folder under step `item` of turn `turn`. A press that
@@ -31,65 +33,123 @@ impl Service {
         else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         };
-        let tool = open.tool.id.clone();
-        let target = if folder {
-            Some(c.folder.clone())
-        } else {
-            crate::outcome::show_path(&open)
-        };
-        let Some(path) = target else {
+        if folder != (open.class == outcome::Class::Command)
+            || (!folder && !outcome::has_files(&open))
+        {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
-        };
+        }
+        let tool = open.tool.id.clone();
+        let folder_path = c.folder.clone();
+        let project = visible::cut(
+            &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
+            120,
+        );
         if folder {
             let (show, tx, conv) = (self.show_folder.clone(), self.tx.clone(), id.to_string());
-            let at = path.clone();
+            let at = folder_path.clone();
+            let (failed, gone) = (
+                outcome::words::no_explorer(&outcome::shown_path(&at)),
+                outcome::words::folder_gone(&project),
+            );
             let started = live::background("workbench-show", move || {
                 let shown = show(&at);
                 let _ = tx.send(Input::StepShown {
                     id: conv,
                     tool,
-                    path: at,
                     shown,
+                    failed,
+                    gone,
                 });
             });
             if !started {
-                self.step_shown(id, &open.tool.id, &path, Shown::Failed);
+                let line = outcome::words::no_explorer(&outcome::shown_path(&folder_path));
+                self.step_said(id, &open.tool.id, Some(line));
             }
             return Ok(json!({}));
         }
-        // A file that is gone: its folder, if that is there, else the words.
-        let at = if path.exists() {
-            Some(path.clone())
-        } else {
-            path.parent().filter(|p| p.is_dir()).map(Path::to_path_buf)
-        };
-        let opened = at.map(|p| (self.reveal)(&p));
-        let shown = match opened {
-            Some(Ok(())) => Shown::Opened,
-            Some(Err(e)) => {
-                log::warn!("workbench: Show file: {e}");
-                Shown::Failed
+        // Show file: only paths on a drive of this PC; Claude's relative paths are the
+        // conversation's own folder's. Nothing of the disk is read on this thread.
+        let raw = open.tool.paths();
+        let mut paths = Vec::new();
+        for r in &raw {
+            match outcome::local_path(&folder_path, r) {
+                Some(p) => paths.push(p),
+                None => {
+                    let line = outcome::words::not_local(&outcome::shown_path(Path::new(r)));
+                    self.step_said(id, &tool, Some(line));
+                    return Ok(json!({}));
+                }
             }
-            None => Shown::Failed,
-        };
-        self.step_shown(id, &tool, &path, shown);
+        }
+        let is_move = open.class == outcome::Class::Move && paths.len() == 2;
+        let (reveal, tx, conv) = (self.reveal.clone(), self.tx.clone(), id.to_string());
+        let started = live::background("workbench-show", {
+            let (paths, tool) = (paths.clone(), tool.clone());
+            move || {
+                // A move shows where it went if it is there, else where it was.
+                let path = if is_move && paths[1].exists() {
+                    paths[1].clone()
+                } else {
+                    paths[0].clone()
+                };
+                let at = if path.exists() {
+                    Some(path.clone())
+                } else {
+                    path.parent().filter(|p| p.is_dir()).map(Path::to_path_buf)
+                };
+                let shown = match at.map(|p| reveal(&p)) {
+                    Some(Ok(())) => Shown::Opened,
+                    Some(Err(e)) => {
+                        log::warn!("workbench: Show file: {e}");
+                        Shown::Failed
+                    }
+                    None => Shown::Gone,
+                };
+                let name = crate::undo::names(std::slice::from_ref(&path));
+                let _ = tx.send(Input::StepShown {
+                    id: conv,
+                    tool,
+                    shown,
+                    failed: outcome::words::no_explorer(&outcome::shown_path(&path)),
+                    gone: outcome::words::file_gone(&name),
+                });
+            }
+        });
+        if !started {
+            let line = outcome::words::no_explorer(&outcome::shown_path(&paths[0]));
+            self.step_said(id, &tool, Some(line));
+        }
         Ok(json!({}))
     }
 
     /// A Show file or Show folder ended: Explorer opened and nothing more is said, or the line
-    /// names the path.
-    pub(super) fn step_shown(&mut self, id: &str, tool: &str, path: &Path, shown: Shown) {
+    /// says what is wrong and what to do.
+    pub(super) fn step_shown(
+        &mut self,
+        id: &str,
+        tool: &str,
+        shown: Shown,
+        failed: String,
+        gone: String,
+    ) {
+        let line = match shown {
+            Shown::Opened => None,
+            Shown::Gone => Some(gone),
+            Shown::Failed => Some(failed),
+        };
+        self.step_said(id, tool, line);
+    }
+
+    fn step_said(&mut self, id: &str, tool: &str, line: Option<String>) {
         let Some(c) = self.convs.get_mut(id) else {
             return;
         };
-        match shown {
-            Shown::Opened => {
+        match line {
+            None => {
                 c.open_said.remove(tool);
             }
-            Shown::Gone | Shown::Failed => {
-                let at = shown_path(path);
-                c.open_said
-                    .insert(tool.to_string(), crate::outcome::words::no_explorer(&at));
+            Some(l) => {
+                c.open_said.insert(tool.to_string(), l);
             }
         }
         self.changed(id);

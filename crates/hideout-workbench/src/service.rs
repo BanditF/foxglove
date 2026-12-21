@@ -3565,9 +3565,10 @@ impl Service {
             Input::StepShown {
                 id,
                 tool,
-                path,
                 shown,
-            } => self.step_shown(&id, &tool, &path, shown),
+                failed,
+                gone,
+            } => self.step_shown(&id, &tool, shown, failed, gone),
             Input::Earlier(made) => {
                 self.earlier.made(made);
                 self.earlier_effects();

@@ -7,7 +7,7 @@
 //!
 //! The row note of a card that waits ("Waits for you: change hello.txt") is here too (slice 1).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hideout_acp::model::{Answer, Approval, Item, OptionKind, ToolCall, ToolKind, Turn};
 use hideout_acp::visible;
@@ -28,19 +28,37 @@ pub mod words {
     /// The row note of a card that waits: "Waits for you: " and what.
     pub const WAITS_LEAD: &str = "Waits for you: ";
 
-    /// The line under a turn that was open steps (`n` of them that change something).
+    /// The line under a turn that had open steps (`n` of them that change something).
     pub fn closed(n: usize) -> String {
         if n == 1 {
-            "Hideout closed during this reply, while a change was running. The step below says \
-             whether it finished. Send a message to continue. The conversation is kept."
+            "Hideout closed during this reply, while a change was running, so it may not have \
+             finished. Send a message to continue. The conversation is kept."
                 .into()
         } else {
             format!(
-                "Hideout closed during this reply, while {n} changes were running. Each one \
-                 below says whether it finished. Send a message to continue. The conversation \
-                 is kept."
+                "Hideout closed during this reply, while {n} changes were running, so they may \
+                 not have finished. Send a message to continue. The conversation is kept."
             )
         }
+    }
+
+    /// The line under a file step that was running.
+    pub const FILE: &str = "Hideout closed while this change was running, so it may not have \
+                            finished. Press Show file to check it.";
+
+    /// Show file found neither the file nor its folder.
+    pub fn file_gone(file: &str) -> String {
+        format!("{file} isn't there now, and neither is its folder. Ask Claude to make it again if you need it.")
+    }
+
+    /// Show folder found nothing.
+    pub fn folder_gone(project: &str) -> String {
+        format!("{project} isn't there now.")
+    }
+
+    /// Show file was given a path that is not on a drive of this PC.
+    pub fn not_local(path: &str) -> String {
+        format!("{path} isn't on a drive of this PC, so Hideout won't open it. Open it yourself to check it.")
     }
 
     /// The line under a command that was running.
@@ -202,15 +220,93 @@ pub fn tone(o: &Open) -> &'static str {
     }
 }
 
-/// The file Show file opens: the move's destination if it is there, else its first path.
-pub fn show_path(o: &Open) -> Option<PathBuf> {
-    let paths = paths_of(&o.tool);
-    match (o.class, paths.as_slice()) {
-        (Class::File | Class::Delete | Class::Move, []) => None,
-        (Class::Move, [a, b]) => Some(if b.exists() { b.clone() } else { a.clone() }),
-        (Class::File | Class::Delete | Class::Move, [first, ..]) => Some(first.clone()),
-        _ => None,
+/// Whether the step has a file for Show file to open. No disk is read.
+pub fn has_files(o: &Open) -> bool {
+    matches!(o.class, Class::File | Class::Delete | Class::Move) && !o.tool.paths().is_empty()
+}
+
+/// A path Claude gave, as one Show file may open: on a drive of this PC (`C:\...`, also written
+/// `\\?\C:\...`), no `.` or `..` part. A relative path is taken below `folder`. Network paths,
+/// device paths and rooted paths with no drive are refused.
+pub fn local_path(folder: &Path, raw: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
     }
+    let p = Path::new(raw);
+    let full = if p.is_relative() && !raw.starts_with(['\\', '/']) && !raw.contains(':') {
+        folder.join(p)
+    } else {
+        p.to_path_buf()
+    };
+    let mut parts = full.components();
+    match parts.next() {
+        Some(Component::Prefix(x))
+            if matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+        _ => return None,
+    }
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    parts
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(full)
+}
+
+/// A path as a line says it: hidden characters written out, cut in the middle keeping its end.
+pub fn shown_path(p: &Path) -> String {
+    cut_middle(
+        &visible::one_line(&hideout_acp::mask_text(&p.display().to_string())),
+        120,
+    )
+}
+
+/// `s` cut to `max` characters with an ellipsis, never inside a written-out hidden character
+/// (`\u{202E}`).
+pub fn cut_safe(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max.saturating_sub(1);
+    end = outside_escape(&chars, end, true);
+    let mut out: String = chars[..end].iter().collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// `s` cut in the middle to `max` characters, keeping the start and the end (the file's name).
+pub fn cut_middle(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_string();
+    }
+    let head = outside_escape(&chars, (max - 1) / 3, true);
+    let tail = outside_escape(&chars, chars.len() - (max - 1 - (max - 1) / 3), false);
+    let mut out: String = chars[..head].iter().collect();
+    out.push('\u{2026}');
+    out.extend(&chars[tail..]);
+    out
+}
+
+/// Moves cut point `at` out of a `\u{...}` run: back to its start (`back`), else past its end.
+fn outside_escape(chars: &[char], at: usize, back: bool) -> usize {
+    let mut i = 0;
+    while i + 2 < chars.len() {
+        if chars[i] == '\\' && chars[i + 1] == 'u' && chars[i + 2] == '{' {
+            if let Some(len) = chars[i..].iter().position(|c| *c == '}') {
+                let end = i + len + 1;
+                if at > i && at < end {
+                    return if back { i } else { end };
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    at
 }
 
 /// The rows under an open step: its button and, for a command or after a press that failed, the
@@ -236,7 +332,10 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
                 Some(words::command(&project)),
             )
         }
-        _ if show_path(o).is_some() => (vec![button("show", words::SHOW_FILE)], None),
+        _ if has_files(o) => (
+            vec![button("show", words::SHOW_FILE)],
+            Some(words::FILE.to_string()),
+        ),
         _ => (vec![], None),
     };
     // A press that failed says so, in place of the line.
@@ -262,15 +361,20 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>) -> Vec<Val
 // The row note of a card that waits (slice 1).
 
 /// What the waiting card asks, as the verb and its target: "change hello.txt", "move a.txt",
-/// "delete a.txt", "run npm test", else "answer Claude".
-fn ask(a: &Approval, engine: &str) -> String {
+/// "delete a.txt", "run npm test", else "answer Claude". `room` is how many characters the row
+/// has left: several files read "change 3 files" when their names do not fit.
+fn ask(a: &Approval, engine: &str, room: usize) -> String {
     let t = &a.tool;
     let paths = paths_of(t);
     let file = |verb: &str| {
         if paths.is_empty() {
-            format!("answer {engine}")
+            return format!("answer {engine}");
+        }
+        let named = format!("{verb} {}", undo::names(&paths));
+        if named.chars().count() > room && paths.len() > 1 {
+            format!("{verb} {} files", paths.len())
         } else {
-            format!("{verb} {}", undo::names(&paths))
+            named
         }
     };
     match t.kind {
@@ -304,12 +408,16 @@ pub fn waits_note(c: &Conversation) -> Option<String> {
         .collect();
     let what = match waiting.as_slice() {
         [] => return None,
-        [one] => ask(one, &c.engine),
+        [one] => ask(
+            one,
+            &c.engine,
+            hideout_contract::children::SAID_CHARS - words::WAITS_LEAD.len(),
+        ),
         many => format!("{} questions", many.len()),
     };
     let note = format!("{}{what}", words::WAITS_LEAD);
-    Some(crate::service::shown(
-        &hideout_acp::mask_text(&note),
+    Some(cut_safe(
+        &visible::one_line(hideout_acp::mask_text(&note).trim()),
         hideout_contract::children::SAID_CHARS,
     ))
 }

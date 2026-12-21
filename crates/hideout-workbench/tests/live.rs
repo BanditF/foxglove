@@ -3190,10 +3190,11 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
     // The turn's line.
     assert_eq!(
         text_of(&t, "t0-closed"),
-        "Hideout closed during this reply, while a change was running. The step below says \
-         whether it finished. Send a message to continue. The conversation is kept."
+        "Hideout closed during this reply, while a change was running, so it may not have \
+         finished. Send a message to continue. The conversation is kept."
     );
-    // Nothing ran: the file was never written, the engine isn't back, the list has no mark.
+    // Nothing ran: the file was never written and the engine isn't back. The list shows no
+    // mark for this step yet: that mark is later work (plan section 1.9), not decided absent.
     assert!(!w.den.join("hello.txt").exists());
     assert_eq!(phase(&a, &id), Some(Phase::Closed));
     assert_eq!(mark(&a, &id), None);
@@ -3208,11 +3209,20 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
     // The file isn't there: its folder is selected instead.
     let out = hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
     assert!(answer(&out).get("error").is_none(), "{out:?}");
+    until(&mut a, "Show file", |_| !seen.lock().unwrap().is_empty());
     assert_eq!(*seen.lock().unwrap(), vec![w.den.clone()]);
-    assert!(find(&tree(&a, &id), "t0-2-o-line").is_none());
+    // The line that says what to do next stays.
+    assert_eq!(
+        text_of(&tree(&a, &id), "t0-2-o-line"),
+        "Hideout closed while this change was running, so it may not have finished. Press \
+         Show file to check it."
+    );
     // When Explorer won't open, the line says what to open by hand: live, attention.
     a.set_reveal(Arc::new(|_: &Path| Err(io::Error::other("no"))));
     hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    until(&mut a, "the failure line", |a| {
+        text_of(&tree(a, &id), "t0-2-o-line").starts_with("Couldn't")
+    });
     let t = tree(&a, &id);
     let line = find(&t, "t0-2-o-line").expect("the line");
     assert_eq!(
@@ -3293,8 +3303,8 @@ fn a_command_running_at_the_close_reads_may_not_have_finished_with_show_folder()
     assert!(find(&t, "t0-2-o-check").is_none());
     assert_eq!(
         text_of(&t, "t0-closed"),
-        "Hideout closed during this reply, while a change was running. The step below says \
-         whether it finished. Send a message to continue. The conversation is kept."
+        "Hideout closed during this reply, while a change was running, so it may not have \
+         finished. Send a message to continue. The conversation is kept."
     );
     // Show folder asks for the conversation's folder, off the page's thread.
     let seen = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
@@ -3373,8 +3383,8 @@ fn two_open_changes_are_counted_and_an_unanswered_card_is_not_open() {
     assert!(find(&t, "t0-0-o-show").is_some() && find(&t, "t0-1-o-show").is_some());
     assert_eq!(
         text_of(&t, "t0-closed"),
-        "Hideout closed during this reply, while 2 changes were running. Each one below says \
-         whether it finished. Send a message to continue. The conversation is kept."
+        "Hideout closed during this reply, while 2 changes were running, so they may not have \
+         finished. Send a message to continue. The conversation is kept."
     );
     // The card nobody answered: Claude was told no, its words stay and it has no rows.
     assert_eq!(text_of(&t, "t0-2-title"), "Write c.txt");
@@ -3424,4 +3434,218 @@ fn the_open_step_page_has_names_equal_to_what_is_shown_and_no_banned_words() {
     // The state the page shows is the same one the transcript holds: no step end was invented.
     let l = lines(&a, &id);
     assert!(l.iter().all(|l| l["status"] != "completed"));
+}
+
+/// The open step's Show file press on `a`, until its line says something other than `was`.
+fn press_show(a: &mut Service, id: &str, was: &str) -> String {
+    hub(a, event(id, "t0-2-o-show", "click", Value::Null));
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        a.pump(Duration::from_millis(50));
+        let said = text_of(&tree(a, id), "t0-2-o-line");
+        if said != was || Instant::now() > end {
+            return said;
+        }
+    }
+}
+
+/// A recorder for Show file.
+fn recorder(a: &mut Service) -> Arc<Mutex<Vec<PathBuf>>> {
+    let seen = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let log = seen.clone();
+    a.set_reveal(Arc::new(move |p: &Path| {
+        log.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    }));
+    seen
+}
+
+fn edit_at(raw: &str) -> impl Fn(&World) -> Vec<Step> + '_ {
+    move |_| {
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Write", "kind": "edit",
+                    "content": [{"type": "diff", "path": raw, "oldText": null, "newText": "x"}]},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Write",
+                "edit",
+                "in_progress",
+                json!({"content": [{"type": "diff", "path": raw, "oldText": null, "newText": "x"}]}),
+            ),
+            Step::Stall,
+        ]
+    }
+}
+
+#[test]
+fn show_file_refuses_network_and_device_paths_and_reads_nothing_of_them() {
+    let nothing =
+        "isn't on a drive of this PC, so Hideout won't open it. Open it yourself to check it.";
+    for (name, raw) in [
+        ("open-unc", r"\\server\share\x.txt"),
+        ("open-dev", r"\\.\C:\x.txt"),
+        ("open-rooted", r"\x.txt"),
+    ] {
+        let (_w, mut a, id) = open_step_world(name, edit_at(raw));
+        let seen = recorder(&mut a);
+        let said = press_show(&mut a, &id, "");
+        assert!(said.ends_with(nothing), "{raw}: {said}");
+        assert!(said.starts_with(raw), "{said}");
+        assert!(seen.lock().unwrap().is_empty(), "{raw} was opened");
+    }
+}
+
+#[test]
+fn show_file_takes_a_relative_path_below_the_conversations_folder() {
+    let (w, mut a, id) = open_step_world("open-rel", edit_at(r"src\x.txt"));
+    std::fs::create_dir_all(w.den.join("src")).unwrap();
+    std::fs::write(w.den.join("src").join("x.txt"), "x").unwrap();
+    let seen = recorder(&mut a);
+    hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    until(&mut a, "Show file", |_| !seen.lock().unwrap().is_empty());
+    assert_eq!(*seen.lock().unwrap(), vec![w.den.join("src").join("x.txt")]);
+    // A path outside the project, on a drive of this PC, is still shown.
+    let (w, mut a, id) = open_step_world("open-out", |w| {
+        edit_at(&w.root.join("elsewhere.txt").display().to_string())(w)
+    });
+    std::fs::write(w.root.join("elsewhere.txt"), "x").unwrap();
+    let seen = recorder(&mut a);
+    hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    until(&mut a, "Show file", |_| !seen.lock().unwrap().is_empty());
+    assert_eq!(*seen.lock().unwrap(), vec![w.root.join("elsewhere.txt")]);
+}
+
+#[test]
+fn show_file_says_when_the_file_and_its_folder_are_gone() {
+    let (w, mut a, id) = open_step_world("open-gone", |w| {
+        edit_at(
+            &w.den
+                .join("no")
+                .join("such")
+                .join("x.txt")
+                .display()
+                .to_string(),
+        )(w)
+    });
+    let seen = recorder(&mut a);
+    let was = text_of(&tree(&a, &id), "t0-2-o-line");
+    let said = press_show(&mut a, &id, &was);
+    assert_eq!(
+        said,
+        "x.txt isn't there now, and neither is its folder. Ask Claude to make it again if you need it."
+    );
+    assert!(seen.lock().unwrap().is_empty(), "Explorer was not tried");
+    assert!(w.den.exists());
+}
+
+#[test]
+fn a_move_shows_where_it_went_if_it_is_there_else_where_it_was() {
+    let steps = |w: &World| {
+        let (a, b) = (w.den.join("a.txt"), w.den.join("b.txt"));
+        let locs = json!([{"path": a.display().to_string()}, {"path": b.display().to_string()}]);
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Move a.txt to b.txt", "kind": "move",
+                             "locations": locs},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Move a.txt to b.txt",
+                "move",
+                "in_progress",
+                json!({"locations": locs}),
+            ),
+            Step::Stall,
+        ]
+    };
+    let (w, mut a, id) = open_step_world("open-move", steps);
+    assert_eq!(
+        text_of(&tree(&a, &id), "t0-2"),
+        "May not have finished: Move a.txt to b.txt"
+    );
+    std::fs::write(w.den.join("a.txt"), "x").unwrap();
+    let seen = recorder(&mut a);
+    hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    until(&mut a, "Show file", |_| seen.lock().unwrap().len() == 1);
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        w.den.join("a.txt"),
+        "only a is there"
+    );
+    std::fs::write(w.den.join("b.txt"), "x").unwrap();
+    hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    until(&mut a, "Show file", |_| seen.lock().unwrap().len() == 2);
+    assert_eq!(seen.lock().unwrap()[1], w.den.join("b.txt"), "b is there");
+}
+
+#[test]
+fn show_folder_failing_or_finding_nothing_says_so_with_the_next_step() {
+    let cmd = |_: &World| {
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Run npm test", "kind": "execute",
+                             "rawInput": {"command": "npm test"}},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Run npm test",
+                "execute",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    };
+    for (name, shown, want) in [
+        (
+            "open-sf",
+            hideout_workbench::service::Shown::Failed,
+            "Couldn't open File Explorer. Open ",
+        ),
+        (
+            "open-sg",
+            hideout_workbench::service::Shown::Gone,
+            "fox den isn't there now.",
+        ),
+    ] {
+        let (_w, a, id) = open_step_world(name, cmd);
+        let mut a = a.with_show_folder(Arc::new(move |_: &Path| shown));
+        let was = text_of(&tree(&a, &id), "t0-2-o-line");
+        hub(&mut a, event(&id, "t0-2-o-folder", "click", Value::Null));
+        until(&mut a, "the line", |a| {
+            text_of(&tree(a, &id), "t0-2-o-line") != was
+        });
+        let said = text_of(&tree(&a, &id), "t0-2-o-line");
+        assert!(said.starts_with(want), "{said}");
+        if name == "open-sf" {
+            assert!(said.ends_with(" yourself to check it."), "{said}");
+        }
+    }
+}
+
+#[test]
+fn the_row_note_never_splits_a_hidden_character_and_says_files_when_names_do_not_fit() {
+    use hideout_workbench::outcome::{cut_middle, cut_safe};
+    let s = format!("Waits for you: run {}\\u{{202E}}tail", "x".repeat(20));
+    // Every cut length lands outside the written-out character.
+    for max in 10..s.chars().count() {
+        let cut = cut_safe(&s, max);
+        assert!(cut.chars().count() <= max, "{cut}");
+        assert!(
+            !cut.contains("\\u{20") || cut.contains("\\u{202E}"),
+            "{cut}"
+        );
+        assert!(!cut.ends_with("\\u") && !cut.ends_with("\\u{"), "{cut}");
+    }
+    let long = format!("C:\\dev\\{}\\keep-me.txt", "d".repeat(200));
+    let cut = cut_middle(&long, 60);
+    assert!(
+        cut.chars().count() <= 60 && cut.ends_with("keep-me.txt") && cut.contains('\u{2026}'),
+        "{cut}"
+    );
 }

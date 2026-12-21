@@ -1231,10 +1231,19 @@
           ]
         },
         {
+          "type": "value",
+          "id": "t0-2-o-line",
+          "props": {
+            "value": "Hideout closed while this change was running, so it may not have finished. Press Show file to check it.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
           "type": "label",
           "id": "t0-closed",
           "props": {
-            "text": "Hideout closed during this reply, while a change was running. The step below says whether it finished. Send a message to continue. The conversation is kept.",
+            "text": "Hideout closed during this reply, while a change was running, so it may not have finished. Send a message to continue. The conversation is kept.",
             "tone": "attention"
           }
         },
@@ -1341,7 +1350,7 @@
           "type": "label",
           "id": "t0-closed",
           "props": {
-            "text": "Hideout closed during this reply, while a change was running. The step below says whether it finished. Send a message to continue. The conversation is kept.",
+            "text": "Hideout closed during this reply, while a change was running, so it may not have finished. Send a message to continue. The conversation is kept.",
             "tone": "attention"
           }
         },
