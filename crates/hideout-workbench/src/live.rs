@@ -138,6 +138,13 @@ pub enum Input {
         report: Box<crate::outcome::Report>,
         again: bool,
     },
+    /// (#2117 slice 5) The files of the steps a message asks Claude about again were read just
+    /// before it goes: the results, by step.
+    SendChecked {
+        id: String,
+        token: u64,
+        reports: Vec<(String, Box<crate::outcome::Report>)>,
+    },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
     /// (#1848) A batch of the pictures of replies and steps is made.

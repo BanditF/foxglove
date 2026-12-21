@@ -43,6 +43,11 @@ pub struct Scenario {
     /// `session/set_mode` (and the mode config option) fail with this error (the client must
     /// then refuse to prompt).
     pub set_mode_error: Option<RpcError>,
+    /// `session/set_mode` (and the mode config option) answer this many calls, then fail with
+    /// `set_mode_error_later` (an engine that took the safe mode at its start and won't switch
+    /// again).
+    pub set_mode_ok_calls: Option<u32>,
+    pub set_mode_error_later: Option<RpcError>,
     /// `session/set_config_option` of any other option (the model) fails with this error.
     pub config_error: Option<RpcError>,
     /// `session/resume` / `session/load` wait this long before they answer (the prompt-during-

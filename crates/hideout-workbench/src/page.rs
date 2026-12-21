@@ -202,6 +202,29 @@ pub fn notice_words(n: &Notice, engine: &str) -> String {
             "{engine} switched itself to the model {left}. Hideout switched it back to {back}."
         ),
         Notice::ModelStuck { left, back } => stuck(format!("the model {left}"), back),
+        // (#2117 slice 5)
+        Notice::AsksFirst {
+            because,
+            about,
+            back,
+        } => format!(
+            "{engine} asks before every change in this reply, because {because} may not have \
+             finished. Mode goes back to {back} after you answer about {about}. To stop being \
+             asked, press Don't ask about this again under the step."
+        ),
+        Notice::ModeBack { back } => format!("Mode is back to {back}."),
+        Notice::BackFailed { back } => {
+            format!("Mode is still Manual. Pick {back} in Mode if you want it back.")
+        }
+        Notice::AskFailed {
+            because,
+            about,
+            manual,
+        } => format!(
+            "{engine} didn't switch to {manual}, so this message wasn't sent: {because} may not \
+             have finished, and {engine} must ask before changing {about} again. Press Send \
+             again; if it still isn't sent, pick {manual} in Mode, then press Send."
+        ),
     }
 }
 
@@ -210,9 +233,44 @@ fn notice(c: &Conversation) -> Vec<Value> {
     let Some(n) = &c.notice else {
         return vec![];
     };
-    let words = notice_words(n, &c.engine);
+    // (#2117 slice 5) The Mode is kept by id, and named as the engine names it now.
+    let named = match n {
+        Notice::AsksFirst {
+            because,
+            about,
+            back,
+        } => Notice::AsksFirst {
+            because: because.clone(),
+            about: about.clone(),
+            back: c.mode_shown(back),
+        },
+        Notice::ModeBack { back } => Notice::ModeBack {
+            back: c.mode_shown(back),
+        },
+        Notice::BackFailed { back } => Notice::BackFailed {
+            back: c.mode_shown(back),
+        },
+        other => other.clone(),
+    };
+    let words = notice_words(&named, &c.engine);
     if !n.pauses() {
-        return vec![label("wb-notice", words)];
+        // (#2117 slice 5) The lines about Manual and the Mode coming back are announced.
+        let mut line = match n {
+            Notice::AsksFirst { .. } | Notice::AskFailed { .. } | Notice::BackFailed { .. } => {
+                toned("wb-notice", words, "attention")
+            }
+            _ => label("wb-notice", words),
+        };
+        if matches!(
+            n,
+            Notice::AsksFirst { .. }
+                | Notice::ModeBack { .. }
+                | Notice::BackFailed { .. }
+                | Notice::AskFailed { .. }
+        ) {
+            line["props"]["live"] = json!(true);
+        }
+        return vec![line];
     }
     vec![with_children(
         node("column", "wb-notice-card", json!({})),
@@ -691,6 +749,7 @@ fn card(
     closed: bool,
     c: &Conversation,
     open: Option<&crate::outcome::Open>,
+    again: Option<&crate::outcome::Again>,
 ) -> Value {
     let t = &a.tool;
     let mut kids = vec![match open {
@@ -701,6 +760,16 @@ fn card(
         ),
         None => label(format!("{id}-title"), step_words(t)),
     }];
+    // (#2117 slice 5) A card about a step that may not have finished says so and what was asked
+    // last time, before the card of this time.
+    if let Some(g) = again {
+        kids.push(toned(
+            format!("{id}-again"),
+            crate::outcome::words::again_line(g.last.class),
+            "attention",
+        ));
+        kids.push(last_time(id, g, c));
+    }
     match a.card() {
         Card::File => {
             // (#2117) Where the change goes, before Allow: the project and the path in it.
@@ -770,11 +839,27 @@ fn card(
     };
     match answer {
         None => {
-            let buttons = a
-                .options
-                .iter()
-                .enumerate()
-                .map(|(i, o)| button(format!("{id}-o{i}"), words(o)))
+            // Allow and Deny only on a card that asks again: never an "always" option.
+            let shown: Vec<usize> = match again {
+                Some(_) => crate::outcome::once_options(a),
+                None => (0..a.options.len()).collect(),
+            };
+            if let Some((g, w)) = again.and_then(|g| g.why.as_ref().map(|w| (g, w))) {
+                kids.push(label(
+                    format!("{id}-why"),
+                    crate::outcome::words::again_why(g.last.class, w.mode.as_deref(), w.always),
+                ));
+            }
+            if again.is_some() && shown.is_empty() {
+                kids.push(toned(
+                    format!("{id}-nobuttons"),
+                    crate::outcome::words::no_buttons(&c.engine),
+                    "attention",
+                ));
+            }
+            let buttons = shown
+                .into_iter()
+                .map(|i| button(format!("{id}-o{i}"), words(&a.options[i])))
                 .collect();
             kids.push(with_children(
                 node("row", format!("{id}-buttons"), json!({})),
@@ -821,6 +906,99 @@ fn card(
         }
     }
     with_children(node("column", id, json!({})), kids)
+}
+
+/// The "Last time" block of a card that asks again: the step as it was asked, with its target
+/// and arguments (a command in mono, a change's diff cut to its first lines).
+fn last_time(id: &str, g: &crate::outcome::Again, c: &Conversation) -> Value {
+    use crate::outcome::Class;
+    let folder = c.folder.display().to_string();
+    let project = visible::cut(&visible::one_line(&file_name(&folder)), 120);
+    let t = &g.last.tool;
+    let paths = t.paths();
+    let shown = |p: &str| {
+        let rel = below(&folder, p).unwrap_or(p);
+        visible::cut(
+            &visible::one_line(&hideout_acp::mask_text(rel)),
+            hideout_acp::model::SHOWN_LINE,
+        )
+    };
+    let inside = |p: &str| below(&folder, p).is_some();
+    let chose = g
+        .last
+        .chose
+        .as_ref()
+        .map(|w| format!(" (you chose {w})"))
+        .unwrap_or_default();
+    let mut kids = vec![label(
+        format!("{id}-last-label"),
+        crate::outcome::words::LAST_TIME,
+    )];
+    let at = |ps: &[String]| {
+        ps.first()
+            .map(|p| {
+                let more = ps.len() - 1;
+                let tail = if more == 0 {
+                    String::new()
+                } else if more == 1 {
+                    " and 1 more file".to_string()
+                } else {
+                    format!(" and {more} more files")
+                };
+                let place = if inside(p) {
+                    format!(" in {project}")
+                } else {
+                    String::new()
+                };
+                (format!("{}{tail}", shown(p)), place)
+            })
+            .unwrap_or_default()
+    };
+    match g.last.class {
+        Class::Command => {
+            kids.push(label(
+                format!("{id}-last-what"),
+                crate::outcome::words::last_run(&project),
+            ));
+            let cmd = t
+                .shown_command(SHOWN_COMMAND)
+                .unwrap_or_else(|| step_words(t));
+            kids.push(node(
+                "text",
+                format!("{id}-last-command"),
+                json!({"text": cmd, "mono": true}),
+            ));
+        }
+        class => {
+            let words = match class {
+                Class::Move if paths.len() == 2 => {
+                    let place = if inside(&paths[0]) {
+                        format!(" in {project}")
+                    } else {
+                        String::new()
+                    };
+                    format!("Move {} to {}{place}", shown(&paths[0]), shown(&paths[1]))
+                }
+                Class::Delete => {
+                    let (what, place) = at(&paths);
+                    format!("Delete {what}{place}")
+                }
+                _ => {
+                    let (what, place) = at(&paths);
+                    format!("Changes to {what}{place}")
+                }
+            };
+            kids.push(node(
+                "text",
+                format!("{id}-last-what"),
+                json!({"text": format!("{words}{chose}"), "mono": true}),
+            ));
+            for (i, d) in t.shown_diffs().iter().take(3).enumerate() {
+                kids.push(diff_node(format!("{id}-last-d{i}"), d));
+            }
+        }
+    }
+    with_children(node("column", format!("{id}-last"), json!({})), kids)
 }
 
 fn plan_block(id: &str, entries: &[hideout_acp::model::PlanEntry]) -> Value {
@@ -1141,7 +1319,16 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 Item::Approval { approval, answer } => {
                     // A step with no line of its own is named by its card.
                     let named = open_at(&approval.tool.id).filter(|o| o.line.is_none());
-                    kids.push(card(&id, approval, answer.as_ref(), closed, c, named))
+                    let again = c.again.get(&(n, i));
+                    kids.push(card(
+                        &id,
+                        approval,
+                        answer.as_ref(),
+                        closed,
+                        c,
+                        named,
+                        again,
+                    ))
                 }
                 Item::Mode(m) => kids.push(label(id.clone(), format!("Mode: {}", c.mode_name(m)))),
             }
@@ -1208,6 +1395,16 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         }
     }
     kids.extend(notice(c));
+    // (#2117 slice 5) The files a message asks Claude about again are being read before it goes.
+    if let Some(files) = &c.send_checking {
+        let mut line = toned(
+            "wb-send-check",
+            crate::outcome::words::checking(files),
+            "off",
+        );
+        line["props"]["live"] = json!(true);
+        kids.push(line);
+    }
     if let Some(note) = &c.route_note {
         kids.push(toned("wb-route-note", note.clone(), "off"));
     }

@@ -20,6 +20,8 @@
 //! | `ended` | in | (the engine's process ended) |
 //! | `undo`, `redo` | out | `tool`, `path`: the user undid (or redid) Claude's edit to that file (A3 S4) |
 //! | `outcome` | out | `tool`, `state` (`unknown`, `done`, `not_done`, `unreadable`, `gone`), `why`, `at`: what the file check found for a step that was running when Hideout closed, written when the result changed (#2117) |
+//! | `guard` | out | `back`: the Mode to give back once the card that asks again is answered, `name`: its name as the engine gave it (none: nothing to give back; cleared when an engine opens); written when a message went out in Manual in its place (#2117 slice 5) |
+//! | `guard_clear` | out | `tool`, `why` (`answered`, `done`, `not_done`, `dismissed`): Hideout no longer asks again about that step (#2117 slice 5) |
 //! | `note` | out | `text`: the note the next message to Claude started with, after an Undo (A3 S4) |
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
@@ -118,6 +120,18 @@ pub fn note_line(text: &str, tools: &[String], counted: &[String]) -> Value {
         l["counted"] = json!(counted);
     }
     l
+}
+
+/// A message went out in Manual in place of the user's Mode `back`, which comes back once the
+/// card that asks again is answered (#2117 slice 5); with none, there is nothing to give back.
+pub fn guard_line(back: Option<&str>, name: Option<&str>) -> Value {
+    json!({"dir": "out", "kind": "guard", "back": back, "name": name})
+}
+
+/// Hideout no longer asks again about step `tool`: its card was answered (`answered`), or a
+/// check found the change there (`done`) or not made (`not_done`) (#2117 slice 5).
+pub fn guard_clear_line(tool: &str, why: &str) -> Value {
+    json!({"dir": "out", "kind": "guard_clear", "tool": tool, "why": why})
 }
 
 /// An update a load replayed that the transcript lacked.
@@ -243,6 +257,18 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
                     }
                 }
             }
+            (Some("out"), "guard") => {
+                c.back = l["back"].as_str().map(str::to_string);
+                c.back_name = c
+                    .back
+                    .as_ref()
+                    .and_then(|_| l["name"].as_str().map(str::to_string));
+            }
+            (Some("out"), "guard_clear") => {
+                if let Some(t) = l["tool"].as_str() {
+                    c.cleared.insert(t.to_string());
+                }
+            }
             (Some("out"), "outcome") => {
                 if let Some((tool, k)) = crate::outcome::Checked::from_line(l) {
                     c.outcomes.insert(tool, k);
@@ -301,6 +327,11 @@ pub struct Carried {
     /// Turns let go of.
     turns: usize,
     pick: Option<String>,
+    /// (#2117 slice 5) What the part before kept about steps asked about again: the Mode to give
+    /// back, the steps cleared, the results of the file checks.
+    back: Option<(String, Option<String>)>,
+    cleared: std::collections::HashSet<String>,
+    outcomes: std::collections::HashMap<String, crate::outcome::Checked>,
 }
 
 impl Carried {
@@ -337,6 +368,22 @@ impl Carried {
                 if let Some(m) = l["mode"].as_str() {
                     self.pick = Some(m.to_string());
                     self.thread.mode = self.pick.clone();
+                    self.back = None;
+                }
+            }
+            "guard" if out => {
+                self.back = l["back"]
+                    .as_str()
+                    .map(|b| (b.to_string(), l["name"].as_str().map(str::to_string)));
+            }
+            "guard_clear" if out => {
+                if let Some(t) = l["tool"].as_str() {
+                    self.cleared.insert(t.to_string());
+                }
+            }
+            "outcome" if out => {
+                if let Some((tool, k)) = crate::outcome::Checked::from_line(l) {
+                    self.outcomes.insert(tool, k);
                 }
             }
             "update" => {
@@ -409,6 +456,13 @@ impl Carried {
         if let Some(m) = &self.pick {
             c.picked_mode(m);
         }
+        if let Some((b, name)) = &self.back {
+            c.back = Some(b.clone());
+            c.back_name = name.clone();
+        }
+        c.cleared.extend(self.cleared.iter().cloned());
+        c.outcomes
+            .extend(self.outcomes.iter().map(|(t, k)| (t.clone(), *k)));
         c.thread.mode = self.thread.mode.clone();
     }
 }
@@ -584,5 +638,45 @@ mod tests {
             0,
             "the card was answered no for the user"
         );
+    }
+
+    /// (#2117 slice 5) A record read from partway keeps the Mode to give back, the steps whose
+    /// asking ended, and a user's own pick after the guard.
+    #[test]
+    fn a_cut_record_keeps_what_it_says_about_steps_asked_about_again() {
+        use crate::store::Store;
+        let root = crate::store::tests::scratch("carried-guard");
+        let mut st = Store::open(&root).0;
+        let id = "0a1b2c3d4e5f60718293a4b5c6d7e8f8";
+        let end = || end_line(&TurnEnd::Stopped("end_turn".into()));
+        let events = [
+            opened_line("s", "new", Some("default")),
+            prompt_line("one"),
+            guard_line(Some("acceptEdits"), Some("Accept edits")),
+            guard_clear_line("t1", "dismissed"),
+            end(),
+            prompt_line("two"),
+            end(),
+            prompt_line("three"),
+            end(),
+        ];
+        for e in &events {
+            st.append(id, e).unwrap();
+        }
+        let read = |st: &Store| {
+            let mut c = Conversation::new(PathBuf::from("C:\\dev\\den"), "Claude", "default");
+            fold_record(&mut c, &st.read_record(id).unwrap());
+            c
+        };
+        let whole = read(&st);
+        assert_eq!(whole.back.as_deref(), Some("acceptEdits"));
+        let text = std::fs::read_to_string(st.transcript(id)).unwrap();
+        let at = text.find(r#""text":"three""#).unwrap();
+        st.set_record_limit((text.len() - text[..at].rfind('\n').unwrap() - 1) as u64);
+        let c = read(&st);
+        assert!(c.cut);
+        assert_eq!(c.back.as_deref(), Some("acceptEdits"));
+        assert_eq!(c.back_name.as_deref(), Some("Accept edits"));
+        assert!(c.cleared.contains("t1"));
     }
 }

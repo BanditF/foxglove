@@ -1272,3 +1272,272 @@ fn the_page_says_claude_is_told_only_of_a_step_the_note_names() {
     assert!(line(&c, 0).ends_with("Claude is told not to make it again."));
     assert!(line(&c, 6).ends_with("is there."));
 }
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 5) The step that is asked about again, and the card that asks.
+
+use hideout_acp::model::Approval;
+use hideout_workbench::outcome::{again_for, guards, once_options};
+
+fn options() -> serde_json::Value {
+    json!([
+        {"optionId": "r2", "name": "Never allow", "kind": "reject_always"},
+        {"optionId": "a2", "name": "Always allow edits", "kind": "allow_always"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"},
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"}
+    ])
+}
+
+fn edit_card(id: &str, path: &str) -> Approval {
+    Approval::parse(
+        &json!({"toolCall": {"toolCallId": id, "title": "Write", "kind": "edit",
+                    "content": [{"type": "diff", "path": path, "oldText": null, "newText": "x"}]},
+                "options": options()}),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_step_is_asked_about_again_until_a_card_a_check_or_nothing_clears_it() {
+    let (id, kind, title, extra) = edit_of("C:\\dev\\P1\\src\\hello.txt");
+    let mut c = interrupted(&[
+        (id, kind, title, extra),
+        (
+            "t2",
+            "execute",
+            "Run npm test",
+            json!({"rawInput": {"command": "npm test"}}),
+        ),
+        ("t3", "read", "Read a.txt", json!({})),
+    ]);
+    let g = guards(&c);
+    assert_eq!(
+        g.iter()
+            .map(|g| g.open.tool.id.as_str())
+            .collect::<Vec<_>>(),
+        ["t1", "t2"],
+        "a change and a command, never a read"
+    );
+    // A check that finds the change there, or not made, ends it; so does an answer.
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(guards(&c).len(), 1);
+    c.cleared.insert("t2".into());
+    assert!(guards(&c).is_empty());
+    // An unknown or unreadable result keeps it, whatever the time.
+    let mut c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    for v in [Verdict::Unknown, Verdict::Unreadable, Verdict::Gone] {
+        set(&mut c, "t1", v);
+        assert_eq!(guards(&c).len(), 1, "{v:?}");
+    }
+    // A turn that ended any other way has none.
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let lines = [
+        json!({"dir": "out", "kind": "prompt", "text": "Go"}),
+        json!({"dir": "in", "kind": "update", "update": {"sessionUpdate": "tool_call",
+               "toolCallId": "t1", "title": "Write", "kind": "edit", "status": "in_progress"}}),
+        json!({"dir": "in", "kind": "turn_end", "end": {"Stopped": "cancelled"}}),
+    ];
+    hideout_workbench::transcript::fold(&mut c, &lines);
+    assert!(guards(&c).is_empty());
+}
+
+#[test]
+fn a_card_asks_again_only_for_the_same_target_however_the_path_is_written() {
+    let c = interrupted(&[edit_of("C:\\dev\\P1\\src\\hello.txt")]);
+    for same in [
+        "C:\\dev\\P1\\src\\hello.txt",
+        "c:/dev/p1/SRC/Hello.TXT",
+        "src\\hello.txt",
+        "\\\\?\\C:\\dev\\P1\\src\\hello.txt",
+    ] {
+        let a = again_for(&c, &edit_card("n1", same));
+        assert_eq!(a.map(|a| a.guards), Some(vec!["t1".to_string()]), "{same}");
+    }
+    // Another file name is another file. The same name in another folder asks again too (a
+    // fallback that may ask once too often, never too seldom; "Don't ask about this again"
+    // ends it).
+    assert!(again_for(&c, &edit_card("t1", "C:\\dev\\P1\\src\\other.txt")).is_none());
+    assert!(again_for(&c, &edit_card("t1", "C:\\dev\\P2\\src\\hello.txt")).is_some());
+    // A command card is another target than a file.
+    let cmd = Approval::parse(
+        &json!({"toolCall": {"toolCallId": "n2", "title": "Run hello", "kind": "execute",
+                    "rawInput": {"command": "hello"}}, "options": options()}),
+        None,
+    )
+    .unwrap();
+    assert!(again_for(&c, &cmd).is_none());
+}
+
+#[test]
+fn a_command_asks_again_only_for_the_same_command_in_the_same_folder() {
+    let c = interrupted(&[(
+        "t1",
+        "execute",
+        "Run npm test",
+        json!({"rawInput": {"command": "npm test"}}),
+    )]);
+    let card = |cmd: &str| {
+        Approval::parse(
+            &json!({"toolCall": {"toolCallId": "n1", "title": "Run", "kind": "execute",
+                        "rawInput": {"command": cmd}}, "options": options()}),
+            None,
+        )
+        .unwrap()
+    };
+    assert!(again_for(&c, &card("npm test")).is_some());
+    // Runs of spaces count as one when nothing in the command could make them matter...
+    assert!(again_for(&c, &card("npm  test")).is_some());
+    // ...and exactly as written when a quote is in it.
+    let q = interrupted(&[(
+        "t1",
+        "execute",
+        "Run echo",
+        json!({"rawInput": {"command": "echo \"a  b\""}}),
+    )]);
+    assert!(again_for(&q, &card("echo \"a b\"")).is_none());
+    assert!(again_for(&c, &card("npm run test")).is_none());
+}
+
+#[test]
+fn a_card_that_asks_again_offers_allow_then_deny_and_never_an_always_option() {
+    let a = edit_card("n1", "C:\\x.txt");
+    // The engine sent four, in its own order, the always ones first.
+    let picked = once_options(&a);
+    assert_eq!(
+        picked
+            .iter()
+            .map(|i| a.options[*i].id.as_str())
+            .collect::<Vec<_>>(),
+        ["a1", "r1"]
+    );
+    // With no once option of a kind, that button is not made up.
+    let only = Approval::parse(
+        &json!({"toolCall": {"toolCallId": "n1", "title": "Write", "kind": "edit"},
+                "options": [{"optionId": "a2", "name": "Always", "kind": "allow_always"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(once_options(&only), [1]);
+}
+
+#[test]
+fn what_was_chosen_before_decides_whether_the_card_says_why() {
+    let mut c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    let a = edit_card("n1", "C:\\dev\\P1\\a.txt");
+    assert!(
+        again_for(&c, &a).unwrap().why.is_none(),
+        "no card, no Mode kept"
+    );
+    c.back = Some("acceptEdits".into());
+    let why = again_for(&c, &a).unwrap().why.unwrap();
+    assert_eq!(why.mode.as_deref(), Some("acceptEdits"));
+    c.back = None;
+    c.user_mode = Some("auto".into());
+    assert!(again_for(&c, &a).unwrap().why.is_some());
+    // Planning changes nothing, so it is no reason; Manual asks anyway.
+    c.user_mode = Some("plan".into());
+    assert!(again_for(&c, &a).unwrap().why.is_none());
+    c.user_mode = Some("default".into());
+    assert!(again_for(&c, &a).unwrap().why.is_none());
+    // The words name the Mode the user chose, and Always allow only when that was it.
+    let class = Class::File;
+    assert!(words::again_why(class, Some("Auto"), false).contains("You chose Auto before."));
+    assert!(!words::again_why(class, Some("Auto"), false).contains("Always allow"));
+    assert!(words::again_why(class, None, true).contains("Always allow"));
+}
+
+#[test]
+fn the_words_of_asking_again_hold_no_word_the_user_does_not_know() {
+    use hideout_workbench::conversation::Notice;
+    use hideout_workbench::page::notice_words;
+    let mut all = vec![
+        words::LAST_TIME.to_string(),
+        words::not_manual("Claude", "Manual"),
+        words::no_buttons("Claude"),
+        words::DISMISS.to_string(),
+        words::checking("a.txt"),
+        words::last_run("P1"),
+    ];
+    for class in [Class::File, Class::Move, Class::Delete, Class::Command] {
+        all.push(words::again_line(class));
+        all.push(words::again_why(class, Some("Accept edits"), true));
+        for n in [1, 2] {
+            all.push(words::because_of(Some("a.txt"), class, n));
+            all.push(words::about_of(Some("a.txt"), n));
+        }
+        all.push(words::because_of(None, class, 1));
+        all.push(words::about_of(None, 1));
+    }
+    for n in [
+        Notice::AsksFirst {
+            because: words::because_of(Some("a.txt"), Class::File, 1),
+            about: "a.txt".into(),
+            back: "Accept edits".into(),
+        },
+        Notice::ModeBack {
+            back: "Accept edits".into(),
+        },
+        Notice::BackFailed {
+            back: "Accept edits".into(),
+        },
+        Notice::AskFailed {
+            because: "the last command".into(),
+            about: "that command".into(),
+            manual: "Manual".into(),
+        },
+    ] {
+        all.push(notice_words(&n, "Claude"));
+    }
+    for s in all {
+        let lower = s.to_lowercase();
+        for bad in [
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "hub",
+            "lm studio",
+            "vram",
+        ] {
+            assert!(!lower.contains(bad), "{bad} in {s}");
+        }
+        assert!(!s.contains('\n') && s.trim() == s, "{s:?}");
+    }
+}
+
+#[test]
+fn another_spelling_of_the_same_place_asks_again() {
+    let c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    for spelling in [
+        "C:\\dev\\P1\\sub\\..\\a.txt",
+        "C:\\dev\\P1\\.\\a.txt",
+        "C:/dev/P1/a.txt",
+        "C:\\dev\\P1\\a.txt.",
+        "C:\\dev\\P1\\a.txt ",
+        "\\\\?\\C:\\dev\\P1\\a.txt",
+        "c:\\DEV\\p1\\A.TXT",
+    ] {
+        assert!(
+            again_for(&c, &edit_card("n1", spelling)).is_some(),
+            "{spelling}"
+        );
+    }
+    // A file of another name is another file.
+    assert!(again_for(&c, &edit_card("n1", "C:\\dev\\P1\\b.txt")).is_none());
+}
+
+#[test]
+fn an_open_changing_step_with_no_target_still_guards() {
+    let c = interrupted(&[("t1", "edit", "Edit the notes", json!({}))]);
+    let g = guards(&c);
+    assert_eq!(g.len(), 1);
+    assert!(g[0].open.tool.id == "t1");
+}

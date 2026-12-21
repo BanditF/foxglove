@@ -73,6 +73,24 @@ pub enum Notice {
     ModelRestored { left: String, back: String },
     /// The engine moved to model `left` and refused to go back to `back`: Send is paused.
     ModelStuck { left: String, back: String },
+    /// (#2117 slice 5) The message went out in Manual because the last change (`because`) may
+    /// not have finished; the user's Mode `back` returns after the card about `about`.
+    AsksFirst {
+        because: String,
+        about: String,
+        back: String,
+    },
+    /// (#2117 slice 5) The card was answered (or the reply ended): the user's Mode is back.
+    ModeBack { back: String },
+    /// (#2117 slice 5) The user's Mode could not be set again: it stays Manual.
+    BackFailed { back: String },
+    /// (#2117 slice 5) The engine would not switch to Manual, so the message was not sent.
+    AskFailed {
+        because: String,
+        about: String,
+        /// The safe Mode's name as the engine gives it.
+        manual: String,
+    },
 }
 
 impl Notice {
@@ -157,6 +175,22 @@ pub struct Conversation {
     pub told: std::collections::HashSet<String>,
     /// Of those, the steps the note only counted ("2 more steps were running"), not named.
     pub counted: std::collections::HashSet<String>,
+    /// (#2117 slice 5) Steps Hideout no longer asks again about, by tool call id: read from the
+    /// transcript's `guard_clear` lines, and set as each is written.
+    pub cleared: std::collections::HashSet<String>,
+    /// (#2117 slice 5) The user's Mode to give back once the card that asks again is answered
+    /// (or the reply ends): set when a message went out in Manual in its place. Read from the
+    /// transcript's `guard` line, so it survives a restart; any Mode pick ends it.
+    pub back: Option<String>,
+    /// The name the engine gave that Mode, kept with it (the engine may not be open yet).
+    pub back_name: Option<String>,
+    /// While the message waits for the files it asks about again to be read: what is read.
+    /// Never saved.
+    pub send_checking: Option<String>,
+    /// (#2117 slice 5) The cards that ask again, by (turn, item): what was asked last time.
+    /// Decided when the card comes, from the thread and these fields, so a transcript read
+    /// back draws the same.
+    pub again: HashMap<(usize, usize), crate::outcome::Again>,
     /// Open steps a check is reading the files of now. Never saved.
     pub checking: std::collections::HashSet<String>,
     /// Open steps whose Check again found what was said before: the line says so. Never saved.
@@ -215,6 +249,11 @@ impl Conversation {
             outcomes: HashMap::new(),
             told: Default::default(),
             counted: Default::default(),
+            cleared: Default::default(),
+            back: None,
+            back_name: None,
+            send_checking: None,
+            again: HashMap::new(),
             checking: Default::default(),
             rechecked: Default::default(),
             pressed: Default::default(),
@@ -429,6 +468,9 @@ impl Conversation {
 
     /// The user's mode pick was accepted by the engine.
     pub fn picked_mode(&mut self, id: &str) {
+        // A pick is the user's own Mode: nothing is left to give back.
+        self.back = None;
+        self.back_name = None;
         self.user_mode = (id != self.safe_mode).then(|| id.to_string());
         self.set_current_mode(id);
     }
@@ -438,6 +480,39 @@ impl Conversation {
             m.current = id.to_string();
         }
         self.thread.mode = Some(id.to_string());
+    }
+
+    /// Whether Mode `id` lets Claude change things without asking (accept edits, auto, bypass):
+    /// not the safe Mode, and not planning, which changes nothing.
+    pub fn changes_without_asking(&self, id: &str) -> bool {
+        id != self.safe_mode && id != "plan"
+    }
+
+    /// A Mode's name as shown: the engine's own, or the one saved with the conversation while
+    /// the engine is not open yet.
+    pub fn mode_shown(&self, id: &str) -> String {
+        if self.modes.is_none() && self.back.as_deref() == Some(id) {
+            if let Some(n) = &self.back_name {
+                return n.clone();
+            }
+        }
+        self.mode_name(id)
+    }
+
+    /// The notice about Manual and the Mode coming back goes (the user moved the Mode, the
+    /// reply ended or was stopped, nothing is asked about any more).
+    pub fn clear_asks_notice(&mut self) {
+        if matches!(
+            self.notice,
+            Some(
+                Notice::AsksFirst { .. }
+                    | Notice::ModeBack { .. }
+                    | Notice::BackFailed { .. }
+                    | Notice::AskFailed { .. }
+            )
+        ) {
+            self.notice = None;
+        }
     }
 
     /// The mode the conversation should be in: the user's pick, else the safe mode.
@@ -538,7 +613,13 @@ impl Conversation {
                     .and_then(|id| self.thread.tool(id));
                 if let Some(a) = Approval::parse(params, known) {
                     self.tickets.insert(*ticket, a.tool.id.clone());
+                    // (#2117 slice 5) A card about a step that may not have finished asks again.
+                    let again = crate::outcome::again_for(self, &a);
                     self.thread.approval(a);
+                    if let (Some(again), Some(turn)) = (again, self.thread.turns.last()) {
+                        let at = (self.thread.turns.len() - 1, turn.items.len() - 1);
+                        self.again.insert(at, again);
+                    }
                 }
             }
             EngineEvent::PermissionExpired { session, ticket } if mine(session) => {

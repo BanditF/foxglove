@@ -1235,6 +1235,14 @@
                 "label": "Check again",
                 "focus_after": "t0-2-o-line"
               }
+            },
+            {
+              "type": "button",
+              "id": "t0-2-o-dismiss",
+              "props": {
+                "label": "Don't ask about this again",
+                "focus_after": "t0-2-o-line"
+              }
             }
           ]
         },
@@ -1340,6 +1348,14 @@
               "id": "t0-0-o-folder",
               "props": {
                 "label": "Show folder",
+                "focus_after": "t0-0-o-line"
+              }
+            },
+            {
+              "type": "button",
+              "id": "t0-0-o-dismiss",
+              "props": {
+                "label": "Don't ask about this again",
                 "focus_after": "t0-0-o-line"
               }
             }

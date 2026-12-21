@@ -3842,10 +3842,15 @@ fn check_again_says_the_result_and_marks_a_repeat_and_done_brings_undo() {
     assert_eq!(text_of(&t, "t0-2"), "Changes to hello.txt");
     assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
     assert!(find(&t, "t0-2-o-check").is_none());
+    // (#2117 slice 5) The result, and the line that ends the asking again about the step.
     assert_eq!(
         lines(&a, &id).len(),
-        was + 1,
-        "a changed result is one line"
+        was + 2,
+        "a changed result is one line, and the one that ends the asking again"
+    );
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "done".to_string())]
     );
     let states: Vec<_> = outcome_lines(&a, &id)
         .iter()
@@ -4752,6 +4757,1127 @@ fn past_six_steps_the_rest_are_counted_and_the_page_says_told_only_of_those_name
     assert!(
         said[6].ends_with("the change is there."),
         "the counted step isn't named"
+    );
+    a.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 5) A step that may not have finished is asked about again: the next message goes
+// out in Manual, the card says what was asked last time and offers Allow and Deny only, and
+// the user's Mode comes back once it is answered. The fake agent asks for the change whatever
+// the Mode, as an engine with a rule it kept would not; Hideout never says yes by itself.
+
+/// The app again on `w`'s store, the engine playing `turns`, the conversation `id` opened and
+/// (`checked`) the file check's result waited for.
+fn reopen_with(w: &World, id: &str, name: &str, turns: Vec<Vec<Step>>, checked: bool) -> Service {
+    let sc = scenario(turns);
+    let mut a = app(w, name, &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    if checked {
+        until(&mut a, "the check", |a| {
+            a.conversation(id)
+                .is_some_and(|c| c.outcomes.contains_key("t-write"))
+        });
+    }
+    a
+}
+
+fn pick_mode(a: &mut Service, id: &str, name: &str) {
+    let out = hub(a, event(id, "wb-mode", "change", json!(name)));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+}
+
+/// The node id (without its suffix) of the card that asks again on the page, if one is drawn.
+fn again_card(a: &Service, id: &str) -> Option<String> {
+    let mut ids = Vec::new();
+    ids_of(&tree(a, id), &mut ids);
+    ids.iter()
+        .find_map(|i| i.strip_suffix("-again").map(str::to_string))
+}
+
+/// Every card that asks again on the page.
+fn again_cards(a: &Service, id: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    ids_of(&tree(a, id), &mut ids);
+    ids.iter()
+        .filter_map(|i| i.strip_suffix("-again").map(str::to_string))
+        .collect()
+}
+
+/// The labels of the buttons of card `card`.
+fn card_buttons(a: &Service, id: &str, card: &str) -> Vec<String> {
+    let t = tree(a, id);
+    find(&t, &format!("{card}-buttons"))
+        .map(|b| {
+            b["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| c["props"]["label"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn mode_lines(a: &Service, id: &str) -> Vec<String> {
+    lines(a, id)
+        .iter()
+        .filter(|l| l["kind"] == "mode")
+        .map(|l| l["mode"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn guard_clears(a: &Service, id: &str) -> Vec<(String, String)> {
+    lines(a, id)
+        .iter()
+        .filter(|l| l["kind"] == "guard_clear")
+        .map(|l| {
+            (
+                l["tool"].as_str().unwrap_or_default().to_string(),
+                l["why"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Every text of the nodes of `t` whose id ends with one of `suffixes`.
+fn texts_ending(t: &Value, suffixes: &[&str]) -> Vec<String> {
+    let mut all = Vec::new();
+    walk(t, &mut all);
+    all.iter()
+        .filter(|n| {
+            n["id"]
+                .as_str()
+                .is_some_and(|i| suffixes.iter().any(|s| i.ends_with(s)))
+        })
+        .filter_map(|n| {
+            let p = &n["props"];
+            p["text"]
+                .as_str()
+                .or_else(|| p["label"].as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// A reopened conversation whose step may not have finished (hello.txt matches neither), with
+/// an engine that plays `turns`: after two messages the second one asks to write hello.txt.
+fn asks_again_world(name: &str) -> (World, String) {
+    let (w, a, id) = open_step_after(name, file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+    });
+    drop(a);
+    (w, id)
+}
+
+#[test]
+fn after_an_unknown_change_the_next_message_goes_out_in_manual_and_the_mode_comes_back() {
+    let (w, id) = asks_again_world("again-mode");
+    let file = w.den.join("hello.txt");
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "again",
+        vec![
+            vec![Step::EchoMode],
+            vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+            vec![Step::EchoMode],
+        ],
+        true,
+    );
+    // The first message: the engine starts in Manual; nothing needs switching, nothing is said.
+    assert_eq!(got(&mut a, &id, "Hi", 1), "mode: default");
+    assert!(find(&tree(&a, &id), "wb-notice").is_none());
+    // The user picks Accept edits: Claude would now change files without asking.
+    pick_mode(&mut a, &id, "Accept edits");
+    assert_eq!(
+        a.store().get(&id).unwrap().user_mode.as_deref(),
+        Some("acceptEdits")
+    );
+    let before = lines(&a, &id).len();
+    send(&mut a, &id, "Again");
+    // Manual is set before the prompt goes, and the Mode to give back is kept with the
+    // conversation.
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let l = lines(&a, &id);
+    let first_new = l[before..]
+        .iter()
+        .map(|x| x["kind"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        &first_new[..3],
+        ["mode", "guard", "prompt"],
+        "{first_new:?}"
+    );
+    assert_eq!(l[before]["mode"], "default");
+    assert_eq!(l[before + 1]["back"], "acceptEdits");
+    assert!(reply(&a, &id, 2).contains("mode: default"));
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "wb-notice"),
+        "Claude asks before every change in this reply, because the last change to hello.txt \
+         may not have finished. Mode goes back to Accept edits after you answer about hello.txt. \
+         To stop being asked, press Don't ask about this again under the step."
+    );
+    assert_eq!(find(&t, "wb-notice").unwrap()["props"]["live"], true);
+    // The card: three additions, and Allow and Deny only.
+    let card = again_card(&a, &id).expect("a card that asks again");
+    assert_eq!(
+        text_of(&t, &format!("{card}-again")),
+        "Asking again: Hideout closed while this change was running last time, and it can't \
+         tell whether it finished."
+    );
+    assert_eq!(
+        find(&t, &format!("{card}-again")).unwrap()["props"]["tone"],
+        "attention"
+    );
+    assert_eq!(text_of(&t, &format!("{card}-last-label")), "Last time:");
+    assert_eq!(
+        text_of(&t, &format!("{card}-last-what")),
+        "Changes to hello.txt in fox den (you chose Allow)"
+    );
+    assert!(
+        find(&t, &format!("{card}-last-d0")).is_some(),
+        "the original diff"
+    );
+    assert_eq!(
+        text_of(&t, &format!("{card}-why")),
+        "You chose Accept edits before. Hideout asks this once anyway, because this change \
+         may already have happened."
+    );
+    assert_eq!(card_buttons(&a, &id, &card), ["Allow", "Deny"]);
+    // The card's own title and where line are the ones of any card.
+    assert_eq!(text_of(&t, &format!("{card}-title")), "Write hello.txt");
+    assert_eq!(
+        text_of(&t, &format!("{card}-where")),
+        "In fox den \u{b7} hello.txt"
+    );
+    // The words are the user's own.
+    for w in texts_ending(
+        &t,
+        &["-again", "-last-what", "-last-label", "-why", "wb-notice"],
+    ) {
+        clean(&w);
+    }
+    // The engine's "always" option is not a control of this card (a stale or forged press).
+    let out = hub(
+        &mut a,
+        event(&id, &format!("{card}-o1"), "click", Value::Null),
+    );
+    assert!(answer(&out).get("error").is_some(), "{out:?}");
+    assert!(waiting(&a, &id));
+    assert!(guard_clears(&a, &id).is_empty());
+    // Allow: goes ahead once, and the Mode comes back.
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "answered".to_string())]
+    );
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        a.store().get(&id).unwrap().user_mode.as_deref(),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        text_of(&tree(&a, &id), "wb-notice"),
+        "Mode is back to Accept edits."
+    );
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert!(reply(&a, &id, 2).contains("answer: a1"));
+    // A stale press of the answered card's button records nothing and sends nothing.
+    let n = lines(&a, &id).len();
+    let out = hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    assert!(answer(&out).get("error").is_some(), "{out:?}");
+    assert_eq!(lines(&a, &id).len(), n);
+    // The card keeps what it said, and what was chosen.
+    let t = tree(&a, &id);
+    assert!(find(&t, &format!("{card}-again")).is_some());
+    assert_eq!(text_of(&t, &format!("{card}-answer")), "You chose Allow.");
+    assert!(find(&t, &format!("{card}-buttons")).is_none());
+    // A third message goes as it is: nothing is asked about any more.
+    let n = lines(&a, &id).len();
+    assert_eq!(got(&mut a, &id, "Third", 3), "mode: acceptEdits");
+    assert!(lines(&a, &id)[n..]
+        .iter()
+        .all(|l| l["kind"] != "guard" && l["kind"] != "mode"));
+    // After a restart the same: asked once, answered, and nothing is asked about again.
+    drop(a);
+    let a = reopen_with(&w, &id, "again2", vec![vec![Step::EchoMode]], false);
+    let c = a.conversation(&id).unwrap();
+    assert!(hideout_workbench::outcome::guards(c).is_empty());
+    assert_eq!(c.back, None);
+    let t = tree(&a, &id);
+    let card2 = again_card(&a, &id).expect("the card reads as it did");
+    assert_eq!(card2, card);
+    assert_eq!(
+        text_of(&t, &format!("{card}-last-what")),
+        "Changes to hello.txt in fox den (you chose Allow)"
+    );
+    drop(a);
+}
+
+#[test]
+fn a_mode_saved_with_the_conversation_is_let_go_when_the_engine_opens_after_a_restart() {
+    let (w, id) = asks_again_world("again-restart");
+    let file = w.den.join("hello.txt");
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "r1",
+        vec![vec![Step::EchoMode], vec![Step::EchoMode, Step::Stall]],
+        true,
+    );
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    until(&mut a, "the reply", |a| {
+        reply(a, &id, 2).contains("mode: default")
+    });
+    // Hideout closes in the middle of that reply.
+    drop(a);
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "r2",
+        vec![vec![Step::EchoMode, edit_card(&file), Step::EchoMode]],
+        false,
+    );
+    let c = a.conversation(&id).unwrap();
+    assert_eq!(
+        c.back.as_deref(),
+        Some("acceptEdits"),
+        "kept in the transcript"
+    );
+    assert_eq!(
+        hideout_workbench::outcome::guards(c).len(),
+        1,
+        "and the step still asked about"
+    );
+    // Until the engine opens, the Mode and its name are shown as saved.
+    assert_eq!(c.back_name.as_deref(), Some("Accept edits"));
+    let before = mode_lines(&a, &id);
+    send(&mut a, &id, "Once more");
+    // The engine opens in Manual, as it does for every conversation: the Mode kept for the
+    // engine that ran is not ours to bring back, and the transcript says so.
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let c = a.conversation(&id).unwrap();
+    assert_eq!(c.back, None);
+    assert!(lines(&a, &id)
+        .iter()
+        .any(|l| l["kind"] == "guard" && l["back"].is_null()));
+    let t = tree(&a, &id);
+    assert!(find(&t, "wb-notice").is_none(), "no promise to give back");
+    let card = again_card(&a, &id).unwrap();
+    assert!(find(&t, &format!("{card}-why")).is_none());
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o2"), "click", Value::Null),
+    );
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "answered".to_string())],
+        "Deny also ends the asking"
+    );
+    assert_eq!(mode_lines(&a, &id), before, "no Mode is written by Hideout");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 3));
+    assert!(
+        reply(&a, &id, 3).contains("answer: r1"),
+        "Claude was told no"
+    );
+    a.shutdown();
+}
+
+#[test]
+fn an_always_allow_before_still_asks_once_and_offers_no_always() {
+    let w = world("again-always");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![file_steps(&w)]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    // The user chose the engine's always option.
+    hub(&mut a, event(&id, "t0-0-o1", "click", Value::Null));
+    until(&mut a, "the step running", |a| running(a, &id, "t-write"));
+    drop(a);
+    std::fs::write(&file, "something else").unwrap();
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "ar",
+        vec![vec![Step::EchoMode, edit_card(&file)]],
+        true,
+    );
+    send(&mut a, &id, "Go on");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let t = tree(&a, &id);
+    let card = again_card(&a, &id).unwrap();
+    assert_eq!(
+        text_of(&t, &format!("{card}-last-what")),
+        "Changes to hello.txt in fox den (you chose Always allow edits in this folder)"
+    );
+    assert!(find(&t, &format!("{card}-why")).is_some());
+    assert_eq!(card_buttons(&a, &id, &card), ["Allow", "Deny"]);
+    // No notice about Manual: it was in Manual already, and there is no Mode to give back.
+    assert!(find(&t, "wb-notice").is_none());
+    for o in ["o1", "o3"] {
+        let out = hub(
+            &mut a,
+            event(&id, &format!("{card}-{o}"), "click", Value::Null),
+        );
+        assert!(answer(&out).get("error").is_some(), "{o}: {out:?}");
+    }
+    assert!(waiting(&a, &id));
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 1));
+    // The answer that went to the engine is the once option, never the always one.
+    let answers: Vec<String> = lines(&a, &id)
+        .iter()
+        .filter(|l| l["kind"] == "answer")
+        .map(|l| l["option"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(answers, ["a2", "a1"]);
+    a.shutdown();
+}
+
+#[test]
+fn without_an_earlier_choice_or_mode_the_card_has_no_line_about_why() {
+    let (w, id) = asks_again_world("again-plain");
+    let file = w.den.join("hello.txt");
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "ap",
+        vec![vec![Step::EchoMode, edit_card(&file)]],
+        true,
+    );
+    send(&mut a, &id, "Go on");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let t = tree(&a, &id);
+    let card = again_card(&a, &id).unwrap();
+    assert!(find(&t, &format!("{card}-why")).is_none());
+    assert!(find(&t, &format!("{card}-last")).is_some());
+    // Stop answers the card no without clearing anything: nothing was answered by the user.
+    hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 1));
+    assert!(guard_clears(&a, &id).is_empty());
+    assert_eq!(
+        hideout_workbench::outcome::guards(a.conversation(&id).unwrap()).len(),
+        1
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_card_for_another_file_is_plain_and_the_asking_stays_for_this_one() {
+    let (w, id) = asks_again_world("again-other");
+    let other = w.den.join("other.txt");
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "ao",
+        vec![
+            vec![Step::EchoMode],
+            vec![Step::EchoMode, edit_card(&other), Step::EchoMode],
+        ],
+        true,
+    );
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Other");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(again_card(&a, &id).is_none(), "another file: a plain card");
+    let t = tree(&a, &id);
+    let mut ids = Vec::new();
+    ids_of(&t, &mut ids);
+    let plain = ids
+        .iter()
+        .find(|i| i.ends_with("-buttons") && i.starts_with("t2-"))
+        .unwrap();
+    // The engine's own buttons, always included: this card is not about the step.
+    assert_eq!(
+        card_buttons(&a, &id, plain.strip_suffix("-buttons").unwrap()).len(),
+        4
+    );
+    hub(
+        &mut a,
+        event(
+            &id,
+            &format!("{}-o0", plain.strip_suffix("-buttons").unwrap()),
+            "click",
+            Value::Null,
+        ),
+    );
+    assert!(
+        guard_clears(&a, &id).is_empty(),
+        "another file's answer clears nothing"
+    );
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    // The reply ended with hello.txt still asked about: the Mode is back at its end.
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    assert_eq!(
+        text_of(&tree(&a, &id), "wb-notice"),
+        "Mode is back to Accept edits."
+    );
+    assert_eq!(
+        hideout_workbench::outcome::guards(a.conversation(&id).unwrap()).len(),
+        1
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_command_is_never_checked_so_the_same_command_asks_again() {
+    let (w, a, id) = open_step_world("again-cmd", |_| {
+        vec![
+            command_card("t-write", "npm test"),
+            tool_update(
+                "t-write",
+                "Run npm test",
+                "execute",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    });
+    drop(a);
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "ac",
+        vec![vec![
+            command_card("n1", "npm run build"),
+            command_card("n2", "npm test"),
+        ]],
+        false,
+    );
+    send(&mut a, &id, "Again");
+    until(&mut a, "the first card", |a| waiting(a, &id));
+    // Another command: a plain card. (The engine's second card waits for the first.)
+    assert!(again_card(&a, &id).is_none());
+    let mut ids = Vec::new();
+    ids_of(&tree(&a, &id), &mut ids);
+    let first = ids
+        .iter()
+        .find(|i| i.ends_with("-command") && i.starts_with("t1-"))
+        .unwrap();
+    assert_eq!(text_of(&tree(&a, &id), first), "npm run build");
+    hub(
+        &mut a,
+        event(
+            &id,
+            &format!("{}-o0", first.strip_suffix("-command").unwrap()),
+            "click",
+            Value::Null,
+        ),
+    );
+    until(&mut a, "the second card", |a| {
+        waiting(a, &id) && {
+            let mut ids = Vec::new();
+            ids_of(&tree(a, &id), &mut ids);
+            ids.iter()
+                .any(|i| i.starts_with("t1-") && i.ends_with("-buttons"))
+                && ids
+                    .iter()
+                    .filter(|i| {
+                        i.starts_with("t1-")
+                            && i.ends_with("-command")
+                            && !i.ends_with("-last-command")
+                    })
+                    .count()
+                    == 2
+        }
+    });
+    let t = tree(&a, &id);
+    let card = again_card(&a, &id).expect("the same command asks again");
+    assert_eq!(
+        text_of(&t, &format!("{card}-again")),
+        "Asking again: Hideout closed while this command was running last time, and it can't \
+         tell what it did."
+    );
+    assert_eq!(text_of(&t, &format!("{card}-last-what")), "Run in fox den:");
+    assert_eq!(text_of(&t, &format!("{card}-last-command")), "npm test");
+    assert_eq!(card_buttons(&a, &id, &card), ["Allow", "Deny"]);
+    a.shutdown();
+}
+
+fn command_card(id: &str, command: &str) -> Step {
+    Step::Permission(json!({
+        "toolCall": {"toolCallId": id, "title": format!("Run {command}"), "kind": "execute",
+                     "rawInput": {"command": command}},
+        "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "a2", "name": "Always allow npm", "kind": "allow_always"},
+                    {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}))
+}
+
+#[test]
+fn the_check_before_the_message_goes_stops_the_asking_when_the_file_proves_the_change() {
+    for (name, content, want, note) in [
+        ("again-done", "hello\n", "done", "the change was there"),
+        ("again-undone", "", "not_done", "before your change"),
+    ] {
+        let (w, id) = asks_again_world(name);
+        let file = w.den.join("hello.txt");
+        // The file changed between the opening and the message.
+        let mut a = reopen_with(
+            &w,
+            &id,
+            "ad",
+            vec![vec![Step::EchoPrompt, edit_card(&file)]],
+            true,
+        );
+        assert_eq!(
+            a.conversation(&id).unwrap().outcomes["t-write"].verdict,
+            hideout_workbench::outcome::Verdict::Unknown
+        );
+        if content.is_empty() {
+            std::fs::remove_file(&file).unwrap();
+        } else {
+            std::fs::write(&file, content).unwrap();
+        }
+        send(&mut a, &id, "Go on");
+        until(&mut a, "the card", |a| waiting(a, &id));
+        // The step is settled by what the file says now: no asking again, a plain card.
+        assert_eq!(
+            guard_clears(&a, &id),
+            [("t-write".to_string(), want.to_string())]
+        );
+        assert!(again_card(&a, &id).is_none(), "{name}");
+        assert!(reply(&a, &id, 1).contains(note), "{}", reply(&a, &id, 1));
+        assert!(hideout_workbench::outcome::guards(a.conversation(&id).unwrap()).is_empty());
+        let outs: Vec<Value> = lines(&a, &id)
+            .into_iter()
+            .filter(|l| l["kind"] == "outcome")
+            .collect();
+        assert_eq!(outs.last().unwrap()["state"], want);
+        a.shutdown();
+    }
+}
+
+#[test]
+fn when_the_file_cannot_be_checked_the_message_still_goes_asking_again_and_says_nothing_false() {
+    let (w, id) = asks_again_world("again-unread");
+    let file = w.den.join("hello.txt");
+    let mut a = reopen_with(
+        &w,
+        &id,
+        "au",
+        vec![vec![Step::EchoPrompt, edit_card(&file)]],
+        true,
+    );
+    // Another app holds the file: it can't be read, and that is all that is known.
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    send(&mut a, &id, "Go on");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    drop(held);
+    assert!(again_card(&a, &id).is_some());
+    assert!(guard_clears(&a, &id).is_empty());
+    a.shutdown();
+}
+
+#[test]
+fn an_engine_that_will_not_switch_to_manual_gets_no_message_and_the_text_is_kept() {
+    let (w, id) = asks_again_world("again-refuse");
+    let mut sc = scenario(vec![vec![Step::EchoMode], vec![Step::EchoMode]]);
+    // Opening switches once, the user's pick once; the next switch is refused.
+    sc.set_mode_ok_calls = Some(2);
+    sc.set_mode_error_later = Some(RpcError {
+        code: -32603,
+        message: "no".into(),
+    });
+    let mut a = app(&w, "refuse", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    let before = lines(&a, &id).len();
+    let out = hub(
+        &mut a,
+        event(&id, "wb-composer", "submit", json!("Keep me")),
+    );
+    let e = answer(&out).get("error").expect("a refusal");
+    assert_eq!(
+        e["data"]["reason"],
+        "Claude didn't switch to Manual. Press Send again."
+    );
+    // Nothing was written or sent.
+    assert_eq!(lines(&a, &id).len(), before);
+    assert_eq!(a.conversation(&id).unwrap().thread.turns.len(), 2);
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "wb-notice"),
+        "Claude didn't switch to Manual, so this message wasn't sent: the last change to \
+         hello.txt may not have finished, and Claude must ask before changing hello.txt again. \
+         Press Send again; if it still isn't sent, pick Manual in Mode, then press Send."
+    );
+    assert_eq!(find(&t, "wb-notice").unwrap()["props"]["live"], true);
+    clean(&text_of(&t, "wb-notice"));
+    a.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 5) Review fixes: Plan, the chip and Stop during the wait, the wait's end, the
+// Mode that won't go back, two steps, dismissing, an older turn.
+
+/// `sc` with a Plan Mode in the engine's list.
+fn with_plan(mut sc: Scenario) -> Scenario {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Array(a) => {
+                let extra = a.iter().find_map(|o| {
+                    let key = if o["id"] == "acceptEdits" {
+                        "id"
+                    } else if o["value"] == "acceptEdits" {
+                        "value"
+                    } else {
+                        return None;
+                    };
+                    let mut p = o.clone();
+                    p[key] = json!("plan");
+                    p["name"] = json!("Plan");
+                    Some(p)
+                });
+                if let Some(p) = extra {
+                    a.push(p);
+                }
+                a.iter_mut().for_each(walk);
+            }
+            Value::Object(o) => o.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut sc.session);
+    sc
+}
+
+/// The app on `w`'s store with scenario `sc`, conversation `id` opened.
+fn reopen_sc(w: &World, id: &str, name: &str, sc: &Scenario) -> Service {
+    let mut a = app(w, name, sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    until(&mut a, "the check", |a| {
+        a.conversation(id)
+            .is_some_and(|c| c.outcomes.contains_key("t-write"))
+    });
+    a
+}
+
+fn notice_text(a: &Service, id: &str) -> Option<String> {
+    find(&tree(a, id), "wb-notice").map(|n| n["props"]["text"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn planning_is_left_alone_and_the_message_goes_as_it_is() {
+    let (w, id) = asks_again_world("again-plan");
+    let file = w.den.join("hello.txt");
+    let sc = with_plan(scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]));
+    let mut a = reopen_sc(&w, &id, "plan", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Plan");
+    let before = lines(&a, &id).len();
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let l = lines(&a, &id);
+    assert!(
+        l[before..]
+            .iter()
+            .all(|x| x["kind"] != "mode" && x["kind"] != "guard"),
+        "no Mode switched, nothing kept to give back"
+    );
+    assert!(
+        reply(&a, &id, 2).contains("mode: plan"),
+        "{}",
+        reply(&a, &id, 2)
+    );
+    assert_eq!(a.conversation(&id).unwrap().back, None);
+    assert!(notice_text(&a, &id).is_none());
+    // The card still asks again, with no Always allow.
+    let card = again_card(&a, &id).unwrap();
+    assert!(card_buttons(&a, &id, &card)
+        .iter()
+        .all(|b| !b.contains("Always")));
+    a.shutdown();
+}
+
+#[test]
+fn a_pick_on_the_chip_during_the_reply_or_the_wait_clears_the_line_about_manual() {
+    let (w, id) = asks_again_world("again-chip");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+        vec![Step::EchoMode],
+    ]);
+    let mut a = reopen_sc(&w, &id, "chip", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    // During the wait: the files are being read, and the line says so quietly.
+    assert!(a.conversation(&id).unwrap().send_checking.is_some());
+    assert!(text_of(&tree(&a, &id), "wb-send-check").starts_with("Checking hello.txt"));
+    assert!(notice_text(&a, &id).is_some());
+    pick_mode(&mut a, &id, "Accept edits");
+    assert!(notice_text(&a, &id).is_none(), "the pick replaces the line");
+    assert_eq!(a.conversation(&id).unwrap().back, None);
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(find(&tree(&a, &id), "wb-send-check").is_none());
+    assert!(
+        notice_text(&a, &id).is_none(),
+        "nothing says Manual any more"
+    );
+    // The user's own Mode is not given back by us: only their pick is written.
+    let card = again_card(&a, &id).unwrap();
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_pick_during_the_reply_after_manual_was_set_clears_the_line_too() {
+    let (w, id) = asks_again_world("again-chip2");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]);
+    let mut a = reopen_sc(&w, &id, "chip2", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(notice_text(&a, &id).is_some_and(|t| t.contains("asks before every change")));
+    pick_mode(&mut a, &id, "Accept edits");
+    assert!(notice_text(&a, &id).is_none());
+    assert_eq!(a.conversation(&id).unwrap().back, None);
+    a.shutdown();
+}
+
+#[test]
+fn stop_during_the_wait_gives_the_mode_back_and_clears_the_line() {
+    let (w, id) = asks_again_world("again-stopwait");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]);
+    let mut a = reopen_sc(&w, &id, "sw", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    assert!(a.conversation(&id).unwrap().send_checking.is_some());
+    hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 2));
+    let t = tree(&a, &id);
+    assert!(
+        !notice_text(&a, &id).is_some_and(|n| n.contains("in this reply")),
+        "{:?}",
+        notice_text(&a, &id)
+    );
+    assert!(find(&t, "wb-send-check").is_none());
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    assert_eq!(a.conversation(&id).unwrap().back, None);
+    a.shutdown();
+}
+
+#[test]
+fn a_check_that_takes_too_long_lets_the_message_go_asking_again() {
+    let (w, id) = asks_again_world("again-slow");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]);
+    let mut a = reopen_sc(&w, &id, "slow", &sc);
+    got(&mut a, &id, "Hi", 1);
+    a.set_send_check_limit(Duration::ZERO);
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(again_card(&a, &id).is_some(), "it goes, and asks again");
+    assert!(guard_clears(&a, &id).is_empty());
+    assert!(find(&tree(&a, &id), "wb-send-check").is_none());
+    // The late answer changes nothing.
+    let n = lines(&a, &id).len();
+    a.pump(Duration::from_millis(300));
+    assert_eq!(lines(&a, &id).len(), n);
+    a.shutdown();
+}
+
+#[test]
+fn a_delete_during_the_wait_leaves_nothing_behind() {
+    let (w, id) = asks_again_world("again-delwait");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file)],
+    ]);
+    let mut a = reopen_sc(&w, &id, "dw", &sc);
+    got(&mut a, &id, "Hi", 1);
+    send(&mut a, &id, "Again");
+    assert!(a.conversation(&id).unwrap().send_checking.is_some());
+    hub(
+        &mut a,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    until(&mut a, "the delete", |a| {
+        a.conversation(&id).is_none() && !a.cleaning()
+    });
+    // The check's answer comes after: nothing is written, nothing breaks.
+    a.pump(Duration::from_millis(300));
+    assert!(a.conversation(&id).is_none());
+    a.shutdown();
+}
+
+#[test]
+fn a_mode_that_will_not_go_back_is_said_once_and_the_asking_is_ended() {
+    let (w, id) = asks_again_world("again-noback");
+    let file = w.den.join("hello.txt");
+    let mut sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]);
+    // Opening, the pick and Manual before the message work; the one back refuses.
+    sc.set_mode_ok_calls = Some(3);
+    sc.set_mode_error_later = Some(RpcError {
+        code: -32603,
+        message: "no".into(),
+    });
+    let mut a = reopen_sc(&w, &id, "nb", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let card = again_card(&a, &id).unwrap();
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    until(&mut a, "the notice", |a| {
+        notice_text(a, &id).is_some_and(|t| t.contains("Manual"))
+            && a.conversation(&id).unwrap().back.is_none()
+    });
+    assert!(lines(&a, &id)
+        .iter()
+        .any(|l| l["kind"] == "guard" && l["back"].is_null()));
+    a.shutdown();
+}
+
+/// A card for step `tool` writing `name` in the den.
+fn card_for(tool: &str, path: &Path) -> Step {
+    Step::Permission(json!({
+    "toolCall": {"toolCallId": tool, "title": format!("Write {}", path.file_name().unwrap().to_string_lossy()),
+        "kind": "edit",
+        "content": [{"type": "diff", "path": path.display().to_string(), "oldText": null,
+                     "newText": "hello\n"}]},
+    "options": [
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"},
+    ]}))
+}
+
+#[test]
+fn the_mode_goes_back_only_after_both_interrupted_steps_are_answered() {
+    let w = world("again-two");
+    let (f1, f2) = (w.den.join("hello.txt"), w.den.join("two.txt"));
+    let upd = |tool: &str, p: &Path| {
+        tool_update(
+            tool,
+            &format!("Write {}", p.file_name().unwrap().to_string_lossy()),
+            "edit",
+            "in_progress",
+            diff_of(p),
+        )
+    };
+    let sc = scenario(vec![vec![
+        card_for("t-a", &f1),
+        upd("t-a", &f1),
+        card_for("t-b", &f2),
+        upd("t-b", &f2),
+        Step::Stall,
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t0-0");
+    until(&mut a, "the first running", |a| running(a, &id, "t-a"));
+    until(&mut a, "the second card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t0-3");
+    until(&mut a, "both running", |a| {
+        let c = a.conversation(&id).unwrap();
+        c.thread.tool("t-b").is_some_and(|t| t.running())
+    });
+    drop(a);
+    std::fs::write(&f1, "something else").unwrap();
+    std::fs::write(&f2, "something else").unwrap();
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![
+            Step::EchoMode,
+            card_for("t-a", &f1),
+            card_for("t-b", &f2),
+            Step::EchoMode,
+        ],
+    ]);
+    let mut a = app(&w, "two", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    until(&mut a, "the checks", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| c.outcomes.contains_key("t-a") && c.outcomes.contains_key("t-b"))
+    });
+    assert_eq!(
+        hideout_workbench::outcome::guards(a.conversation(&id).unwrap()).len(),
+        2
+    );
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    send(&mut a, &id, "Again");
+    until(&mut a, "the first card", |a| waiting(a, &id));
+    let card = again_card(&a, &id).unwrap();
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    until(&mut a, "the second card", |a| {
+        waiting(a, &id) && again_cards(a, &id).iter().any(|c| *c != card)
+    });
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("default"),
+        "one step is still asked about"
+    );
+    assert!(a.conversation(&id).unwrap().back.is_some());
+    let card = again_cards(&a, &id)
+        .into_iter()
+        .find(|c| *c != card)
+        .unwrap();
+    hub(
+        &mut a,
+        event(&id, &format!("{card}-o0"), "click", Value::Null),
+    );
+    until(&mut a, "the Mode back", |a| {
+        mode_lines(a, &id).last().map(String::as_str) == Some("acceptEdits")
+    });
+    a.shutdown();
+}
+
+#[test]
+fn dont_ask_about_this_again_counts_as_an_answer_and_the_next_message_goes_plain() {
+    let (w, id) = asks_again_world("again-dismiss");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![
+        vec![Step::EchoMode],
+        vec![Step::EchoMode, edit_card(&file), Step::EchoMode],
+    ]);
+    let mut a = reopen_sc(&w, &id, "dm", &sc);
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2-o-dismiss"), "Don't ask about this again");
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    // It is there on an older turn too, with Check again.
+    assert!(find(&tree(&a, &id), "t0-2-o-dismiss").is_some());
+    assert!(find(&tree(&a, &id), "t0-2-o-check").is_some());
+    let out = hub(&mut a, event(&id, "t0-2-o-dismiss", "click", Value::Null));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "dismissed".to_string())]
+    );
+    assert!(find(&tree(&a, &id), "t0-2-o-dismiss").is_none());
+    let before = lines(&a, &id).len();
+    send(&mut a, &id, "Again");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    assert!(lines(&a, &id)[before..]
+        .iter()
+        .all(|l| l["kind"] != "guard" && l["kind"] != "mode"));
+    assert!(again_card(&a, &id).is_none(), "a plain card");
+    a.shutdown();
+}
+
+#[test]
+fn check_again_works_on_a_step_still_asked_about_in_an_older_turn() {
+    let (w, id) = asks_again_world("again-older");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![vec![Step::EchoMode], vec![Step::EchoMode]]);
+    let mut a = reopen_sc(&w, &id, "ol", &sc);
+    got(&mut a, &id, "Hi", 1);
+    // The file now holds the change: the older step is found done, and the asking ends.
+    std::fs::write(&file, "hello\n").unwrap();
+    let out = hub(&mut a, event(&id, "t0-2-o-check", "click", Value::Null));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    until(&mut a, "the result", |a| !guard_clears(a, &id).is_empty());
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "done".to_string())]
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_send_time_check_that_finds_the_change_done_ends_the_line_and_gives_the_mode_back() {
+    let (w, id) = asks_again_world("again-proved");
+    let file = w.den.join("hello.txt");
+    let sc = scenario(vec![vec![Step::EchoMode], vec![Step::EchoMode]]);
+    let _ = file.clone();
+    let mut a = reopen_sc(&w, &id, "pr", &sc);
+    got(&mut a, &id, "Hi", 1);
+    pick_mode(&mut a, &id, "Accept edits");
+    std::fs::write(&file, "hello\n").unwrap();
+    send(&mut a, &id, "Again");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 2));
+    assert_eq!(
+        guard_clears(&a, &id),
+        [("t-write".to_string(), "done".to_string())]
+    );
+    assert_eq!(
+        mode_lines(&a, &id).last().map(String::as_str),
+        Some("acceptEdits")
+    );
+    assert!(
+        !notice_text(&a, &id).is_some_and(|t| t.contains("may not have finished")),
+        "{:?}",
+        notice_text(&a, &id)
     );
     a.shutdown();
 }
