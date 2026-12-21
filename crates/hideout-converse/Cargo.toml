@@ -9,3 +9,7 @@ license = "MIT"
 # #2123 L0: Brandon approved rusqlite with bundled SQLite (typed yes, #2116 Q38). The bundled
 # build compiles SQLite's C amalgamation with the `cc` crate; nothing else is linked or downloaded.
 rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+
+# #2123 L2: JSON for the OpenAI-compatible adapter. Already in the lock (the workbench uses it with
+# the same default features); no new crate is added or downloaded.
+serde_json = "1"
