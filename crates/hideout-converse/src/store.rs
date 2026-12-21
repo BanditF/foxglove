@@ -34,8 +34,8 @@ CREATE TABLE sent_turns (
     conversation_id TEXT NOT NULL,
     turn_node INTEGER NOT NULL,
     record_version INTEGER NOT NULL,
-    delivery TEXT NOT NULL,
     UNIQUE (seq, conversation_id),
+    UNIQUE (conversation_id, turn_node),
     FOREIGN KEY (conversation_id, turn_node) REFERENCES events(conversation_id, node_id)
 );
 CREATE TABLE sent_refs (
@@ -47,6 +47,16 @@ CREATE TABLE sent_refs (
     FOREIGN KEY (sent_seq, conversation_id) REFERENCES sent_turns(seq, conversation_id),
     FOREIGN KEY (conversation_id, node_id) REFERENCES events(conversation_id, node_id)
 );
+CREATE TABLE sent_delivery (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    sent_seq INTEGER NOT NULL REFERENCES sent_turns(seq),
+    delivery TEXT NOT NULL,
+    UNIQUE (sent_seq, delivery)
+);
+CREATE TRIGGER sent_delivery_no_update BEFORE UPDATE ON sent_delivery
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER sent_delivery_no_delete BEFORE DELETE ON sent_delivery
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
     BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
@@ -196,6 +206,8 @@ impl Store {
         // deleted content in the file, so a deleted turn does not linger in free pages.
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
+        // So INSERT OR REPLACE's implicit delete fires the append-only delete triggers.
+        conn.pragma_update(None, "recursive_triggers", "ON")?;
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         // Re-read inside the lock: another process may have created or upgraded it meanwhile.
@@ -286,6 +298,34 @@ pub fn wipe_files(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_over_an_existing_event_is_refused() {
+        let dir = scratch("replace");
+        let s = Store::open(&dir).unwrap();
+        let c = s.connection();
+        c.execute("INSERT INTO conversations VALUES ('c', 'standard')", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+             VALUES ('c', 'node', 0, NULL, 'user', 'orig')",
+            [],
+        )
+        .unwrap();
+        assert!(c
+            .execute(
+                "INSERT OR REPLACE INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('c', 'node', 0, NULL, 'user', 'changed')",
+                [],
+            )
+            .is_err());
+        let b: String = c
+            .query_row("SELECT body FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(b, "orig");
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_version_1_file_is_migrated_additively() {

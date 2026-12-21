@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// Layout version of a sent record.
 pub const SENT_RECORD_VERSION: i64 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Delivery {
     /// The hub handed it to the provider.
     HubSent,
@@ -164,7 +164,10 @@ impl Recorder {
         Ok(c.graph.push(parent, role, text)?)
     }
 
-    /// Record what a turn sent, as references to nodes of the same conversation.
+    /// Record what a turn sent, as references to nodes of the same conversation. One record per
+    /// turn: repeating it, or reporting a weaker delivery, changes nothing; reporting
+    /// `ProviderConfirmed` for a `HubSent` record appends a delivery event. Different refs for a
+    /// turn that already has a record are refused.
     pub fn record_sent(
         &mut self,
         c: &mut Conversation,
@@ -177,15 +180,47 @@ impl Recorder {
                 return Err(crate::graph::GraphError::UnknownNode(n).into());
             }
         }
+        if let Some(i) = c.sent.iter().position(|r| r.turn == turn) {
+            if c.sent[i].refs != refs {
+                return Err(StoreError::Corrupt(format!(
+                    "turn {turn} already has a sent record with other references"
+                )));
+            }
+            if delivery <= c.sent[i].delivery {
+                return Ok(());
+            }
+            if self.may_write(c) {
+                let store = self.store()?;
+                let seq = Self::sent_seq(store, &c.id, turn)?;
+                store.connection().execute(
+                    "INSERT OR IGNORE INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                    params![seq, delivery.as_str()],
+                )?;
+            } else {
+                c.durable = false;
+            }
+            c.sent[i].delivery = delivery;
+            return Ok(());
+        }
         if self.may_write(c) {
             let store = self.store()?;
             let tx = store.connection().unchecked_transaction()?;
             tx.execute(
-                "INSERT INTO sent_turns (conversation_id, turn_node, record_version, delivery)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![c.id, turn as i64, SENT_RECORD_VERSION, delivery.as_str()],
+                "INSERT INTO sent_turns (conversation_id, turn_node, record_version)
+                 VALUES (?1, ?2, ?3)",
+                params![c.id, turn as i64, SENT_RECORD_VERSION],
             )?;
             let seq = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                params![seq, Delivery::HubSent.as_str()],
+            )?;
+            if delivery > Delivery::HubSent {
+                tx.execute(
+                    "INSERT INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                    params![seq, delivery.as_str()],
+                )?;
+            }
             for (pos, n) in refs.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO sent_refs (sent_seq, conversation_id, position, node_id)
@@ -206,39 +241,55 @@ impl Recorder {
         Ok(())
     }
 
+    fn sent_seq(store: &Store, id: &str, turn: NodeId) -> Result<i64, StoreError> {
+        Ok(store.connection().query_row(
+            "SELECT seq FROM sent_turns WHERE conversation_id = ?1 AND turn_node = ?2",
+            params![id, turn as i64],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Change a stored conversation's scope, e.g. to resolve an unrecognised one. Refused when
-    /// the conversation holds unsaved content (saving it later would leave a hole).
+    /// the target is Private (what is saved stays saved), when the conversation is not stored,
+    /// or when it holds unsaved turns or sent records (saving later would leave a hole).
     pub fn resolve_scope(&mut self, c: &mut Conversation, scope: Scope) -> Result<(), StoreError> {
+        let blocked = |m: &str| Err(StoreError::ScopeBlocked(m.into()));
         if !self.capture {
-            return Err(StoreError::ScopeBlocked("capture is off".into()));
+            return blocked("capture is off");
         }
-        let stored: bool = self.store()?.connection().query_row(
+        if !scope.captures() {
+            return blocked("a saved conversation cannot be made Private");
+        }
+        if !self.dir.join(DB_FILE).exists() {
+            return blocked("not a stored conversation");
+        }
+        let conn = self.store()?.connection();
+        let stored: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ?1)",
             [&c.id],
             |r| r.get(0),
         )?;
         if !stored {
-            return Err(StoreError::ScopeBlocked("not a stored conversation".into()));
+            return blocked("not a stored conversation");
         }
-        if c.graph.nodes().len() != self.stored_node_count(&c.id)? {
-            return Err(StoreError::ScopeBlocked("unsaved turns".into()));
+        let count = |table: &str| -> Result<usize, StoreError> {
+            let n: i64 = conn.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE conversation_id = ?1"),
+                [&c.id],
+                |r| r.get(0),
+            )?;
+            Ok(n as usize)
+        };
+        if c.graph.len() != count("events")? || c.sent.len() != count("sent_turns")? {
+            return blocked("unsaved turns");
         }
-        self.store()?.connection().execute(
+        conn.execute(
             "UPDATE conversations SET scope = ?2 WHERE id = ?1",
             params![c.id, scope.as_str()],
         )?;
         c.scope = ResolvedScope::Known(scope);
-        c.durable = scope.captures();
+        c.durable = true;
         Ok(())
-    }
-
-    fn stored_node_count(&mut self, id: &str) -> Result<usize, StoreError> {
-        let n: i64 = self.store()?.connection().query_row(
-            "SELECT count(*) FROM events WHERE conversation_id = ?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        Ok(n as usize)
     }
 
     /// Rebuild a conversation from the store. `Ok(None)` when capture is off (the layer does not
@@ -279,23 +330,29 @@ impl Recorder {
         }
         let mut sent = Vec::new();
         let mut turns = conn.prepare(
-            "SELECT seq, turn_node, record_version, delivery FROM sent_turns
+            "SELECT seq, turn_node, record_version FROM sent_turns
              WHERE conversation_id = ?1 ORDER BY seq",
         )?;
         let mut refs =
             conn.prepare("SELECT node_id FROM sent_refs WHERE sent_seq = ?1 ORDER BY position")?;
+        let mut deliveries =
+            conn.prepare("SELECT delivery FROM sent_delivery WHERE sent_seq = ?1 ORDER BY seq")?;
         let turn_rows = turns.query_map([id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
             ))
         })?;
         for t in turn_rows {
-            let (seq, turn, version, delivery) = t?;
-            let delivery = Delivery::parse(&delivery)
-                .ok_or_else(|| StoreError::Corrupt(format!("unknown delivery {delivery:?}")))?;
+            let (seq, turn, version) = t?;
+            let mut delivery = Delivery::HubSent;
+            for d in deliveries.query_map([seq], |r| r.get::<_, String>(0))? {
+                let d = d?;
+                let d = Delivery::parse(&d)
+                    .ok_or_else(|| StoreError::Corrupt(format!("unknown delivery {d:?}")))?;
+                delivery = delivery.max(d);
+            }
             let ids = refs
                 .query_map([seq], |r| r.get::<_, i64>(0))?
                 .map(|n| n.map(|n| n as u64))
@@ -387,6 +444,7 @@ mod tests {
         );
         drop(r);
         Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -400,18 +458,21 @@ mod tests {
         assert_eq!(loaded.sent().len(), 2);
         assert_eq!(loaded.sent()[0].refs, vec![0, 1, 2, 3]);
         assert!(r2.load("nope").unwrap().is_none());
-        // Sent records hold references, not text: no column of them contains a copy.
-        let copies: i64 = r2
-            .store()
+        // Sent records hold references, not text: "be brief" is in one node and referenced by
+        // both sent records, yet it occurs once in the database file. Positive control: once.
+        r2.store()
             .unwrap()
             .connection()
-            .query_row(
-                "SELECT count(*) FROM sent_turns WHERE delivery LIKE '%be brief%'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .unwrap();
-        assert_eq!(copies, 0);
+        let bytes = db_bytes(&dir);
+        assert_eq!(
+            bytes
+                .windows(8)
+                .filter(|w| *w == "be brief".as_bytes())
+                .count(),
+            1
+        );
         // Append-only: edits and deletes are refused.
         let conn = r2.store().unwrap().connection();
         assert!(conn.execute("UPDATE events SET body = 'x'", []).is_err());
@@ -419,6 +480,7 @@ mod tests {
         drop(r);
         drop(r2);
         Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -444,6 +506,7 @@ mod tests {
         assert!(r.load("p1").unwrap().is_none());
         drop(r);
         Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -472,6 +535,7 @@ mod tests {
         assert_eq!(event_count(&mut r), 1);
         drop(r);
         Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -499,5 +563,83 @@ mod tests {
         assert_eq!(raw, "future-scope-v9");
         drop(r);
         Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_sent_record_per_turn_with_delivery_upgrades_and_idempotent_retries() {
+        let dir = scratch("sent-once");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = build(&mut r, "c1");
+        let turn = c.sent()[0].turn;
+        let refs = c.sent()[0].refs.clone();
+        // Retry of the same record: nothing new.
+        r.record_sent(&mut c, turn, &refs, Delivery::HubSent)
+            .unwrap();
+        // Upgrade appends a delivery event only; a later weaker report changes nothing.
+        r.record_sent(&mut c, turn, &refs, Delivery::ProviderConfirmed)
+            .unwrap();
+        r.record_sent(&mut c, turn, &refs, Delivery::HubSent)
+            .unwrap();
+        r.record_sent(&mut c, turn, &refs, Delivery::ProviderConfirmed)
+            .unwrap();
+        assert!(r
+            .record_sent(&mut c, turn, &[0], Delivery::HubSent)
+            .is_err());
+        assert_eq!(c.sent().len(), 2);
+        let conn = r.store().unwrap().connection();
+        let n = |t: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (n("sent_turns"), n("sent_refs"), n("sent_delivery")),
+            (2, 7, 4)
+        );
+        let loaded = Recorder::new(&dir, true).load("c1").unwrap().unwrap();
+        assert_eq!(loaded, c);
+        assert_eq!(loaded.sent()[0].delivery, Delivery::ProviderConfirmed);
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_scope_refuses_private_and_unsaved_content_and_creates_no_file() {
+        let dir = scratch("resolve");
+        let mut r = Recorder::new(&dir, true);
+        // A Private-only session never creates the database, even when asked to resolve.
+        let mut p = r.start("p1", Some(Scope::Private)).unwrap();
+        assert!(matches!(
+            r.resolve_scope(&mut p, Scope::Standard),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        assert!(!dir.join(DB_FILE).exists());
+        // A stored conversation cannot become Private.
+        let mut c = build(&mut r, "c1");
+        assert!(matches!(
+            r.resolve_scope(&mut c, Scope::Private),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        assert_eq!(c.scope(), &ResolvedScope::Known(Scope::Standard));
+        // Unresolved with an unsaved sent record (turn 0 has none) stays blocked.
+        r.store()
+            .unwrap()
+            .connection()
+            .execute("UPDATE conversations SET scope = 'future'", [])
+            .unwrap();
+        let mut u = r.load("c1").unwrap().unwrap();
+        r.record_sent(&mut u, 0, &[0], Delivery::HubSent).unwrap();
+        assert!(matches!(
+            r.resolve_scope(&mut u, Scope::HistoryOnly),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        // Untouched, it resolves.
+        let mut u = r.load("c1").unwrap().unwrap();
+        r.resolve_scope(&mut u, Scope::HistoryOnly).unwrap();
+        assert!(u.is_durable() && !u.may_read_memory());
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
