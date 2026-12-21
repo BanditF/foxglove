@@ -699,6 +699,52 @@ mod tests {
         assert!(t.elapsed() < Duration::from_millis(300), "a refusal waited");
     }
 
+    /// #1645: the app inside the hub is started, and the hub takes the lights' name, only after
+    /// the old copy's last hand-back: the copy is gone when its pipe is, which is after it handed
+    /// back. A copy still handing back when the wait ran out is looked at again, never raced.
+    #[test]
+    fn the_app_starts_only_after_the_old_copys_hand_back_is_done() {
+        struct Leaving {
+            log: Mutex<Vec<&'static str>>,
+            looks: Mutex<u32>,
+        }
+        impl Standalone for Leaving {
+            fn seen(&self, _: &str) -> Seen {
+                let mut n = self.looks.lock().unwrap();
+                *n += 1;
+                // The copy keeps handing back for a few looks, then its pipe is gone.
+                if *n > 3 {
+                    let mut log = self.log.lock().unwrap();
+                    if !log.contains(&"handed back") {
+                        log.push("handed back");
+                    }
+                    Seen::No
+                } else {
+                    Seen::Standalone
+                }
+            }
+            fn ask_to_quit(&self, _: &str) -> bool {
+                false
+            }
+            fn ask(&self, _: &str) -> Quit {
+                self.log.lock().unwrap().push("asked");
+                Quit::TimedOut
+            }
+            fn freed(&self, _: &str) {
+                self.log.lock().unwrap().push("freed");
+            }
+            fn grace(&self) -> Duration {
+                Duration::from_millis(900)
+            }
+        }
+        let s = Leaving {
+            log: Mutex::new(Vec::new()),
+            looks: Mutex::new(0),
+        };
+        assert!(hand_over(&s, "app"), "it went within the grace");
+        assert_eq!(*s.log.lock().unwrap(), ["asked", "handed back", "freed"]);
+    }
+
     /// The alias is claimed only after a copy was closed and is gone: not when nothing was open,
     /// not on a refusal, not when the copy stayed.
     #[test]
