@@ -99,7 +99,7 @@ pub mod words {
     pub fn file_done(file: &str) -> String {
         format!(
             "Hideout closed while this change was running. It checked {file} afterwards: the \
-             change is there, so it won't be made again."
+             change is there."
         )
     }
 
@@ -146,10 +146,38 @@ pub mod words {
         )
     }
 
+    /// Hideout could not read the file, for a reason of its own: `what` is "this change was
+    /// running" or "this move was running" or "this was being deleted".
+    pub fn cant_check(what: &str, file: &str, why: super::Why) -> String {
+        let reason = match why {
+            super::Why::Big => "it's over 16 MB",
+            super::Why::Folder => "it's a folder now",
+            super::Why::Link => "it's a link",
+            super::Why::Online => "it's stored online only",
+            _ => "Windows wouldn't let Hideout read it",
+        };
+        format!(
+            "Hideout closed while {what}, so it may not have finished. Hideout can't check \
+             {file}: {reason}. Press Show file to check it."
+        )
+    }
+
+    /// Several files, some with the change and some as they were.
+    pub fn file_half(a: &str, b: &str) -> String {
+        format!(
+            "Hideout closed while this change was running, and only some of its files changed: \
+             {a} has the change, {b} is as it was before. Press Show file to check them."
+        )
+    }
+
+    /// The line while Check again reads the files.
+    pub fn checking(file: &str) -> String {
+        format!("Checking {file}\u{2026}")
+    }
+
     pub fn move_done(a: &str, b: &str) -> String {
         format!(
-            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}, \
-             so it won't be moved again."
+            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}."
         )
     }
 
@@ -180,8 +208,7 @@ pub mod words {
 
     pub fn delete_done(file: &str) -> String {
         format!(
-            "Hideout closed while this was being deleted. It checked afterwards: {file} is \
-             gone, so it won't be deleted again."
+            "Hideout closed while this was being deleted. It checked afterwards: {file} is gone."
         )
     }
 
@@ -484,12 +511,23 @@ pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
     let all = undo::names(&paths);
     let at = one(k.at.min(paths.len().saturating_sub(1)));
     let generic = words::FILE.to_string();
+    let what = match o.class {
+        Class::Move => "this move was running",
+        Class::Delete => "this was being deleted",
+        _ => "this change was running",
+    };
     match (o.class, k.verdict, k.why) {
         (_, Verdict::Unknown, Why::NotRead) => generic,
+        (
+            _,
+            Verdict::Unknown,
+            w @ (Why::Big | Why::Folder | Why::Link | Why::Online | Why::Cant),
+        ) => words::cant_check(what, &at, w),
         (Class::File, Verdict::Done, _) => words::file_done(&all),
         (Class::File, Verdict::NotDone, _) => words::file_not_done(&all),
         (Class::File, Verdict::Gone, _) => words::file_missing(&at),
         (Class::File, Verdict::Unreadable, w) => words::unreadable(&at, w),
+        (Class::File, Verdict::Unknown, Why::Half) => words::file_half(&one(k.at), &one(k.also)),
         (Class::File, Verdict::Unknown, Why::Outside) => words::file_outside(&at, &project_of(c)),
         (Class::File, Verdict::Unknown, _) => words::file_unknown(&at),
         (Class::Move, Verdict::Done, _) => words::move_done(&one(0), &one(1)),
@@ -500,9 +538,7 @@ pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
         (Class::Delete, Verdict::Done, _) => words::delete_done(&all),
         (Class::Delete, Verdict::NotDone, _) => words::delete_not_done(&all),
         (Class::Delete, Verdict::Unknown, Why::Changed) => words::delete_changed(&at),
-        (Class::Move | Class::Delete, Verdict::Unreadable | Verdict::Gone, w) => {
-            words::unreadable(&at, w)
-        }
+        (Class::Move | Class::Delete, Verdict::Unreadable, w) => words::unreadable(&at, w),
         _ => generic,
     }
 }
@@ -511,8 +547,17 @@ pub fn found_line(o: &Open, c: &Conversation, k: &Checked) -> String {
 /// nodes are `{id}-o-show`, `-o-folder`, `-o-check`, `-o-row` and `-o-line`. A button hands the
 /// keyboard to the line (`focus_after`). A read-only step has none. `latest`: this is the newest
 /// turn, the only one Check again may read the files for (a later message may have changed
-/// them).
-pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bool) -> Vec<Value> {
+/// them). `undo`: the step's Undo row, drawn after these: what it says, and the Show file it
+/// has, are not said twice. The line is announced (`live`) only after a press in this session
+/// (Check again, or a Show file that failed), never on first draw.
+pub fn rows(
+    id: &str,
+    o: &Open,
+    c: &Conversation,
+    said: Option<&str>,
+    latest: bool,
+    undo: Option<&undo::StepView>,
+) -> Vec<Value> {
     let line_id = format!("{id}-o-line");
     let button = |suffix: &str, w: &str| {
         node(
@@ -522,6 +567,8 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bo
         )
     };
     let tool = &o.tool.id;
+    let pressed = c.pressed.contains(tool);
+    let checking = c.checking.contains(tool);
     let (buttons, line, tone) = match o.class {
         Class::ReadOnly => return vec![],
         Class::Command => (
@@ -533,7 +580,7 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bo
         _ => match found(o, c) {
             None => {
                 let mut b = vec![button("show", words::SHOW_FILE)];
-                if latest && !c.checking.contains(tool) {
+                if latest && !checking {
                     b.push(button("check", words::CHECK_AGAIN));
                 }
                 (b, Some(words::FILE.to_string()), "attention")
@@ -544,6 +591,7 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bo
                     (Class::Delete, Verdict::Done) | (_, Verdict::Gone)
                 );
                 let check = latest
+                    && !checking
                     && k.why != Why::NotRead
                     && matches!(
                         k.verdict,
@@ -569,9 +617,29 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bo
             }
         },
     };
-    // A press that failed says so, in place of the line.
-    let line = said.map(str::to_string).or(line);
-    let tone = if said.is_some() { "attention" } else { tone };
+    // A press that failed says so, in place of the line; a check on its way says so first, so
+    // every press changes the line and is announced.
+    let mut line = said.map(str::to_string).or(line);
+    let mut tone = if said.is_some() { "attention" } else { tone };
+    if checking && pressed {
+        line = Some(words::checking(&undo::names(&paths_of(&o.tool))));
+        tone = "off";
+    }
+    let mut buttons = buttons;
+    if let Some(v) = undo {
+        // The Undo row says what became of the change, and has its own Show file when it was
+        // refused: neither is said twice.
+        let undone = matches!(
+            v.state,
+            undo::StepState::Undone { .. } | undo::StepState::Redone
+        );
+        if undone || v.refusal.is_some() {
+            line = None;
+        }
+        if v.refusal.is_some() {
+            buttons.retain(|b| b["id"] != format!("{id}-o-show"));
+        }
+    }
     let mut out = Vec::new();
     if !buttons.is_empty() {
         out.push(with_children(
@@ -580,10 +648,11 @@ pub fn rows(id: &str, o: &Open, c: &Conversation, said: Option<&str>, latest: bo
         ));
     }
     if let Some(line) = line {
+        let live = pressed || said.is_some();
         out.push(node(
             "value",
             line_id,
-            json!({"value": line, "tone": tone, "live": true}),
+            json!({"value": line, "tone": tone, "live": live}),
         ));
     }
     out
@@ -603,7 +672,7 @@ pub enum Verdict {
     NotDone,
     /// Windows refused the read.
     Unreadable,
-    /// The file is not there, and it was before.
+    /// The file is not there, and it was before (or there is no copy to say).
     Gone,
 }
 
@@ -613,15 +682,24 @@ pub enum Why {
     General,
     /// The file is outside the project, with no copy.
     Outside,
-    /// A path that is not on a drive of this PC (or has a link on the way in the project): not
-    /// read at all, so there is nothing to say but that it may not have finished.
+    /// A path Hideout does not read at all: not on a fixed drive of this PC, or a link on the
+    /// way. Nothing was compared, and the words say only that it may not have finished.
     NotRead,
+    /// Not read: the file is over the cap / is a folder now / is a link / is stored online only
+    /// / Windows wouldn't let it be read.
+    Big,
+    Folder,
+    Link,
+    Online,
+    Cant,
     /// A move: both places are there / neither / the destination isn't the moved file.
     Both,
     Neither,
     NotMoved,
     /// A delete: the file is there but has changed.
     Changed,
+    /// Several files: some have the change and some are as they were.
+    Half,
     /// Unreadable: another app has it open / Windows denied access.
     Busy,
     Denied,
@@ -634,6 +712,8 @@ pub struct Checked {
     pub why: Why,
     /// The step's file the words name (an index into its paths).
     pub at: usize,
+    /// A second file the words name (half done: the one that is as it was).
+    pub also: usize,
 }
 
 const VERDICTS: [(Verdict, &str); 5] = [
@@ -643,21 +723,32 @@ const VERDICTS: [(Verdict, &str); 5] = [
     (Verdict::Unreadable, "unreadable"),
     (Verdict::Gone, "gone"),
 ];
-const WHYS: [(Why, &str); 9] = [
+const WHYS: [(Why, &str); 15] = [
     (Why::General, "general"),
     (Why::Outside, "outside"),
     (Why::NotRead, "not_read"),
+    (Why::Big, "big"),
+    (Why::Folder, "folder"),
+    (Why::Link, "link"),
+    (Why::Online, "online"),
+    (Why::Cant, "cant"),
     (Why::Both, "both"),
     (Why::Neither, "neither"),
     (Why::NotMoved, "not_moved"),
     (Why::Changed, "changed"),
+    (Why::Half, "half"),
     (Why::Busy, "busy"),
     (Why::Denied, "denied"),
 ];
 
 impl Checked {
     fn new(verdict: Verdict, why: Why, at: usize) -> Checked {
-        Checked { verdict, why, at }
+        Checked {
+            verdict,
+            why,
+            at,
+            also: 0,
+        }
     }
 
     /// The transcript line for this result of the check of step `tool`.
@@ -668,7 +759,7 @@ impl Checked {
             .map(|x| x.1);
         let why = WHYS.iter().find(|(w, _)| *w == self.why).map(|x| x.1);
         json!({"dir": "out", "kind": "outcome", "tool": tool, "state": state,
-               "why": why, "at": self.at})
+               "why": why, "at": self.at, "also": self.also})
     }
 
     /// A result read back from an `outcome` line; None when the line isn't one this reads.
@@ -683,7 +774,16 @@ impl Checked {
             .find(|(_, n)| Some(*n) == l["why"].as_str())
             .map_or(Why::General, |x| x.0);
         let at = l["at"].as_u64().unwrap_or(0).min(64) as usize;
-        Some((tool, Checked::new(verdict, why, at)))
+        let also = l["also"].as_u64().unwrap_or(0).min(64) as usize;
+        Some((
+            tool,
+            Checked {
+                verdict,
+                why,
+                at,
+                also,
+            },
+        ))
     }
 }
 
@@ -695,6 +795,9 @@ pub struct Spec {
     pub class: Class,
     pub folder: PathBuf,
     pub kept: Vec<undo::Kept>,
+    /// Whether a path outside the folder is on a fixed drive of this PC (tests put another
+    /// answer here; the app puts [`crate::pictures::fixed_drive`]).
+    pub fixed: fn(&Path) -> bool,
 }
 
 /// A result, with the files as Claude left them where the change is there (the journal's mark,
@@ -726,34 +829,125 @@ impl One {
 enum Now {
     Absent,
     Bytes(Vec<u8>),
-    /// Refused: why.
+    /// Windows refused the read: another app has it open / access denied.
     Refused(Why),
-    /// Too big, a folder, a link, or any other refusal Windows gave: not read.
-    Other,
+    /// Not read, and why: too big, a folder, a link, online only, or any other refusal.
+    NotRead(Why),
 }
 
+/// The attributes of a file that is not read: a link or junction, a cloud file that would be
+/// fetched on a read or an open, an offline file.
+const REPARSE: u32 = 0x400;
+const RECALL: u32 = 0x0004_0000 | 0x0040_0000 | 0x1000;
+
+/// Why an error from Windows stopped a read.
+fn classify(e: &std::io::Error) -> Now {
+    match e.raw_os_error() {
+        Some(32 | 33) => Now::Refused(Why::Busy),
+        Some(5) => Now::Refused(Why::Denied),
+        _ => Now::NotRead(Why::Cant),
+    }
+}
+
+/// What the attributes of a file say about reading it, if they say no.
+#[cfg(windows)]
+fn kind_of(meta: &std::fs::Metadata) -> Option<Why> {
+    use std::os::windows::fs::MetadataExt;
+    let a = meta.file_attributes();
+    if a & RECALL != 0 {
+        Some(Why::Online)
+    } else if a & REPARSE != 0 || meta.file_type().is_symlink() {
+        Some(Why::Link)
+    } else if meta.is_dir() {
+        Some(Why::Folder)
+    } else if !meta.is_file() {
+        Some(Why::Cant)
+    } else if meta.len() > undo::FILE_CAP {
+        Some(Why::Big)
+    } else {
+        None
+    }
+}
+
+/// Reads `p` for the check: never a link or a cloud file (looked at before the open, since an
+/// open would fetch it), opened without following a link at it, the attributes looked at again
+/// on the handle, the path Windows opened confirmed against the path asked for, at most
+/// [`undo::FILE_CAP`] bytes.
+#[cfg(windows)]
+fn read_now(p: &Path) -> Now {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Now::Absent,
+        Err(e) => return classify(&e),
+    };
+    if let Some(why) = kind_of(&meta) {
+        return Now::NotRead(why);
+    }
+    let f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(p)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Now::Absent,
+        Err(e) => return classify(&e),
+    };
+    match f.metadata() {
+        Ok(m) => {
+            if let Some(why) = kind_of(&m) {
+                return Now::NotRead(why);
+            }
+        }
+        Err(e) => return classify(&e),
+    }
+    // The file Windows opened is the file asked for: no folder on the way led elsewhere.
+    let same = crate::pictures::final_path(&f).is_some_and(|at| {
+        crate::pictures::key(&at) == crate::pictures::key(&crate::pictures::long_names(p))
+    });
+    if !same {
+        return Now::NotRead(Why::Link);
+    }
+    let mut buf = Vec::new();
+    match f.take(undo::FILE_CAP + 1).read_to_end(&mut buf) {
+        Ok(_) if buf.len() as u64 > undo::FILE_CAP => Now::NotRead(Why::Big),
+        Ok(_) => Now::Bytes(buf),
+        Err(e) => classify(&e),
+    }
+}
+
+#[cfg(not(windows))]
 fn read_now(p: &Path) -> Now {
     match undo::read_file(p, undo::FILE_CAP) {
         undo::Fetched::Absent => Now::Absent,
         undo::Fetched::Bytes(b) => Now::Bytes(b),
-        undo::Fetched::Failed(e) => match undo::plain_reason(&e) {
-            undo::Reason::Busy => Now::Refused(Why::Busy),
-            undo::Reason::Denied => Now::Refused(Why::Denied),
-            _ => Now::Other,
-        },
-        undo::Fetched::TooBig | undo::Fetched::NotFile | undo::Fetched::Link => Now::Other,
+        undo::Fetched::Failed(e) => classify(&e),
+        undo::Fetched::TooBig => Now::NotRead(Why::Big),
+        undo::Fetched::NotFile => Now::NotRead(Why::Folder),
+        undo::Fetched::Link => Now::NotRead(Why::Link),
     }
 }
 
 /// A file's place: on a drive of this PC, and when it is below the conversation's folder, no link
-/// on the way and no way out of it (the Undo journal's rule). `None`: not read at all. The bool:
-/// it is outside the folder.
-fn place(folder: &Path, raw: &str) -> Option<(PathBuf, bool)> {
+/// on the way and no way out of it (the Undo journal's rule). Outside the folder it must be on a
+/// fixed drive with no link or junction above it. `None`: not read at all. The bool: it is
+/// outside the folder.
+fn place(spec: &Spec, raw: &str) -> Option<(PathBuf, bool)> {
+    let folder = &spec.folder;
     let p = local_path(folder, raw)?;
     if undo::lower(&p).starts_with(&undo::lower(folder)) {
         undo::inside(folder, &p).ok()?;
         Some((p, false))
     } else {
+        if !(spec.fixed)(&p) {
+            return None;
+        }
+        match crate::pictures::no_links_above(&p) {
+            Ok(()) | Err(crate::pictures::Refused::Missing) => {}
+            Err(_) => return None,
+        }
         Some((p, true))
     }
 }
@@ -769,8 +963,15 @@ fn variants(text: &str) -> Vec<Vec<u8>> {
 
 /// What the file should read as when the change is there: from the copy from before and the
 /// step's one diff of it, else from the diff alone when it is the whole file. Empty: can't say.
-fn intended(tool: &ToolCall, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
-    let diffs = undo::diffs_for(tool, p);
+/// A diff names the file as the step did: a relative path is the same file as its place below
+/// the folder.
+fn intended(spec: &Spec, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>> {
+    let diffs: Vec<_> = spec
+        .tool
+        .diffs
+        .iter()
+        .filter(|d| local_path(&spec.folder, &d.path).is_some_and(|x| undo::same_path(&x, p)))
+        .collect();
     let [d] = diffs[..] else {
         return Vec::new();
     };
@@ -788,7 +989,7 @@ fn intended(tool: &ToolCall, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>
     if *size > undo::FILE_CAP {
         return Vec::new();
     }
-    let Ok(before) = std::fs::read(&k.file) else {
+    let undo::Fetched::Bytes(before) = undo::read_file(&k.file, undo::FILE_CAP) else {
         return Vec::new();
     };
     if undo::State::of(Some(&before)) != k.before {
@@ -811,7 +1012,7 @@ fn intended(tool: &ToolCall, p: &Path, kept: Option<&undo::Kept>) -> Vec<Vec<u8>
 }
 
 fn check_file(spec: &Spec, raw: &str) -> One {
-    let Some((p, outside)) = place(&spec.folder, raw) else {
+    let Some((p, outside)) = place(spec, raw) else {
         return One::of(Verdict::Unknown, Why::NotRead);
     };
     let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
@@ -823,14 +1024,13 @@ fn check_file(spec: &Spec, raw: &str) -> One {
     };
     match read_now(&p) {
         Now::Refused(why) => One::of(Verdict::Unreadable, why),
-        Now::Other => unknown(),
+        Now::NotRead(why) => One::of(Verdict::Unknown, why),
         Now::Absent => match kept.map(|k| &k.before) {
             Some(undo::State::Absent) => One::of(Verdict::NotDone, Why::General),
-            Some(_) => One::of(Verdict::Gone, Why::General),
-            None => unknown(),
+            _ => One::of(Verdict::Gone, Why::General),
         },
         Now::Bytes(b) => {
-            if intended(&spec.tool, &p, kept).contains(&b) {
+            if intended(spec, &p, kept).contains(&b) {
                 One {
                     after: Some(undo::State::of(Some(&b))),
                     ..One::of(Verdict::Done, Why::General)
@@ -845,7 +1045,7 @@ fn check_file(spec: &Spec, raw: &str) -> One {
 }
 
 fn check_delete(spec: &Spec, raw: &str) -> One {
-    let Some((p, _)) = place(&spec.folder, raw) else {
+    let Some((p, _)) = place(spec, raw) else {
         return One::of(Verdict::Unknown, Why::NotRead);
     };
     let kept = spec.kept.iter().find(|k| undo::same_path(&k.path, &p));
@@ -855,8 +1055,8 @@ fn check_delete(spec: &Spec, raw: &str) -> One {
             after: Some(undo::State::Absent),
             ..One::of(Verdict::Done, Why::General)
         },
-        Now::Other => match kept {
-            Some(_) => One::of(Verdict::Unknown, Why::Changed),
+        Now::NotRead(why) => match kept {
+            Some(_) => One::of(Verdict::Unknown, why),
             None => One::of(Verdict::NotDone, Why::General),
         },
         Now::Bytes(b) => match kept {
@@ -870,28 +1070,30 @@ fn check_delete(spec: &Spec, raw: &str) -> One {
 }
 
 /// Whether a path is there: no read of it, and a link counts as there.
-fn there(p: &Path) -> Result<bool, Why> {
+fn there(p: &Path) -> Result<bool, Now> {
     match std::fs::symlink_metadata(p) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => match undo::plain_reason(&e) {
-            undo::Reason::Busy => Err(Why::Busy),
-            _ => Err(Why::Denied),
-        },
+        Err(e) => Err(classify(&e)),
     }
 }
 
 fn check_move(spec: &Spec, paths: &[String]) -> Checked {
     let unknown = |why| Checked::new(Verdict::Unknown, why, 0);
+    let refused = |n: Now, at: usize| match n {
+        Now::Refused(w) => Checked::new(Verdict::Unreadable, w, at),
+        Now::NotRead(w) => Checked::new(Verdict::Unknown, w, at),
+        _ => Checked::new(Verdict::Unknown, Why::Cant, at),
+    };
     let [a, b] = paths else {
         return unknown(Why::General);
     };
-    let (Some((a, _)), Some((b, _))) = (place(&spec.folder, a), place(&spec.folder, b)) else {
+    let (Some((a, _)), Some((b, _))) = (place(spec, a), place(spec, b)) else {
         return unknown(Why::NotRead);
     };
     let (ta, tb) = match (there(&a), there(&b)) {
-        (Err(w), _) => return Checked::new(Verdict::Unreadable, w, 0),
-        (_, Err(w)) => return Checked::new(Verdict::Unreadable, w, 1),
+        (Err(n), _) => return refused(n, 0),
+        (_, Err(n)) => return refused(n, 1),
         (Ok(x), Ok(y)) => (x, y),
     };
     match (ta, tb) {
@@ -899,6 +1101,11 @@ fn check_move(spec: &Spec, paths: &[String]) -> Checked {
         (true, true) => unknown(Why::Both),
         (false, false) => unknown(Why::Neither),
         (false, true) => {
+            // A move into a folder: when the folder already has the name, nothing says it was
+            // this move that put it there.
+            if b.is_dir() && a.file_name().is_some_and(|n| b.join(n).exists()) {
+                return unknown(Why::NotMoved);
+            }
             // When a copy of the source was kept, the destination must be that file.
             let copy = spec.kept.iter().find(|k| undo::same_path(&k.path, &a));
             match copy.map(|k| &k.before) {
@@ -907,6 +1114,7 @@ fn check_move(spec: &Spec, paths: &[String]) -> Checked {
                         Checked::new(Verdict::Done, Why::General, 0)
                     }
                     Now::Refused(w) => Checked::new(Verdict::Unreadable, w, 1),
+                    Now::NotRead(w) if w != Why::Folder => Checked::new(Verdict::Unknown, w, 1),
                     _ => unknown(Why::NotMoved),
                 },
                 _ => Checked::new(Verdict::Done, Why::General, 0),
@@ -916,16 +1124,15 @@ fn check_move(spec: &Spec, paths: &[String]) -> Checked {
 }
 
 /// Of each file's result, the step's: Done only when every file is, Not done only when every
-/// file is, else the first file that is neither (or, when some are done and some not, the first
-/// that differs from the first).
+/// file is, the first file that is neither when there is one, else (some done, some as they
+/// were) half done, naming the first of each.
 fn together(ones: Vec<One>, spec: &Spec, paths: &[String]) -> Report {
-    let first = ones.first().map(|o| o.verdict);
     let checked = if ones.is_empty() {
         Checked::new(Verdict::Unknown, Why::General, 0)
-    } else if ones.iter().all(|o| o.verdict == Verdict::Done)
-        || ones.iter().all(|o| o.verdict == Verdict::NotDone)
-    {
-        Checked::new(first.unwrap_or(Verdict::Unknown), Why::General, 0)
+    } else if ones.iter().all(|o| o.verdict == Verdict::Done) {
+        Checked::new(Verdict::Done, Why::General, 0)
+    } else if ones.iter().all(|o| o.verdict == Verdict::NotDone) {
+        Checked::new(Verdict::NotDone, Why::General, 0)
     } else if let Some((i, o)) = ones
         .iter()
         .enumerate()
@@ -933,11 +1140,12 @@ fn together(ones: Vec<One>, spec: &Spec, paths: &[String]) -> Report {
     {
         Checked::new(o.verdict, o.why, i)
     } else {
-        let i = ones
-            .iter()
-            .position(|o| Some(o.verdict) != first)
-            .unwrap_or(0);
-        Checked::new(Verdict::Unknown, Why::General, i)
+        let at = ones.iter().position(|o| o.verdict == Verdict::Done);
+        let also = ones.iter().position(|o| o.verdict == Verdict::NotDone);
+        Checked {
+            also: also.unwrap_or(0),
+            ..Checked::new(Verdict::Unknown, Why::Half, at.unwrap_or(0))
+        }
     };
     let after = if checked.verdict == Verdict::Done {
         ones.into_iter()
@@ -951,8 +1159,8 @@ fn together(ones: Vec<One>, spec: &Spec, paths: &[String]) -> Report {
 }
 
 /// Checks a file change, a move or a delete (plan section 2). Reads the step's own paths only
-/// (bounded, local drives only, links refused) and writes nothing. A command, or a read-only
-/// step, is never checked: it is always unknown.
+/// (bounded, fixed local drives only, links and cloud files refused) and writes nothing. A
+/// command, or a read-only step, is never checked: it is always unknown.
 pub fn check(spec: &Spec) -> Report {
     let paths = spec.tool.paths();
     match spec.class {

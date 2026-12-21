@@ -61,7 +61,13 @@ impl Service {
                 return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
             }
             if !c.checking.contains(&tool) {
-                self.run_check(id, &tool, true);
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.pressed.insert(tool.clone());
+                }
+                self.run_checks(id, vec![tool], true);
+                // "Checking ...", at once: the press is announced even when the result is
+                // the one said before.
+                self.changed(id);
             }
             return Ok(json!({}));
         }
@@ -210,51 +216,62 @@ impl Service {
             })
             .map(|o| o.tool.id)
             .collect();
-        for tool in todo {
-            self.run_check(id, &tool, false);
+        if !todo.is_empty() {
+            self.run_checks(id, todo, false);
         }
     }
 
-    /// Starts the file check of open step `tool` of `id`'s newest turn. False when it could
-    /// not start (the page then keeps the words that say it may not have finished).
-    pub(super) fn run_check(&mut self, id: &str, tool: &str, again: bool) -> bool {
+    /// Starts the file checks of the open steps `tools` of `id`'s newest turn: one thread for
+    /// the conversation, checking them in order. False when it could not start (the page then
+    /// keeps the words that say it may not have finished).
+    pub(super) fn run_checks(&mut self, id: &str, tools: Vec<String>, again: bool) -> bool {
         let Some(c) = self.convs.get(id) else {
             return false;
         };
-        let Some(open) = c
+        let open = c
             .thread
             .turns
             .last()
             .map(crate::outcome::open_steps)
-            .and_then(|o| o.into_iter().find(|o| o.tool.id == tool))
-        else {
-            return false;
-        };
-        let folder = c.folder.clone();
-        let kept = self
-            .undo
-            .journal(id, &folder)
-            .map(|j| j.kept(tool))
             .unwrap_or_default();
-        let spec = outcome::Spec {
-            tool: open.tool,
-            class: open.class,
-            folder,
-            kept,
-        };
-        let (tx, conv, tool_id) = (self.tx.clone(), id.to_string(), tool.to_string());
-        let started = live::background("workbench-check", move || {
-            let report = outcome::check(&spec);
-            let _ = tx.send(Input::StepChecked {
-                id: conv,
-                tool: tool_id,
-                report: Box::new(report),
-                again,
+        let folder = c.folder.clone();
+        let mut specs = Vec::new();
+        for tool in &tools {
+            let Some(o) = open.iter().find(|o| &o.tool.id == tool) else {
+                continue;
+            };
+            let kept = self
+                .undo
+                .journal(id, &folder)
+                .map(|j| j.kept(tool))
+                .unwrap_or_default();
+            specs.push(outcome::Spec {
+                tool: o.tool.clone(),
+                class: o.class,
+                folder: folder.clone(),
+                kept,
+                fixed: crate::pictures::fixed_drive,
             });
+        }
+        if specs.is_empty() {
+            return false;
+        }
+        let names: Vec<String> = specs.iter().map(|s| s.tool.id.clone()).collect();
+        let (tx, conv) = (self.tx.clone(), id.to_string());
+        let started = live::background("workbench-check", move || {
+            for spec in specs {
+                let report = outcome::check(&spec);
+                let _ = tx.send(Input::StepChecked {
+                    id: conv.clone(),
+                    tool: spec.tool.id,
+                    report: Box::new(report),
+                    again,
+                });
+            }
         });
         if started {
             if let Some(c) = self.convs.get_mut(id) {
-                c.checking.insert(tool.to_string());
+                c.checking.extend(names);
             }
         }
         started
@@ -295,15 +312,17 @@ impl Service {
             c.rechecked.insert(tool.to_string());
         }
         let folder = c.folder.clone();
-        if changed {
-            self.record(id, &found.line(tool));
-        }
+        // The journal's mark first, then the line that says it: a close between the two leaves
+        // a mark with no line, and the next opening checks again and finds the mark in place.
         if found.verdict == outcome::Verdict::Done {
             if let Some(j) = self.undo.journal(id, &folder) {
                 for (p, after) in report.after {
                     j.set_after(tool, &p, after);
                 }
             }
+        }
+        if changed {
+            self.record(id, &found.line(tool));
         }
         self.changed(id);
     }

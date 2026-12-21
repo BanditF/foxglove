@@ -77,6 +77,7 @@ fn spec(w: &W, class: Class, t: ToolCall, kept: Vec<Kept>) -> Spec {
         class,
         folder: w.den.clone(),
         kept,
+        fixed: hideout_workbench::pictures::fixed_drive,
     }
 }
 
@@ -165,12 +166,13 @@ fn an_overwrite_with_no_old_text_can_be_done_but_never_not_done_without_a_copy()
 }
 
 #[test]
-fn a_file_that_was_there_and_is_not_is_gone_and_one_with_no_copy_is_unknown() {
+fn a_file_that_is_not_there_is_gone_unless_it_was_not_there_before() {
     let w = world("gone");
     let s = file_step(&w, "g.txt", Some("a"), "b", Some(Some(b"a")));
     assert_eq!(result(&check(&s)), (Verdict::Gone, Why::General));
+    // No copy to say it was there: still not there, so the words say so.
     let s = file_step(&w, "n.txt", None, "b", None);
-    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    assert_eq!(result(&check(&s)).0, Verdict::Gone);
 }
 
 #[cfg(windows)]
@@ -202,11 +204,11 @@ fn a_file_over_the_cap_is_not_read_and_is_unknown() {
     f.set_len(hideout_workbench::undo::FILE_CAP + 1).unwrap();
     drop(f);
     let s = file_step(&w, "big.bin", None, "x", Some(None));
-    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::General));
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Big));
     // A folder where the file should be is not read either.
     std::fs::create_dir_all(w.den.join("dir")).unwrap();
     let s = file_step(&w, "dir", None, "x", Some(None));
-    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Folder));
 }
 
 #[test]
@@ -224,7 +226,7 @@ fn a_file_outside_the_folder_is_compared_with_the_change_alone() {
     std::fs::write(&p, "y\n").unwrap();
     assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Outside));
     std::fs::remove_file(&p).unwrap();
-    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Outside));
+    assert_eq!(result(&check(&s)).0, Verdict::Gone);
 }
 
 #[test]
@@ -262,24 +264,163 @@ fn paths_off_this_pcs_drives_and_ways_out_of_the_folder_are_never_read() {
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("x.txt"), "x").unwrap();
     let jn = w.den.join("jn");
+    junction(&jn, &out);
+    let s = file_step(&w, "jn/x.txt", None, "x", None);
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+    // A link on the file itself inside the folder is not followed either.
+    let lf = w.den.join("lf.txt");
+    junction(&lf, &out);
+    let s = file_step(&w, "lf.txt", None, "x", None);
+    assert_eq!(result(&check(&s)).0, Verdict::Unknown);
+    // Outside the folder: a file under a linked folder is not read, a link at the file is a link.
+    let lnk = w.root.join("lnk");
+    junction(&lnk, &out);
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![diff(&lnk.join("x.txt"), None, "x")],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+    let s = spec(
+        &w,
+        Class::File,
+        tool(ToolKind::Edit, vec![diff(&lnk, None, "x")], vec![]),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::Link));
+    for j in [&jn, &lf, &lnk] {
+        let _ = std::fs::remove_dir(j);
+    }
+}
+
+/// A junction at `at` to the folder `to`; the test fails when it can't be made.
+fn junction(at: &Path, to: &Path) {
     use std::os::windows::process::CommandExt;
-    let made = std::process::Command::new("cmd")
+    let out = std::process::Command::new("cmd")
         .creation_flags(0x0800_0000)
         .args(["/C", "mklink", "/J"])
-        .arg(&jn)
-        .arg(&out)
+        .arg(at)
+        .arg(to)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if made {
-        let s = file_step(&w, "jn/x.txt", None, "x", None);
-        assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
-        let _ = std::process::Command::new("cmd")
-            .creation_flags(0x0800_0000)
-            .args(["/C", "rmdir"])
-            .arg(&jn)
-            .output();
+        .unwrap();
+    assert!(out.status.success(), "no junction: {out:?}");
+    assert!(std::fs::symlink_metadata(at)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+fn attrib(flag: &str, p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("attrib")
+        .creation_flags(0x0800_0000)
+        .arg(flag)
+        .arg(p)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "attrib {flag}: {out:?}");
+}
+
+#[test]
+fn a_file_stored_online_only_is_not_read_so_it_is_not_fetched() {
+    let w = world("online");
+    let p = w.den.join("cloud.txt");
+    std::fs::write(&p, "hello\n").unwrap();
+    // The offline attribute is one of those a cloud file has: it is never opened.
+    attrib("+O", &p);
+    let s = file_step(&w, "cloud.txt", None, "hello\n", Some(None));
+    let r = check(&s);
+    attrib("-O", &p);
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Online));
+    assert!(r.after.is_empty());
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+}
+
+#[test]
+fn a_path_off_a_fixed_drive_is_not_read_whatever_is_there() {
+    let w = world("drive");
+    let p = w.root.join("elsewhere.txt");
+    std::fs::write(&p, "x\n").unwrap();
+    let mk = |fixed: fn(&Path) -> bool| {
+        let mut s = spec(
+            &w,
+            Class::File,
+            tool(ToolKind::Edit, vec![diff(&p, None, "x\n")], vec![]),
+            vec![],
+        );
+        s.fixed = fixed;
+        s
+    };
+    assert_eq!(result(&check(&mk(|_| true))).0, Verdict::Done);
+    // The drive says it is a network drive (a mapped one answers so): nothing is read.
+    assert_eq!(
+        result(&check(&mk(|_| false))),
+        (Verdict::Unknown, Why::NotRead)
+    );
+    // A letter no drive has.
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![diff(Path::new(r"Q:\x.txt"), None, "x")],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotRead));
+}
+
+#[test]
+fn a_file_denied_to_this_user_says_denied_and_a_relative_path_can_be_done() {
+    let w = world("denied");
+    let p = w.den.join("secret.txt");
+    std::fs::write(&p, "hello\n").unwrap();
+    // Deny read to everyone; the guard puts the file back as it was.
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            icacls(&self.0, &["/remove:d", "*S-1-1-0"]);
+        }
     }
+    fn icacls(p: &Path, args: &[&str]) {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("icacls")
+            .creation_flags(0x0800_0000)
+            .arg(p)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?}: {out:?}");
+    }
+    icacls(&p, &["/deny", "*S-1-1-0:(RD)"]);
+    let _g = Guard(p.clone());
+    let s = file_step(&w, "secret.txt", None, "hello\n", Some(None));
+    let r = check(&s);
+    assert_eq!(result(&r), (Verdict::Unreadable, Why::Denied));
+    drop(_g);
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // The step named the file by a relative path: it is the same file.
+    let s = spec(
+        &w,
+        Class::File,
+        tool(
+            ToolKind::Edit,
+            vec![Diff {
+                path: "secret.txt".into(),
+                old_text: None,
+                new_text: "hello\n".into(),
+            }],
+            vec![],
+        ),
+        vec![],
+    );
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
 }
 
 #[test]
@@ -295,9 +436,11 @@ fn several_files_are_done_only_when_every_one_is() {
     let s = spec(&w, Class::File, t, ks);
     assert_eq!(result(&check(&s)).0, Verdict::NotDone);
     std::fs::write(&a, "A").unwrap();
-    // One done, one not: unknown, naming the file that differs from the first.
+    // One done, one as it was: half done, naming the first of each.
     let r = check(&s);
-    assert_eq!((result(&r).0, r.checked.at), (Verdict::Unknown, 1));
+    assert_eq!(result(&r), (Verdict::Unknown, Why::Half));
+    assert_eq!((r.checked.at, r.checked.also), (0, 1));
+    assert!(r.after.is_empty(), "no mark for a step half done");
     std::fs::write(&b, "B").unwrap();
     let r = check(&s);
     assert_eq!(result(&r).0, Verdict::Done);
@@ -342,6 +485,29 @@ fn a_move_is_checked_by_which_paths_exist_and_the_copy_of_the_source() {
     let s = move_spec(&w, Some(b"x"));
     assert_eq!(result(&check(&s)).0, Verdict::Done);
     std::fs::write(&b, "another file").unwrap();
+    assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotMoved));
+}
+
+#[test]
+fn a_move_into_a_folder_that_already_has_the_name_is_not_called_done() {
+    let w = world("move-into");
+    let a = w.den.join("a.txt");
+    let dest = w.den.join("sub");
+    std::fs::create_dir_all(&dest).unwrap();
+    let s = spec(
+        &w,
+        Class::Move,
+        tool(
+            ToolKind::Move,
+            vec![],
+            vec![a.display().to_string(), dest.display().to_string()],
+        ),
+        vec![],
+    );
+    // The folder is there and has no a.txt: the file went somewhere, the move can be said done.
+    assert_eq!(result(&check(&s)).0, Verdict::Done);
+    // It has an a.txt: nothing says this move put it there.
+    std::fs::write(dest.join("a.txt"), "x").unwrap();
     assert_eq!(result(&check(&s)), (Verdict::Unknown, Why::NotMoved));
 }
 
@@ -402,6 +568,12 @@ fn a_result_is_one_transcript_line_and_reads_back() {
             Why::General,
             Why::Outside,
             Why::NotRead,
+            Why::Big,
+            Why::Folder,
+            Why::Link,
+            Why::Online,
+            Why::Cant,
+            Why::Half,
             Why::Both,
             Why::Neither,
             Why::NotMoved,
@@ -413,6 +585,7 @@ fn a_result_is_one_transcript_line_and_reads_back() {
                 verdict: v,
                 why: y,
                 at: 3,
+                also: 2,
             };
             let l = k.line("t9");
             assert_eq!(l["kind"], "outcome");
@@ -478,6 +651,12 @@ fn every_line_the_check_can_say_uses_no_word_the_user_does_not_know() {
                 Why::General,
                 Why::Outside,
                 Why::NotRead,
+                Why::Big,
+                Why::Folder,
+                Why::Link,
+                Why::Online,
+                Why::Cant,
+                Why::Half,
                 Why::Both,
                 Why::Neither,
                 Why::NotMoved,
@@ -489,6 +668,7 @@ fn every_line_the_check_can_say_uses_no_word_the_user_does_not_know() {
                     verdict: v,
                     why: y,
                     at: 0,
+                    also: 1,
                 };
                 said.push(found_line(o, &c, &k));
             }

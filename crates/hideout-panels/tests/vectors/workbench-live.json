@@ -1244,7 +1244,7 @@
           "props": {
             "value": "Hideout closed while this change was running, so it may not have finished. Press Show file to check it.",
             "tone": "attention",
-            "live": true
+            "live": false
           }
         },
         {
@@ -1351,7 +1351,7 @@
           "props": {
             "value": "Hideout closed while this command was running in fox-den, so it may not have finished. Hideout can't check what a command changed. Press Show folder to look.",
             "tone": "attention",
-            "live": true
+            "live": false
           }
         },
         {

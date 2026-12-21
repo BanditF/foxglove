@@ -1149,7 +1149,14 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
             if let Some(o) = open.iter().find(|o| o.last == i) {
                 let said = c.open_said.get(&o.tool.id).map(String::as_str);
                 let latest = n + 1 == c.thread.turns.len();
-                kids.extend(crate::outcome::rows(&id, o, c, said, latest));
+                kids.extend(crate::outcome::rows(
+                    &id,
+                    o,
+                    c,
+                    said,
+                    latest,
+                    c.undo.get(&o.tool.id),
+                ));
             }
             if let Some(v) = undo_after.get(&i) {
                 kids.extend(undo_rows(&id, v, &c.engine));

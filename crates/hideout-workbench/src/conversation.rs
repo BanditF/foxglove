@@ -156,6 +156,8 @@ pub struct Conversation {
     pub checking: std::collections::HashSet<String>,
     /// Open steps whose Check again found what was said before: the line says so. Never saved.
     pub rechecked: std::collections::HashSet<String>,
+    /// Open steps whose Check again was pressed in this session: their line is announced.
+    pub pressed: std::collections::HashSet<String>,
     /// (#1848) The pictures of replies and steps, as this conversation knows them: set from the
     /// updates, and by the service as they are made.
     pub pics: HashMap<PictureKey, Pic>,
@@ -208,6 +210,7 @@ impl Conversation {
             outcomes: HashMap::new(),
             checking: Default::default(),
             rechecked: Default::default(),
+            pressed: Default::default(),
             pics: HashMap::new(),
             pic_more: HashMap::new(),
             pic_made: HashMap::new(),
