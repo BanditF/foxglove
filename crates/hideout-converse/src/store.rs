@@ -18,11 +18,15 @@ const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 pub enum StoreError {
     Sqlite(rusqlite::Error),
     Io(io::Error),
-    /// The file was written by a newer build; it is left untouched.
+    /// The file was written by a newer build; it is not modified.
     NewerSchema {
         found: i64,
         supported: i64,
     },
+    /// The file is a non-empty database without our `schema_version` table: not ours, not modified.
+    ForeignDatabase,
+    /// WAL could not be turned on (the journal mode SQLite answered with is inside).
+    NotWal(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -30,6 +34,10 @@ impl std::fmt::Display for StoreError {
         match self {
             StoreError::Sqlite(e) => write!(f, "store: {e}"),
             StoreError::Io(e) => write!(f, "store file: {e}"),
+            StoreError::ForeignDatabase => {
+                write!(f, "store file is a database this layer did not create")
+            }
+            StoreError::NotWal(m) => write!(f, "store could not use WAL (journal mode {m})"),
             StoreError::NewerSchema { found, supported } => {
                 write!(
                     f,
@@ -58,40 +66,91 @@ pub struct Store {
     dir: PathBuf,
 }
 
-impl Store {
-    /// Open (creating when absent) the store in `dir`, WAL on, schema version recorded.
-    pub fn open(dir: &Path) -> Result<Store, StoreError> {
-        fs::create_dir_all(dir)?;
-        let conn = Connection::open(dir.join(DB_FILE))?;
-        // `journal_mode` answers with a row, so it is read, not executed.
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-        debug_assert!(mode.eq_ignore_ascii_case("wal"));
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_version (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 version INTEGER NOT NULL
-             );",
-        )?;
-        let found: Option<i64> = conn
+/// How long a connection waits for another one's lock before failing. Small and fixed: L1 adds
+/// more connections (writer plus readers), and a brief wait beats an instant `SQLITE_BUSY`.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// Turn WAL on and fail when SQLite answers with anything else (in-memory databases, some
+/// filesystems), in release builds too.
+fn ensure_wal(conn: &Connection) -> Result<(), StoreError> {
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    if mode.eq_ignore_ascii_case("wal") {
+        Ok(())
+    } else {
+        Err(StoreError::NotWal(mode))
+    }
+}
+
+/// Read-only look at the file: `Ok(None)` for a brand-new empty database, `Ok(Some(version))` for
+/// ours, `ForeignDatabase` for a non-empty one without our table. Writes nothing.
+fn read_version(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_table {
+        let v: Option<i64> = conn
             .query_row("SELECT version FROM schema_version WHERE id = 1", [], |r| {
                 r.get(0)
             })
             .optional()?;
-        match found {
-            None => {
-                conn.execute(
-                    "INSERT INTO schema_version (id, version) VALUES (1, ?1)",
-                    [SCHEMA_VERSION],
-                )?;
-            }
-            Some(v) if v > SCHEMA_VERSION => {
-                return Err(StoreError::NewerSchema {
-                    found: v,
-                    supported: SCHEMA_VERSION,
-                });
-            }
-            Some(_) => {}
+        return Ok(v);
+    }
+    let any: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| {
+        r.get(0)
+    })?;
+    if any {
+        Err(StoreError::ForeignDatabase)
+    } else {
+        Ok(None)
+    }
+}
+
+fn refuse_newer(found: Option<i64>) -> Result<(), StoreError> {
+    match found {
+        Some(v) if v > SCHEMA_VERSION => Err(StoreError::NewerSchema {
+            found: v,
+            supported: SCHEMA_VERSION,
+        }),
+        _ => Ok(()),
+    }
+}
+
+impl Store {
+    /// Open (creating when absent) the store in `dir`, WAL on, schema version recorded.
+    /// The file's version is read first, without writing; a newer or foreign file is refused
+    /// before any pragma or table touches it. Then WAL and the per-connection pragmas are set and
+    /// the table is created and filled in one immediate transaction (a concurrent open waits).
+    pub fn open(dir: &Path) -> Result<Store, StoreError> {
+        fs::create_dir_all(dir)?;
+        let conn = Connection::open(dir.join(DB_FILE))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        refuse_newer(read_version(&conn)?)?;
+        ensure_wal(&conn)?;
+        // Per connection, so each is set on every open. synchronous stays at SQLite's default
+        // (FULL), which is durable; WAL plus FULL fsyncs each commit. secure_delete zeroes
+        // deleted content in the file, so a deleted turn does not linger in free pages.
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        // Re-read inside the lock: another process may have created or upgraded it meanwhile.
+        let found = read_version(&tx)?;
+        refuse_newer(found)?;
+        if found.is_none() {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_version (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     version INTEGER NOT NULL
+                 );",
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_version (id, version) VALUES (1, ?1)",
+                [SCHEMA_VERSION],
+            )?;
         }
+        tx.commit()?;
         Ok(Store {
             conn,
             dir: dir.to_path_buf(),
@@ -128,23 +187,31 @@ impl Store {
     }
 }
 
-/// Remove the database file and its sidecars from `dir`; absent files are fine (idempotent).
+/// Remove the sidecars first and the database last, so a failure part-way never leaves sidecars
+/// without their database to be mistaken for state. Keeps going past errors and returns the
+/// first one; absent files are fine (idempotent). Must not be called while a connection to the
+/// store is open (use `Store::wipe`, which closes it first): on Windows an open file cannot be
+/// deleted, and a live WAL would be rewritten.
 pub fn wipe_files(dir: &Path) -> io::Result<()> {
     let base = dir.join(DB_FILE);
-    let mut all = vec![base.clone()];
+    let mut all = Vec::new();
     for s in SIDECARS {
         let mut p = base.clone().into_os_string();
         p.push(s);
         all.push(PathBuf::from(p));
     }
+    all.push(base);
+    let mut first = None;
     for p in all {
         match fs::remove_file(&p) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
         }
     }
-    Ok(())
+    first.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -198,12 +265,86 @@ mod tests {
         s.connection()
             .execute("UPDATE schema_version SET version = 99", [])
             .unwrap();
+        s.checkpoint_for_test();
         drop(s);
+        let file = dir.join(DB_FILE);
+        let before = (
+            fs::read(&file).unwrap(),
+            fs::metadata(&file).unwrap().modified().unwrap(),
+        );
+        let sidecars_before = names(&dir);
         match Store::open(&dir) {
             Err(StoreError::NewerSchema { found: 99, .. }) => {}
             other => panic!("expected NewerSchema, got {:?}", other.map(|_| ())),
         }
+        let after = (
+            fs::read(&file).unwrap(),
+            fs::metadata(&file).unwrap().modified().unwrap(),
+        );
+        assert!(before == after, "refused open changed the file");
+        assert_eq!(sidecars_before, names(&dir));
         wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_non_empty_database_without_our_table_is_refused_and_left_alone() {
+        let dir = scratch("foreign");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(DB_FILE);
+        {
+            let c = Connection::open(&file).unwrap();
+            c.execute("CREATE TABLE other (x TEXT)", []).unwrap();
+            c.execute("INSERT INTO other VALUES ('theirs')", [])
+                .unwrap();
+        }
+        let before = (
+            fs::read(&file).unwrap(),
+            fs::metadata(&file).unwrap().modified().unwrap(),
+        );
+        assert!(matches!(
+            Store::open(&dir),
+            Err(StoreError::ForeignDatabase)
+        ));
+        let after = (
+            fs::read(&file).unwrap(),
+            fs::metadata(&file).unwrap().modified().unwrap(),
+        );
+        assert!(before == after);
+        assert_eq!(names(&dir), vec![DB_FILE.to_string()]);
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wal_is_required_and_checked_in_release_too() {
+        // An in-memory database cannot use WAL: SQLite answers "memory".
+        let mem = Connection::open_in_memory().unwrap();
+        match ensure_wal(&mem) {
+            Err(StoreError::NotWal(m)) => assert_eq!(m, "memory"),
+            other => panic!("expected NotWal, got {:?}", other.map(|_| ())),
+        }
+        let dir = scratch("wal-ok");
+        let s = Store::open(&dir).unwrap();
+        assert!(ensure_wal(s.connection()).is_ok());
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pragmas_are_set_on_every_open() {
+        let dir = scratch("pragmas");
+        drop(Store::open(&dir).unwrap());
+        let s = Store::open(&dir).unwrap();
+        let get = |name: &str| -> i64 {
+            s.connection()
+                .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(get("foreign_keys"), 1);
+        assert_eq!(get("secure_delete"), 1);
+        assert_eq!(get("synchronous"), 2); // FULL, the default, durable
+        s.wipe().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -248,20 +389,42 @@ mod tests {
     }
 
     #[test]
-    fn wiped_bytes_are_not_left_in_the_directory() {
-        let dir = scratch("bytes");
+    fn a_deleted_row_is_zeroed_in_the_database_file() {
+        let dir = scratch("secure-delete");
         let s = Store::open(&dir).unwrap();
+        let marker = "synthetic-title-d41d8cd9-secure";
         s.connection()
             .execute("CREATE TABLE t (v TEXT)", [])
             .unwrap();
         s.connection()
-            .execute("INSERT INTO t VALUES ('synthetic-title-d41d8cd9')", [])
+            .execute("INSERT INTO t VALUES (?1)", [marker])
             .unwrap();
+        s.checkpoint_for_test();
+        // Positive control: the marker is in the file before the delete.
+        assert!(contains(
+            &fs::read(dir.join(DB_FILE)).unwrap(),
+            marker.as_bytes()
+        ));
+        s.connection().execute("DELETE FROM t", []).unwrap();
+        s.checkpoint_for_test();
+        assert!(!contains(
+            &fs::read(dir.join(DB_FILE)).unwrap(),
+            marker.as_bytes()
+        ));
         s.wipe().unwrap();
-        for e in fs::read_dir(&dir).unwrap() {
-            let b = fs::read(e.unwrap().path()).unwrap();
-            assert!(!b.windows(24).any(|w| w == b"synthetic-title-d41d8cd9"));
-        }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    impl Store {
+        /// Test helper: fold the WAL into the database file.
+        fn checkpoint_for_test(&self) {
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+        }
     }
 }
