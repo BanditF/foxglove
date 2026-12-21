@@ -868,17 +868,19 @@ impl Store {
         let reader = io::BufReader::new(self.open_transcript(id)?);
         let mut marks = Vec::new();
         each_line(reader, |raw| {
-            let Some(mut v) = event(raw) else {
+            let Some(v) = event(raw) else {
                 return;
             };
             if v["kind"] != "update" && v["kind"] != "recovered" {
                 return;
             }
-            let u = &mut v["update"];
+            // Read, never taken from: a step's `content` is a list (its diffs), which a
+            // mutable index would panic on.
+            let u = &v["update"];
             marks.push(json!({"kind": "update", "update": {
-                "sessionUpdate": u["sessionUpdate"].take(),
-                "content": {"text": u["content"]["text"].take()},
-                "toolCallId": u["toolCallId"].take(),
+                "sessionUpdate": u["sessionUpdate"].clone(),
+                "content": {"text": u["content"]["text"].clone()},
+                "toolCallId": u["toolCallId"].clone(),
             }}));
         })?;
         Ok(marks)
@@ -949,6 +951,25 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn replay_marks_read_a_step_update_whose_content_is_a_list() {
+        let root = scratch("marks-list");
+        let st = Store::open(&root).0;
+        let id = "1a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        st.append(
+            id,
+            &json!({"dir": "in", "kind": "update", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress",
+                "content": [{"type": "diff", "path": "a.txt", "oldText": null, "newText": "x"}]}}),
+        )
+        .unwrap();
+        let marks = st.replay_marks(id).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["update"]["toolCallId"], "t1");
+        assert!(marks[0]["update"]["content"]["text"].is_null());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

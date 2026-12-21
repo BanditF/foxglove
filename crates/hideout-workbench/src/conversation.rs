@@ -178,6 +178,13 @@ pub struct Conversation {
     /// (#2117 slice 5) Steps Hideout no longer asks again about, by tool call id: read from the
     /// transcript's `guard_clear` lines, and set as each is written.
     pub cleared: std::collections::HashSet<String>,
+    /// (#2117 slice 6) Steps Claude started without asking about a target it is asked about
+    /// again, for which Hideout stopped the reply, by tool call id: read from the transcript's
+    /// `unasked` lines, and set as each is written.
+    pub unasked: std::collections::HashSet<String>,
+    /// (#2117 slice 6) The guards a stop was made for, by tool call id: a guard stops a reply at
+    /// most once. Read from the `unasked` lines' `guards`.
+    pub stopped_guards: std::collections::HashSet<String>,
     /// (#2117 slice 5) The user's Mode to give back once the card that asks again is answered
     /// (or the reply ends): set when a message went out in Manual in its place. Read from the
     /// transcript's `guard` line, so it survives a restart; any Mode pick ends it.
@@ -250,6 +257,8 @@ impl Conversation {
             told: Default::default(),
             counted: Default::default(),
             cleared: Default::default(),
+            unasked: Default::default(),
+            stopped_guards: Default::default(),
             back: None,
             back_name: None,
             send_checking: None,

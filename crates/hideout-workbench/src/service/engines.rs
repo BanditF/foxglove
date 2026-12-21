@@ -161,6 +161,17 @@ impl Service {
                 session,
                 end: TurnEnd::Failed(self.during_hold(id, f, self.reserved)),
             },
+            // (#2117 slice 6) A reply Hideout stopped for a step started with no card ends as
+            // one that stopped when Hideout closed would: its steps read the same, and get the
+            // same check.
+            EngineEvent::TurnEnded { session, .. }
+                if self.backstop.get(id).is_some_and(|b| b.fired) =>
+            {
+                EngineEvent::TurnEnded {
+                    session,
+                    end: TurnEnd::Stopped(INTERRUPTED.into()),
+                }
+            }
             ev => ev,
         };
         match &ev {
@@ -188,6 +199,7 @@ impl Service {
         // (A3 S4) An edit announced (copied now, racing the write) or ended (its mark).
         if let EngineEvent::Update { update, .. } = &ev {
             self.journal_step(id, update);
+            self.backstop_update(id, update);
         }
         match &ev {
             EngineEvent::Permission { .. } => self.lifecycle.set(id, Activity::Waiting, now),
@@ -199,6 +211,7 @@ impl Service {
             }
             EngineEvent::TurnEnded { end, .. } => {
                 self.key_news(id, end);
+                let backstopped = self.backstop.remove(id).is_some_and(|b| b.fired);
                 if let Some(r) = self.runners.get_mut(id) {
                     r.text.clear();
                 }
@@ -206,6 +219,11 @@ impl Service {
                 // (#2117 slice 5) The reply ended: the user's Mode comes back, and the next
                 // message asks again if nothing answered it.
                 self.give_back(id);
+                // (#2117 slice 6) The steps of a reply Hideout stopped are read once, as after
+                // a close.
+                if backstopped {
+                    self.start_checks(id);
+                }
                 // (A3 S2b) Idle on the warm-up's model counts from here.
                 self.warm_turn_ended(id);
                 self.next_in_room();
@@ -240,9 +258,15 @@ impl Service {
     ) {
         self.record(id, &transcript::event_line(ev).expect("kept"));
         let failure = self.during_hold(id, Failure::EngineStopped, self.reserved);
+        let backstopped = self.backstop.get(id).is_some_and(|b| b.fired);
         if self.convs.get(id).is_some_and(transcript::open_turn) {
             self.end_turn(id, TurnEnd::Failed(failure));
+            // (#2117 slice 6) A reply Hideout stopped keeps its steps' check, whatever ended it.
+            if backstopped {
+                self.start_checks(id);
+            }
         }
+        self.backstop.remove(id);
         if let Some(c) = self.convs.get_mut(id) {
             c.on_event(ev, &*engine);
             c.engine_live = false;
