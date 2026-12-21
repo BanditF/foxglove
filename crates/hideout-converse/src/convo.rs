@@ -1,0 +1,645 @@
+//! The recorder: conversations in memory as a `Graph`, mirrored into the append-only SQLite
+//! event store when (and only when) the scope and the capture switch allow it.
+//!
+//! Nothing durable is touched until the first durable write: the database file is opened lazily,
+//! so a Private chat or a disabled recorder never even creates it. A conversation that cannot be
+//! written at some point (capture switched off, Private, unresolved scope) stays unsaved from then
+//! on, so the stored record never has holes.
+
+use crate::graph::{Graph, NodeId, Role};
+use crate::scope::{ResolvedScope, Scope};
+use crate::store::{Store, StoreError, DB_FILE};
+use rusqlite::params;
+use std::path::{Path, PathBuf};
+
+/// Layout version of a sent record.
+pub const SENT_RECORD_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Delivery {
+    /// The hub handed it to the provider.
+    HubSent,
+    /// The provider's answer confirmed it.
+    ProviderConfirmed,
+}
+
+impl Delivery {
+    fn as_str(self) -> &'static str {
+        match self {
+            Delivery::HubSent => "hub_sent",
+            Delivery::ProviderConfirmed => "provider_confirmed",
+        }
+    }
+    fn parse(s: &str) -> Option<Delivery> {
+        match s {
+            "hub_sent" => Some(Delivery::HubSent),
+            "provider_confirmed" => Some(Delivery::ProviderConfirmed),
+            _ => None,
+        }
+    }
+}
+
+/// What one turn sent: node ids only, never copies of the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentRecord {
+    pub version: i64,
+    pub turn: NodeId,
+    pub refs: Vec<NodeId>,
+    pub delivery: Delivery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    id: String,
+    scope: ResolvedScope,
+    graph: Graph,
+    sent: Vec<SentRecord>,
+    /// True while every node and sent record so far is in the store.
+    durable: bool,
+}
+
+impl Conversation {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn scope(&self) -> &ResolvedScope {
+        &self.scope
+    }
+    pub fn graph(&self) -> &Graph {
+        &self.graph
+    }
+    pub fn sent(&self) -> &[SentRecord] {
+        &self.sent
+    }
+    /// Whether this conversation's content is being kept in the store.
+    pub fn is_durable(&self) -> bool {
+        self.durable
+    }
+    pub fn may_read_memory(&self) -> bool {
+        self.scope.reads_memory()
+    }
+}
+
+pub struct Recorder {
+    dir: PathBuf,
+    capture: bool,
+    store: Option<Store>,
+}
+
+impl Recorder {
+    /// `capture` is the off switch: false means nothing is ever written or opened.
+    pub fn new(dir: &Path, capture: bool) -> Recorder {
+        Recorder {
+            dir: dir.to_path_buf(),
+            capture,
+            store: None,
+        }
+    }
+
+    pub fn capture_enabled(&self) -> bool {
+        self.capture
+    }
+
+    /// Flip the off switch. Conversations that missed writes while it was off stay unsaved.
+    pub fn set_capture(&mut self, on: bool) {
+        self.capture = on;
+    }
+
+    fn store(&mut self) -> Result<&Store, StoreError> {
+        if self.store.is_none() {
+            self.store = Some(Store::open(&self.dir)?);
+        }
+        Ok(self.store.as_ref().expect("just opened"))
+    }
+
+    fn may_write(&self, c: &Conversation) -> bool {
+        self.capture && c.durable && c.scope.captures()
+    }
+
+    /// Start a conversation. `scope` None means a new chat with no preference: Standard.
+    pub fn start(&mut self, id: &str, scope: Option<Scope>) -> Result<Conversation, StoreError> {
+        let scope = scope.unwrap_or(Scope::DEFAULT_NEW);
+        let mut c = Conversation {
+            id: id.to_string(),
+            scope: ResolvedScope::Known(scope),
+            graph: Graph::new(),
+            sent: Vec::new(),
+            durable: false,
+        };
+        if self.capture && scope.captures() {
+            self.store()?.connection().execute(
+                "INSERT INTO conversations (id, scope) VALUES (?1, ?2)",
+                params![id, scope.as_str()],
+            )?;
+            c.durable = true;
+        }
+        Ok(c)
+    }
+
+    /// Add a node (a fork when `parent` already has a child).
+    pub fn append(
+        &mut self,
+        c: &mut Conversation,
+        parent: Option<NodeId>,
+        role: Role,
+        text: &str,
+    ) -> Result<NodeId, StoreError> {
+        c.graph.check_parent(parent)?;
+        if self.may_write(c) {
+            let id = c.graph.next_id();
+            self.store()?.connection().execute(
+                "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES (?1, 'node', ?2, ?3, ?4, ?5)",
+                params![
+                    c.id,
+                    id as i64,
+                    parent.map(|p| p as i64),
+                    role.as_str(),
+                    text
+                ],
+            )?;
+        } else {
+            c.durable = false;
+        }
+        Ok(c.graph.push(parent, role, text)?)
+    }
+
+    /// Record what a turn sent, as references to nodes of the same conversation. One record per
+    /// turn: repeating it, or reporting a weaker delivery, changes nothing; reporting
+    /// `ProviderConfirmed` for a `HubSent` record appends a delivery event. Different refs for a
+    /// turn that already has a record are refused.
+    pub fn record_sent(
+        &mut self,
+        c: &mut Conversation,
+        turn: NodeId,
+        refs: &[NodeId],
+        delivery: Delivery,
+    ) -> Result<(), StoreError> {
+        for n in refs.iter().copied().chain([turn]) {
+            if c.graph.get(n).is_none() {
+                return Err(crate::graph::GraphError::UnknownNode(n).into());
+            }
+        }
+        if let Some(i) = c.sent.iter().position(|r| r.turn == turn) {
+            if c.sent[i].refs != refs {
+                return Err(StoreError::Corrupt(format!(
+                    "turn {turn} already has a sent record with other references"
+                )));
+            }
+            if delivery <= c.sent[i].delivery {
+                return Ok(());
+            }
+            if self.may_write(c) {
+                let store = self.store()?;
+                let seq = Self::sent_seq(store, &c.id, turn)?;
+                store.connection().execute(
+                    "INSERT OR IGNORE INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                    params![seq, delivery.as_str()],
+                )?;
+            } else {
+                c.durable = false;
+            }
+            c.sent[i].delivery = delivery;
+            return Ok(());
+        }
+        if self.may_write(c) {
+            let store = self.store()?;
+            let tx = store.connection().unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO sent_turns (conversation_id, turn_node, record_version)
+                 VALUES (?1, ?2, ?3)",
+                params![c.id, turn as i64, SENT_RECORD_VERSION],
+            )?;
+            let seq = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                params![seq, Delivery::HubSent.as_str()],
+            )?;
+            if delivery > Delivery::HubSent {
+                tx.execute(
+                    "INSERT INTO sent_delivery (sent_seq, delivery) VALUES (?1, ?2)",
+                    params![seq, delivery.as_str()],
+                )?;
+            }
+            for (pos, n) in refs.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO sent_refs (sent_seq, conversation_id, position, node_id)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![seq, c.id, pos as i64, *n as i64],
+                )?;
+            }
+            tx.commit()?;
+        } else {
+            c.durable = false;
+        }
+        c.sent.push(SentRecord {
+            version: SENT_RECORD_VERSION,
+            turn,
+            refs: refs.to_vec(),
+            delivery,
+        });
+        Ok(())
+    }
+
+    fn sent_seq(store: &Store, id: &str, turn: NodeId) -> Result<i64, StoreError> {
+        Ok(store.connection().query_row(
+            "SELECT seq FROM sent_turns WHERE conversation_id = ?1 AND turn_node = ?2",
+            params![id, turn as i64],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Change a stored conversation's scope, e.g. to resolve an unrecognised one. Refused when
+    /// the target is Private (what is saved stays saved), when the conversation is not stored,
+    /// or when it holds unsaved turns or sent records (saving later would leave a hole).
+    pub fn resolve_scope(&mut self, c: &mut Conversation, scope: Scope) -> Result<(), StoreError> {
+        let blocked = |m: &str| Err(StoreError::ScopeBlocked(m.into()));
+        if !self.capture {
+            return blocked("capture is off");
+        }
+        if !scope.captures() {
+            return blocked("a saved conversation cannot be made Private");
+        }
+        if !self.dir.join(DB_FILE).exists() {
+            return blocked("not a stored conversation");
+        }
+        let conn = self.store()?.connection();
+        let stored: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ?1)",
+            [&c.id],
+            |r| r.get(0),
+        )?;
+        if !stored {
+            return blocked("not a stored conversation");
+        }
+        let count = |table: &str| -> Result<usize, StoreError> {
+            let n: i64 = conn.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE conversation_id = ?1"),
+                [&c.id],
+                |r| r.get(0),
+            )?;
+            Ok(n as usize)
+        };
+        if c.graph.len() != count("events")? || c.sent.len() != count("sent_turns")? {
+            return blocked("unsaved turns");
+        }
+        conn.execute(
+            "UPDATE conversations SET scope = ?2 WHERE id = ?1",
+            params![c.id, scope.as_str()],
+        )?;
+        c.scope = ResolvedScope::Known(scope);
+        c.durable = true;
+        Ok(())
+    }
+
+    /// Rebuild a conversation from the store. `Ok(None)` when capture is off (the layer does not
+    /// touch the database then), when there is no database yet, or when the id is unknown.
+    pub fn load(&mut self, id: &str) -> Result<Option<Conversation>, StoreError> {
+        if !self.capture || !self.dir.join(DB_FILE).exists() {
+            return Ok(None);
+        }
+        let conn = self.store()?.connection();
+        let raw: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+            "SELECT scope FROM conversations WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        ))?;
+        let Some(raw) = raw else { return Ok(None) };
+        let scope = ResolvedScope::from_stored(&raw);
+        let mut graph = Graph::new();
+        let mut stmt = conn.prepare(
+            "SELECT node_id, parent_id, role, body FROM events
+             WHERE conversation_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (node, parent, role, body) = row?;
+            let role = Role::parse(&role)
+                .ok_or_else(|| StoreError::Corrupt(format!("unknown role {role:?}")))?;
+            if node as u64 != graph.next_id() {
+                return Err(StoreError::Corrupt(format!("node {node} out of order")));
+            }
+            graph.push(parent.map(|p| p as u64), role, body)?;
+        }
+        let mut sent = Vec::new();
+        let mut turns = conn.prepare(
+            "SELECT seq, turn_node, record_version FROM sent_turns
+             WHERE conversation_id = ?1 ORDER BY seq",
+        )?;
+        let mut refs =
+            conn.prepare("SELECT node_id FROM sent_refs WHERE sent_seq = ?1 ORDER BY position")?;
+        let mut deliveries =
+            conn.prepare("SELECT delivery FROM sent_delivery WHERE sent_seq = ?1 ORDER BY seq")?;
+        let turn_rows = turns.query_map([id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for t in turn_rows {
+            let (seq, turn, version) = t?;
+            let mut delivery = Delivery::HubSent;
+            for d in deliveries.query_map([seq], |r| r.get::<_, String>(0))? {
+                let d = d?;
+                let d = Delivery::parse(&d)
+                    .ok_or_else(|| StoreError::Corrupt(format!("unknown delivery {d:?}")))?;
+                delivery = delivery.max(d);
+            }
+            let ids = refs
+                .query_map([seq], |r| r.get::<_, i64>(0))?
+                .map(|n| n.map(|n| n as u64))
+                .collect::<Result<Vec<_>, _>>()?;
+            sent.push(SentRecord {
+                version,
+                turn: turn as u64,
+                refs: ids,
+                delivery,
+            });
+        }
+        let durable = scope.captures();
+        Ok(Some(Conversation {
+            id: id.to_string(),
+            scope,
+            graph,
+            sent,
+            durable,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = crate::scratch::temp_dir().join(format!("hideout-converse-l1-{name}"));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    fn db_bytes(dir: &Path) -> Vec<u8> {
+        let mut all = Vec::new();
+        for n in ["", "-wal", "-shm"] {
+            if let Ok(b) = fs::read(dir.join(format!("{DB_FILE}{n}"))) {
+                all.extend(b);
+            }
+        }
+        all
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn event_count(r: &mut Recorder) -> i64 {
+        r.store()
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// system -> user -> assistant -> user, plus a fork from the first user turn.
+    fn build(r: &mut Recorder, id: &str) -> Conversation {
+        let mut c = r.start(id, None).unwrap();
+        let s = r.append(&mut c, None, Role::System, "be brief").unwrap();
+        let u1 = r
+            .append(&mut c, Some(s), Role::User, "hello \u{1F98A}")
+            .unwrap();
+        let a1 = r.append(&mut c, Some(u1), Role::Assistant, "hi").unwrap();
+        let u2 = r.append(&mut c, Some(a1), Role::User, "and?").unwrap();
+        let fork = r.append(&mut c, Some(u1), Role::Assistant, "hey").unwrap();
+        r.record_sent(&mut c, u2, &[s, u1, a1, u2], Delivery::HubSent)
+            .unwrap();
+        r.record_sent(&mut c, fork, &[s, u1, fork], Delivery::ProviderConfirmed)
+            .unwrap();
+        c
+    }
+
+    #[test]
+    fn fork_prefix_is_byte_identical_before_and_after_a_rebuild() {
+        let dir = scratch("fork");
+        let mut r = Recorder::new(&dir, true);
+        let c = build(&mut r, "c1");
+        let g = c.graph();
+        let base = g.prefix_bytes(1).unwrap();
+        for leaf in [3, 4] {
+            assert!(g.prefix_bytes(leaf).unwrap().starts_with(&base));
+        }
+        assert_ne!(g.prefix_bytes(3).unwrap(), g.prefix_bytes(4).unwrap());
+        let loaded = r.load("c1").unwrap().unwrap();
+        assert_eq!(loaded.graph().prefix_bytes(1).unwrap(), base);
+        assert_eq!(
+            loaded.graph().prefix_bytes(4).unwrap(),
+            g.prefix_bytes(4).unwrap()
+        );
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebuild_from_sqlite_equals_the_in_memory_graph() {
+        let dir = scratch("rebuild");
+        let mut r = Recorder::new(&dir, true);
+        let c = build(&mut r, "c1");
+        let mut r2 = Recorder::new(&dir, true); // fresh process view
+        let loaded = r2.load("c1").unwrap().unwrap();
+        assert_eq!(loaded, c);
+        assert_eq!(loaded.sent().len(), 2);
+        assert_eq!(loaded.sent()[0].refs, vec![0, 1, 2, 3]);
+        assert!(r2.load("nope").unwrap().is_none());
+        // Sent records hold references, not text: "be brief" is in one node and referenced by
+        // both sent records, yet it occurs once in the database file. Positive control: once.
+        r2.store()
+            .unwrap()
+            .connection()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let bytes = db_bytes(&dir);
+        assert_eq!(
+            bytes
+                .windows(8)
+                .filter(|w| *w == "be brief".as_bytes())
+                .count(),
+            1
+        );
+        // Append-only: edits and deletes are refused.
+        let conn = r2.store().unwrap().connection();
+        assert!(conn.execute("UPDATE events SET body = 'x'", []).is_err());
+        assert!(conn.execute("DELETE FROM sent_refs", []).is_err());
+        drop(r);
+        drop(r2);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn private_writes_nothing_durable() {
+        let dir = scratch("private");
+        let marker = "private-marker-7e1c9a40-unique";
+        let mut r = Recorder::new(&dir, true);
+        // Only a Private chat: the database is never even created.
+        let mut p = r.start("p1", Some(Scope::Private)).unwrap();
+        let n = r.append(&mut p, None, Role::User, marker).unwrap();
+        r.record_sent(&mut p, n, &[n], Delivery::HubSent).unwrap();
+        assert!(!dir.join(DB_FILE).exists());
+        assert_eq!(p.graph().len(), 1);
+        assert!(!p.may_read_memory());
+        // Beside a saved chat, so db, -wal and -shm exist; the control marker is found, Private's not.
+        let mut s = r.start("s1", None).unwrap();
+        r.append(&mut s, None, Role::User, "control-marker-55aa")
+            .unwrap();
+        r.append(&mut p, Some(n), Role::Assistant, marker).unwrap();
+        let bytes = db_bytes(&dir);
+        assert!(contains(&bytes, b"control-marker-55aa"));
+        assert!(!contains(&bytes, marker.as_bytes()));
+        assert!(r.load("p1").unwrap().is_none());
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn off_switch_writes_nothing_and_new_chats_default_to_standard() {
+        let dir = scratch("off");
+        let mut r = Recorder::new(&dir, false);
+        let mut c = r.start("c1", None).unwrap();
+        assert_eq!(c.scope(), &ResolvedScope::Known(Scope::Standard));
+        r.append(&mut c, None, Role::User, "off-marker-31").unwrap();
+        assert!(!dir.join(DB_FILE).exists());
+        assert!(r.load("c1").unwrap().is_none());
+        // Switching on later does not save a chat that already missed turns.
+        r.set_capture(true);
+        r.append(&mut c, Some(0), Role::Assistant, "later").unwrap();
+        assert!(!dir.join(DB_FILE).exists());
+        assert!(!c.is_durable());
+        // Switching off mid-chat stops the writes at that point.
+        let mut d = r.start("d1", None).unwrap();
+        r.append(&mut d, None, Role::User, "one").unwrap();
+        r.set_capture(false);
+        r.append(&mut d, Some(0), Role::Assistant, "two-unsaved")
+            .unwrap();
+        r.set_capture(true);
+        r.append(&mut d, Some(1), Role::User, "three-unsaved")
+            .unwrap();
+        assert_eq!(event_count(&mut r), 1);
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_stored_scope_falls_back_to_safe_and_keeps_the_record() {
+        let dir = scratch("scope");
+        let mut r = Recorder::new(&dir, true);
+        build(&mut r, "c1");
+        r.store()
+            .unwrap()
+            .connection()
+            .execute("UPDATE conversations SET scope = 'future-scope-v9'", [])
+            .unwrap();
+        let mut c = r.load("c1").unwrap().unwrap();
+        assert!(!c.scope().captures() && !c.may_read_memory() && !c.is_durable());
+        let before = event_count(&mut r);
+        r.append(&mut c, Some(0), Role::User, "not-saved-9d2")
+            .unwrap();
+        assert_eq!(event_count(&mut r), before);
+        let raw: String = r
+            .store()
+            .unwrap()
+            .connection()
+            .query_row("SELECT scope FROM conversations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw, "future-scope-v9");
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_sent_record_per_turn_with_delivery_upgrades_and_idempotent_retries() {
+        let dir = scratch("sent-once");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = build(&mut r, "c1");
+        let turn = c.sent()[0].turn;
+        let refs = c.sent()[0].refs.clone();
+        // Retry of the same record: nothing new.
+        r.record_sent(&mut c, turn, &refs, Delivery::HubSent)
+            .unwrap();
+        // Upgrade appends a delivery event only; a later weaker report changes nothing.
+        r.record_sent(&mut c, turn, &refs, Delivery::ProviderConfirmed)
+            .unwrap();
+        r.record_sent(&mut c, turn, &refs, Delivery::HubSent)
+            .unwrap();
+        r.record_sent(&mut c, turn, &refs, Delivery::ProviderConfirmed)
+            .unwrap();
+        assert!(r
+            .record_sent(&mut c, turn, &[0], Delivery::HubSent)
+            .is_err());
+        assert_eq!(c.sent().len(), 2);
+        let conn = r.store().unwrap().connection();
+        let n = |t: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (n("sent_turns"), n("sent_refs"), n("sent_delivery")),
+            (2, 7, 4)
+        );
+        let loaded = Recorder::new(&dir, true).load("c1").unwrap().unwrap();
+        assert_eq!(loaded, c);
+        assert_eq!(loaded.sent()[0].delivery, Delivery::ProviderConfirmed);
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_scope_refuses_private_and_unsaved_content_and_creates_no_file() {
+        let dir = scratch("resolve");
+        let mut r = Recorder::new(&dir, true);
+        // A Private-only session never creates the database, even when asked to resolve.
+        let mut p = r.start("p1", Some(Scope::Private)).unwrap();
+        assert!(matches!(
+            r.resolve_scope(&mut p, Scope::Standard),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        assert!(!dir.join(DB_FILE).exists());
+        // A stored conversation cannot become Private.
+        let mut c = build(&mut r, "c1");
+        assert!(matches!(
+            r.resolve_scope(&mut c, Scope::Private),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        assert_eq!(c.scope(), &ResolvedScope::Known(Scope::Standard));
+        // Unresolved with an unsaved sent record (turn 0 has none) stays blocked.
+        r.store()
+            .unwrap()
+            .connection()
+            .execute("UPDATE conversations SET scope = 'future'", [])
+            .unwrap();
+        let mut u = r.load("c1").unwrap().unwrap();
+        r.record_sent(&mut u, 0, &[0], Delivery::HubSent).unwrap();
+        assert!(matches!(
+            r.resolve_scope(&mut u, Scope::HistoryOnly),
+            Err(StoreError::ScopeBlocked(_))
+        ));
+        // Untouched, it resolves.
+        let mut u = r.load("c1").unwrap().unwrap();
+        r.resolve_scope(&mut u, Scope::HistoryOnly).unwrap();
+        assert!(u.is_durable() && !u.may_read_memory());
+        drop(r);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

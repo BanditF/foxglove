@@ -10,7 +10,66 @@ use std::path::{Path, PathBuf};
 /// The database file's name inside the caller's directory.
 pub const DB_FILE: &str = "conversations.sqlite3";
 /// The schema version this build writes and understands.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Migration 1 -> 2 (L1): conversation tables. Additive only; events and sent records are
+/// append-only (triggers refuse UPDATE and DELETE; `wipe` removes the files instead).
+const MIGRATION_V2: &str = "
+CREATE TABLE conversations (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL
+);
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    kind TEXT NOT NULL,
+    node_id INTEGER NOT NULL,
+    parent_id INTEGER,
+    role TEXT NOT NULL,
+    body TEXT NOT NULL,
+    UNIQUE (conversation_id, node_id)
+);
+CREATE TABLE sent_turns (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    turn_node INTEGER NOT NULL,
+    record_version INTEGER NOT NULL,
+    UNIQUE (seq, conversation_id),
+    UNIQUE (conversation_id, turn_node),
+    FOREIGN KEY (conversation_id, turn_node) REFERENCES events(conversation_id, node_id)
+);
+CREATE TABLE sent_refs (
+    sent_seq INTEGER NOT NULL,
+    conversation_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    node_id INTEGER NOT NULL,
+    PRIMARY KEY (sent_seq, position),
+    FOREIGN KEY (sent_seq, conversation_id) REFERENCES sent_turns(seq, conversation_id),
+    FOREIGN KEY (conversation_id, node_id) REFERENCES events(conversation_id, node_id)
+);
+CREATE TABLE sent_delivery (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    sent_seq INTEGER NOT NULL REFERENCES sent_turns(seq),
+    delivery TEXT NOT NULL,
+    UNIQUE (sent_seq, delivery)
+);
+CREATE TRIGGER sent_delivery_no_update BEFORE UPDATE ON sent_delivery
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER sent_delivery_no_delete BEFORE DELETE ON sent_delivery
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+    BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+    BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TRIGGER sent_turns_no_update BEFORE UPDATE ON sent_turns
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER sent_turns_no_delete BEFORE DELETE ON sent_turns
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER sent_refs_no_update BEFORE UPDATE ON sent_refs
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+CREATE TRIGGER sent_refs_no_delete BEFORE DELETE ON sent_refs
+    BEGIN SELECT RAISE(ABORT, 'sent records are append-only'); END;
+";
 /// Sidecar suffixes SQLite may leave beside the database (WAL mode and rollback journal).
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -27,6 +86,12 @@ pub enum StoreError {
     ForeignDatabase,
     /// WAL could not be turned on (the journal mode SQLite answered with is inside).
     NotWal(String),
+    /// A graph rule was broken (for example a parent that does not exist).
+    Graph(crate::graph::GraphError),
+    /// Stored data this build cannot read as written (unknown role, missing node).
+    Corrupt(String),
+    /// The conversation's scope cannot be changed (unsaved turns exist, or it is unknown).
+    ScopeBlocked(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -38,6 +103,9 @@ impl std::fmt::Display for StoreError {
                 write!(f, "store file is a database this layer did not create")
             }
             StoreError::NotWal(m) => write!(f, "store could not use WAL (journal mode {m})"),
+            StoreError::Graph(e) => write!(f, "{e}"),
+            StoreError::Corrupt(m) => write!(f, "store data: {m}"),
+            StoreError::ScopeBlocked(m) => write!(f, "scope change refused: {m}"),
             StoreError::NewerSchema { found, supported } => {
                 write!(
                     f,
@@ -53,6 +121,11 @@ impl std::error::Error for StoreError {}
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         StoreError::Sqlite(e)
+    }
+}
+impl From<crate::graph::GraphError> for StoreError {
+    fn from(e: crate::graph::GraphError) -> Self {
+        StoreError::Graph(e)
     }
 }
 impl From<io::Error> for StoreError {
@@ -133,12 +206,15 @@ impl Store {
         // deleted content in the file, so a deleted turn does not linger in free pages.
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
+        // So INSERT OR REPLACE's implicit delete fires the append-only delete triggers.
+        conn.pragma_update(None, "recursive_triggers", "ON")?;
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         // Re-read inside the lock: another process may have created or upgraded it meanwhile.
         let found = read_version(&tx)?;
         refuse_newer(found)?;
-        if found.is_none() {
+        let mut version = found.unwrap_or(0);
+        if version < 1 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS schema_version (
                      id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -146,9 +222,14 @@ impl Store {
                  );",
             )?;
             tx.execute(
-                "INSERT OR IGNORE INTO schema_version (id, version) VALUES (1, ?1)",
-                [SCHEMA_VERSION],
+                "INSERT OR IGNORE INTO schema_version (id, version) VALUES (1, 1)",
+                [],
             )?;
+            version = 1;
+        }
+        if version < 2 {
+            tx.execute_batch(MIGRATION_V2)?;
+            tx.execute("UPDATE schema_version SET version = 2 WHERE id = 1", [])?;
         }
         tx.commit()?;
         Ok(Store {
@@ -171,8 +252,8 @@ impl Store {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))?)
     }
 
-    /// Raw connection for the skeleton's round-trip test; L1 replaces it with typed methods.
-    pub fn connection(&self) -> &Connection {
+    /// Raw connection for the typed layer in this crate and for tests.
+    pub(crate) fn connection(&self) -> &Connection {
         &self.conn
     }
 
@@ -217,6 +298,63 @@ pub fn wipe_files(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_over_an_existing_event_is_refused() {
+        let dir = scratch("replace");
+        let s = Store::open(&dir).unwrap();
+        let c = s.connection();
+        c.execute("INSERT INTO conversations VALUES ('c', 'standard')", [])
+            .unwrap();
+        c.execute(
+            "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+             VALUES ('c', 'node', 0, NULL, 'user', 'orig')",
+            [],
+        )
+        .unwrap();
+        assert!(c
+            .execute(
+                "INSERT OR REPLACE INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('c', 'node', 0, NULL, 'user', 'changed')",
+                [],
+            )
+            .is_err());
+        let b: String = c
+            .query_row("SELECT body FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(b, "orig");
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_version_1_file_is_migrated_additively() {
+        let dir = scratch("migrate-v1");
+        fs::create_dir_all(&dir).unwrap();
+        {
+            let c = Connection::open(dir.join(DB_FILE)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+                 INSERT INTO schema_version VALUES (1, 1);
+                 CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('kept-v1-row');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 2);
+        let v: String = s
+            .connection()
+            .query_row("SELECT v FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, "kept-v1-row");
+        let n: i64 = s
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = crate::scratch::temp_dir().join(format!("hideout-converse-{name}"));
