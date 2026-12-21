@@ -92,15 +92,26 @@ function Test-AppMark([string]$Exe, [string[]]$Mark) {
 # found beside it goes along to previous\...\apps\<folder>\, so the folder holds that version whole: the program of
 # each app named in -Apps is moved (a running program can be renamed, not overwritten), any other is copied; its
 # module.toml is copied.
-function Save-Previous($Paths, $Record, [string]$Note, [switch]$CopyExe, [string[]]$Apps = @()) {
+#
+# Interruption safety: before the first live move it writes <Root>\swap.json (op, the kept folder, what it moves, the
+# old record); the caller removes it with Complete-Swap when the whole swap is done. A failure or a killed script
+# leaves it, and Restore-Swap (both catch blocks, and the start of the next deploy/rollback) puts the set back. The
+# kept folder is also in $script:LastKept from the moment it exists. 'complete.marker' is written last: rollback only
+# offers folders that have it (or the record.json that older folders ended with).
+function Save-Previous($Paths, $Record, [string]$Note, [switch]$CopyExe, [string[]]$Apps = @(), [string]$Op = 'swap') {
     $ver = if ($Record -and $Record['Version']) { ($Record['Version'] -replace '[^\w.\-]', '_') } else { 'unknown' }
     $base = Join-Path $Paths.Previous ((Get-Date -Format 'yyyyMMdd-HHmmss') + "-$ver" + $Note)
     $dir = $base; $n = 1
     while (Test-Path -LiteralPath $dir) { $n++; $dir = "$base-$n" }
     $null = New-Item -ItemType Directory -Path $dir -Force
+    $script:LastKept = $dir
+    $rec = if ($Record) { $Record } else { @{ App = $null; Exe = $null; Version = $null; Shortcut = $null } }
+    ([ordered]@{ op = $Op; kept = $dir; copyExe = [bool]$CopyExe; apps = @($Apps); record = $rec; started = (Get-Date -Format o) } | ConvertTo-Json -Depth 4) |
+        Set-Content -LiteralPath (Join-Path $Paths.Root 'swap.json') -Encoding UTF8
     # A running exe cannot be overwritten or deleted but can be renamed, so the move works while it runs.
     if ($CopyExe) { Copy-Item -LiteralPath $Paths.Exe -Destination (Join-Path $dir 'hideout.exe') }
     else { Move-Item -LiteralPath $Paths.Exe -Destination (Join-Path $dir 'hideout.exe') }
+    Invoke-Fault 'save-after-hub'
     $lic = Join-Path $Paths.Root 'LICENSE-hideout'
     if (Test-Path -LiteralPath $lic) { Copy-Item -LiteralPath $lic -Destination $dir }
     foreach ($app in Get-ShippedApps) {
@@ -114,10 +125,61 @@ function Save-Previous($Paths, $Record, [string]$Note, [switch]$CopyExe, [string
             else { Copy-Item -LiteralPath $at.Program -Destination (Join-Path $to $app.Program) }
         }
     }
-    $rec = if ($Record) { $Record } else { @{ App = $null; Exe = $null; Version = $null; Shortcut = $null } }
+    Invoke-Fault 'save-after-apps'
     ($rec | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $dir 'record.json') -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $dir 'complete.marker') -Value 'complete' -Encoding ASCII
     $dir
 }
+
+# Test-only fault hook (needs FOXGLOVE_TEST_MODE=1 and FOXGLOVE_FAULT=<name>): throws, or with FOXGLOVE_FAULT_HANG=<flag
+# file> creates that file and waits (at most 2 minutes) so a test can kill the script mid-swap. No effect otherwise.
+function Invoke-Fault([string]$Name) {
+    if ($env:FOXGLOVE_TEST_MODE -ne '1' -or $env:FOXGLOVE_FAULT -ne $Name) { return }
+    if ($env:FOXGLOVE_FAULT_HANG) { Set-Content -LiteralPath $env:FOXGLOVE_FAULT_HANG -Value $Name; Start-Sleep -Seconds 120 }
+    throw "test fault at $Name"
+}
+
+# A kept folder is whole when Save-Previous finished it (complete.marker; older folders ended with record.json).
+function Test-KeptComplete([string]$Dir) {
+    (Test-Path -LiteralPath (Join-Path $Dir 'hideout.exe') -PathType Leaf) -and
+        ((Test-Path -LiteralPath (Join-Path $Dir 'complete.marker')) -or (Test-Path -LiteralPath (Join-Path $Dir 'record.json')))
+}
+
+# Undoes an unfinished swap from <Root>\swap.json as one set: the hub, each app program Save-Previous moved, every
+# app manifest and the installer record go back to what the kept folder holds. Idempotent (a second call finds no
+# swap.json); a file is only ever moved over the half-swapped live one, never deleted but the *.new leftovers.
+# Returns $true when there was something to undo. Anything else in the folder (user settings, other files) is untouched.
+function Restore-Swap($Paths) {
+    $f = Join-Path $Paths.Root 'swap.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $false }
+    $s = $null
+    try { $s = Get-Content -Raw -Encoding UTF8 -LiteralPath $f | ConvertFrom-Json } catch {}
+    $k = if ($s) { [string]$s.kept } else { '' }
+    if ($k -and (Test-Path -LiteralPath $k -PathType Container)) {
+        Remove-Item -LiteralPath ($Paths.Exe + '.new') -Force -ErrorAction SilentlyContinue
+        $keptExe = Join-Path $k 'hideout.exe'
+        if (-not $s.copyExe -and (Test-Path -LiteralPath $keptExe)) { Move-Item -LiteralPath $keptExe -Destination $Paths.Exe -Force }
+        foreach ($app in Get-ShippedApps) {
+            $at = Get-AppPlace $Paths $app
+            $from = Join-Path $k "apps\$($app.Folder)"
+            Remove-Item -LiteralPath ($at.Program + '.new'), ($at.Manifest + '.new') -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath (Join-Path $from 'module.toml')) { $null = New-Item -ItemType Directory -Path $at.Dir -Force; Copy-Item -LiteralPath (Join-Path $from 'module.toml') -Destination $at.Manifest -Force }
+            if (@($s.apps) -contains $app.Folder -and (Test-Path -LiteralPath (Join-Path $from $app.Program))) {
+                $null = New-Item -ItemType Directory -Path $at.Dir -Force
+                Move-Item -LiteralPath (Join-Path $from $app.Program) -Destination $at.Program -Force
+            }
+        }
+        if ($s.record -and $s.record.Exe) {
+            $r = [ordered]@{}; foreach ($n in 'App', 'Exe', 'Version', 'Shortcut') { $r[$n] = $s.record.$n }
+            Set-InstallerRecord $Paths.InstallerKey $r
+        }
+    }
+    Remove-Item -LiteralPath $f -Force
+    $true
+}
+
+# The swap went through: forget the recovery record.
+function Complete-Swap($Paths) { Remove-Item -LiteralPath (Join-Path $Paths.Root 'swap.json') -Force -ErrorAction SilentlyContinue }
 
 # Copies one file into place by way of <file>.new, checked against its source first. A program already there must have
 # been moved away (Save-Previous) before.

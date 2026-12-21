@@ -27,6 +27,11 @@ $ErrorActionPreference = 'Stop'
 $paths = Resolve-DeployPaths -Root $Root -RegistryRoot $RegistryRoot -StartMenuDir $StartMenuDir -StartupDir $StartupDir
 function Say([string]$m) { Write-Host $m }
 function Fail([string]$m) { Write-Host "REFUSED: $m"; exit 1 }
+# A swap that was killed or failed halfway left <Root>\swap.json: put the previous set back first (not under -WhatIf).
+if (Test-Path -LiteralPath (Join-Path $paths.Root 'swap.json')) {
+    if ($WhatIf) { Say 'note: an interrupted swap is pending (swap.json); a real run puts the previous set back first' }
+    else { $null = Restore-Swap $paths; Say 'recovered: an interrupted swap was undone (previous exe, apps, manifests and record put back)' }
+}
 $was = Get-InstallerRecord $paths.InstallerKey
 $haveExe = Test-Path -LiteralPath $paths.Exe -PathType Leaf
 Say $(if ($WhatIf) { 'DRY RUN (-WhatIf: nothing is changed)' } else { 'APPLY' })
@@ -86,10 +91,10 @@ if ($Remove) {
 }
 
 if (-not (Test-Path -LiteralPath $paths.Previous -PathType Container)) { Fail "no previous version kept under $($paths.Previous): nothing to roll back to. Use -Remove to take Hideout off." }
-$cands = @(Get-ChildItem -LiteralPath $paths.Previous -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'hideout.exe') -PathType Leaf } | Sort-Object CreationTimeUtc, Name)
+$cands = @(Get-ChildItem -LiteralPath $paths.Previous -Directory | Where-Object { Test-KeptComplete $_.FullName } | Sort-Object CreationTimeUtc, Name)
 # the newest kept version; a '-rolled-back' folder (what a rollback replaced) is chosen only by name with -To
 if ($To) { $pick = $cands | Where-Object { $_.Name -eq $To } | Select-Object -First 1 } else { $pick = $cands | Where-Object { $_.Name -notmatch 'rolled-back' } | Select-Object -Last 1 }
-if (-not $pick) { Fail $(if ($To) { "no kept version named '$To'. Kept: $(($cands | ForEach-Object Name) -join ', ')" } else { 'no kept version has a hideout.exe' }) }
+if (-not $pick) { Fail $(if ($To) { "no kept version named '$To'. Kept: $(($cands | ForEach-Object Name) -join ', ')" } else { 'no complete kept version (a folder needs hideout.exe and its complete.marker/record.json)' }) }
 $prevRec = $null
 $recFile = Join-Path $pick.FullName 'record.json'
 if (Test-Path -LiteralPath $recFile) { $prevRec = Get-Content -Raw -LiteralPath $recFile | ConvertFrom-Json }
@@ -107,13 +112,9 @@ $new = $paths.Exe + '.new'
 Copy-Item -LiteralPath (Join-Path $pick.FullName 'hideout.exe') -Destination $new -Force
 $kept = $null
 try {
-    if ($haveExe) { $kept = Save-Previous $paths $was '-rolled-back' -Apps @(Get-ShippedApps | ForEach-Object Folder) }
+    if ($haveExe) { $kept = Save-Previous $paths $was '-rolled-back' -Apps @(Get-ShippedApps | ForEach-Object Folder) -Op rollback }
+    Invoke-Fault 'rollback-after-save'
     Move-Item -LiteralPath $new -Destination $paths.Exe
-} catch {
-    if ($kept -and -not (Test-Path -LiteralPath $paths.Exe)) { Move-Item -LiteralPath (Join-Path $kept 'hideout.exe') -Destination $paths.Exe }
-    Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
-    throw
-}
 foreach ($app in Get-ShippedApps) {
     $at = Get-AppPlace $paths $app
     $from = Join-Path $pick.FullName "apps\$($app.Folder)"
@@ -121,6 +122,7 @@ foreach ($app in Get-ShippedApps) {
         # The current program was moved into the rolled-back folder above; one left (no exe to keep it beside) is moved aside.
         if (Test-Path -LiteralPath $at.Program) { Move-Item -LiteralPath $at.Program -Destination ($at.Program + '.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
         Install-File (Join-Path $from $app.Program) $at.Program
+        Invoke-Fault 'rollback-after-app-program'
         if (Test-Path -LiteralPath (Join-Path $from 'module.toml')) { Install-File (Join-Path $from 'module.toml') $at.Manifest }
     } elseif ($kept -and (Test-Path -LiteralPath $at.Manifest)) {
         # That version had no such app: its manifest (kept in the rolled-back folder) goes too, so the hub offers nothing.
@@ -131,5 +133,12 @@ foreach ($app in Get-ShippedApps) {
 $newVer = if ($ver) { $ver } elseif ($was) { $was['Version'] } else { $null }
 $rec = [ordered]@{ App = $paths.Root + '\'; Exe = $paths.Exe; Version = $newVer; Shortcut = $(if ($was -and $null -ne $was['Shortcut']) { $was['Shortcut'] } else { 1 }) }
 Set-InstallerRecord $paths.InstallerKey $rec
+} catch {
+    # any step after the first live move: put the hub, the apps, their manifests and the record back as one set
+    $null = Restore-Swap $paths
+    Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    throw
+}
+Complete-Swap $paths
 Say "rolled back to $($pick.Name); the exe it replaced is kept in $kept"
 exit 0
