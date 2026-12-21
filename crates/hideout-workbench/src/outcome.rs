@@ -30,6 +30,8 @@ pub mod words {
     pub const MAY_NOT: &str = "May not have finished: ";
     /// The lead of a step that only reads.
     pub const STOPPED: &str = "Stopped when Hideout closed: ";
+    /// The lead of a step that only reads, in a reply Hideout stopped.
+    pub const STOPPED_REPLY: &str = "Stopped with this reply: ";
     pub const SHOW_FILE: &str = "Show file";
     pub const SHOW_FOLDER: &str = "Show folder";
     /// The row note of a card that waits: "Waits for you: " and what.
@@ -363,6 +365,25 @@ pub mod words {
         }
     }
 
+    /// The first line of a card that asks again about a step Hideout stopped the reply for.
+    pub fn again_line_stopped(class: super::Class) -> String {
+        use super::Class;
+        match class {
+            Class::Command => "Asking again: Hideout stopped the last reply while this command \
+                               was running, and it can't tell what it did."
+                .into(),
+            Class::Move => "Asking again: Hideout stopped the last reply while this move was \
+                            running, and it can't tell whether it finished."
+                .into(),
+            Class::Delete => "Asking again: Hideout stopped the last reply while this was being \
+                              deleted, and it can't tell whether it finished."
+                .into(),
+            _ => "Asking again: Hideout stopped the last reply while this change was running, \
+                  and it can't tell whether it finished."
+                .into(),
+        }
+    }
+
     /// The line before the buttons, only when the Mode or an earlier choice would not have
     /// asked: the Mode as the engine names it (`mode`), and/or an earlier Always allow.
     pub fn again_why(class: super::Class, mode: Option<&str>, always: bool) -> String {
@@ -420,8 +441,9 @@ pub mod words {
     /// (#2117 slice 6) The line under a reply Hideout stopped because Claude started a step it
     /// is asked about again without asking. `what` is the target as the line says it
     /// ("changing hello.txt", "running npm test").
-    pub fn unasked(what: &str, class: super::Class) -> String {
+    pub fn unasked(what: &str, class: super::Class, gone: bool) -> String {
         let end = match class {
+            _ if gone => "Press Check again, then send a message to go on.",
             super::Class::Command => "Press Show folder to look, then send a message to go on.",
             super::Class::Delete => {
                 "Check whether it is still there, then send a message to go on."
@@ -569,6 +591,9 @@ pub fn title(o: &Open, c: &Conversation) -> String {
         }
     };
     let what = match o.class {
+        Class::ReadOnly if stopped_step(c, &t.id) => {
+            return format!("{}{plain}", words::STOPPED_REPLY)
+        }
         Class::ReadOnly => return format!("{}{plain}", words::STOPPED),
         Class::File if !paths.is_empty() => format!("Changes to {}", undo::names(&paths)),
         Class::Delete if !paths.is_empty() => format!("Delete {}", undo::names(&paths)),
@@ -1846,6 +1871,7 @@ pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
     body.retain(|c| c != '\r' && c != '\n');
     if stopped_turn(c, at) {
         body = stopped_note(&body);
+        body.push_str(" It started the change without asking; wait for the question.");
     }
     let counted = steps
         .iter()
@@ -2179,6 +2205,32 @@ pub struct Unasked {
     pub class: Class,
 }
 
+/// The guards a step started without asking is about, which the stop is for (not yet stopped for).
+pub fn unasked_guards(c: &Conversation, tool: &str) -> Vec<String> {
+    let Some(t) = c.thread.tool(tool) else {
+        return Vec::new();
+    };
+    let mine = stop_keys(&c.folder, t, Class::of(t));
+    guards(c)
+        .into_iter()
+        .filter(|g| {
+            !c.stopped_guards.contains(&g.open.tool.id)
+                && !stopped_turn(c, g.turn)
+                && g.keys.iter().any(|k| mine.contains(k))
+        })
+        .map(|g| g.open.tool.id)
+        .collect()
+}
+
+/// The keys a stop matches on: the normalised path or the exact command, never the file's name
+/// alone (that fallback may ask once too often, which is fine for a card but not for a stop).
+fn stop_keys(folder: &Path, t: &ToolCall, class: Class) -> Vec<String> {
+    target_keys(folder, t, class)
+        .into_iter()
+        .filter(|k| k.starts_with("path\n") || k.starts_with("run\n"))
+        .collect()
+}
+
 /// Whether tool call `tool` of the reply that runs now is a step Claude is asked about again
 /// that it started without a card: it changes something, its target is one a guard is about
 /// (the normalised path or the exact command, the file's name alone as the fallback), and the
@@ -2217,14 +2269,11 @@ pub fn unasked(c: &Conversation, tool: &str, any_status: bool) -> Option<Unasked
     if card {
         return None;
     }
-    guards(c)
-        .iter()
-        .any(|g| g.keys.iter().any(|k| mine.contains(k)))
-        .then_some(Unasked { class })
+    (!unasked_guards(c, tool).is_empty()).then_some(Unasked { class })
 }
 
 /// The line under a reply Hideout stopped because step `t` was started without asking.
-pub fn unasked_words(t: &ToolCall) -> String {
+pub fn unasked_words(t: &ToolCall, c: &Conversation) -> String {
     let class = Class::of(t);
     let paths = paths_of(t);
     let what = match class {
@@ -2242,7 +2291,12 @@ pub fn unasked_words(t: &ToolCall) -> String {
         Class::Delete => "a delete".to_string(),
         _ => "a change".to_string(),
     };
-    words::unasked(&what, class)
+    // A file the check found gone has no Show file, only Check again.
+    let gone = class != Class::Delete
+        && c.outcomes
+            .get(&t.id)
+            .is_some_and(|k| k.verdict == Verdict::Gone);
+    words::unasked(&what, class, gone)
 }
 
 /// The step of turn `n` that Hideout stopped the reply for, when it did (slice 6).

@@ -954,6 +954,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn replay_marks_read_a_step_update_whose_content_is_a_list() {
+        let root = scratch("marks-list");
+        let st = Store::open(&root).0;
+        let id = "1a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        st.append(
+            id,
+            &json!({"dir": "in", "kind": "update", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress",
+                "content": [{"type": "diff", "path": "a.txt", "oldText": null, "newText": "x"}]}}),
+        )
+        .unwrap();
+        let marks = st.replay_marks(id).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["update"]["toolCallId"], "t1");
+        assert!(marks[0]["update"]["content"]["text"].is_null());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_transcript_past_the_limit_is_read_from_a_message_of_the_users() {
         let root = scratch("record");
         let mut st = Store::open(&root).0;

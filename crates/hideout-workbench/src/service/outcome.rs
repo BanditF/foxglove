@@ -6,22 +6,22 @@ use crate::conversation::Notice;
 use crate::outcome;
 use hideout_acp::visible;
 
-/// (#2117 slice 6) The backstop Stop's memory of the reply that runs: the steps announced
-/// pending with no card yet (the card, when there is one, follows the announcement), and whether
-/// it stopped the reply already (once for one reply).
+/// (#2117 slice 6) The backstop Stop's memory of the reply that runs: whether it stopped the
+/// reply already (once for one reply).
 #[derive(Default)]
 pub(super) struct Backstop {
-    maybe: HashSet<String>,
     pub(super) fired: bool,
 }
 
 impl Service {
     /// (#2117 slice 6, plan section 3.4) A tool call's update of the reply that runs. A step
-    /// Claude is asked about again that starts with no card for it (the engine kept a rule, or
-    /// ignored the Mode) stops the reply at once, by the way Stop does: cards answered no, the
-    /// step's copy taken (the journal saw this update first). A step announced pending waits for
-    /// what follows: its card, which the card path asks again about, or its next word, which
-    /// is the step going ahead with none. The guard stays; the Mode comes back as after a Stop.
+    /// Claude is asked about again that goes ahead with no card for it (the engine kept a rule,
+    /// or ignored the Mode) stops the reply, by the way Stop does: cards answered no, the step's
+    /// copy taken (the journal saw this update first). In progress, or already completed, with
+    /// no card, stops it. One only announced pending waits: its card follows (which the card
+    /// path asks again about), or its next update decides; one that fails was refused before it
+    /// was asked and changed nothing. Never after the user pressed Stop first. The guard
+    /// stays; the Mode comes back as after a Stop.
     pub(super) fn backstop_update(&mut self, id: &str, update: &Value) {
         if !matches!(
             update["sessionUpdate"].as_str(),
@@ -32,34 +32,43 @@ impl Service {
         let (Some(tool), Some(c)) = (update["toolCallId"].as_str(), self.convs.get(id)) else {
             return;
         };
-        let b = self.backstop.entry(id.to_string()).or_default();
-        if b.fired {
+        if self.backstop.get(id).is_some_and(|b| b.fired)
+            || self
+                .runners
+                .get(id)
+                .is_some_and(|r| r.stop.load(Ordering::SeqCst))
+        {
             return;
         }
-        let maybe = b.maybe.contains(tool);
-        let status = c.thread.tool(tool).map(|t| t.status);
-        if outcome::unasked(c, tool, maybe).is_none() {
-            // A card came for it (or it is no step to ask about): the card path has it.
-            b.maybe.remove(tool);
-            return;
-        }
-        match status {
-            Some(ToolStatus::InProgress) => self.backstop_fire(id, tool),
-            Some(ToolStatus::Pending) => {
-                b.maybe.insert(tool.to_string());
-            }
-            Some(_) if maybe => self.backstop_fire(id, tool),
-            _ => {}
+        let completed = match c.thread.tool(tool).map(|t| t.status) {
+            Some(ToolStatus::InProgress) => false,
+            Some(ToolStatus::Completed) => true,
+            _ => return,
+        };
+        if outcome::unasked(c, tool, completed).is_some() {
+            let guards = outcome::unasked_guards(c, tool);
+            self.backstop_fire(id, tool, guards);
         }
     }
 
-    fn backstop_fire(&mut self, id: &str, tool: &str) {
+    fn backstop_fire(&mut self, id: &str, tool: &str, guards: Vec<String>) {
         self.backstop.entry(id.to_string()).or_default().fired = true;
         if let Some(c) = self.convs.get_mut(id) {
             c.unasked.insert(tool.to_string());
+            c.stopped_guards.extend(guards.iter().cloned());
         }
-        self.record(id, &transcript::unasked_line(tool));
+        self.record(id, &transcript::unasked_line(tool, &guards));
         let _ = self.stop(id);
+        // A stop that ended the turn itself (the engine would not cancel) leaves the same trace.
+        let ended = self
+            .convs
+            .get(id)
+            .and_then(|c| c.thread.turns.last())
+            .is_some_and(|t| t.end.is_some());
+        if ended {
+            self.give_back(id);
+            self.start_checks(id);
+        }
     }
 
     /// Show file (`folder` false) or Show folder under step `item` of turn `turn`. A press that

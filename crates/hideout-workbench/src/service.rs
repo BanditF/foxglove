@@ -3353,7 +3353,13 @@ impl Service {
 
     /// Ends `id`'s running turn with `end`, written first.
     fn end_turn(&mut self, id: &str, end: TurnEnd) {
-        self.backstop.remove(id);
+        // (#2117 slice 6) A reply Hideout stopped for a step started with no card ends as one
+        // closed with Hideout would, whatever way it ended.
+        let end = if self.backstop.remove(id).is_some_and(|b| b.fired) {
+            TurnEnd::Stopped(INTERRUPTED.into())
+        } else {
+            end
+        };
         // (#1848) A press still waiting for its start goes with the turn.
         self.unload_press.remove(id);
         self.warm_turn_ended(id);

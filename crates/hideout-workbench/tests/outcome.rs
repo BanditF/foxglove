@@ -1546,7 +1546,7 @@ fn an_open_changing_step_with_no_target_still_guards() {
 // (#2117 slice 6) The backstop Stop: which updates are a step started with no card.
 
 use hideout_acp::model::{Item, Update};
-use hideout_workbench::outcome::{stopped_step, stopped_words, unasked, unasked_words};
+use hideout_workbench::outcome::{stopped_step, stopped_words, unasked};
 
 /// The conversation `c` with a new reply running (message sent) and these updates in it.
 fn running_with(mut c: Conversation, updates: &[serde_json::Value]) -> Conversation {
@@ -1585,17 +1585,12 @@ fn only_a_changing_step_on_a_guarded_target_with_no_card_is_one_started_without_
         let c = running_with(guarded(), &[step("n1", "edit", "in_progress", at(p))]);
         assert_eq!(hit(&c, "n1"), Some(Class::File), "{p}");
     }
-    // The file's name alone is the fallback: a spelling of the place that can't be told.
-    let c = running_with(
-        guarded(),
-        &[step(
-            "n1",
-            "edit",
-            "in_progress",
-            at("D:\\elsewhere\\hello.txt"),
-        )],
-    );
-    assert_eq!(hit(&c, "n1"), Some(Class::File));
+    // The file's name alone is never enough for a stop: another place with the same name is
+    // another file (the card path may still ask once too often; a stop may not).
+    for other in ["D:\\elsewhere\\hello.txt", "C:\\dev\\P1\\sub\\hello.txt"] {
+        let c = running_with(guarded(), &[step("n1", "edit", "in_progress", at(other))]);
+        assert_eq!(hit(&c, "n1"), None, "{other}");
+    }
     // Another file, a read of the same file, a step with no target of its own.
     let c = running_with(
         guarded(),
@@ -1741,15 +1736,19 @@ fn the_line_of_a_stop_says_what_claude_started_and_what_to_do() {
         c.thread.send("Go");
         c.thread
             .update(&Update::parse(&step("n1", kind, "in_progress", extra)));
-        c.thread.tool("n1").cloned().unwrap()
+        let t = c.thread.tool("n1").cloned().unwrap();
+        (c, t)
     };
-    let file = unasked_words(&tool("edit", at("C:\\dev\\P1\\hello.txt")));
+    let unasked_words = |(c, t): (Conversation, hideout_acp::model::ToolCall)| {
+        hideout_workbench::outcome::unasked_words(&t, &c)
+    };
+    let file = unasked_words(tool("edit", at("C:\\dev\\P1\\hello.txt")));
     assert_eq!(
         file,
         "Claude started changing hello.txt again without asking, so Hideout stopped this reply. \
          Press Show file to check it, then send a message to go on."
     );
-    let mv = unasked_words(&tool(
+    let mv = unasked_words(tool(
         "move",
         json!({"locations": [{"path": "C:\\dev\\P1\\a.txt"}, {"path": "C:\\dev\\P1\\b.txt"}]}),
     ));
@@ -1758,13 +1757,13 @@ fn the_line_of_a_stop_says_what_claude_started_and_what_to_do() {
         "Claude started moving a.txt again without asking, so Hideout stopped this reply. \
          Press Show file to check it, then send a message to go on."
     );
-    let del = unasked_words(&tool("delete", at("C:\\dev\\P1\\old.txt")));
+    let del = unasked_words(tool("delete", at("C:\\dev\\P1\\old.txt")));
     assert_eq!(
         del,
         "Claude started deleting old.txt again without asking, so Hideout stopped this reply. \
          Check whether it is still there, then send a message to go on."
     );
-    let cmd = unasked_words(&tool(
+    let cmd = unasked_words(tool(
         "execute",
         json!({"rawInput": {"command": "npm test"}}),
     ));
@@ -1863,4 +1862,58 @@ fn an_unknown_step_of_a_stopped_reply_says_stopped_and_a_closed_one_still_says_c
     assert!(all
         .iter()
         .any(|(_, t)| t == "May not have finished: Changes to hello.txt"));
+}
+
+#[test]
+fn a_stopped_replys_read_card_gone_file_and_note_have_their_own_words() {
+    let mut c = interrupted(&[
+        edit_of("C:\\dev\\P1\\hello.txt"),
+        ("t2", "read", "Read a.txt", json!({})),
+    ]);
+    let all = |c: &Conversation| {
+        let mut v = Vec::new();
+        node_texts(&hideout_workbench::service::conversation_tree(c), &mut v);
+        v.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    assert!(all(&c).contains(&"Stopped when Hideout closed: Read a.txt".to_string()));
+    c.unasked.insert("t1".into());
+    let texts = all(&c);
+    assert!(texts.contains(&"Stopped with this reply: Read a.txt".to_string()));
+    assert!(!texts
+        .iter()
+        .any(|t| t.starts_with("Stopped when Hideout closed")));
+    // The card that asks again names the stop, not a close.
+    let again = again_for(&c, &edit_card("n1", "C:\\dev\\P1\\hello.txt")).unwrap();
+    assert!(again.stopped);
+    for k in [Class::File, Class::Move, Class::Delete, Class::Command] {
+        let w = words::again_line_stopped(k);
+        assert!(
+            w.starts_with("Asking again: Hideout stopped the last reply while "),
+            "{w}"
+        );
+        assert!(!w.contains("closed") && !w.contains("this reply"));
+    }
+    assert_eq!(
+        words::again_line_stopped(Class::File),
+        "Asking again: Hideout stopped the last reply while this change was running, and it \
+         can't tell whether it finished."
+    );
+    // A file found gone has no Show file: the line says Check again.
+    set(&mut c, "t1", Verdict::Gone);
+    let texts = all(&c);
+    assert!(
+        texts.contains(
+            &"Claude started changing hello.txt again without asking, so Hideout stopped this \
+              reply. Press Check again, then send a message to go on."
+                .to_string()
+        ),
+        "{texts:?}"
+    );
+    // The note to Claude says the step was not asked first.
+    let n = said(&c);
+    assert!(n.starts_with("Hideout stopped your reply"), "{n}");
+    assert!(
+        n.ends_with("It started the change without asking; wait for the question."),
+        "{n}"
+    );
 }

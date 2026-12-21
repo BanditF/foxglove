@@ -164,10 +164,9 @@ impl Service {
             // (#2117 slice 6) A reply Hideout stopped for a step started with no card ends as
             // one that stopped when Hideout closed would: its steps read the same, and get the
             // same check.
-            EngineEvent::TurnEnded {
-                session,
-                end: TurnEnd::Stopped(r),
-            } if r == "cancelled" && self.backstop.get(id).is_some_and(|b| b.fired) => {
+            EngineEvent::TurnEnded { session, .. }
+                if self.backstop.get(id).is_some_and(|b| b.fired) =>
+            {
                 EngineEvent::TurnEnded {
                     session,
                     end: TurnEnd::Stopped(INTERRUPTED.into()),
@@ -258,11 +257,16 @@ impl Service {
         now: Instant,
     ) {
         self.record(id, &transcript::event_line(ev).expect("kept"));
-        self.backstop.remove(id);
         let failure = self.during_hold(id, Failure::EngineStopped, self.reserved);
+        let backstopped = self.backstop.get(id).is_some_and(|b| b.fired);
         if self.convs.get(id).is_some_and(transcript::open_turn) {
             self.end_turn(id, TurnEnd::Failed(failure));
+            // (#2117 slice 6) A reply Hideout stopped keeps its steps' check, whatever ended it.
+            if backstopped {
+                self.start_checks(id);
+            }
         }
+        self.backstop.remove(id);
         if let Some(c) = self.convs.get_mut(id) {
             c.on_event(ev, &*engine);
             c.engine_live = false;

@@ -766,11 +766,10 @@ fn card(
         kids.push(toned(
             format!("{id}-again"),
             {
-                let w = crate::outcome::words::again_line(g.last.class);
                 if g.stopped {
-                    crate::outcome::stopped_words(&w)
+                    crate::outcome::words::again_line_stopped(g.last.class)
                 } else {
-                    w
+                    crate::outcome::words::again_line(g.last.class)
                 }
             },
             "attention",
@@ -1401,7 +1400,7 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
             // Said once when it is drawn, and announced.
             let mut line = toned(
                 format!("{p}-closed"),
-                crate::outcome::unasked_words(t),
+                crate::outcome::unasked_words(t, c),
                 "attention",
             );
             line["props"]["live"] = json!(true);
