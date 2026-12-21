@@ -16,6 +16,8 @@ sets its lights and the PC's other lights, and runs plugins. Version 0.2.
   by Stephan Rumswinkel, whose layer overlay and keymap editor it keeps
   ([keeping up with KeyPeek](docs/keypeek-sync.md)).
 
+This repository also holds **Hideout**, the hub that hosts Foxglove and other apps on one page, and the Workbench. See the [platform overview](docs/platform.md) for who owns what and what works when a piece is missing.
+
 The keyboard Foxglove is built on is the Eyelash Peripherals Corne (nice!nano v2, two nice!view
 screens). It is not foostan's Corne: standard `corne` firmware does not work on it.
 
