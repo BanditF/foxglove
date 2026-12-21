@@ -85,7 +85,12 @@ pub enum Notice {
     /// (#2117 slice 5) The user's Mode could not be set again: it stays Manual.
     BackFailed { back: String },
     /// (#2117 slice 5) The engine would not switch to Manual, so the message was not sent.
-    AskFailed { because: String, about: String },
+    AskFailed {
+        because: String,
+        about: String,
+        /// The safe Mode's name as the engine gives it.
+        manual: String,
+    },
 }
 
 impl Notice {
@@ -177,6 +182,11 @@ pub struct Conversation {
     /// (or the reply ends): set when a message went out in Manual in its place. Read from the
     /// transcript's `guard` line, so it survives a restart; any Mode pick ends it.
     pub back: Option<String>,
+    /// The name the engine gave that Mode, kept with it (the engine may not be open yet).
+    pub back_name: Option<String>,
+    /// While the message waits for the files it asks about again to be read: what is read.
+    /// Never saved.
+    pub send_checking: Option<String>,
     /// (#2117 slice 5) The cards that ask again, by (turn, item): what was asked last time.
     /// Decided when the card comes, from the thread and these fields, so a transcript read
     /// back draws the same.
@@ -241,6 +251,8 @@ impl Conversation {
             counted: Default::default(),
             cleared: Default::default(),
             back: None,
+            back_name: None,
+            send_checking: None,
             again: HashMap::new(),
             checking: Default::default(),
             rechecked: Default::default(),
@@ -458,6 +470,7 @@ impl Conversation {
     pub fn picked_mode(&mut self, id: &str) {
         // A pick is the user's own Mode: nothing is left to give back.
         self.back = None;
+        self.back_name = None;
         self.user_mode = (id != self.safe_mode).then(|| id.to_string());
         self.set_current_mode(id);
     }
@@ -467,6 +480,39 @@ impl Conversation {
             m.current = id.to_string();
         }
         self.thread.mode = Some(id.to_string());
+    }
+
+    /// Whether Mode `id` lets Claude change things without asking (accept edits, auto, bypass):
+    /// not the safe Mode, and not planning, which changes nothing.
+    pub fn changes_without_asking(&self, id: &str) -> bool {
+        id != self.safe_mode && id != "plan"
+    }
+
+    /// A Mode's name as shown: the engine's own, or the one saved with the conversation while
+    /// the engine is not open yet.
+    pub fn mode_shown(&self, id: &str) -> String {
+        if self.modes.is_none() && self.back.as_deref() == Some(id) {
+            if let Some(n) = &self.back_name {
+                return n.clone();
+            }
+        }
+        self.mode_name(id)
+    }
+
+    /// The notice about Manual and the Mode coming back goes (the user moved the Mode, the
+    /// reply ended or was stopped, nothing is asked about any more).
+    pub fn clear_asks_notice(&mut self) {
+        if matches!(
+            self.notice,
+            Some(
+                Notice::AsksFirst { .. }
+                    | Notice::ModeBack { .. }
+                    | Notice::BackFailed { .. }
+                    | Notice::AskFailed { .. }
+            )
+        ) {
+            self.notice = None;
+        }
     }
 
     /// The mode the conversation should be in: the user's pick, else the safe mode.

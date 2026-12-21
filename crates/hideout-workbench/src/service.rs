@@ -171,8 +171,6 @@ pub mod words {
     pub const BUSY: &str =
         "Claude is still working. Press Stop or wait for the reply to end, then press Send again.";
     pub const PAUSED: &str = "Sending is paused. Press Retry above first.";
-    // (#2117 slice 5) A message the engine would not take in Manual is not sent.
-    pub use crate::outcome::words::NOT_MANUAL;
     pub const NOT_RUNNING: &str =
         "Claude isn't running now. Send your message again to have Claude ask again.";
     pub const ANSWERED: &str = "This card was already answered. Send a message to go on.";
@@ -529,6 +527,8 @@ pub struct Service {
     /// asks Claude about again, read just before it goes (off this thread, with a limit).
     send_wait: HashMap<String, outcome::SendWait>,
     send_seq: u64,
+    /// (#2117 slice 5) How long a message waits for the check before it goes.
+    send_limit: Duration,
     /// (A3 S5) Opens Explorer on a folder: Show folder. Tests record it instead.
     show_folder: ShowFolder,
     /// (A3 S5) Deleted conversations whose cleanup runs now.
@@ -780,6 +780,8 @@ enum OpenPress {
     Folder,
     /// Check again.
     Check,
+    /// Don't ask about this again.
+    Dismiss,
 }
 
 /// A button under a step that was running when Hideout closed (#2117): `t{turn}-{item}-o-show`
@@ -792,6 +794,7 @@ fn open_button(node: &str) -> Option<(usize, usize, OpenPress)> {
         "show" => OpenPress::File,
         "folder" => OpenPress::Folder,
         "check" => OpenPress::Check,
+        "dismiss" => OpenPress::Dismiss,
         _ => return None,
     };
     Some((turn.parse().ok()?, item.parse().ok()?, what))
@@ -931,6 +934,7 @@ impl Service {
             reloading: HashMap::new(),
             send_wait: HashMap::new(),
             send_seq: 0,
+            send_limit: outcome::SEND_CHECK_LIMIT,
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
             reveal: Arc::new(show_in_explorer),
@@ -2668,6 +2672,12 @@ impl Service {
         }
     }
 
+    /// How long a message waits for the check of the files it asks about again (tests).
+    #[doc(hidden)]
+    pub fn set_send_check_limit(&mut self, limit: Duration) {
+        self.send_limit = limit;
+    }
+
     /// Every held tree goes now (tests and renders).
     pub fn flush_pages(&mut self) {
         let ids: Vec<String> = self.held.keys().cloned().collect();
@@ -2810,7 +2820,7 @@ impl Service {
         // (#2117 slice 5) A step that may not have finished: Claude asks before it does it
         // again. The message goes out in Manual, or is not sent at all.
         let guards = crate::outcome::guards(c);
-        let to_check = crate::outcome::checkable(c, &guards);
+        let to_check = crate::outcome::checkable(&guards);
         if !guards.is_empty() {
             self.ask_first(id, &guards)?;
         }
@@ -3930,6 +3940,17 @@ impl Service {
         if self.send_wait.remove(id).is_some() {
             self.record(id, &transcript::stop_line());
             self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+            if let Some(c) = self.convs.get_mut(id) {
+                c.send_checking = None;
+                // "In this reply" is no longer so: the Mode goes back, and the line goes.
+                if matches!(
+                    c.notice,
+                    Some(crate::conversation::Notice::AsksFirst { .. })
+                ) {
+                    c.notice = None;
+                }
+            }
+            self.give_back(id);
             self.changed(id);
             return Ok(json!({}));
         }
@@ -4023,6 +4044,8 @@ impl Service {
         self.record(id, &transcript::mode_line(&mode));
         if let Some(c) = self.convs.get_mut(id) {
             c.picked_mode(&mode);
+            // Whatever it said about Manual and the Mode coming back is no longer so.
+            c.clear_asks_notice();
         }
         if let Some(mut e) = self.store.get(id).cloned() {
             e.user_mode = (mode != self.engine.safe_mode).then_some(mode);

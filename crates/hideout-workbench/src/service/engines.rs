@@ -99,11 +99,22 @@ impl Service {
             r.engine = Some(s.engine.clone());
             r.prepared = s.prepared.clone();
         }
+        let mut gave_up = false;
         if let Some(c) = self.convs.get_mut(id) {
             c.opened(&s.opened, s.show_cost);
             c.user_mode = None;
+            // The engine opens in its safe Mode, and the user's Mode is not ours to bring back
+            // after that (#2117 slice 5): what was kept for it goes.
+            gave_up = c.back.take().is_some();
+            c.back_name = None;
+            if gave_up {
+                c.clear_asks_notice();
+            }
             c.engine_live = true;
             c.preparing = None;
+        }
+        if gave_up {
+            self.record(id, &transcript::guard_line(None, None));
         }
         let now = Instant::now();
         if stop {

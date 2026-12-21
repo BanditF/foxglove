@@ -363,16 +363,29 @@ pub mod words {
         }
     }
 
-    /// The line before the buttons, only when the Mode or an earlier choice would not have asked.
-    pub fn again_why(class: super::Class) -> String {
+    /// The line before the buttons, only when the Mode or an earlier choice would not have
+    /// asked: the Mode as the engine names it (`mode`), and/or an earlier Always allow.
+    pub fn again_why(class: super::Class, mode: Option<&str>, always: bool) -> String {
         let end = if class == super::Class::Command {
             "this command may already have run"
         } else {
             "this change may already have happened"
         };
+        let chose = match (mode, always) {
+            (Some(m), false) => format!("You chose {m} before."),
+            (Some(m), true) => format!("You chose {m} and Always allow before."),
+            _ => "You chose Always allow before.".to_string(),
+        };
+        format!("{chose} Hideout asks this once anyway, because {end}.")
+    }
+
+    /// The press that ends the asking about a step.
+    pub const DISMISS: &str = "Don't ask about this again";
+
+    /// The line of a card that asks again when the engine sent no Allow or Deny for it.
+    pub fn no_buttons(engine: &str) -> String {
         format!(
-            "You chose Accept edits (or Always allow) before. Hideout asks this once anyway, \
-             because {end}."
+            "{engine} sent no Allow or Deny for this. Press Stop, then send your message again."
         )
     }
 
@@ -404,8 +417,11 @@ pub mod words {
         }
     }
 
-    /// The short refusal of a message that was not sent because Manual could not be set.
-    pub const NOT_MANUAL: &str = "Claude didn't switch to Manual. Press Send again.";
+    /// The short refusal of a message that was not sent because Manual could not be set
+    /// (`engine`: its name in sentences, `manual`: its safe Mode's name).
+    pub fn not_manual(engine: &str, manual: &str) -> String {
+        format!("{engine} didn't switch to {manual}. Press Send again.")
+    }
 }
 
 /// What kind of step it was (plan §1).
@@ -751,6 +767,15 @@ pub fn rows(
     let tool = &o.tool.id;
     let pressed = c.pressed.contains(tool);
     let checking = c.checking.contains(tool);
+    // (slice 5) A step still asked about again may be checked again whatever turn it is in,
+    // and the asking may be ended by hand.
+    let asked = guarded(c, tool);
+    let latest = latest
+        || (asked
+            && !matches!(
+                c.phase,
+                crate::conversation::Phase::Starting | crate::conversation::Phase::Working
+            ));
     let (buttons, line, tone) = match o.class {
         Class::ReadOnly => return vec![],
         Class::Command => (
@@ -808,6 +833,9 @@ pub fn rows(
         tone = "off";
     }
     let mut buttons = buttons;
+    if asked {
+        buttons.push(button("dismiss", words::DISMISS));
+    }
     if let Some(v) = undo {
         // The Undo row says what became of the change, and has its own Show file when it was
         // refused: neither is said twice.
@@ -1862,24 +1890,82 @@ pub struct Again {
     /// The steps whose guard this card's answer clears.
     pub guards: Vec<String>,
     pub last: Last,
-    /// The Mode, or an earlier "Always allow", would not have asked.
-    pub why: bool,
+    /// The Mode, or an earlier "Always allow", would not have asked: which.
+    pub why: Option<AgainWhy>,
 }
 
-/// `raw` as a lower-case path with `\` and no trailing separator; a relative path is below
-/// `folder`.
+/// Why a card that asks again would not have been asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgainWhy {
+    /// The Mode that asks nothing, as the engine names it.
+    pub mode: Option<String>,
+    /// An earlier "Always allow".
+    pub always: bool,
+}
+
+/// `raw` as a lower-case path with `\`, no `.` or `..` part, no trailing dots or spaces on a
+/// part, and `\\?\` and `\\?\UNC\` read as plain spellings; a relative path is below `folder`.
 fn key_path(folder: &Path, raw: &str) -> String {
-    let p = Path::new(raw);
-    let full = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        folder.join(p)
+    let wire = |s: &str| -> (bool, String) {
+        let s = s.replace('/', "\\");
+        if let Some(r) = s.strip_prefix("\\\\?\\UNC\\") {
+            (true, r.to_string())
+        } else if let Some(r) = s.strip_prefix("\\\\?\\") {
+            (false, r.to_string())
+        } else if let Some(r) = s.strip_prefix("\\\\") {
+            (true, r.to_string())
+        } else {
+            (false, s)
+        }
     };
-    full.to_string_lossy()
-        .replace('/', "\\")
-        .trim_start_matches("\\\\?\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    let (unc, mut text) = wire(raw);
+    let rooted = unc || Path::new(&text).is_absolute();
+    if !rooted {
+        let (func, base) = wire(&folder.to_string_lossy());
+        return key_path_of(func, &format!("{base}\\{text}"));
+    }
+    if text.is_empty() {
+        text = String::new();
+    }
+    key_path_of(unc, &text)
+}
+
+fn key_path_of(unc: bool, text: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for comp in text.split('\\') {
+        match comp {
+            "." | "" => {}
+            ".." => {
+                // The root (a drive, or a share's host and name) is never left.
+                if parts.len() > if unc { 2 } else { 1 } {
+                    parts.pop();
+                }
+            }
+            c => {
+                let c = c.trim_end_matches(['.', ' ']);
+                if !c.is_empty() {
+                    parts.push(c.to_string());
+                }
+            }
+        }
+    }
+    let joined = parts.join("\\").to_lowercase();
+    if unc {
+        format!("\\\\{joined}")
+    } else {
+        joined
+    }
+}
+
+/// A command as it is compared: one line; runs of spaces count as one only when nothing in it
+/// could make them matter (no quote, backtick, escape or caret), else exactly as written.
+fn command_key(c: &str) -> String {
+    let one = visible::one_line(c);
+    if one.contains(['"', '\'', '`', '\\', '^']) {
+        one
+    } else {
+        one.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// What a step's target is, so a card can be matched with the step it asks about again: the
@@ -1887,14 +1973,34 @@ fn key_path(folder: &Path, raw: &str) -> String {
 /// text and folder; any other step's title and raw input.
 fn target_keys(folder: &Path, t: &ToolCall, class: Class) -> Vec<String> {
     match class {
-        Class::File | Class::Move | Class::Delete => t
-            .paths()
-            .iter()
-            .map(|p| format!("path\n{}", key_path(folder, p)))
-            .collect(),
+        Class::File | Class::Move | Class::Delete => {
+            let paths = t.paths();
+            if paths.is_empty() {
+                // No target to compare: the step itself, by its title and what it was given.
+                return vec![format!(
+                    "step\n{}\n{}",
+                    t.shown_title(),
+                    t.raw_input
+                        .as_ref()
+                        .map(Value::to_string)
+                        .unwrap_or_default()
+                )];
+            }
+            // The path, and the file's name alone: a card that spells the place another way
+            // still asks again (a fallback that may ask once too often, never too seldom).
+            let mut keys = Vec::new();
+            for p in &paths {
+                let full = key_path(folder, p);
+                if let Some(name) = full.rsplit('\\').next().filter(|n| !n.is_empty()) {
+                    keys.push(format!("name\n{name}"));
+                }
+                keys.push(format!("path\n{full}"));
+            }
+            keys
+        }
         Class::Command => {
             let what = match t.command() {
-                Some(c) => visible::one_line(&c),
+                Some(c) => command_key(&c),
                 None => format!(
                     "{}\n{}",
                     t.shown_title(),
@@ -1954,20 +2060,18 @@ pub fn guards(c: &Conversation) -> Vec<Guard> {
     out
 }
 
-/// The guards among `all` whose step is in the newest turn Claude said anything in, and that a
-/// check can read (a file change, a move or a delete): the ones the Send-time check reads again.
-pub fn checkable(c: &Conversation, all: &[Guard]) -> Vec<Open> {
-    let newest = c
-        .thread
-        .turns
-        .iter()
-        .rposition(|t| !t.items.is_empty())
-        .unwrap_or(0);
+/// The guards among `all` that a check can read (a file change, a move or a delete): the ones
+/// the Send-time check reads again, in the order they were asked, newest last.
+pub fn checkable(all: &[Guard]) -> Vec<Open> {
     all.iter()
-        .filter(|g| g.turn == newest)
         .filter(|g| matches!(g.open.class, Class::File | Class::Move | Class::Delete))
         .map(|g| g.open.clone())
         .collect()
+}
+
+/// Whether step `tool` is asked about again now.
+pub fn guarded(c: &Conversation, tool: &str) -> bool {
+    guards(c).iter().any(|g| g.open.tool.id == tool)
 }
 
 /// The card `a` asks again when it is about a step that may not have finished.
@@ -2007,7 +2111,14 @@ pub fn again_for(c: &Conversation, a: &Approval) -> Option<Again> {
             class: first.open.class,
             chose: card.map(|o| o.label()),
         },
-        why: c.back.is_some() || c.user_mode.is_some() || always,
+        why: {
+            let mode = c
+                .back
+                .clone()
+                .or_else(|| c.user_mode.clone().filter(|m| c.changes_without_asking(m)))
+                .map(|m| c.mode_shown(&m));
+            (mode.is_some() || always).then_some(AgainWhy { mode, always })
+        },
     })
 }
 

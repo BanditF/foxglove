@@ -17,6 +17,10 @@ impl Service {
         what: OpenPress,
     ) -> Result<Value, RpcError> {
         let folder = what == OpenPress::Folder;
+        // Don't ask about this again: an answer of the user's own, for the step.
+        if what == OpenPress::Dismiss {
+            return self.dismiss(id, turn, item);
+        }
         if !self.convs.contains_key(id) {
             let Some(e) = self.store.get(id).cloned() else {
                 return Err(gone());
@@ -44,7 +48,7 @@ impl Service {
         if what == OpenPress::Check {
             // Only the newest turn's steps, with no reply running: a later message may have
             // changed the files.
-            let latest = turn + 1 == c.thread.turns.len();
+            let latest = turn + 1 == c.thread.turns.len() || outcome::guarded(c, &tool);
             let busy = matches!(c.phase, Phase::Starting | Phase::Working);
             // A result that settled the step has no Check again (a press of the button that
             // went is stale), and nor has one that read nothing.
@@ -229,12 +233,14 @@ impl Service {
         let Some(c) = self.convs.get(id) else {
             return false;
         };
-        let open = c
+        // The newest turn's steps, and any step still asked about again.
+        let mut open = c
             .thread
             .turns
             .last()
             .map(crate::outcome::open_steps)
             .unwrap_or_default();
+        open.extend(outcome::guards(c).into_iter().map(|g| g.open));
         let folder = c.folder.clone();
         let mut specs = Vec::new();
         for tool in &tools {
@@ -298,6 +304,9 @@ impl Service {
                 .filter(|t| matches!(t.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == hideout_acp::model::INTERRUPTED))
                 .map(crate::outcome::open_steps)
                 .is_some_and(|o| o.iter().any(|o| o.tool.id == tool));
+        let open = (open
+            || (!matches!(c.phase, Phase::Starting | Phase::Working) && outcome::guarded(c, tool)))
+            && c.send_checking.is_none();
         if !open {
             self.changed(id);
             return;
@@ -398,28 +407,69 @@ impl Service {
             .zip(c.session.clone());
         let current = c.modes.as_ref().map(|m| m.current.clone());
         let (Some((engine, session)), Some(cur)) = (live, current) else {
+            // No engine runs: the next one opens in its safe Mode, and the Mode kept for the
+            // one that ran is not given back after that.
+            if c.back.is_some() {
+                self.record(id, &transcript::guard_line(None, None));
+                if let Some(c) = self.convs.get_mut(id) {
+                    c.back = None;
+                    c.back_name = None;
+                }
+            }
             return Ok(());
         };
-        if cur == safe {
+        // Only a Mode that lets Claude change things without asking is switched: Manual asks
+        // already, and planning changes nothing.
+        if !c.changes_without_asking(&cur) {
             return Ok(());
         }
+        let name = c.mode_name(&cur);
+        let manual = c.mode_name(&safe);
         if let Err(e) = engine.reapply_safe(&session) {
             log::warn!("workbench: the engine would not switch to Manual before a message: {e}");
             let (because, about) = outcome::because(guards);
             if let Some(c) = self.convs.get_mut(id) {
-                c.notice = Some(Notice::AskFailed { because, about });
+                c.notice = Some(Notice::AskFailed {
+                    because,
+                    about,
+                    manual: manual.clone(),
+                });
             }
             self.changed(id);
-            return Err(refused(outcome::words::NOT_MANUAL));
+            return Err(refused(&outcome::words::not_manual(
+                &self.engine.short,
+                &manual,
+            )));
         }
         self.record(id, &transcript::mode_line(&safe));
-        self.record(id, &transcript::guard_line(Some(&cur)));
+        self.record(id, &transcript::guard_line(Some(&cur), Some(&name)));
         if let Some(c) = self.convs.get_mut(id) {
             c.picked_mode(&safe);
             c.back = Some(cur);
+            c.back_name = Some(name);
         }
         self.keep_user_mode(id, None);
         Ok(())
+    }
+
+    /// Don't ask about this again, pressed under step `item` of turn `turn`: it counts as an
+    /// answer (written, with the reason `dismissed`), and the Mode comes back if nothing else
+    /// is asked about.
+    fn dismiss(&mut self, id: &str, turn: usize, item: usize) -> Result<Value, RpcError> {
+        let no = || RpcError::new(code::UNSUPPORTED, "no such control");
+        let Some(c) = self.convs.get(id) else {
+            return Err(no());
+        };
+        let Some(g) = outcome::guards(c)
+            .into_iter()
+            .find(|g| g.turn == turn && g.open.last == item)
+        else {
+            return Err(no());
+        };
+        self.clear_guard(id, &g.open.tool.id, "dismissed");
+        self.give_back_if_clear(id);
+        self.changed(id);
+        Ok(json!({}))
     }
 
     /// The index keeps the Mode the user picked (None: the safe mode).
@@ -498,9 +548,19 @@ impl Service {
                 SendWait {
                     token,
                     text: text.to_string(),
-                    deadline: Instant::now() + SEND_CHECK_LIMIT,
+                    deadline: Instant::now() + self.send_limit,
                 },
             );
+            // Said quietly while the files are read.
+            let files: Vec<PathBuf> = open
+                .iter()
+                .take(SEND_CHECK_STEPS)
+                .flat_map(|o| o.tool.paths())
+                .map(PathBuf::from)
+                .collect();
+            if let Some(c) = self.convs.get_mut(id) {
+                c.send_checking = Some(crate::undo::names(&files));
+            }
         }
         started
     }
@@ -519,9 +579,10 @@ impl Service {
         let Some(w) = self.send_wait.remove(id) else {
             return;
         };
-        if !self.convs.contains_key(id) {
+        let Some(c) = self.convs.get_mut(id) else {
             return;
-        }
+        };
+        c.send_checking = None;
         for (tool, report) in done.map(|d| d.1).unwrap_or_default() {
             self.settle_check(id, &tool, *report, false);
         }
@@ -539,6 +600,13 @@ impl Service {
             .is_some_and(|c| outcome::guards(c).is_empty())
         {
             self.give_back(id);
+            // With no engine to give the Mode back to, the line about asking first goes: nothing
+            // is asked about any more.
+            if let Some(c) = self.convs.get_mut(id) {
+                if matches!(c.notice, Some(Notice::AsksFirst { .. })) {
+                    c.notice = None;
+                }
+            }
         }
     }
 
@@ -569,9 +637,10 @@ impl Service {
             Err(e) => {
                 log::warn!("workbench: the engine would not go back to {back:?}: {e}");
                 // It stays in Manual, said once; nothing is tried again by itself.
-                self.record(id, &transcript::guard_line(None));
+                self.record(id, &transcript::guard_line(None, None));
                 if let Some(c) = self.convs.get_mut(id) {
                     c.back = None;
+                    c.back_name = None;
                     c.notice = Some(Notice::BackFailed { back: back.clone() });
                 }
             }

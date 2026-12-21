@@ -209,16 +209,21 @@ pub fn notice_words(n: &Notice, engine: &str) -> String {
             back,
         } => format!(
             "{engine} asks before every change in this reply, because {because} may not have \
-             finished. Mode goes back to {back} after you answer about {about}."
+             finished. Mode goes back to {back} after you answer about {about}. To stop being \
+             asked, press Don't ask about this again under the step."
         ),
         Notice::ModeBack { back } => format!("Mode is back to {back}."),
         Notice::BackFailed { back } => {
             format!("Mode is still Manual. Pick {back} in Mode if you want it back.")
         }
-        Notice::AskFailed { because, about } => format!(
-            "{engine} didn't switch to Manual, so this message wasn't sent: {because} may not \
+        Notice::AskFailed {
+            because,
+            about,
+            manual,
+        } => format!(
+            "{engine} didn't switch to {manual}, so this message wasn't sent: {because} may not \
              have finished, and {engine} must ask before changing {about} again. Press Send \
-             again; if it still isn't sent, pick Manual in Mode, then press Send."
+             again; if it still isn't sent, pick {manual} in Mode, then press Send."
         ),
     }
 }
@@ -237,13 +242,13 @@ fn notice(c: &Conversation) -> Vec<Value> {
         } => Notice::AsksFirst {
             because: because.clone(),
             about: about.clone(),
-            back: c.mode_name(back),
+            back: c.mode_shown(back),
         },
         Notice::ModeBack { back } => Notice::ModeBack {
-            back: c.mode_name(back),
+            back: c.mode_shown(back),
         },
         Notice::BackFailed { back } => Notice::BackFailed {
-            back: c.mode_name(back),
+            back: c.mode_shown(back),
         },
         other => other.clone(),
     };
@@ -839,10 +844,17 @@ fn card(
                 Some(_) => crate::outcome::once_options(a),
                 None => (0..a.options.len()).collect(),
             };
-            if let Some(g) = again.filter(|g| g.why) {
+            if let Some((g, w)) = again.and_then(|g| g.why.as_ref().map(|w| (g, w))) {
                 kids.push(label(
                     format!("{id}-why"),
-                    crate::outcome::words::again_why(g.last.class),
+                    crate::outcome::words::again_why(g.last.class, w.mode.as_deref(), w.always),
+                ));
+            }
+            if again.is_some() && shown.is_empty() {
+                kids.push(toned(
+                    format!("{id}-nobuttons"),
+                    crate::outcome::words::no_buttons(&c.engine),
+                    "attention",
                 ));
             }
             let buttons = shown
@@ -1383,6 +1395,16 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         }
     }
     kids.extend(notice(c));
+    // (#2117 slice 5) The files a message asks Claude about again are being read before it goes.
+    if let Some(files) = &c.send_checking {
+        let mut line = toned(
+            "wb-send-check",
+            crate::outcome::words::checking(files),
+            "off",
+        );
+        line["props"]["live"] = json!(true);
+        kids.push(line);
+    }
     if let Some(note) = &c.route_note {
         kids.push(toned("wb-route-note", note.clone(), "off"));
     }

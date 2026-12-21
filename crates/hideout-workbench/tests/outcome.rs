@@ -1354,9 +1354,11 @@ fn a_card_asks_again_only_for_the_same_target_however_the_path_is_written() {
         let a = again_for(&c, &edit_card("n1", same));
         assert_eq!(a.map(|a| a.guards), Some(vec!["t1".to_string()]), "{same}");
     }
-    for other in ["C:\\dev\\P1\\src\\other.txt", "C:\\dev\\P2\\src\\hello.txt"] {
-        assert!(again_for(&c, &edit_card("t1", other)).is_none(), "{other}");
-    }
+    // Another file name is another file. The same name in another folder asks again too (a
+    // fallback that may ask once too often, never too seldom; "Don't ask about this again"
+    // ends it).
+    assert!(again_for(&c, &edit_card("t1", "C:\\dev\\P1\\src\\other.txt")).is_none());
+    assert!(again_for(&c, &edit_card("t1", "C:\\dev\\P2\\src\\hello.txt")).is_some());
     // A command card is another target than a file.
     let cmd = Approval::parse(
         &json!({"toolCall": {"toolCallId": "n2", "title": "Run hello", "kind": "execute",
@@ -1384,7 +1386,16 @@ fn a_command_asks_again_only_for_the_same_command_in_the_same_folder() {
         .unwrap()
     };
     assert!(again_for(&c, &card("npm test")).is_some());
-    assert!(again_for(&c, &card("npm  test")).is_none());
+    // Runs of spaces count as one when nothing in the command could make them matter...
+    assert!(again_for(&c, &card("npm  test")).is_some());
+    // ...and exactly as written when a quote is in it.
+    let q = interrupted(&[(
+        "t1",
+        "execute",
+        "Run echo",
+        json!({"rawInput": {"command": "echo \"a  b\""}}),
+    )]);
+    assert!(again_for(&q, &card("echo \"a b\"")).is_none());
     assert!(again_for(&c, &card("npm run test")).is_none());
 }
 
@@ -1415,12 +1426,26 @@ fn a_card_that_asks_again_offers_allow_then_deny_and_never_an_always_option() {
 fn what_was_chosen_before_decides_whether_the_card_says_why() {
     let mut c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
     let a = edit_card("n1", "C:\\dev\\P1\\a.txt");
-    assert!(!again_for(&c, &a).unwrap().why, "no card, no Mode kept");
+    assert!(
+        again_for(&c, &a).unwrap().why.is_none(),
+        "no card, no Mode kept"
+    );
     c.back = Some("acceptEdits".into());
-    assert!(again_for(&c, &a).unwrap().why);
+    let why = again_for(&c, &a).unwrap().why.unwrap();
+    assert_eq!(why.mode.as_deref(), Some("acceptEdits"));
     c.back = None;
     c.user_mode = Some("auto".into());
-    assert!(again_for(&c, &a).unwrap().why);
+    assert!(again_for(&c, &a).unwrap().why.is_some());
+    // Planning changes nothing, so it is no reason; Manual asks anyway.
+    c.user_mode = Some("plan".into());
+    assert!(again_for(&c, &a).unwrap().why.is_none());
+    c.user_mode = Some("default".into());
+    assert!(again_for(&c, &a).unwrap().why.is_none());
+    // The words name the Mode the user chose, and Always allow only when that was it.
+    let class = Class::File;
+    assert!(words::again_why(class, Some("Auto"), false).contains("You chose Auto before."));
+    assert!(!words::again_why(class, Some("Auto"), false).contains("Always allow"));
+    assert!(words::again_why(class, None, true).contains("Always allow"));
 }
 
 #[test]
@@ -1429,12 +1454,15 @@ fn the_words_of_asking_again_hold_no_word_the_user_does_not_know() {
     use hideout_workbench::page::notice_words;
     let mut all = vec![
         words::LAST_TIME.to_string(),
-        words::NOT_MANUAL.to_string(),
+        words::not_manual("Claude", "Manual"),
+        words::no_buttons("Claude"),
+        words::DISMISS.to_string(),
+        words::checking("a.txt"),
         words::last_run("P1"),
     ];
     for class in [Class::File, Class::Move, Class::Delete, Class::Command] {
         all.push(words::again_line(class));
-        all.push(words::again_why(class));
+        all.push(words::again_why(class, Some("Accept edits"), true));
         for n in [1, 2] {
             all.push(words::because_of(Some("a.txt"), class, n));
             all.push(words::about_of(Some("a.txt"), n));
@@ -1457,6 +1485,7 @@ fn the_words_of_asking_again_hold_no_word_the_user_does_not_know() {
         Notice::AskFailed {
             because: "the last command".into(),
             about: "that command".into(),
+            manual: "Manual".into(),
         },
     ] {
         all.push(notice_words(&n, "Claude"));
@@ -1482,4 +1511,33 @@ fn the_words_of_asking_again_hold_no_word_the_user_does_not_know() {
         }
         assert!(!s.contains('\n') && s.trim() == s, "{s:?}");
     }
+}
+
+#[test]
+fn another_spelling_of_the_same_place_asks_again() {
+    let c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    for spelling in [
+        "C:\\dev\\P1\\sub\\..\\a.txt",
+        "C:\\dev\\P1\\.\\a.txt",
+        "C:/dev/P1/a.txt",
+        "C:\\dev\\P1\\a.txt.",
+        "C:\\dev\\P1\\a.txt ",
+        "\\\\?\\C:\\dev\\P1\\a.txt",
+        "c:\\DEV\\p1\\A.TXT",
+    ] {
+        assert!(
+            again_for(&c, &edit_card("n1", spelling)).is_some(),
+            "{spelling}"
+        );
+    }
+    // A file of another name is another file.
+    assert!(again_for(&c, &edit_card("n1", "C:\\dev\\P1\\b.txt")).is_none());
+}
+
+#[test]
+fn an_open_changing_step_with_no_target_still_guards() {
+    let c = interrupted(&[("t1", "edit", "Edit the notes", json!({}))]);
+    let g = guards(&c);
+    assert_eq!(g.len(), 1);
+    assert!(g[0].open.tool.id == "t1");
 }
