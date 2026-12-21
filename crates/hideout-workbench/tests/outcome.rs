@@ -1272,3 +1272,214 @@ fn the_page_says_claude_is_told_only_of_a_step_the_note_names() {
     assert!(line(&c, 0).ends_with("Claude is told not to make it again."));
     assert!(line(&c, 6).ends_with("is there."));
 }
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 5) The step that is asked about again, and the card that asks.
+
+use hideout_acp::model::Approval;
+use hideout_workbench::outcome::{again_for, guards, once_options};
+
+fn options() -> serde_json::Value {
+    json!([
+        {"optionId": "r2", "name": "Never allow", "kind": "reject_always"},
+        {"optionId": "a2", "name": "Always allow edits", "kind": "allow_always"},
+        {"optionId": "r1", "name": "Reject", "kind": "reject_once"},
+        {"optionId": "a1", "name": "Allow", "kind": "allow_once"}
+    ])
+}
+
+fn edit_card(id: &str, path: &str) -> Approval {
+    Approval::parse(
+        &json!({"toolCall": {"toolCallId": id, "title": "Write", "kind": "edit",
+                    "content": [{"type": "diff", "path": path, "oldText": null, "newText": "x"}]},
+                "options": options()}),
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_step_is_asked_about_again_until_a_card_a_check_or_nothing_clears_it() {
+    let (id, kind, title, extra) = edit_of("C:\\dev\\P1\\src\\hello.txt");
+    let mut c = interrupted(&[
+        (id, kind, title, extra),
+        (
+            "t2",
+            "execute",
+            "Run npm test",
+            json!({"rawInput": {"command": "npm test"}}),
+        ),
+        ("t3", "read", "Read a.txt", json!({})),
+    ]);
+    let g = guards(&c);
+    assert_eq!(
+        g.iter()
+            .map(|g| g.open.tool.id.as_str())
+            .collect::<Vec<_>>(),
+        ["t1", "t2"],
+        "a change and a command, never a read"
+    );
+    // A check that finds the change there, or not made, ends it; so does an answer.
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(guards(&c).len(), 1);
+    c.cleared.insert("t2".into());
+    assert!(guards(&c).is_empty());
+    // An unknown or unreadable result keeps it, whatever the time.
+    let mut c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    for v in [Verdict::Unknown, Verdict::Unreadable, Verdict::Gone] {
+        set(&mut c, "t1", v);
+        assert_eq!(guards(&c).len(), 1, "{v:?}");
+    }
+    // A turn that ended any other way has none.
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let lines = [
+        json!({"dir": "out", "kind": "prompt", "text": "Go"}),
+        json!({"dir": "in", "kind": "update", "update": {"sessionUpdate": "tool_call",
+               "toolCallId": "t1", "title": "Write", "kind": "edit", "status": "in_progress"}}),
+        json!({"dir": "in", "kind": "turn_end", "end": {"Stopped": "cancelled"}}),
+    ];
+    hideout_workbench::transcript::fold(&mut c, &lines);
+    assert!(guards(&c).is_empty());
+}
+
+#[test]
+fn a_card_asks_again_only_for_the_same_target_however_the_path_is_written() {
+    let c = interrupted(&[edit_of("C:\\dev\\P1\\src\\hello.txt")]);
+    for same in [
+        "C:\\dev\\P1\\src\\hello.txt",
+        "c:/dev/p1/SRC/Hello.TXT",
+        "src\\hello.txt",
+        "\\\\?\\C:\\dev\\P1\\src\\hello.txt",
+    ] {
+        let a = again_for(&c, &edit_card("n1", same));
+        assert_eq!(a.map(|a| a.guards), Some(vec!["t1".to_string()]), "{same}");
+    }
+    for other in ["C:\\dev\\P1\\src\\other.txt", "C:\\dev\\P2\\src\\hello.txt"] {
+        assert!(again_for(&c, &edit_card("t1", other)).is_none(), "{other}");
+    }
+    // A command card is another target than a file.
+    let cmd = Approval::parse(
+        &json!({"toolCall": {"toolCallId": "n2", "title": "Run hello", "kind": "execute",
+                    "rawInput": {"command": "hello"}}, "options": options()}),
+        None,
+    )
+    .unwrap();
+    assert!(again_for(&c, &cmd).is_none());
+}
+
+#[test]
+fn a_command_asks_again_only_for_the_same_command_in_the_same_folder() {
+    let c = interrupted(&[(
+        "t1",
+        "execute",
+        "Run npm test",
+        json!({"rawInput": {"command": "npm test"}}),
+    )]);
+    let card = |cmd: &str| {
+        Approval::parse(
+            &json!({"toolCall": {"toolCallId": "n1", "title": "Run", "kind": "execute",
+                        "rawInput": {"command": cmd}}, "options": options()}),
+            None,
+        )
+        .unwrap()
+    };
+    assert!(again_for(&c, &card("npm test")).is_some());
+    assert!(again_for(&c, &card("npm  test")).is_none());
+    assert!(again_for(&c, &card("npm run test")).is_none());
+}
+
+#[test]
+fn a_card_that_asks_again_offers_allow_then_deny_and_never_an_always_option() {
+    let a = edit_card("n1", "C:\\x.txt");
+    // The engine sent four, in its own order, the always ones first.
+    let picked = once_options(&a);
+    assert_eq!(
+        picked
+            .iter()
+            .map(|i| a.options[*i].id.as_str())
+            .collect::<Vec<_>>(),
+        ["a1", "r1"]
+    );
+    // With no once option of a kind, that button is not made up.
+    let only = Approval::parse(
+        &json!({"toolCall": {"toolCallId": "n1", "title": "Write", "kind": "edit"},
+                "options": [{"optionId": "a2", "name": "Always", "kind": "allow_always"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(once_options(&only), [1]);
+}
+
+#[test]
+fn what_was_chosen_before_decides_whether_the_card_says_why() {
+    let mut c = interrupted(&[edit_of("C:\\dev\\P1\\a.txt")]);
+    let a = edit_card("n1", "C:\\dev\\P1\\a.txt");
+    assert!(!again_for(&c, &a).unwrap().why, "no card, no Mode kept");
+    c.back = Some("acceptEdits".into());
+    assert!(again_for(&c, &a).unwrap().why);
+    c.back = None;
+    c.user_mode = Some("auto".into());
+    assert!(again_for(&c, &a).unwrap().why);
+}
+
+#[test]
+fn the_words_of_asking_again_hold_no_word_the_user_does_not_know() {
+    use hideout_workbench::conversation::Notice;
+    use hideout_workbench::page::notice_words;
+    let mut all = vec![
+        words::LAST_TIME.to_string(),
+        words::NOT_MANUAL.to_string(),
+        words::last_run("P1"),
+    ];
+    for class in [Class::File, Class::Move, Class::Delete, Class::Command] {
+        all.push(words::again_line(class));
+        all.push(words::again_why(class));
+        for n in [1, 2] {
+            all.push(words::because_of(Some("a.txt"), class, n));
+            all.push(words::about_of(Some("a.txt"), n));
+        }
+        all.push(words::because_of(None, class, 1));
+        all.push(words::about_of(None, 1));
+    }
+    for n in [
+        Notice::AsksFirst {
+            because: words::because_of(Some("a.txt"), Class::File, 1),
+            about: "a.txt".into(),
+            back: "Accept edits".into(),
+        },
+        Notice::ModeBack {
+            back: "Accept edits".into(),
+        },
+        Notice::BackFailed {
+            back: "Accept edits".into(),
+        },
+        Notice::AskFailed {
+            because: "the last command".into(),
+            about: "that command".into(),
+        },
+    ] {
+        all.push(notice_words(&n, "Claude"));
+    }
+    for s in all {
+        let lower = s.to_lowercase();
+        for bad in [
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "hub",
+            "lm studio",
+            "vram",
+        ] {
+            assert!(!lower.contains(bad), "{bad} in {s}");
+        }
+        assert!(!s.contains('\n') && s.trim() == s, "{s:?}");
+    }
+}

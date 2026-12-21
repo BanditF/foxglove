@@ -29,6 +29,8 @@ struct State {
     /// Waiters for `session/cancel`, by session.
     cancels: HashMap<String, Vec<oneshot::Sender<()>>>,
     next: u64,
+    /// How many mode changes were asked so far (`set_mode_ok_calls`).
+    mode_calls: u32,
     /// (`keep_sessions`) The sessions' transcripts, held open until the process ends.
     held: Vec<std::fs::File>,
 }
@@ -322,6 +324,12 @@ fn set_mode(sc: &Scenario, state: &Shared, v: &Value) -> Result<Value, Error> {
         .or(v["value"].as_str())
         .unwrap_or_default();
     let mut st = lock(state);
+    st.mode_calls += 1;
+    if let (Some(ok), Some(e)) = (sc.set_mode_ok_calls, &sc.set_mode_error_later) {
+        if st.mode_calls > ok {
+            return Err(rpc(e));
+        }
+    }
     if !st.sessions.contains_key(id) {
         return Err(Error::new(-32002, "Resource not found"));
     }

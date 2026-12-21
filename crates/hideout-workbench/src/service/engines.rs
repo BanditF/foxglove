@@ -192,6 +192,9 @@ impl Service {
                     r.text.clear();
                 }
                 self.lifecycle.set(id, Activity::Idle, now);
+                // (#2117 slice 5) The reply ended: the user's Mode comes back, and the next
+                // message asks again if nothing answered it.
+                self.give_back(id);
                 // (A3 S2b) Idle on the warm-up's model counts from here.
                 self.warm_turn_ended(id);
                 self.next_in_room();

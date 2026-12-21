@@ -305,7 +305,10 @@ impl Handler for Service {
                 let id = id.to_string();
                 self.visible.remove(&id);
                 self.held.remove(&id);
-                if !self.runners.contains_key(&id) && !self.room.contains(&id) {
+                if !self.runners.contains_key(&id)
+                    && !self.room.contains(&id)
+                    && !self.send_wait.contains_key(&id)
+                {
                     self.convs.remove(&id);
                 }
                 if self.drafts.remove(&id).is_some() {

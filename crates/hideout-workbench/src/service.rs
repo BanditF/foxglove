@@ -171,6 +171,8 @@ pub mod words {
     pub const BUSY: &str =
         "Claude is still working. Press Stop or wait for the reply to end, then press Send again.";
     pub const PAUSED: &str = "Sending is paused. Press Retry above first.";
+    // (#2117 slice 5) A message the engine would not take in Manual is not sent.
+    pub use crate::outcome::words::NOT_MANUAL;
     pub const NOT_RUNNING: &str =
         "Claude isn't running now. Send your message again to have Claude ask again.";
     pub const ANSWERED: &str = "This card was already answered. Send a message to go on.";
@@ -523,6 +525,10 @@ pub struct Service {
     /// (SD1) Conversations whose Send on a running engine waits for the model check or reload:
     /// the start's number and the message.
     reloading: HashMap<String, (u64, String)>,
+    /// (#2117 slice 5) Conversations whose message waits for the check of the file or files it
+    /// asks Claude about again, read just before it goes (off this thread, with a limit).
+    send_wait: HashMap<String, outcome::SendWait>,
+    send_seq: u64,
     /// (A3 S5) Opens Explorer on a folder: Show folder. Tests record it instead.
     show_folder: ShowFolder,
     /// (A3 S5) Deleted conversations whose cleanup runs now.
@@ -923,6 +929,8 @@ impl Service {
             releases: 0,
             start_roles: HashMap::new(),
             reloading: HashMap::new(),
+            send_wait: HashMap::new(),
+            send_seq: 0,
             undo: Undo::new(undo_root),
             undo_refused: HashMap::new(),
             reveal: Arc::new(show_in_explorer),
@@ -2550,7 +2558,9 @@ impl Service {
         let pictures = self.pictures.deadline();
         // (W3-4e) A key conversation's quiet time, one deadline each.
         let quiet = self.quiet.next();
-        [page, idle, warm, earlier, quiet, pictures]
+        // (#2117 slice 5) A message waiting for the check before it asks again.
+        let checks = self.send_wait.values().map(|w| w.deadline).min();
+        [page, idle, warm, earlier, quiet, pictures, checks]
             .into_iter()
             .flatten()
             .min()
@@ -2633,6 +2643,16 @@ impl Service {
                 c.still_waiting = true;
                 self.changed(&id);
             }
+        }
+        // (#2117 slice 5) The check did not end in time: the message goes, asking again.
+        let late: Vec<String> = self
+            .send_wait
+            .iter()
+            .filter(|(_, w)| w.deadline <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            self.send_check_ended(&id, None);
         }
         if self.earlier.deadline().is_some_and(|at| at <= now) {
             self.earlier.expire(now);
@@ -2784,8 +2804,15 @@ impl Service {
         if c.held() {
             return Err(refused(words::PAUSED));
         }
-        if matches!(c.phase, Phase::Starting | Phase::Working) {
+        if matches!(c.phase, Phase::Starting | Phase::Working) || self.send_wait.contains_key(id) {
             return Err(refused(words::BUSY));
+        }
+        // (#2117 slice 5) A step that may not have finished: Claude asks before it does it
+        // again. The message goes out in Manual, or is not sent at all.
+        let guards = crate::outcome::guards(c);
+        let to_check = crate::outcome::checkable(c, &guards);
+        if !guards.is_empty() {
+            self.ask_first(id, &guards)?;
         }
         if self.store.append(id, &prompt).is_err() {
             return Err(refused(words::NOT_SAVED));
@@ -2798,6 +2825,15 @@ impl Service {
                 c.phase = Phase::Ready;
             }
             c.send(text);
+        }
+        if !guards.is_empty() {
+            self.asks_first_notice(id, &guards);
+            // What the files say now decides whether it asks: read off this thread first.
+            if self.hold_for_check(id, text, to_check) {
+                self.list();
+                self.changed(id);
+                return Ok(json!({}));
+            }
         }
         self.go(id, text);
         self.list();
@@ -3605,6 +3641,9 @@ impl Service {
                 report,
                 again,
             } => self.step_checked(&id, &tool, *report, again),
+            Input::SendChecked { id, token, reports } => {
+                self.send_check_ended(&id, Some((token, reports)))
+            }
             Input::Earlier(made) => {
                 self.earlier.made(made);
                 self.earlier_effects();
@@ -3815,6 +3854,18 @@ impl Service {
         let Some(opt) = approval.options.get(option) else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         };
+        // (#2117 slice 5) A card that asks again offers Allow and Deny only: a press of an
+        // "always" option (a stale or forged one) is no control of it.
+        let again = c.again.get(&(turn, item)).map(|a| a.guards.clone());
+        if again.is_some()
+            && !matches!(
+                opt.kind,
+                hideout_acp::model::OptionKind::AllowOnce
+                    | hideout_acp::model::OptionKind::RejectOnce
+            )
+        {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        }
         let tool = approval.tool.id.clone();
         let (Some(ticket), Some(engine)) = (
             c.ticket_of(&tool),
@@ -3853,6 +3904,14 @@ impl Service {
             }
         }
         self.requiet(id, Instant::now());
+        // (#2117 slice 5) Any answer to the card that asks again ends the asking; the user's
+        // Mode comes back once nothing is asked about again.
+        if let Some(steps) = again {
+            for t in &steps {
+                self.clear_guard(id, t, "answered");
+            }
+            self.give_back_if_clear(id);
+        }
         self.changed(id);
         Ok(json!({}))
     }
@@ -3862,6 +3921,13 @@ impl Service {
     fn stop(&mut self, id: &str) -> Result<Value, RpcError> {
         if let Some(at) = self.room.iter().position(|r| r == id) {
             self.room.remove(at);
+            self.record(id, &transcript::stop_line());
+            self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
+            self.changed(id);
+            return Ok(json!({}));
+        }
+        // (#2117 slice 5) Stop while the files are read before the message goes: it does not go.
+        if self.send_wait.remove(id).is_some() {
             self.record(id, &transcript::stop_line());
             self.end_turn(id, TurnEnd::Stopped("cancelled".into()));
             self.changed(id);
@@ -4874,6 +4940,7 @@ impl Service {
 
     /// Everything held for child `id`'s page goes.
     fn forget_page(&mut self, id: &str) {
+        self.send_wait.remove(id);
         self.quiet.clear(id);
         self.convs.remove(id);
         self.visible.remove(id);

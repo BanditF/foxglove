@@ -20,6 +20,8 @@
 //! | `ended` | in | (the engine's process ended) |
 //! | `undo`, `redo` | out | `tool`, `path`: the user undid (or redid) Claude's edit to that file (A3 S4) |
 //! | `outcome` | out | `tool`, `state` (`unknown`, `done`, `not_done`, `unreadable`, `gone`), `why`, `at`: what the file check found for a step that was running when Hideout closed, written when the result changed (#2117) |
+//! | `guard` | out | `back`: the Mode to give back once the card that asks again is answered; written when a message went out in Manual in its place (#2117 slice 5) |
+//! | `guard_clear` | out | `tool`, `why` (`answered`, `done`, `not_done`): Hideout no longer asks again about that step (#2117 slice 5) |
 //! | `note` | out | `text`: the note the next message to Claude started with, after an Undo (A3 S4) |
 //!
 //! Never in a line: a key, the engine's environment, the server's token.
@@ -118,6 +120,18 @@ pub fn note_line(text: &str, tools: &[String], counted: &[String]) -> Value {
         l["counted"] = json!(counted);
     }
     l
+}
+
+/// A message went out in Manual in place of the user's Mode `back`, which comes back once the
+/// card that asks again is answered (#2117 slice 5); with none, there is nothing to give back.
+pub fn guard_line(back: Option<&str>) -> Value {
+    json!({"dir": "out", "kind": "guard", "back": back})
+}
+
+/// Hideout no longer asks again about step `tool`: its card was answered (`answered`), or a
+/// check found the change there (`done`) or not made (`not_done`) (#2117 slice 5).
+pub fn guard_clear_line(tool: &str, why: &str) -> Value {
+    json!({"dir": "out", "kind": "guard_clear", "tool": tool, "why": why})
 }
 
 /// An update a load replayed that the transcript lacked.
@@ -241,6 +255,14 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
                     if let Some(t) = t.as_str() {
                         c.counted.insert(t.to_string());
                     }
+                }
+            }
+            (Some("out"), "guard") => {
+                c.back = l["back"].as_str().map(str::to_string);
+            }
+            (Some("out"), "guard_clear") => {
+                if let Some(t) = l["tool"].as_str() {
+                    c.cleared.insert(t.to_string());
                 }
             }
             (Some("out"), "outcome") => {

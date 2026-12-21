@@ -337,6 +337,75 @@ pub mod words {
     pub fn no_explorer(path: &str) -> String {
         format!("Couldn't open File Explorer. Open {path} yourself to check it.")
     }
+
+    // -----------------------------------------------------------------------------------------
+    // (#2117 slice 5) The card that asks again, and the message that goes out in Manual.
+
+    /// The label of the block that says what was asked last time.
+    pub const LAST_TIME: &str = "Last time:";
+
+    /// The first line of a card that asks again (the plan's section 3.3).
+    pub fn again_line(class: super::Class) -> String {
+        use super::Class;
+        match class {
+            Class::Command => "Asking again: Hideout closed while this command was running last \
+                               time, and it can't tell what it did."
+                .into(),
+            Class::Move => "Asking again: Hideout closed while this move was running last time, \
+                            and it can't tell whether it finished."
+                .into(),
+            Class::Delete => "Asking again: Hideout closed while this was being deleted last \
+                              time, and it can't tell whether it finished."
+                .into(),
+            _ => "Asking again: Hideout closed while this change was running last time, and it \
+                  can't tell whether it finished."
+                .into(),
+        }
+    }
+
+    /// The line before the buttons, only when the Mode or an earlier choice would not have asked.
+    pub fn again_why(class: super::Class) -> String {
+        let end = if class == super::Class::Command {
+            "this command may already have run"
+        } else {
+            "this change may already have happened"
+        };
+        format!(
+            "You chose Accept edits (or Always allow) before. Hideout asks this once anyway, \
+             because {end}."
+        )
+    }
+
+    /// The lead of "Last time" for a command.
+    pub fn last_run(project: &str) -> String {
+        format!("Run in {project}:")
+    }
+
+    /// What the notice says the last step was: "the last change to hello.txt", "the last
+    /// command", "2 earlier steps".
+    pub fn because_of(file: Option<&str>, class: super::Class, n: usize) -> String {
+        if n > 1 {
+            return format!("{n} earlier steps");
+        }
+        match (class, file) {
+            (super::Class::Command, _) | (_, None) => "the last command".into(),
+            (super::Class::Move, Some(f)) => format!("the last move of {f}"),
+            (super::Class::Delete, Some(f)) => format!("the last delete of {f}"),
+            (_, Some(f)) => format!("the last change to {f}"),
+        }
+    }
+
+    /// What "after you answer about ..." names.
+    pub fn about_of(file: Option<&str>, n: usize) -> String {
+        if n > 1 {
+            "them".into()
+        } else {
+            file.unwrap_or("that command").to_string()
+        }
+    }
+
+    /// The short refusal of a message that was not sent because Manual could not be set.
+    pub const NOT_MANUAL: &str = "Claude didn't switch to Manual. Press Send again.";
 }
 
 /// What kind of step it was (plan §1).
@@ -1761,6 +1830,209 @@ fn capital_first(s: &str) -> String {
         Some(f) => f.to_uppercase().chain(cs).collect(),
         None => String::new(),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The card that asks again (slice 5, plan section 3).
+
+/// A step that Hideout asks about again before Claude may do it once more: one that was running
+/// when Hideout closed and may not have finished (unknown, unreadable, gone), and every command.
+/// Nothing clears it by time: only an answer to a card for the same target, a check that finds
+/// the change there or not made, or the conversation's deletion ([`Conversation::cleared`]).
+#[derive(Clone, Debug)]
+pub struct Guard {
+    /// The turn the step was running in.
+    pub turn: usize,
+    pub open: Open,
+    keys: Vec<String>,
+}
+
+/// What was asked last time, for the "Last time" block of the card that asks again.
+#[derive(Clone, Debug)]
+pub struct Last {
+    pub tool: ToolCall,
+    pub class: Class,
+    /// The words of the choice the user made on the original card ("Allow"), if it had one.
+    pub chose: Option<String>,
+}
+
+/// A card that asks again.
+#[derive(Clone, Debug)]
+pub struct Again {
+    /// The steps whose guard this card's answer clears.
+    pub guards: Vec<String>,
+    pub last: Last,
+    /// The Mode, or an earlier "Always allow", would not have asked.
+    pub why: bool,
+}
+
+/// `raw` as a lower-case path with `\` and no trailing separator; a relative path is below
+/// `folder`.
+fn key_path(folder: &Path, raw: &str) -> String {
+    let p = Path::new(raw);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        folder.join(p)
+    };
+    full.to_string_lossy()
+        .replace('/', "\\")
+        .trim_start_matches("\\\\?\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// What a step's target is, so a card can be matched with the step it asks about again: the
+/// normalised paths of a file change, move or delete (a move's either path); a command's exact
+/// text and folder; any other step's title and raw input.
+fn target_keys(folder: &Path, t: &ToolCall, class: Class) -> Vec<String> {
+    match class {
+        Class::File | Class::Move | Class::Delete => t
+            .paths()
+            .iter()
+            .map(|p| format!("path\n{}", key_path(folder, p)))
+            .collect(),
+        Class::Command => {
+            let what = match t.command() {
+                Some(c) => visible::one_line(&c),
+                None => format!(
+                    "{}\n{}",
+                    t.shown_title(),
+                    t.raw_input
+                        .as_ref()
+                        .map(Value::to_string)
+                        .unwrap_or_default()
+                ),
+            };
+            vec![format!("run\n{what}\n{}", key_path(folder, ""))]
+        }
+        Class::ReadOnly => Vec::new(),
+    }
+}
+
+/// Whether the result of the check settled the step: the change is there, or it was not made.
+fn settled(o: &Open, c: &Conversation) -> bool {
+    matches!(
+        found(o, c).map(|k| k.verdict),
+        Some(Verdict::Done | Verdict::NotDone)
+    )
+}
+
+/// The steps Hideout asks about again now, oldest first: each step that was running when Hideout
+/// closed, changes something, and has no answer to a card for it, no confirming check.
+pub fn guards(c: &Conversation) -> Vec<Guard> {
+    let mut out = Vec::new();
+    for (n, turn) in c.thread.turns.iter().enumerate() {
+        if !matches!(turn.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == INTERRUPTED) {
+            continue;
+        }
+        for mut o in open_steps(turn) {
+            if !o.class.changes() || c.cleared.contains(&o.tool.id) || settled(&o, c) {
+                continue;
+            }
+            // An update may come without the command: its card has it.
+            if o.class == Class::Command && o.tool.command().is_none() {
+                o.tool.raw_input = turn.items.iter().find_map(|i| match i {
+                    Item::Approval { approval, .. }
+                        if approval.tool.id == o.tool.id && approval.tool.command().is_some() =>
+                    {
+                        approval.tool.raw_input.clone()
+                    }
+                    _ => None,
+                });
+            }
+            let keys = target_keys(&c.folder, &o.tool, o.class);
+            if !keys.is_empty() {
+                out.push(Guard {
+                    turn: n,
+                    open: o,
+                    keys,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The guards among `all` whose step is in the newest turn Claude said anything in, and that a
+/// check can read (a file change, a move or a delete): the ones the Send-time check reads again.
+pub fn checkable(c: &Conversation, all: &[Guard]) -> Vec<Open> {
+    let newest = c
+        .thread
+        .turns
+        .iter()
+        .rposition(|t| !t.items.is_empty())
+        .unwrap_or(0);
+    all.iter()
+        .filter(|g| g.turn == newest)
+        .filter(|g| matches!(g.open.class, Class::File | Class::Move | Class::Delete))
+        .map(|g| g.open.clone())
+        .collect()
+}
+
+/// The card `a` asks again when it is about a step that may not have finished.
+pub fn again_for(c: &Conversation, a: &Approval) -> Option<Again> {
+    let class = Class::of(&a.tool);
+    if !class.changes() {
+        return None;
+    }
+    let mine = target_keys(&c.folder, &a.tool, class);
+    if mine.is_empty() {
+        return None;
+    }
+    let hits: Vec<Guard> = guards(c)
+        .into_iter()
+        .filter(|g| g.keys.iter().any(|k| mine.contains(k)))
+        .collect();
+    let first = hits.first()?;
+    // The user's own choice on the card of that step, if it had one.
+    let card = c.thread.turns.get(first.turn).and_then(|t| {
+        t.items.iter().rev().find_map(|i| match i {
+            Item::Approval {
+                approval,
+                answer: Some(Answer::Selected(opt)),
+            } if approval.tool.id == first.open.tool.id => {
+                approval.options.iter().find(|o| &o.id == opt).cloned()
+            }
+            _ => None,
+        })
+    });
+    let always = card
+        .as_ref()
+        .is_some_and(|o| o.kind == OptionKind::AllowAlways);
+    Some(Again {
+        guards: hits.iter().map(|g| g.open.tool.id.clone()).collect(),
+        last: Last {
+            tool: first.open.tool.clone(),
+            class: first.open.class,
+            chose: card.map(|o| o.label()),
+        },
+        why: c.back.is_some() || c.user_mode.is_some() || always,
+    })
+}
+
+/// The buttons a card that asks again offers, as indexes into its options: Allow, then Deny.
+/// An "always" option is never offered, whatever the engine sends.
+pub fn once_options(a: &Approval) -> Vec<usize> {
+    let pick = |kind: OptionKind| a.options.iter().position(|o| o.kind == kind);
+    [OptionKind::AllowOnce, OptionKind::RejectOnce]
+        .into_iter()
+        .filter_map(pick)
+        .collect()
+}
+
+/// The words of the notice that says the message goes out in Manual: what the last step was and
+/// what the answer is about, from the guards (their files named by [`undo::names`]).
+pub fn because(guards: &[Guard]) -> (String, String) {
+    let file = guards.first().filter(|_| guards.len() == 1).and_then(|g| {
+        let paths = paths_of(&g.open.tool);
+        (!paths.is_empty() && g.open.class != Class::Command).then(|| undo::names(&paths))
+    });
+    let class = guards.first().map_or(Class::Command, |g| g.open.class);
+    (
+        words::because_of(file.as_deref(), class, guards.len()),
+        words::about_of(file.as_deref(), guards.len()),
+    )
 }
 
 #[cfg(test)]
