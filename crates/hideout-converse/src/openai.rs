@@ -36,6 +36,8 @@ pub enum AdapterError {
     },
     /// A streamed chunk could not be understood.
     Malformed(String),
+    /// A line, event or answer passed a size limit.
+    TooLarge(String),
 }
 
 impl std::fmt::Display for AdapterError {
@@ -52,6 +54,7 @@ impl std::fmt::Display for AdapterError {
                 None => write!(f, "provider error: {message}"),
             },
             AdapterError::Malformed(s) => write!(f, "malformed stream chunk: {s}"),
+            AdapterError::TooLarge(s) => write!(f, "stream too large: {s}"),
         }
     }
 }
@@ -130,10 +133,22 @@ impl Endpoint {
         let base_path = if path.is_empty() || path == "/" {
             "/v1".to_string()
         } else {
-            if path.split('/').any(|s| s == "..") {
+            // One leading `/`, then plain segments: no empty segment (so no `//host` that a
+            // URL join could read as a new authority), no `.` or `..`, no `%` (encoded dots
+            // or slashes), printable ASCII only. A single trailing `/` is dropped.
+            let inner = path.strip_prefix('/').unwrap_or(path);
+            let inner = inner.strip_suffix('/').unwrap_or(inner);
+            let plain = inner
+                .bytes()
+                .all(|b| (0x21..=0x7e).contains(&b) && b != b'%');
+            if !plain
+                || inner
+                    .split('/')
+                    .any(|s| s.is_empty() || s == "." || s == "..")
+            {
                 return Err(bad("bad path"));
             }
-            path.trim_end_matches('/').to_string()
+            format!("/{inner}")
         };
         Ok(Endpoint {
             host,
@@ -250,7 +265,7 @@ pub enum FinishReason {
     Length,
     ToolCalls,
     ContentFilter,
-    /// A reason this adapter does not know.
+    /// A reason this adapter does not know. Never completes a turn.
     Other,
 }
 
@@ -274,7 +289,14 @@ pub enum StreamEvent {
     Error(String),
     /// A chunk could not be understood. The stream is over; later bytes are ignored.
     Malformed(String),
+    /// A size limit was passed. The stream is over.
+    TooLarge(String),
 }
+
+/// Limits that keep a misbehaving server from using unbounded memory.
+pub const MAX_LINE_BYTES: usize = 1 << 20;
+pub const MAX_EVENT_BYTES: usize = 1 << 20;
+pub const MAX_TEXT_BYTES: usize = 16 << 20;
 
 fn finish_from(s: &str) -> FinishReason {
     match s {
@@ -292,22 +314,28 @@ fn count(v: &Value, key: &str) -> Option<u64> {
 
 fn error_text(e: &Value) -> String {
     match e {
-        Value::String(s) => s.clone(),
+        Value::String(s) => clean(s),
         Value::Object(o) => match o.get("message").and_then(Value::as_str) {
-            Some(m) => m.to_string(),
-            None => e.to_string(),
+            Some(m) => clean(m),
+            None => clean(&e.to_string()),
         },
-        other => other.to_string(),
+        other => clean(&other.to_string()),
     }
 }
 
 /// Incremental parser of a server-sent-events body. Feed it bytes as they arrive, in pieces of
-/// any size (a line or a multi-byte character may be split); events come out in order.
+/// any size (a line or a multi-byte character may be split); events come out in order. Lines end
+/// in `\n`, `\r\n` or a lone `\r`; a leading UTF-8 BOM is dropped. Memory is bounded by
+/// `MAX_LINE_BYTES` and `MAX_EVENT_BYTES`, and each byte is scanned once.
 #[derive(Debug, Default)]
 pub struct SseParser {
     buf: Vec<u8>,
+    /// Bytes at the front of `buf` already known to hold no line end.
+    scanned: usize,
+    bom_checked: bool,
     /// Data lines of the event being read.
     data: Vec<String>,
+    data_bytes: usize,
     ended: bool,
 }
 
@@ -316,30 +344,89 @@ impl SseParser {
         SseParser::default()
     }
 
-    /// True after `[DONE]`, an in-stream error or a malformed chunk.
+    /// True after `[DONE]`, an in-stream error, a malformed chunk or a size limit.
     pub fn is_over(&self) -> bool {
         self.ended
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
+        self.run(bytes, false)
+    }
+
+    /// The input ended. A held-back lone `\r` is a line end now. An event still open is
+    /// discarded, as SSE says.
+    pub fn end_of_input(&mut self) -> Vec<StreamEvent> {
+        self.run(&[], true)
+    }
+
+    fn run(&mut self, bytes: &[u8], eof: bool) -> Vec<StreamEvent> {
         let mut out = Vec::new();
         if self.ended {
             return out;
         }
         self.buf.extend_from_slice(bytes);
-        while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.buf.drain(..=i).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        if !self.bom_checked {
+            const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+            let n = self.buf.len().min(3);
+            if self.buf[..n] == BOM[..n] && n < 3 && !eof {
+                return out; // might still become a BOM
             }
-            self.line(&line, &mut out);
-            if self.ended {
-                self.buf.clear();
+            if self.buf.starts_with(BOM) {
+                self.buf.drain(..3);
+            }
+            self.bom_checked = true;
+        }
+        let buf = std::mem::take(&mut self.buf);
+        let mut pos = 0;
+        let mut search = self.scanned;
+        while !self.ended {
+            let Some(rel) = buf[search.max(pos)..]
+                .iter()
+                .position(|&b| b == b'\n' || b == b'\r')
+            else {
+                search = buf.len();
+                break;
+            };
+            let i = search.max(pos) + rel;
+            let mut next = i + 1;
+            if buf[i] == b'\r' {
+                match buf.get(i + 1) {
+                    Some(b'\n') => next = i + 2,
+                    Some(_) => {}
+                    None if !eof => {
+                        search = i; // wait to see whether a \n follows
+                        break;
+                    }
+                    None => {}
+                }
+            }
+            if i - pos > MAX_LINE_BYTES {
+                self.too_large(&mut out, "line");
                 break;
             }
+            self.line(&buf[pos..i], &mut out);
+            pos = next;
+            search = pos;
+        }
+        if !self.ended && buf.len() - pos > MAX_LINE_BYTES {
+            self.too_large(&mut out, "line");
+        }
+        if self.ended {
+            self.buf = Vec::new();
+            self.scanned = 0;
+        } else {
+            let mut rest = buf;
+            rest.drain(..pos);
+            self.scanned = search.saturating_sub(pos);
+            self.buf = rest;
         }
         out
+    }
+
+    fn too_large(&mut self, out: &mut Vec<StreamEvent>, what: &str) {
+        self.ended = true;
+        self.data.clear();
+        out.push(StreamEvent::TooLarge(format!("{what} over the limit")));
     }
 
     fn line(&mut self, line: &[u8], out: &mut Vec<StreamEvent>) {
@@ -359,7 +446,14 @@ impl SseParser {
         };
         if field == b"data" {
             match std::str::from_utf8(value) {
-                Ok(s) => self.data.push(s.to_string()),
+                Ok(s) => {
+                    self.data_bytes += s.len() + 1;
+                    if self.data_bytes > MAX_EVENT_BYTES {
+                        self.too_large(out, "event");
+                        return;
+                    }
+                    self.data.push(s.to_string());
+                }
                 Err(_) => {
                     self.ended = true;
                     self.data.clear();
@@ -381,6 +475,7 @@ impl SseParser {
         }
         let payload = self.data.join("\n");
         self.data.clear();
+        self.data_bytes = 0;
         if payload.trim() == "[DONE]" {
             self.ended = true;
             out.push(StreamEvent::Done);
@@ -423,6 +518,7 @@ impl SseParser {
                     }
                     match c.get("finish_reason") {
                         None | Some(Value::Null) => {}
+                        Some(Value::String(s)) if s.is_empty() => {}
                         Some(Value::String(s)) => out.push(StreamEvent::Finish(finish_from(s))),
                         Some(_) => {
                             self.fail(out, "finish_reason is not text");
@@ -455,6 +551,9 @@ pub enum Incomplete {
     /// The stream ended, or the connection broke, before the provider said why it stopped.
     Disconnected,
     Failed(AdapterError),
+    /// The provider stopped for a reason that does not make a text turn: `tool_calls` (the
+    /// calls were dropped, text only) or a reason this adapter does not know.
+    UnsupportedFinish(FinishReason),
 }
 
 /// The state of one assistant turn being streamed.
@@ -494,22 +593,47 @@ impl TurnBuilder {
         TurnBuilder::default()
     }
 
+    /// The builder freezes at the first `Finish`: text or a second `Finish` after it is a
+    /// malformed stream (the turn fails and is not recordable). A usage chunk and `[DONE]`
+    /// after it are the normal ending. The answer is capped at `MAX_TEXT_BYTES`.
     pub fn apply(&mut self, ev: &StreamEvent) {
         if self.failed.is_some() {
             return;
         }
+        let fail = |this: &mut TurnBuilder, e: AdapterError| this.failed = Some(e);
         match ev {
-            StreamEvent::Delta(s) => self.text.push_str(s),
-            StreamEvent::Finish(f) => self.finish = Some(*f),
+            StreamEvent::Delta(s) => {
+                if self.finish.is_some() {
+                    fail(
+                        self,
+                        AdapterError::Malformed("text after finish_reason".into()),
+                    );
+                } else if self.text.len() + s.len() > MAX_TEXT_BYTES {
+                    fail(self, AdapterError::TooLarge("answer over the limit".into()));
+                } else {
+                    self.text.push_str(s);
+                }
+            }
+            StreamEvent::Finish(f) => {
+                if self.finish.is_some() {
+                    fail(self, AdapterError::Malformed("second finish_reason".into()));
+                } else {
+                    self.finish = Some(*f);
+                }
+            }
             StreamEvent::Usage(u) => self.usage = Some(*u),
             StreamEvent::Done => {}
             StreamEvent::Error(m) => {
-                self.failed = Some(AdapterError::Server {
-                    status: None,
-                    message: m.clone(),
-                })
+                fail(
+                    self,
+                    AdapterError::Server {
+                        status: None,
+                        message: m.clone(),
+                    },
+                );
             }
-            StreamEvent::Malformed(m) => self.failed = Some(AdapterError::Malformed(m.clone())),
+            StreamEvent::Malformed(m) => fail(self, AdapterError::Malformed(m.clone())),
+            StreamEvent::TooLarge(m) => fail(self, AdapterError::TooLarge(m.clone())),
         }
     }
 
@@ -527,6 +651,10 @@ impl TurnBuilder {
             };
         }
         match self.finish {
+            Some(f @ (FinishReason::ToolCalls | FinishReason::Other)) => Turn::Incomplete {
+                partial: self.text,
+                why: Incomplete::UnsupportedFinish(f),
+            },
             Some(finish) => Turn::Complete {
                 text: self.text,
                 finish,
@@ -555,18 +683,28 @@ where
 {
     let mut parser = SseParser::new();
     let mut turn = TurnBuilder::new();
+    let mut broke = false;
     for piece in chunks {
         if !keep_going() {
             turn.cancel();
             return None;
         }
-        let Ok(bytes) = piece else { break };
+        let Ok(bytes) = piece else {
+            broke = true;
+            break;
+        };
         for ev in parser.feed(&bytes) {
             on_event(&ev);
             turn.apply(&ev);
         }
         if parser.is_over() {
             break;
+        }
+    }
+    if !broke {
+        for ev in parser.end_of_input() {
+            on_event(&ev);
+            turn.apply(&ev);
         }
     }
     Some(turn.finish())
@@ -581,9 +719,9 @@ pub fn error_from_body(status: u16, body: &[u8]) -> AdapterError {
     let message = match serde_json::from_str::<Value>(&text) {
         Ok(v) => match v.get("error").filter(|e| !e.is_null()) {
             Some(e) => error_text(e),
-            None => truncate(text.trim()),
+            None => clean(&text),
         },
-        Err(_) => truncate(text.trim()),
+        Err(_) => clean(&text),
     };
     let message = if message.is_empty() {
         "no message".to_string()
@@ -596,8 +734,14 @@ pub fn error_from_body(status: u16, body: &[u8]) -> AdapterError {
     }
 }
 
-fn truncate(s: &str) -> String {
-    s.chars().take(300).collect()
+/// Provider words shown to the user: control characters stripped, at most 300 characters.
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 // ---------------------------------------------------------------- capability flags (data)
@@ -1061,5 +1205,208 @@ mod tests {
         assert_eq!(odd.context_max, Reading::Unknown);
         assert!(odd.kv_quant.is_available());
         assert_eq!(Capabilities::from_json(&json!(7)), Capabilities::unknown());
+    }
+
+    fn delta(t: &str) -> String {
+        format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{t}\"}}}}]}}\n\n")
+    }
+
+    fn fin(r: &str) -> String {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{r}\"}}]}}\n\n"
+        )
+    }
+
+    fn run_str(s: &str) -> Turn {
+        run(pieces(s.as_bytes(), 17))
+    }
+
+    #[test]
+    fn review1_endpoint_path_is_plain() {
+        for bad in [
+            "http://127.0.0.1:1234//evil.com/v1",
+            "http://127.0.0.1:1234///v1",
+            "http://127.0.0.1:1234/v1//x",
+            "http://127.0.0.1:1234/a/./b",
+            "http://127.0.0.1:1234/a/..",
+            "http://127.0.0.1:1234/%2e%2e/x",
+            "http://127.0.0.1:1234/v1%2Fx",
+            "http://127.0.0.1:1234/v\u{e9}1",
+            "http://127.0.0.1:1234/v1//",
+        ] {
+            assert!(
+                matches!(Endpoint::parse(bad), Err(AdapterError::BadEndpoint(_))),
+                "{bad:?}"
+            );
+        }
+        let e = Endpoint::parse("http://127.0.0.1:1234/api/v1/").unwrap();
+        assert_eq!(e.chat_path(), "/api/v1/chat/completions");
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:1234/")
+                .unwrap()
+                .chat_path(),
+            "/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn review2_empty_or_unknown_finish_does_not_complete() {
+        // "" reads like null: the stream is then just cut off.
+        let t = run_str(&(delta("hi") + &fin("")));
+        assert!(matches!(
+            t,
+            Turn::Incomplete {
+                why: Incomplete::Disconnected,
+                ..
+            }
+        ));
+        let t = run_str(&(delta("hi") + &fin("weird") + "data: [DONE]\n\n"));
+        assert_eq!(t.assistant_text(), None);
+        assert!(matches!(
+            t,
+            Turn::Incomplete {
+                why: Incomplete::UnsupportedFinish(FinishReason::Other),
+                ..
+            }
+        ));
+        for r in ["stop", "length", "content_filter"] {
+            assert!(
+                run_str(&(delta("hi") + &fin(r))).assistant_text().is_some(),
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn review3_builder_freezes_at_first_finish_and_tool_calls_is_not_text() {
+        let t = run_str(&(delta("a") + &fin("stop") + &delta("b")));
+        assert_eq!(t.assistant_text(), None);
+        assert!(matches!(
+            t,
+            Turn::Incomplete { partial, why: Incomplete::Failed(AdapterError::Malformed(_)) } if partial == "a"
+        ));
+        let t = run_str(&(delta("a") + &fin("stop") + &fin("length")));
+        assert_eq!(t.assistant_text(), None);
+        // Usage and [DONE] after the finish are the normal ending.
+        assert_eq!(
+            run(pieces(NORMAL, 9)).assistant_text(),
+            Some("Hello wörld!")
+        );
+        let t = run_str(&(delta("calling") + &fin("tool_calls")));
+        assert_eq!(t.assistant_text(), None);
+        assert!(matches!(
+            t,
+            Turn::Incomplete {
+                why: Incomplete::UnsupportedFinish(FinishReason::ToolCalls),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn review4_limits_and_linear_parsing() {
+        // One huge line, fed in pieces: ends TooLarge, memory stays bounded.
+        let mut p = SseParser::new();
+        let piece = vec![b'x'; 64 * 1024];
+        let mut evs = Vec::new();
+        for _ in 0..40 {
+            evs.extend(p.feed(&piece));
+            assert!(p.buf.len() <= MAX_LINE_BYTES + piece.len());
+        }
+        assert!(matches!(evs.as_slice(), [StreamEvent::TooLarge(_)]));
+        assert!(p.is_over() && p.buf.is_empty());
+        // A huge event built of small lines.
+        let mut p = SseParser::new();
+        let line = format!("data: {}\n", "y".repeat(1000));
+        let many = line.repeat(1200);
+        let evs = p.feed(many.as_bytes());
+        assert!(matches!(evs.as_slice(), [StreamEvent::TooLarge(_)]));
+        // Total text over the cap: Incomplete, partial kept.
+        let mut b = TurnBuilder::new();
+        let chunk = "z".repeat(1 << 20);
+        for _ in 0..17 {
+            b.apply(&StreamEvent::Delta(chunk.clone()));
+        }
+        b.apply(&StreamEvent::Finish(FinishReason::Stop));
+        let t = b.finish();
+        assert_eq!(t.assistant_text(), None);
+        match t {
+            Turn::Incomplete {
+                partial,
+                why: Incomplete::Failed(AdapterError::TooLarge(_)),
+            } => {
+                assert_eq!(partial.len(), 16 << 20)
+            }
+            other => panic!("{:?}", matches!(other, Turn::Complete { .. })),
+        }
+        // Many lines in one chunk: one pass (200k tiny events in well under a second of work).
+        let mut raw = String::new();
+        for _ in 0..200_000 {
+            raw.push_str(&delta("a"));
+        }
+        let start = std::time::Instant::now();
+        let evs = SseParser::new().feed(raw.as_bytes());
+        assert_eq!(evs.len(), 200_000);
+        assert!(start.elapsed().as_secs() < 10);
+        // A long line fed a byte at a time is not rescanned from the start each time.
+        let mut p = SseParser::new();
+        for _ in 0..200_000 {
+            p.feed(b"a");
+        }
+        assert_eq!(p.scanned, p.buf.len());
+    }
+
+    #[test]
+    fn review5_bom_lone_cr_and_clean_error_text() {
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\r\rdata: [DONE]\r\r",
+        );
+        for size in [1, 2, 5, 1000] {
+            let evs = read_events(&raw, size);
+            assert_eq!(
+                evs,
+                vec![StreamEvent::Delta("b".into()), StreamEvent::Done],
+                "{size}"
+            );
+        }
+        // A lone \r at the very end of input is a line end at end_of_input.
+        let mut p = SseParser::new();
+        let mut evs = p.feed(b"data: [DONE]\r\r");
+        assert!(evs.is_empty());
+        evs.extend(p.end_of_input());
+        assert_eq!(evs, vec![StreamEvent::Done]);
+        // \r\n split across feeds is one line end, not two.
+        let mut p = SseParser::new();
+        let mut evs = p.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"q\"}}]}\r");
+        evs.extend(p.feed(b"\n\r\n"));
+        assert_eq!(evs, vec![StreamEvent::Delta("q".into())]);
+        // Error text: control characters gone, length capped, every shape.
+        let long = "m".repeat(1000);
+        for body in [
+            format!("{{\"error\":{{\"message\":\"a\\u001b[31mb\\nc{long}\"}}}}"),
+            format!("{{\"error\":\"a\\u001b[31mb\\nc{long}\"}}"),
+            format!("{{\"error\":{{\"code\":\"a\\u001bb\\n{long}\"}}}}"),
+            format!("a\u{1b}[31mb\nc{long}"),
+        ] {
+            let AdapterError::Server { message, .. } = error_from_body(500, body.as_bytes()) else {
+                panic!()
+            };
+            assert!(message.chars().count() <= 300, "{}", message.len());
+            assert!(!message.chars().any(|c| c.is_control()), "{message:?}");
+            assert!(
+                message.starts_with('{') || message.starts_with("a"),
+                "{message:?}"
+            );
+        }
+        let mut p = SseParser::new();
+        let evs = p.feed(b"data: {\"error\":\"x\\u0007y\"}\n\n");
+        assert_eq!(evs, vec![StreamEvent::Error("xy".into())]);
+    }
+
+    fn read_events(raw: &[u8], size: usize) -> Vec<StreamEvent> {
+        let mut evs = Vec::new();
+        read_stream(pieces(raw, size), |e| evs.push(e.clone()), || true).unwrap();
+        evs
     }
 }
