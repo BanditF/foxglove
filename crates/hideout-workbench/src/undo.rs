@@ -1497,7 +1497,11 @@ impl Journal {
             self.untold
                 .values()
                 .filter(|u| u.redo == redo)
-                .flat_map(|u| u.paths.iter().map(|p| p.display().to_string()))
+                .flat_map(|u| {
+                    u.paths
+                        .iter()
+                        .map(|p| crate::outcome::told_path(&self.folder, &p.display().to_string()))
+                })
                 .collect()
         };
         let join = |v: &[String]| match v {
@@ -1530,6 +1534,12 @@ impl Journal {
         // One plain line.
         s.retain(|c| c != '\r' && c != '\n');
         Some(s)
+    }
+
+    /// The steps an Undo or Redo not told yet is of (#2117: what the user did to them since
+    /// is said by that note, not by the one about Hideout closing).
+    pub fn untold_tools(&self) -> Vec<String> {
+        self.untold.keys().cloned().collect()
     }
 
     /// The note went out with a message: it isn't said again.
@@ -2008,10 +2018,7 @@ pub(crate) mod tests {
         let note = j.note().unwrap();
         assert_eq!(
             note,
-            format!(
-                "Note from Hideout: the user undid your edit to {}.",
-                f.display()
-            )
+            "Note from Hideout: the user undid your edit to `a.txt`."
         );
         j.noted();
         assert!(j.note().is_none());

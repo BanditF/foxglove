@@ -330,6 +330,17 @@ pub enum Out {
 /// their activity.
 type Group = (String, u64, Vec<(u64, ChildRow)>);
 
+/// A note that went (or goes) out with a message to Claude.
+struct Told {
+    /// The whole note, as sent.
+    note: String,
+    /// An Undo or Redo was told in it.
+    undo: bool,
+    /// The open steps it told about, and those only counted.
+    tools: Vec<String>,
+    counted: Vec<String>,
+}
+
 /// A new conversation nothing was sent in yet.
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
@@ -3691,30 +3702,70 @@ impl Service {
         self.undo.trim();
     }
 
-    /// (A3 S4) The message as it goes to Claude: after an Undo or Redo not told yet, one plain
-    /// note first (Hub decision Q4). The note, when one goes with it.
-    fn outgoing(&mut self, id: &str, text: &str) -> (String, Option<String>) {
+    /// (A3 S4) The message as it goes to Claude: after an Undo or Redo not told yet, and after a
+    /// step that was running when Hideout closed (#2117 slice 4), one plain note first (Hub
+    /// decision Q4). The note, when one goes with it.
+    fn outgoing(&mut self, id: &str, text: &str) -> (String, Option<Told>) {
         let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
             return (text.to_string(), None);
         };
-        let Some(note) = self.undo.journal(id, &folder).and_then(|j| j.note()) else {
+        let undo = self.undo.journal(id, &folder).and_then(|j| j.note());
+        let skip = undo.as_ref().map_or_else(Vec::new, |_| {
+            self.undo
+                .journal(id, &folder)
+                .map(|j| j.untold_tools())
+                .unwrap_or_default()
+        });
+        let steps = self
+            .convs
+            .get(id)
+            .and_then(|c| crate::outcome::note(c, &skip));
+        let lead = crate::outcome::NOTE_LEAD;
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(u) = &undo {
+            parts.push(u.strip_prefix(lead).unwrap_or(u).to_string());
+        }
+        if let Some(s) = steps.as_ref().filter(|s| !s.body.is_empty()) {
+            parts.push(s.body.clone());
+        }
+        if parts.is_empty() {
             return (text.to_string(), None);
-        };
-        (format!("{note}\n\n{text}"), Some(note))
+        }
+        let note = format!("{lead}{}", parts.join(" Also, "));
+        (
+            format!("{note}\n\n{text}"),
+            Some(Told {
+                note,
+                undo: undo.is_some(),
+                counted: steps
+                    .as_ref()
+                    .map(|s| s.counted.clone())
+                    .unwrap_or_default(),
+                tools: steps.map(|s| s.tools).unwrap_or_default(),
+            }),
+        )
     }
 
     /// (A3 S4) The note went out: written to the transcript (once, as it went), and it isn't
-    /// said again.
-    fn noted(&mut self, id: &str, note: Option<String>) {
-        let Some(note) = note else {
+    /// said again. The steps it told about are kept with the conversation (#2117 slice 4).
+    fn noted(&mut self, id: &str, told: Option<Told>) {
+        let Some(told) = told else {
             return;
         };
-        self.record(id, &transcript::note_line(&note));
-        let Some(folder) = self.convs.get(id).map(|c| c.folder.clone()) else {
+        self.record(
+            id,
+            &transcript::note_line(&told.note, &told.tools, &told.counted),
+        );
+        let Some(c) = self.convs.get_mut(id) else {
             return;
         };
-        if let Some(j) = self.undo.journal(id, &folder) {
-            j.noted();
+        c.told.extend(told.tools);
+        c.counted.extend(told.counted);
+        let folder = c.folder.clone();
+        if told.undo {
+            if let Some(j) = self.undo.journal(id, &folder) {
+                j.noted();
+            }
         }
     }
 

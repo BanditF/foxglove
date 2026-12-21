@@ -106,9 +106,18 @@ pub fn undo_line(redo: bool, tool: &str, path: &std::path::Path) -> Value {
     json!({"dir": "out", "kind": kind, "tool": tool, "path": path})
 }
 
-/// The note a message to Claude started with, after an Undo or Redo (A3 S4).
-pub fn note_line(text: &str) -> Value {
-    json!({"dir": "out", "kind": "note", "text": text})
+/// The note a message to Claude started with, after an Undo or Redo (A3 S4) or about steps that
+/// were running when Hideout closed (#2117 slice 4): in the same line, the steps it told about
+/// (`tools`) and those of them only counted (`counted`), so a restart doesn't tell them twice.
+pub fn note_line(text: &str, tools: &[String], counted: &[String]) -> Value {
+    let mut l = json!({"dir": "out", "kind": "note", "text": text});
+    if !tools.is_empty() {
+        l["tools"] = json!(tools);
+    }
+    if !counted.is_empty() {
+        l["counted"] = json!(counted);
+    }
+    l
 }
 
 /// An update a load replayed that the transcript lacked.
@@ -220,6 +229,18 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
             (Some("out"), "mode") => {
                 if let Some(m) = l["mode"].as_str() {
                     c.picked_mode(m);
+                }
+            }
+            (Some("out"), "note") => {
+                for t in l["tools"].as_array().into_iter().flatten() {
+                    if let Some(t) = t.as_str() {
+                        c.told.insert(t.to_string());
+                    }
+                }
+                for t in l["counted"].as_array().into_iter().flatten() {
+                    if let Some(t) = t.as_str() {
+                        c.counted.insert(t.to_string());
+                    }
                 }
             }
             (Some("out"), "outcome") => {

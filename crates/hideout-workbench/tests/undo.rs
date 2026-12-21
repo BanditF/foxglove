@@ -763,8 +763,8 @@ fn the_journal_survives_a_restart_and_the_note_goes_once() {
     assert_eq!(
         reply(&a, &id, 1),
         format!(
-            "prompt: Note from Hideout: the user undid your edit to {}.\n\nNext",
-            f.display()
+            "prompt: Note from Hideout: the user undid your edit to `{}`.\n\nNext",
+            f.file_name().unwrap().to_string_lossy()
         )
     );
     send(&mut a, &id, "Again");
