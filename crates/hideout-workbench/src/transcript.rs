@@ -111,6 +111,12 @@ pub fn note_line(text: &str) -> Value {
     json!({"dir": "out", "kind": "note", "text": text})
 }
 
+/// The steps a message's note told Claude about (#2117 slice 4: steps that were running when
+/// Hideout closed), so a restart doesn't tell them twice.
+pub fn told_line(tools: &[String]) -> Value {
+    json!({"dir": "out", "kind": "told", "tools": tools})
+}
+
 /// An update a load replayed that the transcript lacked.
 pub fn recovered_line(update: &Value) -> Value {
     json!({"dir": "in", "kind": "recovered", "update": update})
@@ -220,6 +226,13 @@ pub fn fold(c: &mut Conversation, lines: &[Value]) {
             (Some("out"), "mode") => {
                 if let Some(m) = l["mode"].as_str() {
                     c.picked_mode(m);
+                }
+            }
+            (Some("out"), "told") => {
+                for t in l["tools"].as_array().into_iter().flatten() {
+                    if let Some(t) = t.as_str() {
+                        c.told.insert(t.to_string());
+                    }
                 }
             }
             (Some("out"), "outcome") => {

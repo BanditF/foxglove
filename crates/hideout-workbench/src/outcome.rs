@@ -14,7 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use hideout_acp::model::{Answer, Approval, Item, OptionKind, ToolCall, ToolKind, Turn};
+use hideout_acp::model::{
+    Answer, Approval, Item, OptionKind, ToolCall, ToolKind, Turn, TurnEnd, INTERRUPTED,
+};
 use hideout_acp::visible;
 use serde_json::{json, Value};
 
@@ -99,7 +101,7 @@ pub mod words {
     pub fn file_done(file: &str) -> String {
         format!(
             "Hideout closed while this change was running. It checked {file} afterwards: the \
-             change is there."
+             change is there, so it won't be made again."
         )
     }
 
@@ -178,7 +180,7 @@ pub mod words {
 
     pub fn move_done(a: &str, b: &str) -> String {
         format!(
-            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}."
+            "Hideout closed while this move was running. It checked afterwards: {a} is now {b}, so it won't be moved again."
         )
     }
 
@@ -209,7 +211,7 @@ pub mod words {
 
     pub fn delete_done(file: &str) -> String {
         format!(
-            "Hideout closed while this was being deleted. It checked afterwards: {file} is gone."
+            "Hideout closed while this was being deleted. It checked afterwards: {file} is gone, so it won't be deleted again."
         )
     }
 
@@ -222,6 +224,75 @@ pub mod words {
             "Hideout closed while this was being deleted, and {file} is there but has changed. \
              Press Show file to check it."
         )
+    }
+
+    /// The note to Claude about one step (the plan's section 5): what it was, and what Hideout
+    /// knows of it.
+    pub(super) fn note_one(
+        what: &str,
+        said: super::Said,
+        class: super::Class,
+        project: &str,
+    ) -> String {
+        use super::{Class, Said};
+        match (said, class) {
+            (Said::May, Class::File) => format!(
+                "Hideout closed while your {what} was running, so it may not have finished. \
+                 Read the file before changing it again."
+            ),
+            (Said::May, Class::Move) => format!(
+                "Hideout closed while your {what} was running, so it may not have finished. \
+                 Read the files before moving it again."
+            ),
+            (Said::May, Class::Delete) => format!(
+                "Hideout closed while your {what} was running, so it may not have finished. \
+                 Check whether the file is there before deleting it again."
+            ),
+            (Said::May, _) => format!(
+                "Hideout closed while your {what} was running in {project}, so it may not have \
+                 finished. Check its results before running it again."
+            ),
+            (Said::Done, Class::File) => format!(
+                "Hideout closed while your {what} was running; it checked the file and the \
+                 change is there. Don't make it again."
+            ),
+            (Said::Done, Class::Move) => format!(
+                "Hideout closed while your {what} was running; it checked and the move is \
+                 there. Don't move it again."
+            ),
+            (Said::Done, Class::Delete) => format!(
+                "Hideout closed while your {what} was running; it checked and the file is \
+                 gone. Don't delete it again."
+            ),
+            (Said::NotDone, Class::Delete) => {
+                format!("Hideout closed before your {what} was made; the file is still there.")
+            }
+            (Said::NotDone, Class::Move) => {
+                format!("Hideout closed before your {what} was made; the file is where it was.")
+            }
+            // A command is never checked; a step with nothing to compare is as "may not".
+            (Said::NotDone, _) => {
+                format!("Hideout closed before your {what} was made; the file is as it was before.")
+            }
+            (Said::Done, _) => format!(
+                "Hideout closed while your {what} was running, so it may not have finished. \
+                 Check its results before running it again."
+            ),
+        }
+    }
+
+    /// One step's sentence in a note about several, starting "your ...".
+    pub(super) fn note_part(what: &str, said: super::Said, class: super::Class) -> String {
+        use super::{Class, Said};
+        match (said, class) {
+            (Said::May, _) | (Said::Done, Class::Command) => {
+                format!("your {what} may not have finished.")
+            }
+            (Said::Done, Class::Move) => format!("your {what} is there; don't move it again."),
+            (Said::Done, Class::Delete) => format!("your {what} is done; don't delete it again."),
+            (Said::Done, _) => format!("your {what} is there; don't make it again."),
+            (Said::NotDone, _) => format!("your {what} was not made."),
+        }
     }
 
     /// Show file or Show folder could not open Explorer.
@@ -1397,6 +1468,188 @@ pub fn waits_note(c: &Conversation) -> Option<String> {
         &visible::one_line(hideout_acp::mask_text(&note).trim()),
         hideout_contract::children::SAID_CHARS,
     ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The note that starts the next message to Claude (slice 4, plan section 5).
+
+/// The lead of every note to Claude from Hideout (Undo's too).
+pub const NOTE_LEAD: &str = "Note from Hideout: ";
+
+/// The most steps a note names one by one.
+const NOTE_STEPS: usize = 6;
+
+/// The note about steps that were running when Hideout closed, with the steps it tells about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepNote {
+    /// The words after [`NOTE_LEAD`]: one plain line. Empty when every step was undone or
+    /// redone since: they are marked told and nothing more is said.
+    pub body: String,
+    /// The steps it tells about, by tool call id.
+    pub tools: Vec<String>,
+}
+
+/// What Hideout can tell Claude of one open step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// It may not have finished (unknown, unreadable, gone, a command, not checked yet).
+    May,
+    /// The check found the change there.
+    Done,
+    /// The check found it was not made.
+    NotDone,
+}
+
+/// A path as Claude is told it: relative to the conversation's folder when inside it, else as
+/// given, on one line.
+fn told_path(folder: &Path, raw: &str) -> String {
+    let p = Path::new(raw);
+    let shown = match p.strip_prefix(folder) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => raw.to_string(),
+    };
+    cut_safe(
+        &visible::one_line(hideout_acp::mask_text(&shown).trim()),
+        200,
+    )
+}
+
+fn told_paths(folder: &Path, raw: &[String]) -> String {
+    let all: Vec<String> = raw.iter().map(|r| told_path(folder, r)).collect();
+    match all.as_slice() {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The steps of the newest interrupted turn that the next message must tell Claude about: those
+/// that change something, were not told yet, and sit in a turn nothing delivered a message
+/// after (only the message going out now, or a send that failed). None when no step waits.
+/// Steps in `skip` are marked told but not named: the user undid or redid them since, and the
+/// note about that says what is true.
+pub fn note(c: &Conversation, skip: &[String]) -> Option<StepNote> {
+    let at =
+        c.thread.turns.iter().rposition(
+            |t| matches!(t.end.as_ref(), Some(TurnEnd::Stopped(r)) if r == INTERRUPTED),
+        )?;
+    // A message sent after it went out with its note (or none was due, before this note existed).
+    if !c.thread.turns[at + 1..]
+        .iter()
+        .all(|t| matches!(t.end, None | Some(TurnEnd::Failed(_))))
+    {
+        return None;
+    }
+    let steps: Vec<Open> = open_steps(&c.thread.turns[at])
+        .into_iter()
+        .filter(|o| o.class.changes() && !c.told.contains(&o.tool.id))
+        .collect();
+    if steps.is_empty() {
+        return None;
+    }
+    let project = cut_safe(
+        &visible::one_line(&crate::page::file_name(&c.folder.display().to_string())),
+        120,
+    );
+    let tools = steps.iter().map(|o| o.tool.id.clone()).collect();
+    let steps: Vec<Open> = steps
+        .into_iter()
+        .filter(|o| !skip.contains(&o.tool.id))
+        .collect();
+    if steps.is_empty() {
+        return Some(StepNote {
+            body: String::new(),
+            tools,
+        });
+    }
+    let says: Vec<(String, Said, Class)> = steps
+        .iter()
+        .map(|o| {
+            let paths = o.tool.paths();
+            let said = match found(o, c).map(|k| k.verdict) {
+                Some(Verdict::Done) => Said::Done,
+                Some(Verdict::NotDone) => Said::NotDone,
+                _ => Said::May,
+            };
+            let (what, class) = match o.class {
+                Class::File if !paths.is_empty() => (
+                    format!("change to {}", told_paths(&c.folder, &paths)),
+                    Class::File,
+                ),
+                Class::Delete if !paths.is_empty() => (
+                    format!("delete of {}", told_paths(&c.folder, &paths)),
+                    Class::Delete,
+                ),
+                Class::Move if paths.len() == 2 => (
+                    format!(
+                        "move of {} to {}",
+                        told_paths(&c.folder, &paths[..1]),
+                        told_paths(&c.folder, &paths[1..])
+                    ),
+                    Class::Move,
+                ),
+                _ => (
+                    match command_of(&c.thread.turns[at], o) {
+                        Some(cmd) => format!("command `{cmd}`"),
+                        None => format!("step \"{}\"", cut_safe(&o.tool.shown_title(), 80)),
+                    },
+                    Class::Command,
+                ),
+            };
+            (what, said, class)
+        })
+        .collect();
+    let body = match says.as_slice() {
+        [(what, said, class)] => words::note_one(what, *said, *class, &project),
+        many => {
+            let mut parts: Vec<String> = Vec::new();
+            for (what, said, class) in many.iter().take(NOTE_STEPS) {
+                parts.push(words::note_part(what, *said, *class));
+            }
+            let mut s = String::from("Hideout closed during your last reply.");
+            for (i, p) in parts.iter().enumerate() {
+                let sentence = if i == 0 {
+                    p.clone()
+                } else {
+                    format!("Also, {p}")
+                };
+                s.push(' ');
+                s.push_str(&capital_first(&sentence, i == 0));
+            }
+            if many.len() > NOTE_STEPS {
+                s.push_str(&format!(
+                    " Also, {} more steps were running; check them before changing anything again.",
+                    many.len() - NOTE_STEPS
+                ));
+            }
+            s
+        }
+    };
+    let mut body = body;
+    body.retain(|c| c != '\r' && c != '\n');
+    Some(StepNote { body, tools })
+}
+
+/// The step's command as one line: from its own line, else from its card (an update may come
+/// without the input).
+fn command_of(turn: &Turn, o: &Open) -> Option<String> {
+    o.tool.shown_command(120).or_else(|| {
+        turn.items.iter().find_map(|i| match i {
+            Item::Approval { approval, .. } if approval.tool.id == o.tool.id => {
+                approval.tool.shown_command(120)
+            }
+            _ => None,
+        })
+    })
+}
+
+/// `s` with its first letter capital when `up` (the first sentence), as it is otherwise.
+fn capital_first(s: &str, up: bool) -> String {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(f) if up => f.to_uppercase().chain(cs).collect(),
+        _ => s.to_string(),
+    }
 }
 
 #[cfg(test)]

@@ -1532,6 +1532,12 @@ impl Journal {
         Some(s)
     }
 
+    /// The steps an Undo or Redo not told yet is of (#2117: what the user did to them since
+    /// is said by that note, not by the one about Hideout closing).
+    pub fn untold_tools(&self) -> Vec<String> {
+        self.untold.keys().cloned().collect()
+    }
+
     /// The note went out with a message: it isn't said again.
     pub fn noted(&mut self) {
         if self.untold.is_empty() {

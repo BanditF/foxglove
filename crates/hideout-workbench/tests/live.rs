@@ -3693,7 +3693,7 @@ fn the_row_note_never_splits_a_hidden_character_and_says_files_when_names_do_not
 // (#2117 slice 3) The file check: what the page says once Hideout has read the target.
 
 const DONE_LINE: &str = "Hideout closed while this change was running. It checked hello.txt \
-                         afterwards: the change is there.";
+                         afterwards: the change is there, so it won't be made again.";
 const UNKNOWN_LINE: &str = "Hideout closed while this change was running, and hello.txt matches \
                             neither how it was before nor the change. Press Show file to check it.";
 
@@ -3941,7 +3941,7 @@ fn a_move_is_checked_by_which_paths_exist() {
     assert_eq!(
         text_of(&t, "t0-2-o-line"),
         "Hideout closed while this move was running. It checked afterwards: a.txt is now \
-         b.txt."
+         b.txt, so it won't be moved again."
     );
     assert_eq!(text_of(&t, "t0-2-o-show"), "Show file");
     assert!(find(&t, "t0-2-o-check").is_none() && find(&t, "t0-2-u-undo").is_none());
@@ -4015,7 +4015,7 @@ fn a_delete_is_checked_by_whether_the_target_is_there() {
     assert_eq!(
         text_of(&t, "t0-2-o-line"),
         "Hideout closed while this was being deleted. It checked afterwards: old.txt is \
-         gone."
+         gone, so it won't be deleted again."
     );
     assert!(find(&t, "t0-2-o-show").is_none() && find(&t, "t0-2-o-check").is_none());
     assert_eq!(text_of(&t, "t0-2-u-undo"), "Undo");
@@ -4390,4 +4390,266 @@ fn after_undo_the_page_says_undone_only_and_a_refused_undo_keeps_one_show_file()
         std::fs::read_to_string(w.den.join("hello.txt")).unwrap(),
         "edited by hand"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 4) The note that starts the next message to Claude after a step that was
+// running when Hideout closed. The fake agent says back the prompt it got.
+
+/// The app again on `w`'s store with an engine that says back each prompt, the conversation `id`
+/// opened, and (`checked`) the file check's result waited for.
+fn reopen_echo(w: &World, id: &str, name: &str, checked: bool) -> Service {
+    let sc = scenario(vec![vec![Step::EchoPrompt]]);
+    let mut a = app(w, name, &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    if checked {
+        until(&mut a, "the check", |a| {
+            a.conversation(id)
+                .is_some_and(|c| c.outcomes.contains_key("t-write"))
+        });
+    }
+    a
+}
+
+/// Sends `text` and waits for turn `n` to end: what Claude got.
+fn got(a: &mut Service, id: &str, text: &str, n: usize) -> String {
+    send(a, id, text);
+    until(a, "the reply", |a| turn_ended(a, id, n));
+    reply(a, id, n)
+}
+
+fn told_lines(a: &Service, id: &str) -> usize {
+    lines(a, id).iter().filter(|l| l["kind"] == "told").count()
+}
+
+const MAY_NOTE: &str = "Note from Hideout: Hideout closed while your change to hello.txt was \
+                        running, so it may not have finished. Read the file before changing it \
+                        again.";
+const DONE_NOTE: &str = "Note from Hideout: Hideout closed while your change to hello.txt was \
+                         running; it checked the file and the change is there. Don't make it \
+                         again.";
+
+#[test]
+fn an_unknown_result_starts_the_next_message_with_one_note_and_the_one_after_has_none() {
+    let (w, a, id) = open_step_after("note-unk", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "something else").unwrap()
+    });
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo", true);
+    assert_eq!(
+        got(&mut a, &id, "Next", 1),
+        format!("prompt: {MAY_NOTE}\n\nNext")
+    );
+    assert_eq!(
+        got(&mut a, &id, "Again", 2),
+        "prompt: Again",
+        "the note goes once"
+    );
+    assert_eq!(told_lines(&a, &id), 1);
+    assert_eq!(
+        lines(&a, &id)
+            .iter()
+            .filter(|l| l["kind"] == "note")
+            .count(),
+        1
+    );
+    // The page shows the user's own words only, and says nothing of the note as theirs.
+    let c = a.conversation(&id).unwrap();
+    assert_eq!(c.thread.turns[1].user, "Next");
+    assert!(c.thread.turns.iter().all(|t| !t.user.contains("Note from")));
+    a.shutdown();
+    drop(a);
+    // After another restart the note isn't said again.
+    let mut a = reopen_echo(&w, &id, "echo2", false);
+    assert_eq!(got(&mut a, &id, "Third", 3), "prompt: Third");
+    assert_eq!(told_lines(&a, &id), 1);
+    a.shutdown();
+}
+
+#[test]
+fn a_result_found_before_a_restart_still_sends_its_note_once_and_a_done_one_says_it_is_there() {
+    let (w, a, id) = open_step_after("note-done", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    // Hideout closes between the result and the message.
+    drop(a);
+    let a = reopen_echo(&w, &id, "echo", true);
+    assert_eq!(told_lines(&a, &id), 0, "nothing is told by opening");
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo2", true);
+    assert_eq!(
+        got(&mut a, &id, "Next", 1),
+        format!("prompt: {DONE_NOTE}\n\nNext")
+    );
+    assert_eq!(told_lines(&a, &id), 1);
+    a.shutdown();
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo3", false);
+    assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
+    assert_eq!(told_lines(&a, &id), 1);
+    // Deleting the conversation takes the saved note state with it.
+    hub(
+        &mut a,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    until(&mut a, "the cleanup", |a| !a.cleaning());
+    assert!(a.conversation(&id).is_none());
+    assert!(a
+        .store()
+        .read_transcript(&id)
+        .map_or(true, |l| l.is_empty()));
+    a.shutdown();
+}
+
+#[test]
+fn a_change_that_was_not_made_is_told_as_not_made() {
+    let (w, a, id) = open_step_world("note-not", file_steps);
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo", true);
+    assert_eq!(
+        got(&mut a, &id, "Next", 1),
+        "prompt: Note from Hideout: Hideout closed before your change to hello.txt was made; \
+         the file is as it was before.\n\nNext"
+    );
+    assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
+    a.shutdown();
+}
+
+#[test]
+fn a_command_that_was_never_checked_gets_the_may_not_have_finished_note() {
+    let (w, a, id) = open_step_world("note-cmd", |_| {
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Run npm test", "kind": "execute",
+                             "rawInput": {"command": "npm test"}},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Run npm test",
+                "execute",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    });
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo", false);
+    assert_eq!(
+        got(&mut a, &id, "Next", 1),
+        "prompt: Note from Hideout: Hideout closed while your command `npm test` was running in \
+         fox den, so it may not have finished. Check its results before running it again.\n\nNext"
+    );
+    assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
+    a.shutdown();
+}
+
+#[test]
+fn a_read_only_step_or_no_open_step_sends_no_note() {
+    let w = world("note-read");
+    let sc = scenario(vec![vec![
+        tool_update("t-read", "Read x.txt", "read", "in_progress", json!({})),
+        Step::Stall,
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the step running", |a| running(a, &id, "t-read"));
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo", false);
+    assert_eq!(got(&mut a, &id, "Next", 1), "prompt: Next");
+    assert_eq!(told_lines(&a, &id), 0);
+    a.shutdown();
+}
+
+#[test]
+fn an_undo_note_and_this_note_are_one_line_in_the_plans_order() {
+    let w = world("note-both");
+    let first = w.den.join("first.txt");
+    let diff = json!({"type": "diff", "path": first.display().to_string(), "oldText": null,
+                      "newText": "one\n"});
+    let sc = scenario(vec![
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-first", "title": "Edit first.txt", "kind": "edit",
+                             "content": [diff.clone()]},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            Step::WriteFile {
+                path: "first.txt".into(),
+                text: "one\n".into(),
+            },
+            tool_update(
+                "t-first",
+                "Edit first.txt",
+                "edit",
+                "completed",
+                json!({"content": [diff],
+                       "locations": [{"path": first.display().to_string()}]}),
+            ),
+        ],
+        file_steps(&w),
+    ]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Make first");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t0-0");
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    // The second reply asks to change hello.txt and is running when Hideout closes.
+    send(&mut a, &id, "Now hello");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t1-0");
+    until(&mut a, "the step running", |a| running(a, &id, "t-write"));
+    drop(a);
+    std::fs::write(w.den.join("hello.txt"), "something else").unwrap();
+    let mut a = reopen_echo(&w, &id, "echo", true);
+    // The user undoes the first reply's edit before the next message.
+    let mut ids = Vec::new();
+    ids_of(&tree(&a, &id), &mut ids);
+    let undo = ids.iter().find(|i| i.ends_with("-u-undo")).unwrap().clone();
+    hub(&mut a, event(&id, &undo, "click", Value::Null));
+    assert!(!first.exists());
+    assert_eq!(
+        got(&mut a, &id, "Third", 2),
+        format!(
+            "prompt: Note from Hideout: the user undid your edit to {}. Also, Hideout closed \
+             while your change to hello.txt was running, so it may not have finished. Read the \
+             file before changing it again.\n\nThird",
+            first.display()
+        )
+    );
+    assert_eq!(got(&mut a, &id, "Fourth", 3), "prompt: Fourth");
+    assert_eq!(
+        lines(&a, &id)
+            .iter()
+            .filter(|l| l["kind"] == "note")
+            .count(),
+        1
+    );
+    a.shutdown();
+}
+
+#[test]
+fn a_step_the_user_undid_is_not_told_as_there() {
+    let (w, mut a, id) = open_step_after("note-undone", file_steps, |w| {
+        std::fs::write(w.den.join("hello.txt"), "hello\n").unwrap()
+    });
+    hub(&mut a, event(&id, "t0-2-u-undo", "click", Value::Null));
+    assert!(!w.den.join("hello.txt").exists());
+    drop(a);
+    let mut a = reopen_echo(&w, &id, "echo", true);
+    let said = got(&mut a, &id, "Next", 1);
+    assert!(
+        said.starts_with("prompt: Note from Hideout: the user undid your edit to "),
+        "{said}"
+    );
+    assert!(
+        !said.contains("the change is there") && !said.contains("Also"),
+        "{said}"
+    );
+    assert_eq!(got(&mut a, &id, "Again", 2), "prompt: Again");
+    a.shutdown();
 }

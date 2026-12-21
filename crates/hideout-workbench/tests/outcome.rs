@@ -894,3 +894,219 @@ fn the_turn_line_says_each_step_tells_whether_it_finished_only_when_every_one_do
     assert_eq!(said(&c, &[file.clone(), cmd]), Some(words::closed(2)),);
     assert_eq!(said(&c, &[]), None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slice 4) The note that starts the next message to Claude: words per state.
+
+/// A conversation in `C:\dev\P1` whose newest turn was interrupted with these steps running:
+/// (tool id, kind, title, extra fields of the update).
+fn interrupted(steps: &[(&str, &str, &str, serde_json::Value)]) -> Conversation {
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    let mut lines = vec![json!({"dir": "out", "kind": "prompt", "text": "Go"})];
+    for (id, kind, title, extra) in steps {
+        let mut u = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title,
+                           "kind": kind, "status": "in_progress"});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            u[k] = v.clone();
+        }
+        lines.push(json!({"dir": "in", "kind": "update", "update": u}));
+    }
+    lines.push(json!({"dir": "in", "kind": "turn_end", "end": {"Stopped": "interrupted"}}));
+    hideout_workbench::transcript::fold(&mut c, &lines);
+    c
+}
+
+fn edit_of(path: &str) -> (&'static str, &'static str, &'static str, serde_json::Value) {
+    (
+        "t1",
+        "edit",
+        "Write",
+        json!({"content": [{"type": "diff", "path": path, "oldText": null, "newText": "x"}]}),
+    )
+}
+
+fn set(c: &mut Conversation, tool: &str, verdict: Verdict) {
+    c.outcomes.insert(
+        tool.into(),
+        Checked {
+            verdict,
+            why: Why::General,
+            at: 0,
+            also: 0,
+        },
+    );
+}
+
+fn said(c: &Conversation) -> String {
+    hideout_workbench::outcome::note(c, &[]).unwrap().body
+}
+
+#[test]
+fn the_note_says_what_hideout_found_in_the_plans_words() {
+    let (id, kind, title, extra) = edit_of("C:\\dev\\P1\\src\\hello.txt");
+    let mut c = interrupted(&[(id, kind, title, extra)]);
+    // Not checked yet, or nothing settled: it may not have finished.
+    let may = "Hideout closed while your change to src\\hello.txt was running, so it may not \
+               have finished. Read the file before changing it again.";
+    assert_eq!(said(&c), may);
+    for v in [Verdict::Unknown, Verdict::Unreadable, Verdict::Gone] {
+        set(&mut c, "t1", v);
+        assert_eq!(said(&c), may, "{v:?}");
+    }
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(
+        said(&c),
+        "Hideout closed while your change to src\\hello.txt was running; it checked the file \
+         and the change is there. Don't make it again."
+    );
+    set(&mut c, "t1", Verdict::NotDone);
+    assert_eq!(
+        said(&c),
+        "Hideout closed before your change to src\\hello.txt was made; the file is as it was \
+         before."
+    );
+    // The tool it tells about, once.
+    let n = hideout_workbench::outcome::note(&c, &[]).unwrap();
+    assert_eq!(n.tools, vec!["t1".to_string()]);
+    c.told.insert("t1".into());
+    assert!(hideout_workbench::outcome::note(&c, &[]).is_none());
+}
+
+#[test]
+fn a_path_outside_the_folder_is_told_in_full_and_a_hidden_character_is_written_out() {
+    let (id, kind, title, extra) = edit_of("C:\\other\\x\u{202e}.txt");
+    let c = interrupted(&[(id, kind, title, extra)]);
+    let s = said(&c);
+    assert!(s.contains("C:\\other\\x"), "{s}");
+    assert!(!s.contains('\u{202e}'), "{s}");
+}
+
+#[test]
+fn a_move_a_delete_and_a_command_have_the_same_three_shapes() {
+    let locs =
+        json!({"locations": [{"path": "C:\\dev\\P1\\a.txt"}, {"path": "C:\\dev\\P1\\b.txt"}]});
+    let mut c = interrupted(&[("t1", "move", "Move a.txt to b.txt", locs)]);
+    assert_eq!(
+        said(&c),
+        "Hideout closed while your move of a.txt to b.txt was running, so it may not have \
+         finished. Read the files before moving it again."
+    );
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(
+        said(&c),
+        "Hideout closed while your move of a.txt to b.txt was running; it checked and the move \
+         is there. Don't move it again."
+    );
+    set(&mut c, "t1", Verdict::NotDone);
+    assert_eq!(
+        said(&c),
+        "Hideout closed before your move of a.txt to b.txt was made; the file is where it was."
+    );
+    let del = json!({"locations": [{"path": "C:\\dev\\P1\\old.txt"}]});
+    let mut c = interrupted(&[("t1", "delete", "Delete old.txt", del)]);
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(
+        said(&c),
+        "Hideout closed while your delete of old.txt was running; it checked and the file is \
+         gone. Don't delete it again."
+    );
+    set(&mut c, "t1", Verdict::NotDone);
+    assert_eq!(
+        said(&c),
+        "Hideout closed before your delete of old.txt was made; the file is still there."
+    );
+    // A command is never checked: whatever a result says, it may not have finished.
+    let cmd = json!({"rawInput": {"command": "npm test"}});
+    let mut c = interrupted(&[("t1", "execute", "Run npm test", cmd)]);
+    let want = "Hideout closed while your command `npm test` was running in P1, so it may not \
+                have finished. Check its results before running it again.";
+    assert_eq!(said(&c), want);
+    set(&mut c, "t1", Verdict::Done);
+    assert_eq!(said(&c), want);
+}
+
+#[test]
+fn several_steps_are_one_line_with_a_sentence_each() {
+    let a = edit_of("C:\\dev\\P1\\src\\a.txt");
+    let mut b = edit_of("C:\\dev\\P1\\src\\b.txt");
+    b.0 = "t2";
+    let mut c = interrupted(&[(a.0, a.1, a.2, a.3), (b.0, b.1, b.2, b.3)]);
+    set(&mut c, "t2", Verdict::Done);
+    assert_eq!(
+        said(&c),
+        "Hideout closed during your last reply. Your change to src\\a.txt may not have \
+         finished. Also, your change to src\\b.txt is there; don't make it again."
+    );
+    set(&mut c, "t1", Verdict::NotDone);
+    assert_eq!(
+        said(&c),
+        "Hideout closed during your last reply. Your change to src\\a.txt was not made. \
+         Also, your change to src\\b.txt is there; don't make it again."
+    );
+    let n = hideout_workbench::outcome::note(&c, &[]).unwrap();
+    assert_eq!(n.tools, ["t1", "t2"]);
+    // A step the user undid since is told as told, and not named.
+    let n = hideout_workbench::outcome::note(&c, &["t2".to_string()]).unwrap();
+    assert_eq!(
+        n.body,
+        "Hideout closed before your change to src\\a.txt was made; the file is as it was \
+         before."
+    );
+    assert_eq!(n.tools, ["t1", "t2"]);
+    let n = hideout_workbench::outcome::note(&c, &["t1".into(), "t2".into()]).unwrap();
+    assert!(n.body.is_empty());
+}
+
+#[test]
+fn nothing_is_pending_for_a_read_only_step_a_finished_turn_or_a_turn_followed_by_a_message() {
+    let c = interrupted(&[("t1", "read", "Read x", json!({}))]);
+    assert!(hideout_workbench::outcome::note(&c, &[]).is_none());
+    let mut c = Conversation::new(PathBuf::from("C:\\dev\\P1"), "Claude", "default");
+    assert!(hideout_workbench::outcome::note(&c, &[]).is_none());
+    let (id, kind, title, extra) = edit_of("C:\\dev\\P1\\a.txt");
+    let c1 = interrupted(&[(id, kind, title, extra)]);
+    assert!(hideout_workbench::outcome::note(&c1, &[]).is_some());
+    // A later message that was answered: the note went with it (or none was due then).
+    c = c1;
+    hideout_workbench::transcript::fold(
+        &mut c,
+        &[
+            json!({"dir": "out", "kind": "prompt", "text": "Next"}),
+            json!({"dir": "in", "kind": "turn_end", "end": {"Stopped": "end_turn"}}),
+        ],
+    );
+    assert!(hideout_workbench::outcome::note(&c, &[]).is_none());
+}
+
+#[test]
+fn the_notes_words_hold_no_word_the_user_does_not_know() {
+    let (id, kind, title, extra) = edit_of("C:\\dev\\P1\\a.txt");
+    let mut c = interrupted(&[(id, kind, title, extra)]);
+    for v in [
+        Verdict::Unknown,
+        Verdict::Done,
+        Verdict::NotDone,
+        Verdict::Gone,
+    ] {
+        set(&mut c, "t1", v);
+        let s = said(&c).to_lowercase();
+        for bad in [
+            "module",
+            "plugin",
+            "hash",
+            "grant",
+            "provider",
+            "runner",
+            "vendor",
+            "token",
+            "sdk",
+            "acp",
+            "hub",
+            "lm studio",
+            "vram",
+        ] {
+            assert!(!s.contains(bad), "{bad} in {s}");
+        }
+        assert!(!s.contains('\n') && !s.contains("ask again") && !s.contains("asked first"));
+    }
+}
