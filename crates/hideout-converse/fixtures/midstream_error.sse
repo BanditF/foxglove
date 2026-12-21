@@ -1,0 +1,4 @@
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"content": "Hel"}, "logprobs": null, "finish_reason": null}]}
+
+data: {"error":{"message":"Model unloaded.","type":"server_error"}}
+

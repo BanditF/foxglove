@@ -1,0 +1,16 @@
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"content": "Hel"}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"content": "lo "}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"content": "w\u00f6rld"}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {"content": "!"}, "logprobs": null, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [{"index": 0, "delta": {}, "logprobs": null, "finish_reason": "stop"}]}
+
+data: {"id": "chatcmpl-rec1", "object": "chat.completion.chunk", "created": 1766300000, "model": "qwen-local", "system_fingerprint": "qwen-local", "choices": [], "usage": {"prompt_tokens": 21, "completion_tokens": 4, "total_tokens": 25}}
+
+data: [DONE]
+
