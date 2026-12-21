@@ -74,6 +74,7 @@ pub mod long;
 pub mod maker;
 pub mod memory;
 pub mod migrate;
+pub mod outcome;
 pub mod page;
 pub mod pictures;
 pub mod quiet;

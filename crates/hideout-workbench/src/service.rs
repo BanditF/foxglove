@@ -47,6 +47,7 @@
 
 mod engines;
 mod handler;
+mod outcome;
 mod pictures;
 mod undo;
 
@@ -445,6 +446,8 @@ pub struct Service {
     /// (#1848) The pictures of replies and steps: queued, made, kept and put to the hub.
     pictures: crate::reply_pictures::Queue,
     marks: HashMap<String, RowMark>,
+    /// (#2117) What a row's "Waits for you" says waits ("change hello.txt"), by conversation.
+    waits: HashMap<String, String>,
     /// The folder last picked this run; else the newest conversation's.
     last_folder: Option<String>,
     /// A plain press of the page's New button reached the app (an older hub).
@@ -751,6 +754,20 @@ fn undo_button(node: &str) -> Option<(usize, usize, UndoButton)> {
     Some((turn.parse().ok()?, item.parse().ok()?, what))
 }
 
+/// A button under a step that was running when Hideout closed (#2117): `t{turn}-{item}-o-show`
+/// (Show file) or `-o-folder` (Show folder), read as (turn, item, is the folder one).
+fn open_button(node: &str) -> Option<(usize, usize, bool)> {
+    let rest = node.strip_prefix('t')?;
+    let (turn, rest) = rest.split_once('-')?;
+    let (item, what) = rest.split_once("-o-")?;
+    let folder = match what {
+        "show" => false,
+        "folder" => true,
+        _ => return None,
+    };
+    Some((turn.parse().ok()?, item.parse().ok()?, folder))
+}
+
 /// A picture's button node id, `t{turn}-{item}-{what}` (a reply's) or
 /// `t{turn}-{item}-p{k}-{what}` (a step's), read.
 fn picture_button(node: &str, what: &str) -> Option<(usize, usize, Option<usize>)> {
@@ -850,6 +867,7 @@ impl Service {
             convs: HashMap::new(),
             visible: HashSet::new(),
             marks: HashMap::new(),
+            waits: HashMap::new(),
             last_folder,
             new_pressed: false,
             settings_aside: None,
@@ -1486,6 +1504,9 @@ impl Service {
 
     /// Sets a row's mark and lists again.
     pub fn mark(&mut self, id: &str, mark: RowMark) {
+        if mark != RowMark::Waits {
+            self.waits.remove(id);
+        }
         if mark == RowMark::None {
             self.marks.remove(id);
         } else {
@@ -2026,7 +2047,15 @@ impl Service {
         let (mark, said) = match self.marks.get(id).copied().unwrap_or_default() {
             RowMark::None => (Mark::None, None),
             RowMark::Working => (Mark::Running, Some(words::WORKING.to_string())),
-            RowMark::Waits => (Mark::Attention, Some(words::WAITS.to_string())),
+            RowMark::Waits => (
+                Mark::Attention,
+                Some(
+                    self.waits
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| words::WAITS.to_string()),
+                ),
+            ),
         };
         ChildRow {
             id: id.into(),
@@ -2455,7 +2484,20 @@ impl Service {
         self.refresh_memory(id);
         if let Some(c) = self.convs.get(id) {
             let m = RowMark::of(c);
-            if self.marks.get(id).copied().unwrap_or_default() != m {
+            // (#2117) What waits, in words: "Waits for you: change hello.txt".
+            let note = (m == RowMark::Waits)
+                .then(|| crate::outcome::waits_note(c))
+                .flatten();
+            let noted = note != self.waits.get(id).cloned();
+            if self.marks.get(id).copied().unwrap_or_default() != m || noted {
+                match note {
+                    Some(n) => {
+                        self.waits.insert(id.to_string(), n);
+                    }
+                    None => {
+                        self.waits.remove(id);
+                    }
+                }
                 self.mark(id, m);
             }
         }
@@ -3520,6 +3562,13 @@ impl Service {
             } => self.on_closed(&id, session, released),
             Input::Released => self.releases = self.releases.saturating_sub(1),
             Input::Shown { id, path, shown } => self.shown_folder(&id, &path, shown),
+            Input::StepShown {
+                id,
+                tool,
+                shown,
+                failed,
+                gone,
+            } => self.step_shown(&id, &tool, shown, failed, gone),
             Input::Earlier(made) => {
                 self.earlier.made(made);
                 self.earlier_effects();
@@ -4758,6 +4807,7 @@ impl Service {
         self.held.remove(id);
         self.sent_at.remove(id);
         self.marks.remove(id);
+        self.waits.remove(id);
     }
 
     /// Deleted conversation `p`'s cleanup runs once none of its engines is still ending.
@@ -5030,6 +5080,9 @@ impl Service {
             (memory::HEADER, "change") => self.memory_picked(&id, &event.value),
             (crate::page::RECORD_SHOW, "click") => self.record_show(&id),
             (n, "click") => {
+                if let Some((turn, item, folder)) = open_button(n) {
+                    return self.open_press(&id, turn, item, folder);
+                }
                 if let Some((turn, item, what)) = undo_button(n) {
                     return self.undo_press(&id, turn, item, what);
                 }

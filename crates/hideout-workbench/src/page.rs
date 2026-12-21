@@ -600,7 +600,7 @@ fn diff_node(id: String, d: &hideout_acp::model::Diff) -> Value {
     node("diff", id, json!({"lines": lines, "name": diff_words(d)}))
 }
 
-fn file_name(shown: &str) -> String {
+pub(crate) fn file_name(shown: &str) -> String {
     shown
         .rsplit(['\\', '/'])
         .next()
@@ -609,13 +609,107 @@ fn file_name(shown: &str) -> String {
         .to_string()
 }
 
+/// `a` and `b` equal as paths are on Windows: case ignored, `/` and `\` the same.
+fn path_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().map(|c| {
+        if c == '/' {
+            '\\'
+        } else {
+            c.to_lowercase().next().unwrap_or(c)
+        }
+    })
+}
+
+/// The part of `path` below `folder`, as the engine wrote it, if it is below it (lexically).
+fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+    let folder = folder.trim_end_matches(['\\', '/']);
+    let mut rest = path.char_indices();
+    for f in path_chars(folder) {
+        let (_, p) = rest.next()?;
+        if path_chars(&p.to_string()).next() != Some(f) {
+            return None;
+        }
+    }
+    let (at, sep) = rest.next()?;
+    if sep != '\\' && sep != '/' {
+        return None;
+    }
+    let tail = &path[at + sep.len_utf8()..];
+    let parent = tail.split(['\\', '/']).any(|p| p == "..");
+    (!tail.is_empty() && !parent).then_some(tail)
+}
+
+/// A file card's "where" line (#2117): "In P1 · src\hello.txt" for a path inside the
+/// conversation's folder, "Outside P1 · C:\other\x.txt" (and true) for one outside it; several
+/// files: "In P1 · src\a.txt and 2 more files". Its words are its accessible name.
+fn file_where(c: &Conversation, paths: &[String]) -> (String, bool) {
+    let folder = c.folder.display().to_string();
+    let project = visible::cut(&visible::one_line(&file_name(&folder)), 120);
+    let shown = |p: &str| {
+        visible::cut(
+            &visible::one_line(&hideout_acp::mask_text(p)),
+            hideout_acp::model::SHOWN_LINE,
+        )
+    };
+    let more = |n: usize| match n {
+        0 => String::new(),
+        1 => " and 1 more file".to_string(),
+        n => format!(" and {n} more files"),
+    };
+    // The first path that is not below the folder decides: that is the one to notice.
+    let outside = paths.iter().position(|p| below(&folder, p).is_none());
+    match (outside, paths.first()) {
+        (Some(i), _) => (
+            format!(
+                "Outside {project} \u{b7} {}{}",
+                shown(&paths[i]),
+                more(paths.len() - 1)
+            ),
+            true,
+        ),
+        (None, Some(first)) => {
+            let rel = below(&folder, first).unwrap_or(first);
+            (
+                format!(
+                    "In {project} \u{b7} {}{}",
+                    shown(rel),
+                    more(paths.len() - 1)
+                ),
+                false,
+            )
+        }
+        (None, None) => (format!("In {project}"), false),
+    }
+}
+
 /// A card (plan §2.4), drawn from the approval's display accessors, with its buttons while it
 /// waits and its outcome after.
-fn card(id: &str, a: &Approval, answer: Option<&Answer>, closed: bool, c: &Conversation) -> Value {
+fn card(
+    id: &str,
+    a: &Approval,
+    answer: Option<&Answer>,
+    closed: bool,
+    c: &Conversation,
+    open: Option<&crate::outcome::Open>,
+) -> Value {
     let t = &a.tool;
-    let mut kids = vec![label(format!("{id}-title"), step_words(t))];
+    let mut kids = vec![match open {
+        Some(o) => toned(
+            format!("{id}-title"),
+            crate::outcome::title(o),
+            crate::outcome::tone(o),
+        ),
+        None => label(format!("{id}-title"), step_words(t)),
+    }];
     match a.card() {
         Card::File => {
+            // (#2117) Where the change goes, before Allow: the project and the path in it.
+            let (words, outside) = file_where(c, &t.paths());
+            kids.push(if outside {
+                toned(format!("{id}-where"), words, "attention")
+            } else {
+                label(format!("{id}-where"), words)
+            });
             for (i, d) in t.shown_diffs().iter().enumerate() {
                 kids.push(label(format!("{id}-file-{i}"), diff_words(d)));
                 kids.push(node(
@@ -973,6 +1067,13 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
         ));
         let mut said = false;
         let closed = interrupted(turn.end.as_ref());
+        // (#2117) The steps that were running when Hideout closed.
+        let open = if closed {
+            crate::outcome::open_steps(turn)
+        } else {
+            Vec::new()
+        };
+        let open_at = |tool: &str| open.iter().find(|o| o.tool.id == tool);
         // (A3 S4) A step's Undo row goes under the last item that draws it (its card, when it
         // had one after its line).
         let mut undo_after: std::collections::HashMap<usize, &StepView> = Default::default();
@@ -1017,7 +1118,14 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 }
                 Item::Thought(_) => {}
                 Item::Tool(t) => {
-                    kids.push(label(id.clone(), step_words(t)));
+                    match open_at(&t.id) {
+                        Some(o) => kids.push(toned(
+                            id.clone(),
+                            crate::outcome::title(o),
+                            crate::outcome::tone(o),
+                        )),
+                        None => kids.push(label(id.clone(), step_words(t))),
+                    }
                     // A step's pictures, right under its line (its Undo rows come after).
                     for k in 0..t.pictures.len() {
                         kids.extend(crate::reply_pictures::picture_node(
@@ -1031,12 +1139,18 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 }
                 Item::Plan(entries) => kids.push(plan_block(&id, entries)),
                 Item::Approval { approval, answer } => {
-                    kids.push(card(&id, approval, answer.as_ref(), closed, c))
+                    // A step with no line of its own is named by its card.
+                    let named = open_at(&approval.tool.id).filter(|o| o.line.is_none());
+                    kids.push(card(&id, approval, answer.as_ref(), closed, c, named))
                 }
                 Item::Mode(m) => kids.push(label(id.clone(), format!("Mode: {}", c.mode_name(m)))),
             }
             if let Some(v) = undo_after.get(&i) {
                 kids.extend(undo_rows(&id, v, &c.engine));
+            }
+            if let Some(o) = open.iter().find(|o| o.last == i) {
+                let said = c.open_said.get(&o.tool.id).map(String::as_str);
+                kids.extend(crate::outcome::rows(&id, o, c, said));
             }
         }
         kids.extend(crate::reply_pictures::more_node(c, n));
@@ -1079,7 +1193,13 @@ pub fn page_from(c: &Conversation, first: usize) -> Value {
                 lines,
             ));
         } else if closed {
-            kids.push(toned(format!("{p}-closed"), INTERRUPTED_WORDS, "attention"));
+            let n = crate::outcome::consequential(&open);
+            let words = if n == 0 {
+                INTERRUPTED_WORDS.to_string()
+            } else {
+                crate::outcome::words::closed(n)
+            };
+            kids.push(toned(format!("{p}-closed"), words, "attention"));
         }
     }
     kids.extend(notice(c));

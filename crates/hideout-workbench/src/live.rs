@@ -122,6 +122,15 @@ pub enum Input {
         path: std::path::PathBuf,
         shown: crate::service::Shown,
     },
+    /// (#2117) Show folder on an open step of `id` ended.
+    StepShown {
+        id: String,
+        tool: String,
+        shown: crate::service::Shown,
+        /// The line if Explorer did not open, and the line if nothing was there.
+        failed: String,
+        gone: String,
+    },
     /// (A3 S7) A batch of an earlier conversation's thumbnails is made.
     Earlier(crate::earlier::Made),
     /// (#1848) A batch of the pictures of replies and steps is made.
