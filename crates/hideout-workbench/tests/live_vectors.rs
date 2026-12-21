@@ -89,6 +89,36 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
     stopped.push(end_line(&TurnEnd::Stopped("cancelled".into())));
     let mut interrupted = waiting.clone();
     interrupted.push(end_line(&TurnEnd::Stopped(INTERRUPTED.into())));
+    // (#2117) The Allowed step was running when Hideout closed: a file change, a command, a read.
+    let running = |id: &str, kind: &str, title: &str, extra: Value| {
+        let mut u = json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                           "title": title, "kind": kind, "status": "in_progress"});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            u[k] = v.clone();
+        }
+        update(u)
+    };
+    let mut open_file = waiting.clone();
+    open_file.push(answer(1, "a1"));
+    open_file.push(running(
+        "t-write",
+        "edit",
+        "Write hello.txt",
+        json!({"content": [{"type": "diff", "path": r"C:\dev\fox-den\src\hello.txt",
+                            "oldText": null, "newText": "hello\n"}]}),
+    ));
+    open_file.push(end_line(&TurnEnd::Stopped(INTERRUPTED.into())));
+    let mut open_command = first();
+    open_command.push(running(
+        "t-run",
+        "execute",
+        "Run npm test",
+        json!({"rawInput": {"command": "npm test"}}),
+    ));
+    open_command.push(end_line(&TurnEnd::Stopped(INTERRUPTED.into())));
+    let mut open_read = first();
+    open_read.push(running("t-run", "read", "Read notes.txt", json!({})));
+    open_read.push(end_line(&TurnEnd::Stopped(INTERRUPTED.into())));
     let mut resume_refused = allowed.clone();
     resume_refused.push(prompt_line("Now add a third line."));
     resume_refused.push(end_line(&TurnEnd::Failed(Failure::ResumeRefused)));
@@ -129,6 +159,9 @@ fn conversations() -> Vec<(&'static str, Conversation)> {
         ("live_card_stopped", folded(&stopped, Some(Phase::Ready))),
         ("after_restart_closed", folded(&allowed, None)),
         ("after_restart_interrupted", folded(&interrupted, None)),
+        ("after_restart_open_file", folded(&open_file, None)),
+        ("after_restart_open_command", folded(&open_command, None)),
+        ("after_restart_open_read", folded(&open_read, None)),
         ("resume_refused", folded(&resume_refused, None)),
         ("engine_stopped", folded(&engine_stopped, None)),
         ("engine_files_no_folder", folded(&no_folder, None)),
@@ -269,13 +302,26 @@ fn stop_shows_while_a_reply_runs_or_starts_and_the_marks_follow() {
 fn the_restart_and_refusal_lines_say_what_to_do_next() {
     let pages: std::collections::HashMap<String, Value> = all().into_iter().collect();
     let says = |page: &str, id: &str| -> String {
-        find(&pages[page], id).unwrap()["props"]["text"]
+        let p = &find(&pages[page], id).unwrap()["props"];
+        p["text"]
             .as_str()
+            .or_else(|| p["value"].as_str())
             .unwrap()
             .to_string()
     };
     assert!(says("after_restart_interrupted", "t0-closed").contains("Send a message"));
     assert!(says("after_restart_interrupted", "t0-1-answer").contains("Send your message again"));
+    // (#2117) A step that was running says it may not have finished, with the way to look.
+    assert_eq!(
+        says("after_restart_open_file", "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+    assert!(says("after_restart_open_file", "t0-closed").contains("Send a message to continue"));
+    assert!(says("after_restart_open_command", "t0-0-o-line").contains("Press Show folder to look"));
+    assert_eq!(
+        says("after_restart_open_read", "t0-0"),
+        "Stopped when Hideout closed: Read notes.txt"
+    );
     assert!(says("resume_refused", "t1-why").contains("Start a new conversation"));
     assert!(find(&pages["resume_refused"], "t1-retry").is_none());
     assert!(find(&pages["engine_stopped"], "t0-retry").is_some());

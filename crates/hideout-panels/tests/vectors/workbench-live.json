@@ -353,6 +353,13 @@
             },
             {
               "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-1-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -554,6 +561,13 @@
             },
             {
               "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-1-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -708,6 +722,13 @@
             },
             {
               "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-1-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -838,6 +859,13 @@
               "id": "t0-1-title",
               "props": {
                 "text": "Write hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -983,6 +1011,13 @@
             },
             {
               "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-1-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -1022,6 +1057,368 @@
               }
             }
           ]
+        },
+        {
+          "type": "label",
+          "id": "t0-closed",
+          "props": {
+            "text": "Hideout closed during this reply. Send a message to continue. The conversation is kept.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "after_restart_open_file": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-engine",
+          "props": {
+            "text": "Claude"
+          }
+        },
+        {
+          "type": "markdown",
+          "id": "t0-0",
+          "props": {
+            "text": "I'll read hello.txt first, then add the line."
+          }
+        },
+        {
+          "type": "column",
+          "id": "t0-1",
+          "props": {},
+          "children": [
+            {
+              "type": "label",
+              "id": "t0-1-title",
+              "props": {
+                "text": "Write hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-file-0",
+              "props": {
+                "text": "Changes to hello.txt"
+              }
+            },
+            {
+              "type": "text",
+              "id": "t0-1-path-0",
+              "props": {
+                "text": "C:\\dev\\fox-den\\hello.txt",
+                "mono": true
+              }
+            },
+            {
+              "type": "diff",
+              "id": "t0-1-d0",
+              "props": {
+                "lines": [
+                  [
+                    "same",
+                    "hello"
+                  ],
+                  [
+                    "add",
+                    "and a second line"
+                  ]
+                ],
+                "name": "Changes to hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-answer",
+              "props": {
+                "text": "You chose Allow."
+              }
+            }
+          ]
+        },
+        {
+          "type": "label",
+          "id": "t0-2",
+          "props": {
+            "text": "May not have finished: Changes to hello.txt",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "row",
+          "id": "t0-2-o-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "t0-2-o-show",
+              "props": {
+                "label": "Show file",
+                "focus_after": "t0-2-o-line"
+              }
+            }
+          ]
+        },
+        {
+          "type": "label",
+          "id": "t0-closed",
+          "props": {
+            "text": "Hideout closed during this reply, while a change was running. The step below says whether it finished. Send a message to continue. The conversation is kept.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "after_restart_open_command": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "May not have finished: Run npm test",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "row",
+          "id": "t0-0-o-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "t0-0-o-folder",
+              "props": {
+                "label": "Show folder",
+                "focus_after": "t0-0-o-line"
+              }
+            }
+          ]
+        },
+        {
+          "type": "value",
+          "id": "t0-0-o-line",
+          "props": {
+            "value": "Hideout closed while this command was running in fox-den, so it may not have finished. Hideout can't check what a command changed. Press Show folder to look.",
+            "tone": "attention",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-closed",
+          "props": {
+            "text": "Hideout closed during this reply, while a change was running. The step below says whether it finished. Send a message to continue. The conversation is kept.",
+            "tone": "attention"
+          }
+        },
+        {
+          "type": "value",
+          "id": "wb-state",
+          "props": {
+            "label": "Claude",
+            "value": "Not running",
+            "tone": "off",
+            "live": true
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-context",
+          "props": {
+            "text": "Context: no reading yet",
+            "tone": "off"
+          }
+        },
+        {
+          "type": "text_input",
+          "id": "wb-composer",
+          "props": {
+            "label": "Message",
+            "multiline": true,
+            "home": true,
+            "activity": true,
+            "hint": "Message Claude",
+            "send": "Send"
+          }
+        }
+      ]
+    },
+    "after_restart_open_read": {
+      "type": "column",
+      "id": "conversation",
+      "props": {
+        "follow_end": true
+      },
+      "children": [
+        {
+          "type": "label",
+          "id": "wb-title",
+          "props": {
+            "text": "fox-den · Claude on this PC"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-model",
+          "props": {
+            "text": "Model: qwen/qwen4-35b-a3b"
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-who",
+          "props": {
+            "text": "You"
+          }
+        },
+        {
+          "type": "text",
+          "id": "t0-you",
+          "props": {
+            "text": "Add a second line to hello.txt."
+          }
+        },
+        {
+          "type": "label",
+          "id": "t0-0",
+          "props": {
+            "text": "Stopped when Hideout closed: Read notes.txt",
+            "tone": "off"
+          }
         },
         {
           "type": "label",
@@ -1122,6 +1519,13 @@
               "id": "t0-1-title",
               "props": {
                 "text": "Write hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-1-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {

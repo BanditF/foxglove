@@ -525,8 +525,19 @@ fn a_card_waits_its_answer_is_written_first_and_allow_or_deny_go_on() {
     let id = send_new(&mut a, &w, "Create hello.txt");
     until(&mut a, "the card", |a| waiting(a, &id));
     // The card waits with its buttons; the row and the status say so; nothing is written yet.
-    assert_eq!(mark(&a, &id).as_deref(), Some(service::words::WAITS));
+    assert_eq!(
+        mark(&a, &id).as_deref(),
+        Some("Waits for you: change hello.txt")
+    );
     let t = tree(&a, &id);
+    // (#2117) The card says where the change goes, before Allow.
+    assert_eq!(
+        find(&t, "t0-0-where").unwrap()["props"]["text"],
+        "In fox den \u{b7} hello.txt"
+    );
+    assert!(find(&t, "t0-0-where").unwrap()["props"]
+        .get("tone")
+        .is_none());
     for o in 0..4 {
         assert!(find(&t, &format!("t0-0-o{o}")).is_some(), "{t:#}");
     }
@@ -2891,4 +2902,526 @@ fn the_search_line_names_the_game_or_the_toggle_and_keeps_today_s_words_without_
         assert_eq!(line(&a), Value::Null, "{check} holds nothing");
     }
     a.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// (#2117 slices 1 and 2) What waits, and a step that was running when Hideout closed.
+
+fn tool_update(id: &str, title: &str, kind: &str, status: &str, extra: Value) -> Step {
+    let mut u = json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "title": title,
+                       "kind": kind, "status": status});
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        u[k] = v.clone();
+    }
+    Step::Update(u)
+}
+
+fn diff_of(path: &Path) -> Value {
+    json!({"content": [{"type": "diff", "path": path.display().to_string(), "oldText": null,
+                        "newText": "hello\n"}]})
+}
+
+fn text_of(t: &Value, id: &str) -> String {
+    let p = &find(t, id).unwrap_or_else(|| panic!("no node {id} in {t:#}"))["props"];
+    p["text"]
+        .as_str()
+        .or_else(|| p["value"].as_str())
+        .or_else(|| p["label"].as_str())
+        .unwrap()
+        .to_string()
+}
+
+fn walk<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
+    out.push(n);
+    for c in n["children"].as_array().into_iter().flatten() {
+        walk(c, out);
+    }
+}
+
+fn allow(a: &mut Service, id: &str, card: &str) {
+    hub(a, event(id, &format!("{card}-o0"), "click", Value::Null));
+}
+
+fn running(a: &Service, id: &str, tool: &str) -> bool {
+    a.conversation(id)
+        .and_then(|c| c.thread.tool(tool).map(|t| t.running()))
+        .unwrap_or(false)
+}
+
+/// Words nobody reads in an app for one person's PC.
+const NEVER: [&str; 13] = [
+    "module",
+    "plugin",
+    "hash",
+    "grant",
+    "provider",
+    "runner",
+    "vendor",
+    "token",
+    "sdk",
+    "acp",
+    "hub",
+    "lm studio",
+    "vram",
+];
+
+fn clean(text: &str) {
+    let lower = text.to_lowercase();
+    for w in NEVER {
+        assert!(!lower.contains(w), "{w:?} in {text:?}");
+    }
+}
+
+#[test]
+fn the_row_says_what_waits_and_how_many() {
+    let w = world("waits");
+    let cmd = |id: &str, c: &str| {
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": id, "title": format!("Run {c}"), "kind": "execute",
+                         "rawInput": {"command": c}},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}))
+    };
+    let plain = |id: &str, kind: &str, title: &str, path: &Path| {
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": id, "title": title, "kind": kind,
+                         "locations": [{"path": path.display().to_string()}]},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}))
+    };
+    let other = Step::Permission(json!({
+        "toolCall": {"toolCallId": "t-plan", "title": "Ready to code?", "kind": "switch_mode"},
+        "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]}));
+    let long = "echo ".to_string() + &"x".repeat(200);
+    let one = |steps: Vec<Step>, name: &str| {
+        let sc = scenario(vec![steps]);
+        let mut a = app(&w, name, &sc, None);
+        let id = send_new(&mut a, &w, "Go");
+        until(&mut a, "the card", |a| waiting(a, &id));
+        let said = mark(&a, &id);
+        a.shutdown();
+        said
+    };
+    assert_eq!(
+        one(vec![edit_card(&w.den.join("hello.txt"))], "e").as_deref(),
+        Some("Waits for you: change hello.txt")
+    );
+    assert_eq!(
+        one(
+            vec![plain("t-m", "move", "Move a.txt", &w.den.join("a.txt"))],
+            "m"
+        )
+        .as_deref(),
+        Some("Waits for you: move a.txt")
+    );
+    assert_eq!(
+        one(
+            vec![plain("t-d", "delete", "Delete a.txt", &w.den.join("a.txt"))],
+            "d"
+        )
+        .as_deref(),
+        Some("Waits for you: delete a.txt")
+    );
+    assert_eq!(
+        one(vec![cmd("t-c", "npm test")], "c").as_deref(),
+        Some("Waits for you: run npm test")
+    );
+    assert_eq!(
+        one(vec![other], "p").as_deref(),
+        Some("Waits for you: answer Claude")
+    );
+    // Cut to what the row can say, with an ellipsis, and it is still one line.
+    let said = one(vec![cmd("t-c", &long)], "long").unwrap();
+    assert!(said.starts_with("Waits for you: run echo xxx"), "{said}");
+    assert!(said.ends_with('\u{2026}'), "{said}");
+    assert!(said.chars().count() <= hideout_contract::children::SAID_CHARS);
+    let sc = scenario(vec![vec![edit_card(&w.den.join("hello.txt"))]]);
+    let mut a = app(&w, "two", &sc, None);
+    let id = send_new(&mut a, &w, "Go");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    // Stopping answers the card: the row has no words and no mark.
+    hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the stop", |a| turn_ended(a, &id, 0));
+    assert_eq!(mark(&a, &id), None);
+    a.shutdown();
+}
+
+#[test]
+fn a_file_card_says_where_the_change_goes_and_an_outside_path_is_attention() {
+    let w = world("where");
+    let sc = scenario(vec![vec![
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-in", "title": "Write", "kind": "edit",
+                "content": [
+                    {"type": "diff", "path": w.den.join("src").join("hello.txt").display().to_string(),
+                     "oldText": null, "newText": "a"},
+                    {"type": "diff", "path": w.den.join("src").join("a.txt").display().to_string(),
+                     "oldText": null, "newText": "a"},
+                    {"type": "diff", "path": w.den.join("b.txt").display().to_string(),
+                     "oldText": null, "newText": "a"}]},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-out", "title": "Write", "kind": "edit",
+                "content": [{"type": "diff", "path": "C:\\other\\x.txt", "oldText": null,
+                             "newText": "a"}]},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-hid", "title": "Write", "kind": "edit",
+                "content": [{"type": "diff", "path": w.den.join("a\u{202E}txt.exe").display().to_string(),
+                             "oldText": null, "newText": "a"}]},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Go");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-0-where"),
+        "In fox den \u{b7} src\\hello.txt and 2 more files"
+    );
+    allow(&mut a, &id, "t0-0");
+    until(&mut a, "the second card", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| c.thread.waiting() > 0 && c.thread.turns[0].items.len() > 2)
+    });
+    let t = tree(&a, &id);
+    let n = (0..6)
+        .find(|n| {
+            find(&t, &format!("t0-{n}-where"))
+                .is_some_and(|w| w["props"]["text"].as_str().unwrap().starts_with("Outside"))
+        })
+        .expect("an outside card");
+    assert_eq!(
+        text_of(&t, &format!("t0-{n}-where")),
+        "Outside fox den \u{b7} C:\\other\\x.txt"
+    );
+    assert_eq!(
+        find(&t, &format!("t0-{n}-where")).unwrap()["props"]["tone"],
+        "attention"
+    );
+    assert_eq!(
+        mark(&a, &id).as_deref(),
+        Some("Waits for you: change x.txt")
+    );
+    allow(&mut a, &id, &format!("t0-{n}"));
+    until(&mut a, "the third card", |a| {
+        a.conversation(&id)
+            .is_some_and(|c| c.thread.waiting() > 0 && c.thread.turns[0].items.len() > 4)
+    });
+    let t = tree(&a, &id);
+    let m = (n + 1..10)
+        .find(|m| find(&t, &format!("t0-{m}-where")).is_some())
+        .expect("the third card");
+    let said = text_of(&t, &format!("t0-{m}-where"));
+    assert!(
+        said.starts_with("In fox den \u{b7} a\\u{202E}txt.exe"),
+        "{said}"
+    );
+    a.shutdown();
+}
+
+/// A reply with an Allowed step that never ended, Hideout closed, opened again.
+fn open_step_world(name: &str, ask: impl Fn(&World) -> Vec<Step>) -> (World, Service, String) {
+    let w = world(name);
+    let sc = scenario(vec![ask(&w)]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    allow(&mut a, &id, "t0-0");
+    until(&mut a, "the step running", |a| running(a, &id, "t-write"));
+    // The app stops without a word.
+    drop(a);
+    let mut a = app(&w, "sc", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    (w, a, id)
+}
+
+fn file_steps(w: &World) -> Vec<Step> {
+    let file = w.den.join("hello.txt");
+    vec![
+        edit_card(&file),
+        tool_update(
+            "t-write",
+            "Write hello.txt",
+            "edit",
+            "in_progress",
+            diff_of(&file),
+        ),
+        Step::Stall,
+    ]
+}
+
+#[test]
+fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
+    let (w, mut a, id) = open_step_world("open-file", file_steps);
+    let t = tree(&a, &id);
+    // Cards: 0 the card, 1 "answer: a1", 2 the step's line.
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+    assert_eq!(find(&t, "t0-2").unwrap()["props"]["tone"], "attention");
+    for bad in ["(failed)", "Done", "Didn't happen"] {
+        assert!(!text_of(&t, "t0-2").contains(bad));
+    }
+    assert!(!text_of(&t, "t0-2").trim().is_empty());
+    // Show file, no Undo and no check yet.
+    let show = find(&t, "t0-2-o-show").expect("Show file");
+    assert_eq!(show["type"], "button");
+    assert_eq!(show["props"]["label"], "Show file");
+    for no in [
+        "t0-2-o-undo",
+        "t0-2-o-check",
+        "t0-2-u-undo",
+        "t0-2-o-folder",
+    ] {
+        assert!(find(&t, no).is_none(), "{no}");
+    }
+    // The card keeps what it was: Allow was chosen.
+    assert_eq!(text_of(&t, "t0-0-answer"), "You chose Allow.");
+    assert_eq!(text_of(&t, "t0-0-title"), "Write hello.txt");
+    // The turn's line.
+    assert_eq!(
+        text_of(&t, "t0-closed"),
+        "Hideout closed during this reply, while a change was running. The step below says \
+         whether it finished. Send a message to continue. The conversation is kept."
+    );
+    // Nothing ran: the file was never written, the engine isn't back, the list has no mark.
+    assert!(!w.den.join("hello.txt").exists());
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+    assert_eq!(mark(&a, &id), None);
+
+    // Show file opens Explorer on the file and says nothing more.
+    let seen = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let log = seen.clone();
+    a.set_reveal(Arc::new(move |p: &Path| {
+        log.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    }));
+    // The file isn't there: its folder is selected instead.
+    let out = hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    assert!(answer(&out).get("error").is_none(), "{out:?}");
+    assert_eq!(*seen.lock().unwrap(), vec![w.den.clone()]);
+    assert!(find(&tree(&a, &id), "t0-2-o-line").is_none());
+    // When Explorer won't open, the line says what to open by hand: live, attention.
+    a.set_reveal(Arc::new(|_: &Path| Err(io::Error::other("no"))));
+    hub(&mut a, event(&id, "t0-2-o-show", "click", Value::Null));
+    let t = tree(&a, &id);
+    let line = find(&t, "t0-2-o-line").expect("the line");
+    assert_eq!(
+        line["props"]["value"],
+        format!(
+            "Couldn't open File Explorer. Open {} yourself to check it.",
+            w.den.join("hello.txt").display()
+        )
+    );
+    assert_eq!(line["props"]["live"], true);
+    assert_eq!(line["props"]["tone"], "attention");
+    assert_eq!(
+        find(&t, "t0-2-o-show").unwrap()["props"]["focus_after"],
+        "t0-2-o-line"
+    );
+
+    // Opened again, twice: nothing runs, nothing is written (R6).
+    let before = lines(&a, &id).len();
+    for _ in 0..2 {
+        hub(
+            &mut a,
+            json!({"jsonrpc": "2.0", "method": "ui.visibility",
+                           "params": {"panel": format!("{PANEL}.{id}"), "state": "closed"}}),
+        );
+        hub(
+            &mut a,
+            call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+        );
+    }
+    assert_eq!(lines(&a, &id).len(), before, "opening writes nothing more");
+    assert_eq!(
+        lines(&a, &id)
+            .iter()
+            .filter(|l| l["kind"] == "turn_end")
+            .count(),
+        1
+    );
+    assert_eq!(phase(&a, &id), Some(Phase::Closed));
+    assert!(!w.den.join("hello.txt").exists());
+    assert_eq!(
+        text_of(&tree(&a, &id), "t0-2"),
+        "May not have finished: Changes to hello.txt"
+    );
+}
+
+#[test]
+fn a_command_running_at_the_close_reads_may_not_have_finished_with_show_folder() {
+    let (w, a, id) = open_step_world("open-cmd", |_| {
+        vec![
+            Step::Permission(json!({
+                "toolCall": {"toolCallId": "t-write", "title": "Run npm test", "kind": "execute",
+                             "rawInput": {"command": "npm test"}},
+                "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+            tool_update(
+                "t-write",
+                "Run npm test",
+                "execute",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    });
+    let t = tree(&a, &id);
+    assert_eq!(text_of(&t, "t0-2"), "May not have finished: Run npm test");
+    assert_eq!(
+        text_of(&t, "t0-2-o-line"),
+        "Hideout closed while this command was running in fox den, so it may not have \
+         finished. Hideout can't check what a command changed. Press Show folder to look."
+    );
+    assert_eq!(find(&t, "t0-2-o-line").unwrap()["props"]["live"], true);
+    assert_eq!(
+        find(&t, "t0-2-o-folder").unwrap()["props"]["label"],
+        "Show folder"
+    );
+    assert!(find(&t, "t0-2-o-show").is_none());
+    assert!(find(&t, "t0-2-o-check").is_none());
+    assert_eq!(
+        text_of(&t, "t0-closed"),
+        "Hideout closed during this reply, while a change was running. The step below says \
+         whether it finished. Send a message to continue. The conversation is kept."
+    );
+    // Show folder asks for the conversation's folder, off the page's thread.
+    let seen = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let log = seen.clone();
+    let mut a = a.with_show_folder(Arc::new(move |p: &Path| {
+        log.lock().unwrap().push(p.to_path_buf());
+        hideout_workbench::service::Shown::Opened
+    }));
+    hub(&mut a, event(&id, "t0-2-o-folder", "click", Value::Null));
+    until(&mut a, "Show folder", |_| !seen.lock().unwrap().is_empty());
+    assert_eq!(*seen.lock().unwrap(), vec![w.den.clone()]);
+}
+
+#[test]
+fn a_read_only_step_running_at_the_close_stopped_quietly() {
+    let (_w, a, id) = open_step_world("open-read", |w| {
+        vec![
+            edit_card(&w.den.join("hello.txt")),
+            tool_update(
+                "t-write",
+                "Read notes.txt",
+                "read",
+                "in_progress",
+                json!({}),
+            ),
+            Step::Stall,
+        ]
+    });
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-2"),
+        "Stopped when Hideout closed: Read notes.txt"
+    );
+    assert_eq!(find(&t, "t0-2").unwrap()["props"]["tone"], "off");
+    let mut all = Vec::new();
+    walk(&t, &mut all);
+    assert!(all
+        .iter()
+        .all(|n| !n["id"].as_str().unwrap_or_default().contains("-o-")));
+    // Nothing that changes anything was open: today's words.
+    assert_eq!(text_of(&t, "t0-closed"), INTERRUPTED_WORDS);
+}
+
+#[test]
+fn two_open_changes_are_counted_and_an_unanswered_card_is_not_open() {
+    let w = world("open-two");
+    let (f, g) = (w.den.join("a.txt"), w.den.join("b.txt"));
+    let sc = scenario(vec![vec![
+        tool_update("t-1", "Write a.txt", "edit", "in_progress", diff_of(&f)),
+        tool_update("t-2", "Write b.txt", "edit", "pending", diff_of(&g)),
+        Step::Permission(json!({
+            "toolCall": {"toolCallId": "t-3", "title": "Write c.txt", "kind": "edit",
+                         "content": [{"type": "diff", "path": w.den.join("c.txt").display().to_string(),
+                                      "oldText": null, "newText": "c"}]},
+            "options": [{"optionId": "a1", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]})),
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Do it");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    drop(a);
+    let mut a = app(&w, "sc", &sc, None);
+    hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    let t = tree(&a, &id);
+    assert_eq!(
+        text_of(&t, "t0-0"),
+        "May not have finished: Changes to a.txt"
+    );
+    assert_eq!(
+        text_of(&t, "t0-1"),
+        "May not have finished: Changes to b.txt"
+    );
+    assert!(find(&t, "t0-0-o-show").is_some() && find(&t, "t0-1-o-show").is_some());
+    assert_eq!(
+        text_of(&t, "t0-closed"),
+        "Hideout closed during this reply, while 2 changes were running. Each one below says \
+         whether it finished. Send a message to continue. The conversation is kept."
+    );
+    // The card nobody answered: Claude was told no, its words stay and it has no rows.
+    assert_eq!(text_of(&t, "t0-2-title"), "Write c.txt");
+    assert_eq!(text_of(&t, "t0-2-answer"), closed_before_answer("Claude"));
+    assert!(find(&t, "t0-2-o-show").is_none());
+}
+
+#[test]
+fn the_open_step_page_has_names_equal_to_what_is_shown_and_no_banned_words() {
+    let (_w, a, id) = open_step_world("open-names", file_steps);
+    let t = tree(&a, &id);
+    let mut all = Vec::new();
+    walk(&t, &mut all);
+    let mut buttons = 0;
+    for n in &all {
+        let p = &n["props"];
+        match n["type"].as_str().unwrap() {
+            "button" => {
+                buttons += 1;
+                // The words on the button are its name: no other name is given.
+                let label = p["label"].as_str().expect("a button has words");
+                assert!(!label.trim().is_empty());
+                for other in ["name", "aria_label", "accessible_name", "title"] {
+                    assert!(p.get(other).is_none(), "{} has {other}", n["id"]);
+                }
+                clean(label);
+            }
+            "label" | "value" => {
+                let text = p["text"].as_str().or_else(|| p["value"].as_str());
+                if n["id"].as_str().unwrap().contains("-o-")
+                    || n["id"] == "t0-2"
+                    || n["id"] == "t0-closed"
+                {
+                    let text = text.expect("words");
+                    assert!(!text.trim().is_empty(), "{}", n["id"]);
+                    clean(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(buttons > 0);
+    // Words only a step with no "done" reading can have: never blank, never done.
+    let title = text_of(&t, "t0-2");
+    assert!(title.starts_with("May not have finished: "));
+    assert!(!title.contains("(failed)") && !title.contains("Done"));
+    // The state the page shows is the same one the transcript holds: no step end was invented.
+    let l = lines(&a, &id);
+    assert!(l.iter().all(|l| l["status"] != "completed"));
 }

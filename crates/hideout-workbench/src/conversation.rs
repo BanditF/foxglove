@@ -146,6 +146,9 @@ pub struct Conversation {
     /// (A3 S4) The Undo row of each completed step that changed files, by tool call id: the
     /// Workbench service sets it from the conversation's undo journal.
     pub undo: HashMap<String, crate::undo::StepView>,
+    /// (#2117) The line a press on an open step's button left (Explorer didn't open), by tool
+    /// call id. Never saved.
+    pub open_said: HashMap<String, String>,
     /// (#1848) The pictures of replies and steps, as this conversation knows them: set from the
     /// updates, and by the service as they are made.
     pub pics: HashMap<PictureKey, Pic>,
@@ -194,6 +197,7 @@ impl Conversation {
             still_waiting: false,
             model_name: None,
             undo: HashMap::new(),
+            open_said: HashMap::new(),
             pics: HashMap::new(),
             pic_more: HashMap::new(),
             pic_made: HashMap::new(),

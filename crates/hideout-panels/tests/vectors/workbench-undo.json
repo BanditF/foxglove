@@ -87,6 +87,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -259,6 +266,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -447,6 +461,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · notes.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to notes.txt"
@@ -627,6 +648,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -792,6 +820,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -976,6 +1011,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -1173,6 +1215,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -1366,6 +1415,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -1532,6 +1588,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -1729,6 +1792,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -1895,6 +1965,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -2113,6 +2190,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -2294,6 +2378,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -2483,6 +2574,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -2648,6 +2746,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
@@ -2821,6 +2926,13 @@
             },
             {
               "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
+              }
+            },
+            {
+              "type": "label",
               "id": "t0-2-file-0",
               "props": {
                 "text": "Changes to hello.txt"
@@ -2986,6 +3098,13 @@
               "id": "t0-2-title",
               "props": {
                 "text": "Edit hello.txt"
+              }
+            },
+            {
+              "type": "label",
+              "id": "t0-2-where",
+              "props": {
+                "text": "In fox-den · hello.txt"
               }
             },
             {
