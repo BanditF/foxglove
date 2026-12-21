@@ -71,14 +71,84 @@ int zmk_usb_hid_send_mouse_report(void) {
     return 0;
 }
 
-int zmk_hog_send_mouse_report(struct zmk_hid_mouse_report_body *body) {
-    if (!ble_connected) {
-        return -ENOTCONN;
+/* HOG (hog.c): a send only QUEUES the report (by value) on hog_work_q; the host is chosen when
+ * the work runs, from the active profile at that time, and a disconnected host drops it. The call
+ * returns 0 either way. */
+struct hog_item {
+    char kind; /* 'k', 'c', 'm' or 'w' (a work item) */
+    uint8_t v;
+    struct zmk_hid_mouse_report_body m;
+    struct k_work *w;
+};
+static struct hog_item hogq[64];
+static int hog_n;
+static struct k_work *sysq[8];
+static int sys_n;
+struct k_work_q hog_work_q;
+
+int k_work_submit_to_queue(struct k_work_q *q, struct k_work *w) {
+    (void)q;
+    for (int i = 0; i < hog_n; i++) {
+        if (hogq[i].kind == 'w' && hogq[i].w == w) {
+            return 0; /* already queued */
+        }
     }
-    ble_hosts[active_profile] = *body;
-    logsend((char)('0' + active_profile), 'm');
-    ble_sends++;
+    hogq[hog_n].kind = 'w';
+    hogq[hog_n++].w = w;
+    return 1;
+}
+int k_work_submit(struct k_work *w) {
+    for (int i = 0; i < sys_n; i++) {
+        if (sysq[i] == w) {
+            return 0;
+        }
+    }
+    sysq[sys_n++] = w;
+    return 1;
+}
+static void hog_queue(char kind, uint8_t v) {
+    hogq[hog_n].kind = kind;
+    hogq[hog_n++].v = v;
+}
+int zmk_hog_send_mouse_report(struct zmk_hid_mouse_report_body *body) {
+    hogq[hog_n].kind = 'm';
+    hogq[hog_n++].m = *body;
     return 0;
+}
+
+/* The HOG thread, then the system work queue, until both are empty. Called only after the
+ * behavior (or the key event) that queued the work has returned: both run to completion. */
+static void run_queues(void) {
+    for (int guard = 0; guard < 16 && (hog_n || sys_n); guard++) {
+        int n = hog_n;
+        struct hog_item items[64];
+        memcpy(items, hogq, sizeof(items));
+        hog_n = 0;
+        for (int i = 0; i < n; i++) {
+            struct hog_item *it = &items[i];
+            if (it->kind == 'w') {
+                it->w->handler(it->w);
+            } else if (ble_connected) {
+                char h = (char)('0' + active_profile);
+                if (it->kind == 'k') {
+                    ble_kb[active_profile] = it->v;
+                } else if (it->kind == 'c') {
+                    ble_cons[active_profile] = it->v;
+                } else {
+                    ble_hosts[active_profile] = it->m;
+                    ble_sends++;
+                }
+                logsend(h, it->kind);
+            }
+        }
+        struct k_work *todo[8];
+        int m = sys_n;
+        memcpy(todo, sysq, sizeof(todo));
+        sys_n = 0;
+        for (int i = 0; i < m; i++) {
+            todo[i]->handler(todo[i]);
+        }
+    }
 }
 
 void zmk_hid_keyboard_clear(void) { kb_held = 0; }
@@ -100,11 +170,7 @@ int zmk_endpoints_send_report(uint16_t usage_page) {
         logsend('U', kind);
         return 0;
     }
-    if (!ble_connected) {
-        return -ENOTCONN;
-    }
-    (usage_page == HID_USAGE_KEY ? ble_kb : ble_cons)[active_profile] = v;
-    logsend((char)('0' + active_profile), kind);
+    hog_queue(kind, v); /* queued: resolved at run_queues() */
     return 0;
 }
 static void send_mouse(void);
@@ -137,6 +203,7 @@ static void mb4(bool down) {
         report.body.buttons &= (zmk_mouse_button_flags_t)~0x08;
     }
     send_mouse();
+    run_queues();
 }
 
 /* update_current_endpoint() of ZMK v0.3.0 when the selected output becomes `to`. */
@@ -152,6 +219,7 @@ static void output_change(enum zmk_transport to) {
     if (listener_on) {
         fake_listener_endpoint_release(&raised);
     }
+    run_queues();
 }
 
 /* The clear and the event of a Bluetooth profile change while the output is Bluetooth, the
@@ -166,8 +234,9 @@ static void profile_change(int to) {
 }
 
 /* &bt BT_SEL n of ZMK v0.3.0: zmk_ble_prof_select() changes the active profile, then
- * update_current_endpoint() clears and sends the keyboard and consumer reports (to the NEW
- * profile now: HOG sends only to the active one), then the endpoint-changed event. */
+ * update_current_endpoint() clears and queues the keyboard and consumer reports (the HOG thread
+ * resolves their host later, from the by-then NEW profile), then the endpoint-changed event. The
+ * mouse report is cleared and not sent. */
 int zmk_ble_prof_select(uint8_t to) {
     if (to == active_profile) {
         return 0;
@@ -190,6 +259,7 @@ static void reset(void) {
     memset(ble_hosts, 0, sizeof(ble_hosts));
     memset(ble_kb, 0, sizeof(ble_kb));
     memset(ble_cons, 0, sizeof(ble_cons));
+    hog_n = sys_n = 0;
     usb_kb = usb_cons = kb_held = cons_held = 0;
     active_profile = 0;
     send_log[0] = 0;
@@ -273,6 +343,7 @@ int main(void) {
     mb4(true);
     int ble_before = ble_sends;
     zmk_ble_prof_select(1);
+    run_queues();
     CHECK(usb_sends == 1 && usb_host.buttons == 0 && usb_host.d_x == 0 && usb_host.d_y == 0);
     CHECK(ble_sends == ble_before && usb_wakeups == 0 && warnings == 0);
     /* The old Bluetooth host is not released (#2097): it still holds Back. */
@@ -281,6 +352,7 @@ int main(void) {
     current = ZMK_TRANSPORT_BLE;
     usb_status = USB_DC_SUSPEND;
     zmk_ble_prof_select(2);
+    run_queues();
     CHECK(usb_sends == 0 && usb_wakeups == 0 && ble_sends == 0 && warnings == 0);
 
     printf("case: stock BT_SEL leaves a held key, consumer key and Back on the old host: #2097\n");
@@ -292,6 +364,7 @@ int main(void) {
     zmk_endpoints_send_report(HID_USAGE_CONSUMER);
     mb4(true);
     zmk_ble_prof_select(1);
+    run_queues();
     CHECK(ble_kb[0] == 1 && ble_cons[0] == 1 && ble_hosts[0].buttons == 0x08); /* stuck */
     CHECK(ble_kb[1] == 0 && ble_cons[1] == 0 && ble_hosts[1].buttons == 0);
 
@@ -305,11 +378,14 @@ int main(void) {
     mb4(true);
     CHECK(ble_kb[0] == 1 && ble_hosts[0].buttons == 0x08);
     CHECK(bt_select_release_first(1) == 0);
+    /* The behavior has returned: the profile is still the old one, the releases only queued. */
+    CHECK(active_profile == 0 && hog_n == 4 && sys_n == 0);
+    run_queues(); /* the HOG thread: releases, then the barrier; the system queue: the select */
     CHECK(active_profile == 1);
     CHECK(ble_kb[0] == 0 && ble_cons[0] == 0 && ble_hosts[0].buttons == 0);
     CHECK(ble_kb[1] == 0 && ble_cons[1] == 0 && ble_hosts[1].buttons == 0);
     /* the order: the old host (0) gets all three before the new one (1) gets any */
-    CHECK(strncmp(send_log, "0k0c0m0k0c0m1k1c", 16) == 0);
+    CHECK(strncmp(send_log, "0k0c0m0k0c0mUm1k1c", 18) == 0);
     mb4(false); /* the physical release goes to the new host: nothing stuck anywhere */
     CHECK(ble_hosts[0].buttons == 0 && ble_hosts[1].buttons == 0);
     CHECK(usb_wakeups == 0 && warnings == 0);
@@ -336,7 +412,16 @@ int main(void) {
     current = ZMK_TRANSPORT_BLE;
     ble_connected = false;
     kb_held = 1;
-    CHECK(bt_select_release_first(3) == 0 && active_profile == 3);
+    CHECK(bt_select_release_first(3) == 0);
+    run_queues();
+    CHECK(active_profile == 3 && ble_sends == 0 && warnings == 0 && ble_kb[0] == 0);
+
+    printf("case: &bt_sel out of range: -ERANGE before anything is cleared\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    kb_held = 1;
+    CHECK(bt_select_release_first(5) == -ERANGE && bt_select_release_first(255) == -ERANGE);
+    CHECK(kb_held == 1 && hog_n == 0 && sys_n == 0 && active_profile == 0);
 
     printf("case: a report that isn't zero is never sent to the old output\n");
     reset();

@@ -115,7 +115,7 @@ endif()
 
 # &bt_sel (#2097): a Bluetooth profile change lets go of what is held on the host being left.
 # Central only, like &knob.
-if(CONFIG_FOXGLOVE_BT_SELECT_RELEASE AND CONFIG_ZMK_BLE AND (NOT CONFIG_ZMK_SPLIT OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+if(CONFIG_ZMK_BLE AND (NOT CONFIG_ZMK_SPLIT OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
   zephyr_library_sources(widgets/bt_select.c)
 endif()
 
