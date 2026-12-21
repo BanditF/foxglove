@@ -10,8 +10,9 @@
 
 #include "fake_zmk.h"
 
-/* The source under test, as it is built into the firmware. */
+/* The sources under test, as they are built into the firmware. */
 #include "endpoint_release.c"
+#include "bt_select_core.h"
 
 /* ---- the keyboard's state (ZMK's hid.c / endpoints.c, reduced) ---- */
 static struct zmk_hid_mouse_report report = {.report_id = 3};
@@ -20,9 +21,24 @@ static bool usb_ready = true;
 static enum usb_dc_status_code usb_status = USB_DC_CONFIGURED;
 static bool ble_connected = true;
 static bool listener_on = true;
+static uint8_t active_profile; /* the active Bluetooth profile, 0..4 */
+static uint8_t kb_held;        /* the keyboard report: one bit per held key */
+static uint8_t cons_held;      /* the consumer report: one bit per held key */
 
 /* ---- the two hosts: the last mouse report each got, and how many ---- */
-static struct zmk_hid_mouse_report_body usb_host, ble_host;
+static struct zmk_hid_mouse_report_body usb_host, ble_hosts[5];
+#define ble_host ble_hosts[0]
+static uint8_t usb_kb, usb_cons, ble_kb[5], ble_cons[5];
+/* Every send, in order: 'U' or the profile digit, then k, c or m. */
+static char send_log[128];
+static void logsend(char host, char kind) {
+    size_t n = strlen(send_log);
+    if (n + 2 < sizeof(send_log)) {
+        send_log[n] = host;
+        send_log[n + 1] = kind;
+        send_log[n + 2] = 0;
+    }
+}
 static int usb_sends, ble_sends, usb_wakeups, warnings;
 
 void fake_log(const char *fmt, ...) {
@@ -50,6 +66,7 @@ int zmk_usb_hid_send_mouse_report(void) {
         return -ENODEV;
     }
     usb_host = report.body;
+    logsend('U', 'm');
     usb_sends++;
     return 0;
 }
@@ -58,8 +75,41 @@ int zmk_hog_send_mouse_report(struct zmk_hid_mouse_report_body *body) {
     if (!ble_connected) {
         return -ENOTCONN;
     }
-    ble_host = *body;
+    ble_hosts[active_profile] = *body;
+    logsend((char)('0' + active_profile), 'm');
     ble_sends++;
+    return 0;
+}
+
+void zmk_hid_keyboard_clear(void) { kb_held = 0; }
+void zmk_hid_consumer_clear(void) { cons_held = 0; }
+void zmk_hid_mouse_clear(void) { memset(&report.body, 0, sizeof(report.body)); }
+struct zmk_endpoint_instance zmk_endpoints_selected(void) {
+    struct zmk_endpoint_instance e = {.transport = current};
+    e.ble.profile_index = active_profile;
+    return e;
+}
+uint8_t zmk_ble_active_profile_index(void) { return active_profile; }
+
+/* zmk_endpoints_send_report: to the selected output (over Bluetooth, HOG: the ACTIVE profile). */
+int zmk_endpoints_send_report(uint16_t usage_page) {
+    char kind = usage_page == HID_USAGE_KEY ? 'k' : 'c';
+    uint8_t v = usage_page == HID_USAGE_KEY ? kb_held : cons_held;
+    if (current == ZMK_TRANSPORT_USB) {
+        (usage_page == HID_USAGE_KEY ? &usb_kb : &usb_cons)[0] = v;
+        logsend('U', kind);
+        return 0;
+    }
+    if (!ble_connected) {
+        return -ENOTCONN;
+    }
+    (usage_page == HID_USAGE_KEY ? ble_kb : ble_cons)[active_profile] = v;
+    logsend((char)('0' + active_profile), kind);
+    return 0;
+}
+static void send_mouse(void);
+int zmk_endpoints_send_mouse_report(void) {
+    send_mouse();
     return 0;
 }
 
@@ -104,8 +154,8 @@ static void output_change(enum zmk_transport to) {
     }
 }
 
-/* A Bluetooth profile change while the output is Bluetooth (zmk_ble_prof_select, then
- * update_current_endpoint): the same clear and event, the transport still Bluetooth. */
+/* The clear and the event of a Bluetooth profile change while the output is Bluetooth, the
+ * transport still Bluetooth. */
 static void profile_change(int to) {
     memset(&report.body, 0, sizeof(report.body));
     changed_event.endpoint.transport = ZMK_TRANSPORT_BLE;
@@ -115,10 +165,34 @@ static void profile_change(int to) {
     }
 }
 
+/* &bt BT_SEL n of ZMK v0.3.0: zmk_ble_prof_select() changes the active profile, then
+ * update_current_endpoint() clears and sends the keyboard and consumer reports (to the NEW
+ * profile now: HOG sends only to the active one), then the endpoint-changed event. */
+int zmk_ble_prof_select(uint8_t to) {
+    if (to == active_profile) {
+        return 0;
+    }
+    active_profile = to;
+    if (current == ZMK_TRANSPORT_USB) {
+        return 0; /* the selected output is the same: no clear, no event */
+    }
+    kb_held = 0;
+    cons_held = 0;
+    zmk_endpoints_send_report(HID_USAGE_KEY);
+    zmk_endpoints_send_report(HID_USAGE_CONSUMER);
+    profile_change(to);
+    return 0;
+}
+
 static void reset(void) {
     memset(&report.body, 0, sizeof(report.body));
     memset(&usb_host, 0, sizeof(usb_host));
-    memset(&ble_host, 0, sizeof(ble_host));
+    memset(ble_hosts, 0, sizeof(ble_hosts));
+    memset(ble_kb, 0, sizeof(ble_kb));
+    memset(ble_cons, 0, sizeof(ble_cons));
+    usb_kb = usb_cons = kb_held = cons_held = 0;
+    active_profile = 0;
+    send_log[0] = 0;
     current = ZMK_TRANSPORT_USB;
     usb_ready = true;
     usb_status = USB_DC_CONFIGURED;
@@ -198,7 +272,7 @@ int main(void) {
     current = ZMK_TRANSPORT_BLE;
     mb4(true);
     int ble_before = ble_sends;
-    profile_change(1);
+    zmk_ble_prof_select(1);
     CHECK(usb_sends == 1 && usb_host.buttons == 0 && usb_host.d_x == 0 && usb_host.d_y == 0);
     CHECK(ble_sends == ble_before && usb_wakeups == 0 && warnings == 0);
     /* The old Bluetooth host is not released (#2097): it still holds Back. */
@@ -206,8 +280,63 @@ int main(void) {
     reset();
     current = ZMK_TRANSPORT_BLE;
     usb_status = USB_DC_SUSPEND;
-    profile_change(2);
+    zmk_ble_prof_select(2);
     CHECK(usb_sends == 0 && usb_wakeups == 0 && ble_sends == 0 && warnings == 0);
+
+    printf("case: stock BT_SEL leaves a held key, consumer key and Back on the old host: #2097\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    kb_held = 1;
+    cons_held = 1;
+    zmk_endpoints_send_report(HID_USAGE_KEY);
+    zmk_endpoints_send_report(HID_USAGE_CONSUMER);
+    mb4(true);
+    zmk_ble_prof_select(1);
+    CHECK(ble_kb[0] == 1 && ble_cons[0] == 1 && ble_hosts[0].buttons == 0x08); /* stuck */
+    CHECK(ble_kb[1] == 0 && ble_cons[1] == 0 && ble_hosts[1].buttons == 0);
+
+    printf("case: &bt_sel: the old host sees everything released, the new one starts clean\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    kb_held = 1;
+    cons_held = 1;
+    zmk_endpoints_send_report(HID_USAGE_KEY);
+    zmk_endpoints_send_report(HID_USAGE_CONSUMER);
+    mb4(true);
+    CHECK(ble_kb[0] == 1 && ble_hosts[0].buttons == 0x08);
+    CHECK(bt_select_release_first(1) == 0);
+    CHECK(active_profile == 1);
+    CHECK(ble_kb[0] == 0 && ble_cons[0] == 0 && ble_hosts[0].buttons == 0);
+    CHECK(ble_kb[1] == 0 && ble_cons[1] == 0 && ble_hosts[1].buttons == 0);
+    /* the order: the old host (0) gets all three before the new one (1) gets any */
+    CHECK(strncmp(send_log, "0k0c0m0k0c0m1k1c", 16) == 0);
+    mb4(false); /* the physical release goes to the new host: nothing stuck anywhere */
+    CHECK(ble_hosts[0].buttons == 0 && ble_hosts[1].buttons == 0);
+    CHECK(usb_wakeups == 0 && warnings == 0);
+
+    printf("case: &bt_sel to the same profile: nothing cleared or sent\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    kb_held = 1;
+    mb4(true);
+    int before = ble_sends;
+    CHECK(bt_select_release_first(0) == 0);
+    CHECK(kb_held == 1 && ble_hosts[0].buttons == 0x08 && ble_sends == before);
+
+    printf("case: &bt_sel with the output on USB: the held state is left alone\n");
+    reset();
+    kb_held = 1;
+    mb4(true);
+    CHECK(bt_select_release_first(2) == 0);
+    CHECK(active_profile == 2 && usb_host.buttons == 0x08 && kb_held == 1);
+    CHECK(strchr(send_log, '0') == NULL && strchr(send_log, '2') == NULL);
+
+    printf("case: &bt_sel with the old host disconnected: still selects, no warning\n");
+    reset();
+    current = ZMK_TRANSPORT_BLE;
+    ble_connected = false;
+    kb_held = 1;
+    CHECK(bt_select_release_first(3) == 0 && active_profile == 3);
 
     printf("case: a report that isn't zero is never sent to the old output\n");
     reset();

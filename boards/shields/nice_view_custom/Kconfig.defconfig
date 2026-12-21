@@ -143,6 +143,16 @@ config FOXGLOVE_KNOB
       the knob: a click, a double click and a hold become events, and so do the turns while the
       PC's target is an app (on master they stay the keys). See widgets/knob.h.
 
+config FOXGLOVE_BT_SELECT_RELEASE
+    bool "&bt_sel lets go of what is held on the Bluetooth host being left (#2097)"
+    default y
+    depends on ZMK_BLE
+    help
+      ZMK v0.3.0's &bt BT_SEL n changes the active profile before it clears, and HOG sends only to
+      the active profile: keys, consumer keys and mouse buttons held at the switch stay down on the
+      old host. &bt_sel n clears and sends to the old host first, then selects. Central only.
+      See widgets/bt_select.c; tests/endpoint-release.
+
 config FOXGLOVE_ENDPOINT_RELEASE
     bool "A held mouse button is let go on the old output when the output changes (#2093)"
     default y

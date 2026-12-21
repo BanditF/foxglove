@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+description: |
+  &bt_sel n (#2097): &bt BT_SEL n, but the keys, consumer keys and mouse buttons held when the
+  profile changes are let go on the host being left first. ZMK v0.3.0 sends those releases to
+  the new host, so the old one keeps them down. widgets/bt_select.c.
+
+compatible: "foxglove,behavior-bt-sel"
+
+include: one_param.yaml

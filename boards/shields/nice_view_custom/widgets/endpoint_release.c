@@ -18,9 +18,9 @@
  *
  * A change from one Bluetooth profile to another raises the same event with the transport still
  * Bluetooth, so the zero report goes to USB, which was not the output: harmless, and nothing at
- * all while USB is suspended or gone. The old Bluetooth host is not released: ZMK's HOG code only
- * sends to the active profile, so it can't be reached from here; the keyboard and consumer reports
- * have the same gap there (#2097).
+ * all while USB is suspended or gone. The old Bluetooth host is not released here: ZMK's HOG code
+ * only sends to the active profile, which has changed by then. &bt_sel (bt_select.c, #2097) does
+ * that, before the profile is selected.
  *
  * Start/stop: one send per output change, in whatever context ZMK raises it. No timer, no
  * boot work.
