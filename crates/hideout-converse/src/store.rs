@@ -130,6 +130,14 @@ CREATE TRIGGER events_not_tombstoned BEFORE INSERT ON events
 CREATE TRIGGER sent_turns_not_tombstoned BEFORE INSERT ON sent_turns
     WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
+CREATE TRIGGER sent_refs_not_tombstoned BEFORE INSERT ON sent_refs
+    WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
+    BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
+CREATE TRIGGER sent_delivery_not_tombstoned BEFORE INSERT ON sent_delivery
+    WHEN EXISTS (
+        SELECT 1 FROM tombstones tb JOIN sent_turns t ON t.conversation_id = tb.conversation_id
+        WHERE t.seq = NEW.sent_seq)
+    BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
 CREATE TRIGGER conv_meta_not_tombstoned BEFORE INSERT ON conv_meta
     WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
@@ -292,6 +300,8 @@ impl Store {
         conn.pragma_update(None, "secure_delete", "ON")?;
         // So INSERT OR REPLACE's implicit delete fires the append-only delete triggers.
         conn.pragma_update(None, "recursive_triggers", "ON")?;
+        // Statement journals and temp tables stay in memory, so nothing spills to %TEMP%.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         // Re-read inside the lock: another process may have created or upgraded it meanwhile.
@@ -328,9 +338,11 @@ impl Store {
         Ok(store)
     }
 
-    /// An interrupted purge (tombstone, rows still there) runs again when the database opens. When
-    /// any tombstone exists the WAL is also truncated, best effort: a purge that committed but died
-    /// before its checkpoint leaves freed content in the WAL, and no row is left to point at it.
+    /// An interrupted purge (tombstone, rows still there) runs again when the database opens. The
+    /// WAL is then truncated once, best effort, and only when a purge ran or a tombstone exists
+    /// while the WAL file still holds data (a purge that committed but died before its checkpoint
+    /// leaves freed content there and no row to point at it). A blocked truncate never fails the
+    /// open; the next `settle` or open tries again.
     fn resume_purges(&self) -> Result<(), StoreError> {
         let ids: Vec<String> = {
             let mut stmt = self.conn.prepare(
@@ -344,12 +356,15 @@ impl Store {
             rows.collect::<Result<_, _>>()?
         };
         for id in &ids {
-            self.purge(id)?;
+            self.purge_rows(id)?;
         }
         let any: bool =
             self.conn
                 .query_row("SELECT EXISTS (SELECT 1 FROM tombstones)", [], |r| r.get(0))?;
-        if any {
+        let mut wal = self.dir.join(DB_FILE).into_os_string();
+        wal.push("-wal");
+        let wal_has_data = fs::metadata(PathBuf::from(wal)).is_ok_and(|m| m.len() > 0);
+        if !ids.is_empty() || (any && wal_has_data) {
             let _ = self.checkpoint_truncate();
         }
         Ok(())
@@ -398,17 +413,32 @@ impl Store {
     /// Settle step of a deletion: under a purge grant (a row the delete triggers look for, made in
     /// the same transaction and removed before it commits) delete the conversation's event and sent
     /// rows, then truncate the WAL; `secure_delete` has zeroed the freed pages. Refused without a
-    /// tombstone. Idempotent; the tombstone stays.
+    /// tombstone. Idempotent; the tombstone stays. `Err(CheckpointBlocked)` means the rows are
+    /// already gone and only the WAL truncate was blocked (another connection holds a read
+    /// transaction): call `purge` again to finish it. When no rows are left a retry skips the
+    /// delete transaction and only tries the truncate.
     pub fn purge(&self, id: &str) -> Result<(), StoreError> {
-        let tx = self.immediate_tx()?;
-        let tombstoned: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = ?1)",
+        self.purge_rows(id)?;
+        self.checkpoint_truncate()
+    }
+
+    /// The row-deleting half of `purge`; `Ok(true)` when it deleted something.
+    fn purge_rows(&self, id: &str) -> Result<bool, StoreError> {
+        if !self.is_tombstoned(id)? {
+            return Err(StoreError::NotTombstoned(id.to_string()));
+        }
+        let left: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ?1)
+                 OR EXISTS (SELECT 1 FROM events WHERE conversation_id = ?1)
+                 OR EXISTS (SELECT 1 FROM sent_turns WHERE conversation_id = ?1)
+                 OR EXISTS (SELECT 1 FROM conv_meta WHERE conversation_id = ?1)",
             [id],
             |r| r.get(0),
         )?;
-        if !tombstoned {
-            return Err(StoreError::NotTombstoned(id.to_string()));
+        if !left {
+            return Ok(false);
         }
+        let tx = self.immediate_tx()?;
         tx.execute(
             "INSERT OR IGNORE INTO purge_grants (conversation_id) VALUES (?1)",
             [id],
@@ -428,7 +458,7 @@ impl Store {
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM purge_grants WHERE conversation_id = ?1", [id])?;
         tx.commit()?;
-        self.checkpoint_truncate()
+        Ok(true)
     }
 
     /// Create or change a conversation's title, folder and model pin (the only mutable rows).
@@ -824,6 +854,7 @@ mod tests {
         };
         assert_eq!(get("foreign_keys"), 1);
         assert_eq!(get("secure_delete"), 1);
+        assert_eq!(get("temp_store"), 2); // MEMORY
         assert_eq!(get("synchronous"), 2); // FULL, the default, durable
         s.wipe().unwrap();
         fs::remove_dir_all(&dir).unwrap();
