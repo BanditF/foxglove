@@ -62,6 +62,10 @@ impl Handler for Service {
                 tree,
             });
         }
+        // (#2123 L3d) A chat-only conversation, read from the layer.
+        if self.store.get(&id).is_none() && self.layer.has(&id) {
+            return self.layer_open(&id);
+        }
         let Some(entry) = self.store.get(&id).cloned() else {
             // A draft from before a restart, or a conversation that is no more.
             self.out.push(Out::Gone(UiChildGone {
@@ -167,6 +171,8 @@ impl Handler for Service {
                     Ok(json!({}))
                 }
                 (crate::sleep::CHOICE, "change") => self.sleep_changed(&event.value),
+                (crate::layer_page::SWITCH, "change") => self.chatonly_changed(&event.value),
+                (n, "click") if crate::layer_page::owed_of(n).is_some() => self.layer_try_again(n),
                 (n, "change") if n.starts_with(memory::CHOICE) => {
                     self.memory_default_changed(n, &event.value)
                 }

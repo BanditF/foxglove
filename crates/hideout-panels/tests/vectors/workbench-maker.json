@@ -76,6 +76,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -323,6 +347,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -568,6 +616,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -844,6 +916,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -1108,6 +1204,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -1383,6 +1503,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -1621,6 +1765,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -1950,6 +2118,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -2232,6 +2424,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -2464,6 +2680,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -2778,6 +3018,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -3010,6 +3274,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -3426,6 +3714,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -3666,6 +3978,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -3941,6 +4277,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -4179,6 +4539,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -4474,6 +4858,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -4767,6 +5175,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -5012,6 +5444,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -5286,6 +5742,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -5702,6 +6182,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -6014,6 +6518,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -6244,6 +6772,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -6531,6 +7083,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -6816,6 +7392,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -7046,6 +7646,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -7308,6 +7932,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -7593,6 +8241,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -7890,6 +8562,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -8152,6 +8848,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -8412,6 +9132,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -8707,6 +9451,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -8983,6 +9751,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -9271,6 +10063,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -9547,6 +10363,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -9834,6 +10674,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -10117,6 +10981,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -10404,6 +11292,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -10642,6 +11554,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -10918,6 +11854,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -11182,6 +12142,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -11458,6 +12442,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -11724,6 +12732,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -11949,6 +12981,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -12172,6 +13228,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -12597,6 +13677,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -13020,6 +14124,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -13318,6 +14446,30 @@
               ]
             },
             {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
+            },
+            {
               "type": "value",
               "id": "wb-engine-key",
               "props": {
@@ -13601,6 +14753,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",
@@ -13904,6 +15080,30 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": false
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "tone": "off"
+              }
             },
             {
               "type": "value",

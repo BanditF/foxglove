@@ -73,6 +73,12 @@ pub enum Input {
         short: Option<String>,
         model: String,
     },
+    /// (#2123 L3d) What a chat-only conversation's request said: no helper program is involved.
+    Layer {
+        id: String,
+        gen: u64,
+        say: crate::layer::Say,
+    },
     /// A start ended: the engine with its session open, or why not.
     Started {
         id: String,

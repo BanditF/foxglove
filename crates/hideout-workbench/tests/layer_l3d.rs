@@ -1,0 +1,870 @@
+//! Chat-only conversations through the conversation layer (#2123 L3d), driven whole through the
+//! app: window-free and mock-only. The model's server is a fake that answers on a loopback port
+//! of this test (never LM Studio, never a real model); the local route's machine is a recorder
+//! (no server, no tool, no GPU); no helper program is installed at all, so a chat-only reply that
+//! works proves none was needed. Scratch folders are next to the test binary (never %TEMP%).
+//!
+//! What must hold (the plan's L3d tests):
+//! - Switch off: no database, no folder of the layer, and the index file's bytes never change.
+//! - A layer conversation is never written to `conversations.json`; an older reader sees only the
+//!   legacy ones.
+//! - Delete leaves nothing: restart with a damaged index, no marker in any file of the data folder.
+//! - A reply cut off is kept as incomplete and never sent again by itself, also after a restart.
+//! - No helper program is started.
+//! - Private is kept in memory only: a hard drop, a restart, and the data folder holds no marker.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use foxglove_plugin::hideout::Session;
+use hideout_acp::Limits;
+use hideout_workbench::layer::{Cut, Pick};
+use hideout_workbench::live::Setup;
+use hideout_workbench::route_local::http::StreamLimits;
+use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
+use hideout_workbench::service::{Engine, Service, PANEL};
+use hideout_workbench::store::Store;
+use serde_json::{json, Value};
+
+const WAIT: Duration = Duration::from_secs(30);
+const MODEL: &str = "qwen/qwen4-35b-a3b";
+
+// ---------------------------------------------------------------------------------------------
+// The machine of the local route: one server with the route's model, a tool that loads it.
+
+struct Fake {
+    models: Mutex<Vec<Value>>,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            models: Mutex::new(vec![json!({"key": MODEL, "size_bytes": 21u64 << 30,
+                                          "loaded_instances": []})]),
+        }
+    }
+}
+
+impl Machine for Fake {
+    fn list(&self, _: Duration) -> Option<Value> {
+        Some(json!({"models": self.models.lock().unwrap().clone()}))
+    }
+    fn tool_present(&self) -> bool {
+        true
+    }
+    fn run_tool(&self, args: &[String], _: Duration) -> Ran {
+        let mut models = self.models.lock().unwrap();
+        match args.first().map(String::as_str) {
+            Some("load") => {
+                let at = args.iter().position(|a| a == "--identifier").unwrap();
+                for m in models.iter_mut() {
+                    if m["key"] == args[1].as_str() {
+                        m["loaded_instances"] = json!([{"id": args[at + 1],
+                            "config": {"context_length": 262_144}}]);
+                    }
+                }
+            }
+            Some("unload") => {
+                for m in models.iter_mut() {
+                    if let Some(a) = m["loaded_instances"].as_array_mut() {
+                        a.retain(|i| i["id"] != args[1].as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ran::Exited(0)
+    }
+    fn free_vram_mib(&self) -> Option<u64> {
+        Some(30_000)
+    }
+    fn reserved_file(&self) -> bool {
+        false
+    }
+    fn lock(&self, _: &str, _: Duration, _: &mut dyn FnMut()) -> Option<Held> {
+        Some(Held::new(()))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The model's server: answers one chat request at a time on a loopback port, as a script says.
+
+#[derive(Clone)]
+enum Script {
+    /// Words, then the model says why it stopped, then usage.
+    Complete(Vec<&'static str>),
+    /// Words, then the connection closes with no reason given.
+    Cut(Vec<&'static str>),
+    /// Words, then nothing until `release` (or the client leaves).
+    Stall(Vec<&'static str>),
+}
+
+struct Server {
+    address: String,
+    script: Arc<Mutex<Script>>,
+    requests: Arc<Mutex<Vec<String>>>,
+    release: Arc<AtomicBool>,
+}
+
+fn delta(t: &str) -> String {
+    format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{}}}}}]}}\n\n",
+        json!(t)
+    )
+}
+
+impl Server {
+    fn start(script: Script) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let script = Arc::new(Mutex::new(script));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let release = Arc::new(AtomicBool::new(false));
+        let (s, r, rel) = (script.clone(), requests.clone(), release.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { break };
+                let (s, r, rel) = (s.clone(), r.clone(), rel.clone());
+                std::thread::spawn(move || answer(conn, s, r, rel));
+            }
+        });
+        Server {
+            address,
+            script,
+            requests,
+            release,
+        }
+    }
+
+    fn set(&self, script: Script) {
+        *self.script.lock().unwrap() = script;
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| serde_json::from_str(b).unwrap())
+            .collect()
+    }
+}
+
+fn answer(
+    mut conn: TcpStream,
+    script: Arc<Mutex<Script>>,
+    log: Arc<Mutex<Vec<String>>>,
+    release: Arc<AtomicBool>,
+) {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let (head_end, len) = loop {
+        let n = conn.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&raw[..at]).to_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            break (at + 4, len);
+        }
+    };
+    while raw.len() < head_end + len {
+        let n = conn.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    log.lock()
+        .unwrap()
+        .push(String::from_utf8_lossy(&raw[head_end..head_end + len]).into_owned());
+    let script = script.lock().unwrap().clone();
+    let _ = conn.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    );
+    match script {
+        Script::Complete(words) => {
+            for w in words {
+                let _ = conn.write_all(delta(w).as_bytes());
+            }
+            let _ = conn.write_all(
+                b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            );
+            let _ = conn.write_all(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":40000,\"completion_tokens\":2000,\"total_tokens\":42000}}\n\n");
+            let _ = conn.write_all(b"data: [DONE]\n\n");
+        }
+        Script::Cut(words) => {
+            for w in words {
+                let _ = conn.write_all(delta(w).as_bytes());
+            }
+        }
+        Script::Stall(words) => {
+            for w in words {
+                let _ = conn.write_all(delta(w).as_bytes());
+            }
+            let _ = conn.flush();
+            let end = Instant::now() + WAIT;
+            while !release.load(Ordering::SeqCst) && Instant::now() < end {
+                // The client leaving is seen as a failed write.
+                if conn.write_all(b": keep\n\n").is_err() && false {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The world and the hub's side, in process.
+
+struct World {
+    root: PathBuf,
+    data: PathBuf,
+    den: PathBuf,
+    server: Server,
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().join(format!(
+        "hideout-workbench-layer-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn world(name: &str, script: Script, on: bool) -> World {
+    let root = scratch(name);
+    let (data, den) = (root.join("data"), root.join("fox den"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&den).unwrap();
+    if on {
+        std::fs::write(data.join("workbench.toml"), "chat_only = true\n").unwrap();
+    }
+    World {
+        root,
+        data,
+        den,
+        server: Server::start(script),
+    }
+}
+
+fn limits() -> StreamLimits {
+    StreamLimits {
+        connect: Duration::from_secs(3),
+        first_byte: Duration::from_secs(20),
+        idle: Duration::from_secs(2),
+        total: Duration::from_secs(60),
+        ..StreamLimits::default()
+    }
+}
+
+/// The app on `w`'s data folder. No helper program is installed: `install` is None.
+fn app(w: &World) -> Service {
+    let mut spec = LocalSpec::shipped();
+    spec.address = w.server.address.clone();
+    let setup = Setup {
+        spec: hideout_acp::claude_agent(),
+        install: None,
+        lookup: None,
+        config_dir: w.root.join("engine-config"),
+        extra_args: vec![],
+        parent: Some(Arc::new(|_: &str| None)),
+        limits: Limits::default(),
+        route: Arc::new(Mutex::new(LocalRoute::new(spec))),
+        machine: Arc::new(Fake::new()),
+        settings: Some(w.data.join("workbench.toml")),
+        search: None,
+    };
+    let mut a = Service::live(
+        Store::open(&w.data).0,
+        Engine::claude_local(MODEL),
+        "i1",
+        setup,
+    );
+    a.set_stream_limits(limits());
+    a
+}
+
+/// The app with no live side (no request is ever made).
+fn app_plain(w: &World) -> Service {
+    Service::new(Store::open(&w.data).0, Engine::claude_local(MODEL), "i1")
+}
+
+fn sent(w: &[u8]) -> Vec<Value> {
+    String::from_utf8(w.to_vec())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn hub(app: &mut Service, msg: Value) -> Vec<Value> {
+    let mut s = Session::new(std::io::empty(), Vec::new());
+    s.handle_line(&msg.to_string(), app).unwrap();
+    app.flush(&mut s).unwrap();
+    sent(s.writer_mut())
+}
+
+fn call(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+}
+
+fn event(id: &str, node: &str, kind: &str, value: Value) -> Value {
+    call(
+        "ui.event",
+        json!({"panel": format!("{PANEL}.{id}"), "node": node, "kind": kind, "value": value}),
+    )
+}
+
+fn answer_of(out: &[Value]) -> &Value {
+    out.iter().find(|m| m["id"] == 7).expect("an answer")
+}
+
+fn new_draft(app: &mut Service, w: &World) -> String {
+    let out = hub(
+        app,
+        call("ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let id = answer_of(&out)["result"]["child"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = hub(
+        app,
+        event(&id, "wb-pick", "picked", json!(w.den.display().to_string())),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    id
+}
+
+fn try_send(app: &mut Service, id: &str, text: &str) -> Vec<Value> {
+    hub(app, event(id, "wb-composer", "submit", json!(text)))
+}
+
+fn send(app: &mut Service, id: &str, text: &str) {
+    let out = try_send(app, id, text);
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+}
+
+fn until(app: &mut Service, what: &str, mut done: impl FnMut(&Service) -> bool) {
+    let end = Instant::now() + WAIT;
+    while !done(app) {
+        let left = end.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for {what}");
+        app.pump(left.min(Duration::from_millis(200)));
+    }
+}
+
+fn find<'a>(n: &'a Value, id: &str) -> Option<&'a Value> {
+    if n["id"] == id {
+        return Some(n);
+    }
+    n["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|c| find(c, id))
+}
+
+fn page(app: &mut Service, id: &str) -> Value {
+    let out = hub(
+        app,
+        call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    answer_of(&out)["result"]["tree"].clone()
+}
+
+fn text_of(n: &Value) -> String {
+    n["props"]["text"]
+        .as_str()
+        .or_else(|| n["props"]["value"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn idle(app: &Service, id: &str) -> bool {
+    app.layer().chat(id).is_some_and(|c| !c.running())
+}
+
+/// Every file under `dir`, with its bytes.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.insert(p, b);
+            }
+        }
+    }
+    out
+}
+
+fn marker_in(dir: &Path, marker: &str) -> Vec<PathBuf> {
+    files(dir)
+        .into_iter()
+        .filter(|(p, b)| {
+            b.windows(marker.len()).any(|w| w == marker.as_bytes())
+                || p.to_string_lossy().contains(marker)
+        })
+        .map(|(p, _)| p)
+        .collect()
+}
+
+fn marker() -> String {
+    format!(
+        "zq-{:x}{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )
+}
+
+/// A chat-only conversation made and answered, in a folder named for `mark` when given.
+fn chat(app: &mut Service, w: &World, text: &str, pick: Option<&str>) -> String {
+    let id = new_draft(app, w);
+    if let Some(p) = pick {
+        let out = hub(app, event(&id, "wb-saving", "change", json!(p)));
+        assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    }
+    send(app, &id, text);
+    until(app, "the reply", |a| idle(a, &id));
+    id
+}
+
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn switch_off_creates_no_db_and_index_byte_identical() {
+    let w = world("off", Script::Complete(vec!["x"]), false);
+    // One legacy conversation, written the way the store does.
+    {
+        let (mut store, _) = Store::open(&w.data);
+        let now = hideout_workbench::store::now_ms();
+        let entry = hideout_workbench::store::Entry {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            title: "legacy".into(),
+            title_from: hideout_workbench::store::TitleFrom::Message,
+            folder: w.den.display().to_string(),
+            route: "local".into(),
+            engine: "claude".into(),
+            engine_version: "1".into(),
+            model: hideout_workbench::store::ModelPin {
+                pin: None,
+                name: String::new(),
+            },
+            session: None,
+            user_mode: None,
+            created: now,
+            last_active: now,
+            memory: hideout_workbench::route_local::Memory::Everyday,
+            role: None,
+            ws: None,
+        };
+        store.put(entry).unwrap();
+    }
+    assert!(w.data.join("conversations.json").exists());
+    let before = files(&w.data);
+    let mut a = app(&w);
+    // The page, the list, a new conversation's page and a draft's Saving: none changes a file.
+    let _ = hub(
+        &mut a,
+        call("ui.child.open", json!({"panel": PANEL, "new": true})),
+    );
+    let kids = a.children();
+    let rows: Vec<_> = kids.groups.iter().flat_map(|g| g.rows.iter()).collect();
+    assert!(rows
+        .iter()
+        .any(|r| r.id == "0123456789abcdef0123456789abcdef"));
+    assert!(rows.iter().all(|r| r.said.as_deref() != Some("Chat only")));
+    let tree = a.page_tree();
+    // The switch is there and off; nothing else of the layer is drawn.
+    let t = find(&tree, hideout_workbench::layer_page::SWITCH).expect("the switch");
+    assert_eq!(t["props"]["value"], false);
+    let d = a.draft_tree(Some(&w.den.display().to_string()));
+    assert!(
+        find(&d, "wb-saving").is_none(),
+        "no Saving with the switch off"
+    );
+    assert!(find(&d, "wb-asks").is_some(), "today's page");
+    a.shutdown();
+    drop(a);
+    let after = files(&w.data);
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>(),
+        "no file made"
+    );
+    for (p, b) in &before {
+        assert_eq!(b, &after[p], "{} changed", p.display());
+    }
+    assert!(!w.data.join("converse").exists(), "no folder of the layer");
+}
+
+#[test]
+fn layer_chat_never_in_conversations_json() {
+    let w = world("never", Script::Complete(vec!["Hello ", "there."]), true);
+    let mut a = app(&w);
+    let mark = marker();
+    let id = chat(&mut a, &w, &format!("say hi {mark}"), None);
+    // It answered, with no helper program installed, and the conversation is in the list.
+    let chat_ = a.layer().chat(&id).unwrap();
+    assert_eq!(chat_.pick(), Some(Pick::Saved));
+    assert!(chat_.stored());
+    let rows: Vec<_> = a
+        .children()
+        .groups
+        .into_iter()
+        .flat_map(|g| g.rows)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0].said.as_deref(), Some("Chat only"));
+    // Neither the index nor a transcript was written for it.
+    assert!(a.store().get(&id).is_none());
+    assert!(!w.data.join("conversations.json").exists());
+    let hits = marker_in(&w.data, &mark);
+    assert!(
+        hits.iter().all(|p| p.starts_with(w.data.join("converse"))),
+        "the message is only in the layer's files: {hits:?}"
+    );
+    assert!(!hits.is_empty());
+    // The request carried the message, as one text-only chat request.
+    let reqs = a.layer().chat(&id).map(|_| w.server.requests()).unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["stream"], true);
+    assert!(reqs[0]["model"].as_str().is_some());
+    assert!(reqs[0].get("tools").is_none());
+    assert!(reqs[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains(&mark));
+}
+
+#[test]
+fn layer_chat_starts_no_acp_child() {
+    let w = world("nochild", Script::Complete(vec!["ok"]), true);
+    let mut a = app(&w);
+    let id = chat(&mut a, &w, "hello", None);
+    // No engine was started, folded or counted, and no helper is installed to start.
+    assert!(a.conversation(&id).is_none());
+    assert!(!a.is_live(&id));
+    assert_eq!(a.releases_pending(), 0);
+    // The reply is whole.
+    let t = page(&mut a, &id);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "ok");
+    assert!(find(&t, "t0-engine").is_some());
+    assert_eq!(
+        text_of(find(&t, "t0-engine").unwrap()),
+        MODEL.to_string().as_str().to_string().as_str()
+    );
+}
+
+#[test]
+fn older_reader_sees_only_legacy() {
+    let w = world("older", Script::Complete(vec!["ok"]), true);
+    {
+        let mut a = app(&w);
+        let _ = chat(&mut a, &w, "hello", None);
+        a.shutdown();
+    }
+    // A reader that has no layer code (the store alone) lists no conversation and writes nothing
+    // new: the index is not created, and the layer's folder is left as it is.
+    let before = files(&w.data.join("converse"));
+    let (store, _) = Store::open(&w.data);
+    assert!(store.entries().is_empty());
+    drop(store);
+    assert!(!w.data.join("conversations.json").exists());
+    assert_eq!(before, files(&w.data.join("converse")));
+}
+
+#[test]
+fn layer_delete_restart_damaged_index_no_resurrection() {
+    let w = world("delete", Script::Complete(vec!["answer"]), true);
+    let mark = marker();
+    let folder = w.den.join(&mark);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut a = app(&w);
+    let id = new_draft(&mut a, &w);
+    let out = hub(
+        &mut a,
+        event(
+            &id,
+            "wb-pick",
+            "picked",
+            json!(folder.display().to_string()),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_none());
+    send(&mut a, &id, &format!("title {mark}"));
+    until(&mut a, "the reply", |a| idle(a, &id));
+    assert!(!marker_in(&w.data, &mark).is_empty());
+    // Delete: it leaves the list at once, its page closes, nothing is owed.
+    let out = hub(
+        &mut a,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    assert!(a.children().groups.iter().all(|g| g.rows.is_empty()));
+    assert!(a.layer().owed().is_empty());
+    let hits = marker_in(&w.data.join("converse"), &mark);
+    assert!(
+        hits.is_empty(),
+        "the layer's files hold no marker: {hits:?}"
+    );
+    a.shutdown();
+    drop(a);
+    // Restart with a damaged legacy index beside it: nothing comes back.
+    std::fs::write(w.data.join("conversations.json"), b"{ damaged").unwrap();
+    std::fs::write(w.data.join("conversations.json.bak"), b"{ damaged").unwrap();
+    let a = app_plain(&w);
+    assert!(a.children().groups.iter().all(|g| g.rows.is_empty()));
+    assert!(!a.layer().has(&id));
+    let hits = marker_in(&w.data.join("converse"), &mark);
+    assert!(hits.is_empty(), "marker left: {hits:?}");
+}
+
+#[test]
+fn interrupted_stream_not_resent_after_restart() {
+    let w = world("cut", Script::Cut(vec!["Half ", "an answ"]), true);
+    let mut a = app(&w);
+    let id = chat(&mut a, &w, "tell me", None);
+    // The part that came is kept, as an unfinished reply, with the plan's line and Retry.
+    let t = page(&mut a, &id);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "Half an answ");
+    let line = find(&t, "t0-incomplete").expect("the line");
+    assert_eq!(text_of(line), hideout_workbench::layer_page::words::CUT_OFF);
+    assert!(find(&t, "t0-retry").is_some());
+    assert_eq!(w.server.requests().len(), 1);
+    a.shutdown();
+    drop(a);
+    // After a restart it is still unfinished, said as such, and nothing is sent by itself.
+    let mut a = app(&w);
+    let t = page(&mut a, &id);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "Half an answ");
+    assert_eq!(
+        text_of(find(&t, "t0-incomplete").unwrap()),
+        hideout_workbench::layer_page::words::RESTART
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    a.pump(Duration::from_millis(100));
+    assert_eq!(w.server.requests().len(), 1, "never sent again by itself");
+    assert_eq!(a.layer().chat(&id).unwrap().cut, Some(Cut::Restart));
+    // Retry is a press: one more request, which sends the same message, and now it finishes.
+    w.server.set(Script::Complete(vec!["Whole answer."]));
+    let out = hub(&mut a, event(&id, "t0-retry", "click", Value::Null));
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    until(&mut a, "the retry", |a| idle(a, &id));
+    let reqs = w.server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["messages"], reqs[1]["messages"]);
+    let t = page(&mut a, &id);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "Whole answer.");
+    assert!(find(&t, "t0-incomplete").is_none());
+    // A new message does not send the unfinished part.
+    send(&mut a, &id, "and then?");
+    until(&mut a, "the second reply", |a| idle(a, &id));
+    let reqs = w.server.requests();
+    let last = reqs.last().unwrap()["messages"].as_array().unwrap().clone();
+    assert!(last.iter().all(|m| m["content"] != "Half an answ"));
+    assert_eq!(last.last().unwrap()["content"], "and then?");
+}
+
+#[test]
+fn stop_keeps_the_part_and_records_nothing_as_complete() {
+    let w = world("stop", Script::Stall(vec!["First ", "words"]), true);
+    let mut a = app(&w);
+    let id = new_draft(&mut a, &w);
+    send(&mut a, &id, "go on");
+    until(&mut a, "some words", |a| {
+        a.layer()
+            .chat(&id)
+            .and_then(|c| c.run.as_ref().map(|r| r.partial.clone()))
+            .is_some_and(|p| p.contains("words"))
+    });
+    let t = a.layer().chat(&id).unwrap();
+    assert!(t.running());
+    let out = hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    assert!(answer_of(&out).get("error").is_none());
+    until(&mut a, "the stop", |a| idle(a, &id));
+    w.server.release.store(true, Ordering::SeqCst);
+    let t = page(&mut a, &id);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "First words");
+    assert_eq!(
+        text_of(find(&t, "t0-incomplete").unwrap()),
+        hideout_workbench::layer_page::words::STOPPED
+    );
+    assert!(find(&t, "t0-retry").is_none(), "Stop offers no Retry");
+    assert!(!a.layer().chat(&id).unwrap().confirmed(0));
+    assert_eq!(
+        text_of(find(&t, "wb-context").unwrap()),
+        "Active context: no reading for the last reply"
+    );
+}
+
+#[test]
+fn private_marker_through_crash_restart_indexing() {
+    let w = world("private", Script::Complete(vec!["fine"]), true);
+    let mark = marker();
+    let mut a = app(&w);
+    let id = chat(&mut a, &w, &format!("secret {mark}"), Some("Private"));
+    assert_eq!(a.layer().chat(&id).unwrap().pick(), Some(Pick::Private));
+    // Listed (this run), kept in memory only.
+    let rows: Vec<_> = a
+        .children()
+        .groups
+        .into_iter()
+        .flat_map(|g| g.rows)
+        .collect();
+    assert_eq!(
+        rows[0].said.as_deref(),
+        Some("Private \u{b7} gone when Hideout closes")
+    );
+    assert!(marker_in(&w.data, &mark).is_empty(), "no file holds it");
+    assert!(
+        !w.data.join("converse").exists(),
+        "no database made for a Private chat"
+    );
+    // A hard drop, no shutdown. Restart: not listed, nothing found anywhere in the folder.
+    std::mem::forget(a);
+    let a = app_plain(&w);
+    assert!(a.children().groups.iter().all(|g| g.rows.is_empty()));
+    assert!(marker_in(&w.data, &mark).is_empty());
+    assert!(marker_in(&w.root, &mark).is_empty());
+}
+
+#[test]
+fn saving_rules_and_the_meter_through_the_page() {
+    let w = world("saving", Script::Complete(vec!["Hi."]), true);
+    let mut a = app(&w);
+    let id = new_draft(&mut a, &w);
+    // The new page: Saved is the pick, the first-run line shows, no reading yet.
+    let d = a.draft_tree(Some(&w.den.display().to_string()));
+    assert_eq!(find(&d, "wb-saving").unwrap()["props"]["value"], "Saved");
+    assert!(find(&d, "wb-saving-intro").is_some());
+    send(&mut a, &id, "hello");
+    until(&mut a, "the reply", |a| idle(a, &id));
+    let t = page(&mut a, &id);
+    assert_eq!(
+        text_of(find(&t, "wb-context").unwrap()),
+        "Active context: 42K of 262K (16%)"
+    );
+    // Saved -> Private is refused and snaps back; Saved -> History only goes.
+    let out = hub(&mut a, event(&id, "wb-saving", "change", json!("Private")));
+    assert_eq!(
+        answer_of(&out)["error"]["data"]["reason"],
+        hideout_workbench::layer_page::words::SAVED_SHORT
+    );
+    let t = page(&mut a, &id);
+    assert_eq!(find(&t, "wb-saving").unwrap()["props"]["value"], "Saved");
+    assert_eq!(
+        text_of(find(&t, "wb-saving-said").unwrap()),
+        hideout_workbench::layer_page::words::SAVED_LONG
+    );
+    let out = hub(
+        &mut a,
+        event(&id, "wb-saving", "change", json!("History only")),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    let t = page(&mut a, &id);
+    assert_eq!(
+        find(&t, "wb-saving").unwrap()["props"]["value"],
+        "History only"
+    );
+    assert_eq!(
+        text_of(find(&t, "wb-saving-said").unwrap()),
+        "Saving is now History only."
+    );
+    // The pick dismissed the first-run line for good.
+    assert!(find(&t, "wb-saving-intro").is_none());
+    let d = a.draft_tree(None);
+    assert!(find(&d, "wb-saving-intro").is_none());
+}
+
+#[test]
+fn switch_off_holds_the_composer_of_an_existing_chat() {
+    let w = world("held", Script::Complete(vec!["Hi."]), true);
+    let id;
+    {
+        let mut a = app(&w);
+        id = chat(&mut a, &w, "hello", None);
+        a.shutdown();
+    }
+    std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap();
+    let mut a = app(&w);
+    // Still listed, readable, held, and sending is refused with the plan's hint.
+    let t = page(&mut a, &id);
+    let composer = find(&t, "wb-composer").unwrap();
+    assert_eq!(
+        composer["props"]["hint"],
+        hideout_workbench::layer_page::words::OFF_HINT
+    );
+    assert!(composer["props"].get("send").is_none());
+    assert_eq!(
+        text_of(find(&t, "wb-chatonly-off").unwrap()),
+        hideout_workbench::layer_page::words::OFF_LINE
+    );
+    let out = try_send(&mut a, &id, "again");
+    assert_eq!(
+        answer_of(&out)["error"]["data"]["reason"],
+        hideout_workbench::layer_page::words::OFF_HINT
+    );
+    // A new conversation is the old kind again.
+    let d = a.draft_tree(Some(&w.den.display().to_string()));
+    assert!(find(&d, "wb-saving").is_none());
+}
+
+#[test]
+fn the_switch_is_saved_and_moves_nothing() {
+    let w = world("toggle", Script::Complete(vec!["x"]), false);
+    let mut a = app_plain(&w);
+    let out = hub(
+        &mut a,
+        event_on_page(hideout_workbench::layer_page::SWITCH, "change", json!(true)),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    assert!(hideout_workbench::layer::switch_on(&w.data));
+    let tree = a.page_tree();
+    assert_eq!(
+        find(&tree, "wb-engine-chatonly").unwrap()["props"]["value"],
+        true
+    );
+    assert_eq!(
+        text_of(find(&tree, "wb-engine-chatonly-help").unwrap()),
+        hideout_workbench::layer_page::words::SWITCH_ON
+    );
+    // Still no database: turning it on makes none.
+    assert!(!w.data.join("converse").exists());
+    let d = a.draft_tree(None);
+    assert!(find(&d, "wb-saving").is_some());
+}
+
+fn event_on_page(node: &str, kind: &str, value: Value) -> Value {
+    call(
+        "ui.event",
+        json!({"panel": PANEL, "node": node, "kind": kind, "value": value}),
+    )
+}

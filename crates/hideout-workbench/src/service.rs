@@ -47,6 +47,7 @@
 
 mod engines;
 mod handler;
+mod layer;
 mod outcome;
 mod pictures;
 mod undo;
@@ -353,6 +354,8 @@ struct Draft {
     /// (G2a) Which local model it asks for (a `[[role]]` id): the last pick, or the user's pick on
     /// this page. None where the data has no roles.
     role: Option<String>,
+    /// (#2123 L3d) How a chat-only conversation made from it is saved.
+    saving: crate::layer::Pick,
 }
 
 /// What the app knows of its engine and route, for the words and the index.
@@ -584,6 +587,16 @@ pub struct Service {
     gen_world: Option<generate::draft::World>,
     /// (G4f) The Engines block "Pictures and videos on this PC".
     maker: crate::maker::Maker,
+    /// (#2123 L3d) Chat-only conversations: the conversation layer's state.
+    layer: crate::layer::Layer,
+    /// (#2123 L3d) The first-run line was dismissed this run (the settings file keeps it).
+    intro_hidden: bool,
+    /// (#2123 L3d) The route's quiet note for a chat-only conversation's reply.
+    layer_notes: HashMap<String, String>,
+    /// (#2123 L3d) Requests waiting for the first answer about Gaming mode.
+    deferred_layer: Vec<crate::layer::Job>,
+    /// (#2123 L3d) The limits of one streamed request (tests make them short).
+    stream_limits: crate::route_local::http::StreamLimits,
 }
 
 /// How long a swap waits for the app's loop to close the idle engines (one event, one limit).
@@ -871,6 +884,8 @@ impl Service {
             .map(|e| e.folder.clone());
         let (tx, rx) = mpsc::channel();
         let undo_root = store.dir().join(crate::undo::FOLDER);
+        let store_dir = store.dir().to_path_buf();
+        let store_dir = store_dir.as_path();
         let mut generate = Generate::shipped(store.dir(), store.writable());
         generate.attach(tx.clone());
         let mut library = crate::library::Library::shipped();
@@ -963,6 +978,15 @@ impl Service {
             library,
             gen_world: None,
             maker,
+            layer: {
+                let mut layer = crate::layer::Layer::new(store_dir);
+                layer.read();
+                layer
+            },
+            intro_hidden: false,
+            layer_notes: HashMap::new(),
+            deferred_layer: Vec::new(),
+            stream_limits: Default::default(),
         }
     }
 
@@ -1353,11 +1377,12 @@ impl Service {
             .values()
             .filter(|r| !r.key && r.engine.is_none())
             .count()
+            + self.layer.running().count()
     }
 
     /// (W3-4b) No engine of the local route runs or starts (key conversations don't count).
     fn local_runners_none(&self) -> bool {
-        self.runners.values().all(|r| r.key)
+        self.runners.values().all(|r| r.key) && self.layer.running().next().is_none()
     }
 
     /// (W3-4b) The messages waiting for room that run on this PC.
@@ -1599,7 +1624,7 @@ impl Service {
     /// The Workbench page: its heading, states B (no conversations) and C (some), and the
     /// Engines section.
     pub fn page_tree(&self) -> Value {
-        let n = self.store.entries().len();
+        let n = self.store.entries().len() + self.layer.rows().len();
         let mut kids = vec![heading("wb-heading", 1, words::HEADING)];
         // With an unfinished copy the folder note says it all (one line, not two).
         let line = self
@@ -1645,6 +1670,7 @@ impl Service {
             kids.push(node("label", "wb-lead", json!({"text": words::OPEN_ONE})));
         }
         kids.extend(self.delete_lines());
+        kids.extend(self.layer_lines());
         kids.extend(self.earlier.lines(DELETE_STATUS));
         let sleep = self.sleep_setting();
         let view = sleep.as_ref().map(|setting| crate::engines::SleepView {
@@ -1677,6 +1703,11 @@ impl Service {
         );
         // (W3-4a) The API-key block: after the local rows, before Long conversations.
         if let Some(rows) = engines["children"].as_array_mut() {
+            // (#2123 L3d) The chat-only switch, right under the memory row.
+            rows.extend(crate::layer_page::switch_rows(
+                self.chat_only_on(),
+                self.layer.health() == crate::layer::Health::Newer,
+            ));
             rows.extend(self.key.rows());
             // (G4f) The picture and video maker: the last row of the section.
             let around = crate::maker::Around {
@@ -2139,6 +2170,10 @@ impl Service {
             let action = Some(self.delete_action(e, &title));
             add(&e.folder, e.last_active, self.row(&e.id, title, action));
         }
+        // (#2123 L3d) Chat-only conversations: one list, two homes, merged here in memory.
+        for r in self.layer.rows() {
+            add(&r.folder, r.last_active, self.layer_row(&r));
+        }
         // A draft has nothing to delete: closing its page drops it.
         for (id, d) in &self.drafts {
             if let Some(folder) = &d.folder {
@@ -2240,7 +2275,12 @@ impl Service {
     /// (W3-4b) Draft `id`'s page, as it is now.
     fn draft_page(&self, id: &str) -> Option<Value> {
         let d = self.drafts.get(id)?;
-        Some(self.draft_tree_role(d.folder.as_deref(), self.draft_route(d), self.draft_role(d)))
+        Some(self.draft_tree_pick(
+            d.folder.as_deref(),
+            self.draft_route(d),
+            self.draft_role(d),
+            d.saving,
+        ))
     }
 
     /// (W3-4b) Every draft's page again (the key came or went, or the local route's line moved).
@@ -2263,6 +2303,18 @@ impl Service {
     /// [`Service::draft_tree_for`] with the local role asked for (G2a): two or more local
     /// options make the choice even with no key saved, and a note (N3) under it.
     fn draft_tree_role(&self, folder: Option<&str>, route: Route, role: Option<String>) -> Value {
+        self.draft_tree_pick(folder, route, role, crate::layer::Pick::Saved)
+    }
+
+    /// [`Service::draft_tree_role`] with how a chat-only conversation made from it is saved.
+    fn draft_tree_pick(
+        &self,
+        folder: Option<&str>,
+        route: Route,
+        role: Option<String>,
+        saving: crate::layer::Pick,
+    ) -> Value {
+        let chat_only = self.layer_wanted(route);
         let model = shown(&self.engine.model_name, 120);
         let on_key = route == Route::Key && self.key.has_key();
         let folder_words = match folder {
@@ -2325,6 +2377,27 @@ impl Service {
                 ));
             }
             kids.extend(self.warm_line_for(role.as_deref(), true));
+        }
+        if chat_only {
+            // (#2123 L3d) Chat only: the model's own name, the note, Saving, then the composer.
+            let named = shown(&self.role_model_name(&role), 120);
+            kids.extend(crate::layer_page::draft_rows(
+                &crate::layer_page::DraftView {
+                    model: &named,
+                    folder,
+                    pick: saving,
+                    intro: self.intro_visible(),
+                    drive: self.layer.drive(),
+                },
+            ));
+            kids.push(node(
+                "text_input",
+                COMPOSER,
+                json!({"label": words::MESSAGE,
+                       "hint": crate::layer_page::words::hint(&named), "multiline": true,
+                       "send": words::SEND, "home": true, "activity": true}),
+            ));
+            return with_children(node("column", "wb-new", json!({})), kids);
         }
         kids.extend([
             node("label", "wb-asks", json!({"text": words::ASKS})),
@@ -2448,6 +2521,7 @@ impl Service {
                 created: store::now_ms(),
                 route,
                 role,
+                saving: crate::layer::Pick::Saved,
             },
         );
         self.visible.insert(id.clone());
@@ -2476,7 +2550,9 @@ impl Service {
     /// Conversation `id`'s page changed: its tree goes now, or when the patch rate allows (at
     /// most one a page per [`PAGE_EVERY`]). Only open pages get trees.
     fn touch_page(&mut self, id: &str) {
-        if !self.visible.contains(id) || !self.convs.contains_key(id) {
+        if !self.visible.contains(id)
+            || !(self.convs.contains_key(id) || self.layer.chat(id).is_some())
+        {
             return;
         }
         let now = Instant::now();
@@ -2489,6 +2565,10 @@ impl Service {
     }
 
     fn send_page(&mut self, id: &str) {
+        if self.layer.chat(id).is_some() {
+            self.layer_page_now(id);
+            return;
+        }
         self.sync_turn_words(id);
         let (Some(c), Some(e)) = (self.convs.get(id), self.store.get(id)) else {
             return;
@@ -2806,6 +2886,10 @@ impl Service {
         if let Some(draft) = self.drafts.get(id).cloned() {
             return self.submit_draft(id, text, draft, &prompt);
         }
+        // (#2123 L3d) A chat-only conversation: the conversation layer, never the helper.
+        if self.layer.has(id) {
+            return self.layer_submit(id, text);
+        }
         let Some(mut entry) = self.store.get(id).cloned() else {
             return Err(gone());
         };
@@ -2862,6 +2946,10 @@ impl Service {
         prompt: &Value,
     ) -> Result<Value, RpcError> {
         let route = self.draft_route(&draft);
+        // (#2123 L3d) With the switch on, a new conversation on this PC is chat only.
+        if self.layer_wanted(route) {
+            return self.submit_layer_draft(id, text, draft);
+        }
         let draft_role = self.draft_role(&draft);
         let Some(folder) = draft.folder else {
             return Err(refused(words::NO_FOLDER));
@@ -3627,6 +3715,7 @@ impl Service {
                     self.changed(&id);
                 }
             }
+            Input::Layer { id, gen, say } => self.layer_input(&id, gen, say),
             Input::Started { id, gen, result } => self.started(&id, gen, result),
             Input::Reloaded {
                 id,
@@ -4320,6 +4409,8 @@ impl Service {
                 self.close_engine(&id);
             }
             if held {
+                // (#2123 L3d) A chat-only reply that streams ends; Retry waits for the hold.
+                self.layer_hold();
                 // A reply with the user's own key doesn't hold the model: only local ones count.
                 let working = self.runners.iter().any(|(id, r)| {
                     !r.key
@@ -4343,6 +4434,7 @@ impl Service {
     pub fn shutdown(&mut self) {
         // The hub is gone: its answers to a key read never come.
         self.key_waits.clear();
+        self.layer.stop_all();
         let engines: Vec<_> = self
             .runners
             .drain()
@@ -4448,6 +4540,10 @@ impl Service {
             self.forget_page(&id);
             self.gone(&id);
             return Ok(json!({}));
+        }
+        // (#2123 L3d) A chat-only conversation: the layer's tombstone, then its purge.
+        if self.store.get(&id).is_none() && self.layer.has(&id) {
+            return self.layer_delete(&id);
         }
         let Some(entry) = self.store.get(&id).cloned() else {
             // Already gone (a second press, another way): its tabs close all the same.
@@ -4848,6 +4944,9 @@ impl Service {
             for (setup, job) in std::mem::take(&mut self.deferred_starts) {
                 self.begin_start(setup, job, None);
             }
+            for job in std::mem::take(&mut self.deferred_layer) {
+                self.begin_layer(job);
+            }
             return;
         }
         // (W3-4b) A key start's read: the key goes to that start and nowhere else.
@@ -4969,6 +5068,18 @@ impl Service {
     #[doc(hidden)]
     pub fn picture_cache_len(&self) -> usize {
         self.pictures.cache.len()
+    }
+
+    /// (#2123 L3d) The conversation layer, for tests.
+    #[doc(hidden)]
+    pub fn layer(&self) -> &crate::layer::Layer {
+        &self.layer
+    }
+
+    /// (#2123 L3d) Shorter limits on a streamed request (for tests).
+    #[doc(hidden)]
+    pub fn set_stream_limits(&mut self, limits: crate::route_local::http::StreamLimits) {
+        self.stream_limits = limits;
     }
 
     /// Everything held for child `id`'s page goes.
@@ -5243,6 +5354,10 @@ impl Service {
     /// A control of child page `id` was used.
     fn child_event(&mut self, id: &str, event: &UiEvent) -> Result<Value, RpcError> {
         let id = id.to_string();
+        // (#2123 L3d) Saving, the first-run line, Stop and Retry of a chat-only conversation.
+        if let Some(r) = self.layer_child_event(&id, event) {
+            return r;
+        }
         match (event.node.as_str(), event.kind.as_str()) {
             ("wb-pick", "picked") => self.picked(&id, &event.value),
             (keyroute::CHOICE, "change") => self.route_picked(&id, &event.value),

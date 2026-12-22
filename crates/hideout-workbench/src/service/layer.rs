@@ -1,0 +1,467 @@
+//! Chat-only conversations in the app's loop (#2123 L3d): the Engines switch, a new conversation's
+//! Saving choice, send, stream, Stop, Retry, delete, and the list rows. The state is
+//! [`crate::layer`], the words and the page [`crate::layer_page`]; this connects them to the
+//! hub's calls and the local route's readiness. Nothing here starts the helper program.
+
+use super::*;
+use crate::layer::{self, Deleted, Outcome, Pick};
+use crate::layer_page::{self as page, words as lw};
+
+impl Service {
+    /// Whether the switch is on, as the settings file says now.
+    pub(super) fn chat_only_on(&self) -> bool {
+        layer::switch_on(self.store.dir())
+    }
+
+    /// Whether a new conversation on `route` is a chat-only one: the switch is on, it runs on
+    /// this PC, nothing keeps the data folder from being written, and the layer's data is
+    /// readable (one written by a newer Hideout is left alone).
+    pub(super) fn layer_wanted(&self, route: Route) -> bool {
+        route == Route::Local
+            && !self.unfinished()
+            && self.layer.health() == layer::Health::Ok
+            && self.chat_only_on()
+    }
+
+    pub(super) fn intro_visible(&self) -> bool {
+        !self.intro_hidden && !layer::intro_seen(self.store.dir())
+    }
+
+    /// The first-run line goes for good (a press of Got it, or any pick in Saving). A save that
+    /// fails only means it shows again next time.
+    fn intro_done(&mut self) {
+        if self.intro_hidden {
+            return;
+        }
+        self.intro_hidden = true;
+        let dir = self.store.dir().to_path_buf();
+        let id = self.engine.id.clone();
+        if !self.unfinished() {
+            let _ =
+                crate::settings::save(&dir, &id, |t| layer::edit_flag(layer::INTRO_KEY, true, t));
+        }
+    }
+
+    /// The Engines switch changed. Nothing is moved, converted or deleted either way.
+    pub(super) fn chatonly_changed(&mut self, value: &Value) -> Result<Value, RpcError> {
+        let Some(on) = value.as_bool() else {
+            self.page_changed();
+            return Err(refused(crate::long::STALE));
+        };
+        let done = self.save_setting(|t| layer::edit_flag(layer::SWITCH_KEY, on, t))?;
+        // Drafts and open pages show the new state at once.
+        self.redraw_drafts();
+        let ids: Vec<String> = self
+            .visible
+            .iter()
+            .filter(|id| self.layer.chat(id).is_some())
+            .cloned()
+            .collect();
+        for id in ids {
+            self.layer_page_now(&id);
+        }
+        Ok(done)
+    }
+
+    /// The Saving pick on a draft: nothing is written until the first message.
+    fn draft_saving(&mut self, id: &str, value: &Value) -> Result<Value, RpcError> {
+        let Some(pick) = value.as_str().and_then(Pick::parse) else {
+            self.redraw_drafts();
+            return Err(refused(crate::long::STALE));
+        };
+        if let Some(d) = self.drafts.get_mut(id) {
+            d.saving = pick;
+        }
+        self.intro_done();
+        self.redraw_drafts();
+        Ok(json!({}))
+    }
+
+    /// The Saving pick on a conversation: the layer's rules decide.
+    fn chat_saving(&mut self, id: &str, value: &Value) -> Result<Value, RpcError> {
+        let Some(pick) = value.as_str().and_then(Pick::parse) else {
+            self.layer_page_now(id);
+            return Err(refused(crate::long::STALE));
+        };
+        self.intro_done();
+        let r = self.layer.pick(id, pick);
+        match r {
+            Ok(said) => {
+                if let Some(c) = self.layer.chat_mut(id) {
+                    c.said = said.map(|p| (lw::saving_now(p), false));
+                }
+                self.layer_page_now(id);
+                Ok(json!({}))
+            }
+            Err(refusal) => {
+                if let Some(c) = self.layer.chat_mut(id) {
+                    c.said = Some((refusal.long.to_string(), true));
+                }
+                // The choice snaps back: the page is drawn as it is, with the long line.
+                self.layer_page_now(id);
+                Err(refused(refusal.short))
+            }
+        }
+    }
+
+    /// A control of a new conversation's or a chat-only conversation's page that is the layer's.
+    /// `None`: not a layer control.
+    pub(super) fn layer_child_event(
+        &mut self,
+        id: &str,
+        event: &UiEvent,
+    ) -> Option<Result<Value, RpcError>> {
+        let draft = self.drafts.contains_key(id);
+        let chat = self.layer.has(id);
+        let node = event.node.as_str();
+        match (node, event.kind.as_str()) {
+            (page::SAVING, "change") if draft => Some(self.draft_saving(id, &event.value)),
+            (page::SAVING, "change") if chat => {
+                let _ = self.layer.open(id);
+                Some(self.chat_saving(id, &event.value))
+            }
+            (page::INTRO_CHANGE | page::INTRO_GOT_IT, "click") if draft || chat => {
+                self.intro_done();
+                if draft {
+                    self.redraw_drafts();
+                } else {
+                    self.layer_page_now(id);
+                }
+                Some(Ok(json!({})))
+            }
+            ("wb-stop", "click") if chat => {
+                self.layer.stop(id);
+                self.layer_page_now(id);
+                Some(Ok(json!({})))
+            }
+            (n, "click") if chat => {
+                let turn = n
+                    .strip_prefix('t')
+                    .and_then(|r| r.strip_suffix("-retry"))
+                    .and_then(|t| t.parse::<usize>().ok())?;
+                let _ = turn;
+                Some(self.layer_retry(id))
+            }
+            _ => None,
+        }
+    }
+
+    /// A new conversation's first message, chat only: the layer makes the conversation (the
+    /// first thing written is that message), then the request goes.
+    pub(super) fn submit_layer_draft(
+        &mut self,
+        id: &str,
+        text: &str,
+        draft: Draft,
+    ) -> Result<Value, RpcError> {
+        let Some(folder) = draft.folder.clone() else {
+            return Err(refused(words::NO_FOLDER));
+        };
+        if !Path::new(&folder).is_dir() {
+            return Err(refused(&words::folder_gone(&shown(&folder, 200))));
+        }
+        let role = self.draft_role(&draft);
+        let model = self.role_model_name(&role);
+        self.layer.ensure_read();
+        self.layer
+            .make(id, draft.saving, &folder, &model, role, store::now_ms());
+        self.drafts.remove(id);
+        self.last_folder = Some(folder);
+        self.visible.insert(id.into());
+        let r = self.layer_submit(id, text);
+        self.list();
+        self.page_changed();
+        r
+    }
+
+    /// Send on a chat-only conversation.
+    pub(super) fn layer_submit(&mut self, id: &str, text: &str) -> Result<Value, RpcError> {
+        if self.layer.open(id).is_err() {
+            return Err(refused(words::CANT_READ));
+        }
+        if !self.chat_only_on() {
+            return Err(refused(lw::OFF_HINT));
+        }
+        let (unknown, running) = self
+            .layer
+            .chat(id)
+            .map_or((false, false), |c| (c.pick().is_none(), c.running()));
+        if unknown {
+            return Err(refused(lw::UNKNOWN_HINT));
+        }
+        if running {
+            return Err(refused(lw::BUSY));
+        }
+        let plan = match self.layer.begin(id, text, store::now_ms()) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("workbench: a chat-only message wasn't taken: {e}");
+                return Err(refused(words::NOT_SAVED));
+            }
+        };
+        self.layer_go(id, plan);
+        self.list();
+        Ok(json!({}))
+    }
+
+    fn layer_retry(&mut self, id: &str) -> Result<Value, RpcError> {
+        if !self.chat_only_on() {
+            return Err(refused(lw::OFF_HINT));
+        }
+        if self.layer.chat(id).is_some_and(layer::Chat::running) {
+            return Err(refused(lw::BUSY));
+        }
+        let plan = self
+            .layer
+            .again(id)
+            .map_err(|_| refused(words::NOT_RUNNING))?;
+        self.layer_go(id, plan);
+        self.list();
+        Ok(json!({}))
+    }
+
+    /// The request goes: the route is made ready on its own thread, then one streamed request.
+    fn layer_go(&mut self, id: &str, plan: layer::Plan) {
+        let Some(setup) = self.setup.clone() else {
+            // No live side: recorded only.
+            self.layer_changed(id);
+            return;
+        };
+        let Some((gen, stop)) = self.layer.run_begins(id) else {
+            return;
+        };
+        let role = self.layer.chat(id).and_then(|c| c.role.clone());
+        self.start_roles.insert(id.to_string(), role.clone());
+        self.claims.fetch_add(1, Ordering::SeqCst);
+        self.sync_holds();
+        let job = layer::Job {
+            id: id.to_string(),
+            gen,
+            graph: plan.graph,
+            refs: plan.refs,
+            setup,
+            warm: self.warm().cloned(),
+            memory: self.default_memory(),
+            role,
+            reserved: self.reserved,
+            stop,
+            limits: self.stream_limits,
+        };
+        if self.gaming_get.is_some() {
+            self.deferred_layer.push(job);
+        } else {
+            self.begin_layer(job);
+        }
+        self.mark(id, RowMark::Working);
+        self.layer_changed(id);
+    }
+
+    /// Starts the request, or, with Gaming mode on, nothing is loaded or sent: it fails with
+    /// Gaming mode's words and Retry.
+    pub(super) fn begin_layer(&mut self, job: layer::Job) {
+        if self.gaming {
+            let _ = self.tx.send(Input::Layer {
+                id: job.id.clone(),
+                gen: job.gen,
+                say: layer::Say::Ended(layer::Ended::Failed(Failure::Gaming)),
+            });
+            return;
+        }
+        layer::start(job, self.tx.clone());
+    }
+
+    /// A thread of a request said something.
+    pub(super) fn layer_input(&mut self, id: &str, gen: u64, say: layer::Say) {
+        let prepared = matches!(say, layer::Say::Prepared { .. });
+        if !self.layer.current(id, gen) {
+            // Stopped, deleted or replaced meanwhile: a turn it counted on the model is given back.
+            if prepared {
+                if let Some(w) = self.warm().cloned() {
+                    w.turn_ended_for(self.role_of(id).as_deref());
+                }
+            }
+            return;
+        }
+        if prepared {
+            // The route's wait counted a turn on the warm-up's model: it is this conversation's
+            // until its reply ends.
+            if let Some(w) = self.warm().cloned() {
+                let role = self.role_of(id);
+                if self.count_turn(id).is_none() {
+                    w.turn_ended_for(role.as_deref());
+                }
+            }
+        }
+        match self.layer.said(id, gen, say) {
+            Outcome::Stale => {}
+            Outcome::Redraw => self.layer_changed(id),
+            Outcome::Prepared { note, short } => {
+                self.layer_notes.remove(id);
+                let line = [note, short]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !line.is_empty() {
+                    self.layer_notes.insert(id.to_string(), line);
+                }
+                self.layer_changed(id);
+            }
+            Outcome::Ended => {
+                self.warm_turn_ended(id);
+                self.mark(id, RowMark::None);
+                self.layer_changed(id);
+                self.next_in_room();
+            }
+        }
+    }
+
+    /// The page of chat-only conversation `id`, as it is now.
+    pub(super) fn layer_tree(&self, id: &str) -> Option<Value> {
+        let chat = self.layer.chat(id)?;
+        let note = self.layer_notes.get(id).map(String::as_str);
+        Some(page::tree(&page::View {
+            chat,
+            on: self.chat_only_on(),
+            intro: self.chat_only_on() && self.intro_visible(),
+            note,
+        }))
+    }
+
+    pub(super) fn layer_title(&self, id: &str) -> String {
+        let t = self.layer.chat(id).map_or(String::new(), |c| {
+            shown(c.title.lines().next().unwrap_or_default(), TITLE_CHARS)
+        });
+        if t.is_empty() {
+            words::NEW.into()
+        } else {
+            t
+        }
+    }
+
+    /// The page is drawn now (a press's answer shows at once).
+    pub(super) fn layer_page_now(&mut self, id: &str) {
+        if let Some(tree) = self.layer_tree(id) {
+            let title = self.layer_title(id);
+            self.set_page(id, title, tree);
+        }
+    }
+
+    /// The page changed (a streamed word): it goes at the patch rate, and only if it is open.
+    pub(super) fn layer_changed(&mut self, id: &str) {
+        self.touch_page(id);
+    }
+
+    /// `ui.child.open` of a chat-only conversation.
+    pub(super) fn layer_open(&mut self, id: &str) -> Result<ChildOpened, RpcError> {
+        if self.layer.open(id).is_err() {
+            return Err(gone());
+        }
+        self.visible.insert(id.to_string());
+        let tree = self.layer_tree(id).ok_or_else(gone)?;
+        self.sent_at.insert(id.to_string(), Instant::now());
+        self.held.remove(id);
+        Ok(ChildOpened {
+            child: None,
+            title: self.layer_title(id),
+            tree,
+        })
+    }
+
+    /// The row of a chat-only conversation in the list.
+    pub(super) fn layer_row(&self, r: &layer::Row) -> ChildRow {
+        let title = {
+            let t = shown(r.title.lines().next().unwrap_or_default(), TITLE_CHARS);
+            if t.is_empty() {
+                words::NEW.to_string()
+            } else {
+                t
+            }
+        };
+        let (ask, confirm) = if r.private {
+            (
+                lw::ask_private(&title),
+                lw::DELETE_CONFIRM_PRIVATE.to_string(),
+            )
+        } else {
+            (lw::ask_saved(&title), words::DELETE_FOREVER.to_string())
+        };
+        let action = Some(RowAction {
+            label: words::DELETE.into(),
+            ask,
+            confirm,
+        });
+        let mut row = self.row(&r.id, title, action);
+        if row.said.is_none() {
+            row.said = Some(if r.private {
+                lw::ROW_NOTE_PRIVATE.to_string()
+            } else {
+                lw::ROW_NOTE.to_string()
+            });
+        }
+        row
+    }
+
+    /// Delete forever on a chat-only conversation (the hub's confirm was pressed): the
+    /// tombstone first, so it leaves the list at once, then the purge.
+    pub(super) fn layer_delete(&mut self, id: &str) -> Result<Value, RpcError> {
+        let title = self.layer_title_any(id);
+        self.layer.ensure_read();
+        match self.layer.delete(id) {
+            Deleted::Done(t) => {
+                self.delete_status = Some((words::deleted(&shown(&t, TITLE_CHARS)), "neutral"));
+            }
+            Deleted::Owed(_) => {
+                self.delete_status = None;
+            }
+            Deleted::Failed => return Err(refused(lw::DELETE_FAILED)),
+            Deleted::Unknown => {
+                self.delete_status = Some((words::deleted(&title), "neutral"));
+            }
+        }
+        self.warm_turn_ended(id);
+        self.forget_page(id);
+        self.layer_notes.remove(id);
+        self.gone(id);
+        self.page_changed();
+        Ok(json!({}))
+    }
+
+    fn layer_title_any(&self, id: &str) -> String {
+        let t = self.layer.rows().into_iter().find(|r| r.id == id);
+        let t = t.map_or(String::new(), |r| {
+            shown(r.title.lines().next().unwrap_or_default(), TITLE_CHARS)
+        });
+        if t.is_empty() {
+            words::NEW.into()
+        } else {
+            t
+        }
+    }
+
+    /// Try again, on a conversation deleted whose saved messages are still on this PC.
+    pub(super) fn layer_try_again(&mut self, node: &str) -> Result<Value, RpcError> {
+        let Some(id) = page::owed_of(node).map(str::to_string) else {
+            return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
+        };
+        match self.layer.retry(&id) {
+            Deleted::Done(t) => {
+                self.delete_status = Some((lw::removed(&shown(&t, TITLE_CHARS)), "neutral"));
+            }
+            Deleted::Owed(_) => self.delete_status = None,
+            _ => {}
+        }
+        self.page_changed();
+        Ok(json!({}))
+    }
+
+    /// The Workbench page's lines for saved messages still owed a purge.
+    pub(super) fn layer_lines(&self) -> Vec<Value> {
+        page::owed_rows(self.layer.owed(), None)
+    }
+
+    /// Gaming mode or the reservation began: the replies that run end, and Retry waits for it.
+    pub(super) fn layer_hold(&mut self) {
+        self.layer.hold();
+    }
+}
