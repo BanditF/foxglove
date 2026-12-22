@@ -359,7 +359,7 @@ const MAX_HEAD: usize = 64 * 1024;
 const MAX_ERROR_BODY: usize = 64 * 1024;
 
 /// Why a streamed chat request produced no turn. A stream that starts and then breaks is not
-/// one of these: it is a turn that is `Incomplete`.
+/// one of these: its turn is `Incomplete` (or `Complete` when it had already finished).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamError {
     /// The address is not loopback http (the converse endpoint's own refusal), or the request
@@ -415,6 +415,8 @@ struct Body<'a> {
     frame: Frame,
     finished: bool,
     ended: Option<Ended>,
+    /// A framing error found after data that was already decoded: the data goes out first.
+    deferred: Option<Ended>,
     wire: usize,
     limits: StreamLimits,
     call_end: Instant,
@@ -526,9 +528,18 @@ impl Iterator for Body<'_> {
             if self.ended.is_some() {
                 return None;
             }
+            if let Some(why) = self.deferred.take() {
+                self.ended = Some(why);
+                return Some(Err(()));
+            }
             let mut out = Vec::new();
             if let Err(why) = self.decode(&mut out) {
-                self.ended = Some(why);
+                if out.is_empty() {
+                    self.ended = Some(why);
+                } else {
+                    self.deferred = Some(why);
+                    return Some(Ok(out));
+                }
                 return Some(Err(()));
             }
             if !out.is_empty() {
@@ -586,9 +597,12 @@ impl Iterator for Body<'_> {
 /// reader. Loopback only (the converse endpoint's own refusal rules), no proxy, no name lookup,
 /// no key, no redirect, no retry; every wait is bounded by `limits`.
 ///
-/// - `Ok(Some(turn))`: the stream was read to its end. A stream that was cut, timed out, went
-///   over [`StreamLimits::max_body`] or carried an error is an `Incomplete` turn, never a
-///   complete one.
+/// - `Ok(Some(turn))`: the stream was read to its end. The converse rule decides the verdict: a
+///   turn is `Complete` once the provider has said why it stopped (a `finish_reason`), even if
+///   the connection then closes, times out or breaks its framing before `[DONE]`; its text is
+///   intact. A stream cut, timed out or broken before that, or one that carried an error, is
+///   `Incomplete`, never complete. A response over [`StreamLimits::max_body`] is always
+///   `Incomplete` (`Failed(TooLarge)`), even after a finish.
 /// - `Ok(None)`: `keep_going` said stop. The connection is dropped and nothing is recorded.
 ///   It is asked before every read and about every [`POLL`], so a quiet server is left in
 ///   well under a second.
@@ -613,23 +627,39 @@ pub fn post_chat_stream(
         TcpStream::connect_timeout(&endpoint.socket_addr(), limits.connect.min(limits.total))
             .map_err(|_| StreamError::NoAnswer)?;
     let _ = s.set_nodelay(true);
-    s.set_write_timeout(Some(limits.connect.max(Duration::from_millis(1))))
-        .map_err(|_| StreamError::NoAnswer)?;
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         endpoint.chat_path(),
         endpoint.host_header(),
         body.len()
     );
-    s.write_all(req.as_bytes())
-        .and_then(|_| s.write_all(body.as_bytes()))
-        .map_err(|e| {
-            if timed_out(&e) {
-                StreamError::Timeout
-            } else {
-                StreamError::NoAnswer
+    // Sent in pieces: the cancel flag and the total limit are looked at between them, and a
+    // server that stops reading ends the call after `connect` without progress.
+    let mut last_progress = Instant::now();
+    for part in [req.as_bytes(), body.as_bytes()] {
+        let mut sent = 0;
+        while sent < part.len() {
+            if !keep_going() {
+                return Ok(None);
             }
-        })?;
+            let now = Instant::now();
+            if now >= call_end || now.duration_since(last_progress) >= limits.connect {
+                return Err(StreamError::Timeout);
+            }
+            s.set_write_timeout(Some(POLL.min(call_end - now)))
+                .map_err(|_| StreamError::NoAnswer)?;
+            let end = (sent + 16 * 1024).min(part.len());
+            match s.write(&part[sent..end]) {
+                Ok(0) => return Err(StreamError::NoAnswer),
+                Ok(n) => {
+                    sent += n;
+                    last_progress = Instant::now();
+                }
+                Err(e) if timed_out(&e) => {}
+                Err(_) => return Err(StreamError::NoAnswer),
+            }
+        }
+    }
 
     // The head.
     let head_end = (Instant::now() + limits.first_byte).min(call_end);
@@ -677,6 +707,7 @@ pub fn post_chat_stream(
         frame,
         finished: false,
         ended: None,
+        deferred: None,
         wire: 0,
         limits,
         call_end,
@@ -1047,27 +1078,50 @@ mod tests {
 
     #[test]
     fn cancel_stops_without_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let (closed_tx, closed_rx) = mpsc::channel();
-        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let f = fake(move |s| {
-            let mut head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
-            let first = &NORMAL[..700];
-            head.extend_from_slice(format!("{:x}\r\n", first.len()).as_bytes());
-            head.extend_from_slice(first);
-            head.extend_from_slice(b"\r\n");
-            s.write_all(&head).unwrap();
-            // Then say nothing and wait for the client to drop the connection.
-            let mut b = [0u8; 16];
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let gone = matches!(s.read(&mut b), Ok(0) | Err(_));
-            closed_tx.send(gone).unwrap();
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let seen_over = over.clone();
+        let acceptor = thread::spawn(move || {
+            let mut connections = 0;
+            let mut handlers = Vec::new();
+            while !seen_over.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        connections += 1;
+                        let tx = closed_tx.clone();
+                        handlers.push(thread::spawn(move || {
+                            s.set_nonblocking(false).unwrap();
+                            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                            let mut raw = [0u8; 4096];
+                            let _ = s.read(&mut raw);
+                            let mut head =
+                                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+                            let first = &NORMAL[..700];
+                            head.extend_from_slice(format!("{:x}\r\n", first.len()).as_bytes());
+                            head.extend_from_slice(first);
+                            head.extend_from_slice(b"\r\n");
+                            s.write_all(&head).unwrap();
+                            // Then say nothing and wait for the client to drop the connection.
+                            let gone = matches!(s.read(&mut raw), Ok(0) | Err(_));
+                            tx.send(gone).unwrap();
+                        }));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            for h in handlers {
+                h.join().unwrap();
+            }
+            connections
         });
-        let _ = &accepted;
         let stop = AtomicBool::new(false);
         let mut seen = 0;
         let started = Instant::now();
         let r = post_chat_stream(
-            &f.address,
+            &address,
             "{}",
             quick(),
             |_: &StreamEvent| {
@@ -1083,7 +1137,10 @@ mod tests {
             closed_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
             "the connection was dropped"
         );
-        f.thread.join().unwrap();
+        // Room for a retry to show up, then count.
+        thread::sleep(Duration::from_millis(400));
+        over.store(true, Ordering::SeqCst);
+        assert_eq!(acceptor.join().unwrap(), 1, "no second connection");
     }
 
     #[test]
@@ -1168,7 +1225,10 @@ mod tests {
             total: Duration::from_millis(400),
             ..quick()
         };
+        let started = Instant::now();
         let t = run(&f, limits).unwrap().unwrap();
+        // The server would end the stream itself at about 2 s.
+        assert!(started.elapsed() < Duration::from_millis(1500));
         assert!(t.assistant_text().is_none());
         let _ = f.thread.join();
     }
@@ -1206,7 +1266,133 @@ mod tests {
                 .unwrap();
         });
         let t = run(&f, quick()).unwrap().unwrap();
-        assert!(t.assistant_text().is_none(), "{t:?}");
+        assert!(
+            matches!(
+                t,
+                Turn::Incomplete {
+                    why: Incomplete::Failed(AdapterError::TooLarge(_)),
+                    ..
+                }
+            ),
+            "{t:?}"
+        );
         f.thread.join().unwrap();
+    }
+
+    /// The fixture up to the end of the event that carries `finish_reason`, before usage and
+    /// `[DONE]`.
+    fn up_to_finish() -> &'static [u8] {
+        let text = std::str::from_utf8(NORMAL).unwrap();
+        let usage = text.find("\"choices\": [], \"usage\"").unwrap();
+        let at = text[..usage].rfind("data: ").unwrap();
+        &NORMAL[..at]
+    }
+
+    #[test]
+    fn a_stream_that_finished_stays_complete_when_it_then_breaks() {
+        let want = "Hello w\u{f6}rld!";
+        // Closed before [DONE], inside the next chunk's framing.
+        let cut = fake(|s| {
+            let mut out = chunked(&[up_to_finish()]);
+            out.truncate(out.len() - 5);
+            out.extend_from_slice(b"5\r\nda");
+            s.write_all(&out).unwrap();
+        });
+        // Silent after the finish until the idle limit.
+        let quiet = fake(|s| {
+            let full = chunked(&[up_to_finish()]);
+            s.write_all(&full[..full.len() - 5]).unwrap();
+            thread::sleep(Duration::from_secs(2));
+        });
+        let idle = StreamLimits {
+            idle: Duration::from_millis(300),
+            ..quick()
+        };
+        // Garbage framing after the finish.
+        let garbled = fake(|s| {
+            let mut out = chunked(&[up_to_finish()]);
+            out.truncate(out.len() - 5);
+            out.extend_from_slice(b"zz\r\n");
+            s.write_all(&out).unwrap();
+        });
+        for (f, limits) in [(&cut, quick()), (&quiet, idle), (&garbled, quick())] {
+            match run(f, limits).unwrap().unwrap() {
+                Turn::Complete { text, .. } => assert_eq!(text, want),
+                other => panic!("{other:?}"),
+            }
+        }
+        // But over the size limit it is Incomplete even after a finish.
+        let big = fake(|s| {
+            let _ = s.write_all(&chunked(&[up_to_finish()]));
+        });
+        let small = StreamLimits {
+            max_body: 256,
+            ..quick()
+        };
+        assert!(matches!(
+            run(&big, small).unwrap().unwrap(),
+            Turn::Incomplete {
+                why: Incomplete::Failed(AdapterError::TooLarge(_)),
+                ..
+            }
+        ));
+    }
+
+    /// A server that takes the connection and then does not read for a while.
+    fn stalled_server() -> (String, JoinHandle<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let t = thread::spawn(move || {
+            let (_s, _) = l.accept().unwrap();
+            thread::sleep(Duration::from_millis(2500));
+        });
+        (address, t)
+    }
+
+    fn huge_request() -> (String, StreamLimits) {
+        // Far more than the socket buffers hold, so the send blocks.
+        let body = format!("{{\"x\":\"{}\"}}", "a".repeat(96 * 1024 * 1024));
+        let limits = StreamLimits {
+            max_request: 128 * 1024 * 1024,
+            total: Duration::from_millis(600),
+            ..quick()
+        };
+        (body, limits)
+    }
+
+    #[test]
+    fn a_server_that_stops_reading_ends_the_send_by_the_total_limit() {
+        let (address, t) = stalled_server();
+        let (body, limits) = huge_request();
+        let started = Instant::now();
+        let r = post_chat_stream(&address, &body, limits, |_| {}, &|| true);
+        assert_eq!(r, Err(StreamError::Timeout));
+        assert!(started.elapsed() < Duration::from_millis(1800));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_during_the_send_leaves_at_once_and_records_nothing() {
+        let (address, t) = stalled_server();
+        let (body, limits) = huge_request();
+        let limits = StreamLimits {
+            total: Duration::from_secs(20),
+            connect: Duration::from_secs(20),
+            ..limits
+        };
+        let go = AtomicBool::new(true);
+        let started = Instant::now();
+        let r = thread::scope(|sc| {
+            sc.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                go.store(false, Ordering::SeqCst);
+            });
+            post_chat_stream(&address, &body, limits, |_| {}, &|| {
+                go.load(Ordering::SeqCst)
+            })
+        });
+        assert_eq!(r, Ok(None));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        t.join().unwrap();
     }
 }
