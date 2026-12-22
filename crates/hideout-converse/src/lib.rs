@@ -5,6 +5,7 @@
 
 pub mod convo;
 pub mod graph;
+pub mod guard;
 pub mod openai;
 pub mod scope;
 pub mod store;
