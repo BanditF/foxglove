@@ -8,7 +8,7 @@
 
 use crate::graph::{Graph, NodeId, Role};
 use crate::scope::{ResolvedScope, Scope};
-use crate::store::{Store, StoreError, DB_FILE};
+use crate::store::{ConvMeta, Store, StoreError, DB_FILE};
 use rusqlite::params;
 use std::path::{Path, PathBuf};
 
@@ -126,6 +126,9 @@ impl Recorder {
             sent: Vec::new(),
             durable: false,
         };
+        if self.capture && self.dir.join(DB_FILE).exists() && self.store()?.is_tombstoned(id)? {
+            return Err(StoreError::Tombstoned(id.to_string()));
+        }
         if self.capture && scope.captures() {
             self.store()?.connection().execute(
                 "INSERT INTO conversations (id, scope) VALUES (?1, ?2)",
@@ -147,6 +150,9 @@ impl Recorder {
         c.graph.check_parent(parent)?;
         if self.may_write(c) {
             let id = c.graph.next_id();
+            if self.store()?.is_tombstoned(&c.id)? {
+                return Err(StoreError::Tombstoned(c.id.clone()));
+            }
             self.store()?.connection().execute(
                 "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
                  VALUES (?1, 'node', ?2, ?3, ?4, ?5)",
@@ -175,6 +181,9 @@ impl Recorder {
         refs: &[NodeId],
         delivery: Delivery,
     ) -> Result<(), StoreError> {
+        if self.capture && self.dir.join(DB_FILE).exists() && self.store()?.is_tombstoned(&c.id)? {
+            return Err(StoreError::Tombstoned(c.id.clone()));
+        }
         for n in refs.iter().copied().chain([turn]) {
             if c.graph.get(n).is_none() {
                 return Err(crate::graph::GraphError::UnknownNode(n).into());
@@ -263,6 +272,9 @@ impl Recorder {
         if !self.dir.join(DB_FILE).exists() {
             return blocked("not a stored conversation");
         }
+        if self.store()?.is_tombstoned(&c.id)? {
+            return Err(StoreError::Tombstoned(c.id.clone()));
+        }
         let conn = self.store()?.connection();
         let stored: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ?1)",
@@ -292,10 +304,76 @@ impl Recorder {
         Ok(())
     }
 
+    /// Remove step of deliberate deletion (L3b): tombstone the id and drop its title and folder at
+    /// once; it no longer loads or lists, and cannot start or append again. Content rows go in
+    /// `settle` (also run when the database next opens). Does not look at the capture switch:
+    /// deleting is the user's choice. Writes nothing durable for an id that was never stored
+    /// (a Private chat, or no database file): `Ok(false)`, no tombstone row, so "Private writes
+    /// nothing durable" holds. A caller that must block an id this store never held (L3e's legacy
+    /// import) uses the legacy pending-forget record or `Store::tombstone`. `Ok(true)`: the id is
+    /// tombstoned (also when it already was).
+    pub fn remove(&mut self, id: &str) -> Result<bool, StoreError> {
+        if !self.dir.join(DB_FILE).exists() {
+            return Ok(false);
+        }
+        let store = self.store()?;
+        if store.is_tombstoned(id)? {
+            return Ok(true);
+        }
+        let stored: bool = store.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !stored {
+            return Ok(false);
+        }
+        store.tombstone(id)?;
+        Ok(true)
+    }
+
+    /// Settle step: purge the removed conversation's rows, zero the freed pages, truncate the WAL.
+    /// Idempotent; refused (`NotTombstoned`) unless `remove` ran first. `CheckpointBlocked` means
+    /// the rows are gone and only the WAL truncate was blocked by another reader: call `settle`
+    /// again to finish it (a retry only tries the truncate).
+    pub fn settle(&mut self, id: &str) -> Result<(), StoreError> {
+        if !self.dir.join(DB_FILE).exists() {
+            return Err(StoreError::NotTombstoned(id.to_string()));
+        }
+        self.store()?.purge(id)
+    }
+
+    /// Set a stored conversation's title, folder and model pin.
+    pub fn set_meta(
+        &mut self,
+        c: &Conversation,
+        title: &str,
+        folder: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if !self.may_write(c) {
+            return Err(StoreError::ScopeBlocked(
+                "conversation is not stored".into(),
+            ));
+        }
+        self.store()?.set_meta(&c.id, title, folder, model)
+    }
+
+    /// Live conversations' metadata (removed ones are never listed).
+    pub fn list(&mut self) -> Result<Vec<ConvMeta>, StoreError> {
+        if !self.capture || !self.dir.join(DB_FILE).exists() {
+            return Ok(Vec::new());
+        }
+        self.store()?.list_meta()
+    }
+
     /// Rebuild a conversation from the store. `Ok(None)` when capture is off (the layer does not
     /// touch the database then), when there is no database yet, or when the id is unknown.
     pub fn load(&mut self, id: &str) -> Result<Option<Conversation>, StoreError> {
         if !self.capture || !self.dir.join(DB_FILE).exists() {
+            return Ok(None);
+        }
+        if self.store()?.is_tombstoned(id)? {
             return Ok(None);
         }
         let conn = self.store()?.connection();
@@ -641,5 +719,364 @@ mod tests {
         drop(r);
         Store::open(&dir).unwrap().wipe().unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const MARKER: &str = "zq-3f9a1c7e-5b2d-4e60-9a84-c1d07be2f5a3";
+
+    /// Raw bytes of every file in the directory (database, -wal, -shm, anything else).
+    fn dir_bytes(dir: &Path) -> Vec<u8> {
+        let mut all = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            all.extend(std::fs::read(e.unwrap().path()).unwrap());
+        }
+        all
+    }
+
+    fn marked(r: &mut Recorder, id: &str) -> Conversation {
+        let mut c = r.start(id, None).unwrap();
+        let a = r
+            .append(&mut c, None, Role::User, &format!("hello {MARKER}"))
+            .unwrap();
+        let b = r
+            .append(&mut c, Some(a), Role::Assistant, &format!("reply {MARKER}"))
+            .unwrap();
+        r.record_sent(&mut c, b, &[a, b], Delivery::ProviderConfirmed)
+            .unwrap();
+        r.set_meta(
+            &c,
+            &format!("title {MARKER}"),
+            Some(&format!("folder {MARKER}")),
+            Some(&format!("model {MARKER}")),
+        )
+        .unwrap();
+        c
+    }
+
+    #[test]
+    fn tombstone_hides_at_once() {
+        let dir = scratch("hides");
+        let mut r = Recorder::new(&dir, true);
+        let c = marked(&mut r, "c1");
+        let keep = marked(&mut r, "c2");
+        assert_eq!(r.list().unwrap().len(), 2);
+        assert!(r.remove("c1").unwrap());
+        assert!(r.load("c1").unwrap().is_none());
+        let l = r.list().unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].id, "c2");
+        // Title and folder left the table in the same transaction; content waits for the settle.
+        let conn = r.store().unwrap().connection();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM conv_meta WHERE conversation_id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(r.load("c2").unwrap().is_some());
+        assert_eq!(c.id(), "c1");
+        assert_eq!(keep.id(), "c2");
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn purge_leaves_no_marker_in_db_wal_shm() {
+        let dir = scratch("purge-scan");
+        let mut r = Recorder::new(&dir, true);
+        marked(&mut r, "c1");
+        // Positive control: the marker is in the live files (WAL, since nothing checkpointed).
+        assert!(contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        assert!(r.remove("c1").unwrap());
+        r.settle("c1").unwrap();
+        // Scan with the connection still open (database, -wal and -shm all present), then closed.
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("-wal")), "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with("-shm")), "{names:?}");
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        let wal = std::fs::metadata(dir.join(format!("{DB_FILE}-wal"))).unwrap();
+        assert_eq!(wal.len(), 0, "WAL truncated");
+        drop(r);
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn crash_between_tombstone_and_purge_resumes_on_open() {
+        let dir = scratch("crash");
+        {
+            let mut r = Recorder::new(&dir, true);
+            marked(&mut r, "c1");
+            assert!(r.remove("c1").unwrap());
+            // Dropped without the settle: the content rows are still in the file.
+        }
+        assert!(contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        let mut r = Recorder::new(&dir, true);
+        // Any open settles it: no explicit call.
+        assert!(r.load("c1").unwrap().is_none());
+        assert_eq!(event_count(&mut r), 0);
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        drop(r);
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn purge_twice_idempotent() {
+        let dir = scratch("twice");
+        let mut r = Recorder::new(&dir, true);
+        marked(&mut r, "c1");
+        let keep = marked(&mut r, "c2");
+        assert!(r.remove("c1").unwrap());
+        assert!(r.remove("c1").unwrap());
+        r.settle("c1").unwrap();
+        r.settle("c1").unwrap();
+        let conn = r.store().unwrap().connection();
+        let t: i64 = conn
+            .query_row("SELECT count(*) FROM tombstones", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(t, 1);
+        let g: i64 = conn
+            .query_row("SELECT count(*) FROM purge_grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(g, 0, "no grant outlives a purge");
+        assert_eq!(r.load("c2").unwrap().unwrap().graph(), keep.graph());
+        // Settling an id that was never removed is refused.
+        assert!(matches!(r.settle("c2"), Err(StoreError::NotTombstoned(_))));
+        assert!(r.load("c2").unwrap().is_some());
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tombstoned_id_cannot_start_or_append() {
+        let dir = scratch("tombstoned");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = marked(&mut r, "c1");
+        assert!(r.remove("c1").unwrap());
+        // Removed but not settled: both are already refused.
+        assert!(matches!(
+            r.append(&mut c, None, Role::User, "late"),
+            Err(StoreError::Tombstoned(_))
+        ));
+        assert!(matches!(
+            r.start("c1", None),
+            Err(StoreError::Tombstoned(_))
+        ));
+        r.settle("c1").unwrap();
+        assert!(matches!(
+            r.start("c1", Some(Scope::Private)),
+            Err(StoreError::Tombstoned(_))
+        ));
+        assert!(matches!(
+            r.set_meta(&c, "t", None, None),
+            Err(StoreError::Tombstoned(_))
+        ));
+        // The database refuses it too on this crate's connections (triggers; REPLACE is refused by
+        // recursive_triggers, which every `Store` connection sets). Other connections must go
+        // through `Store`.
+        let conn = r.store().unwrap().connection();
+        assert!(conn
+            .execute("INSERT INTO conversations VALUES ('c1', 'standard')", [])
+            .is_err());
+        drop(r);
+        // And after a restart.
+        let mut r = Recorder::new(&dir, true);
+        assert!(matches!(
+            r.start("c1", None),
+            Err(StoreError::Tombstoned(_))
+        ));
+        assert!(r.load("c1").unwrap().is_none());
+        assert!(r.start("other", None).is_ok());
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebuild_after_purge_has_no_deleted_node() {
+        let dir = scratch("rebuild");
+        let mut r = Recorder::new(&dir, true);
+        marked(&mut r, "c1");
+        let keep = build(&mut r, "c2");
+        assert!(r.remove("c1").unwrap());
+        r.settle("c1").unwrap();
+        drop(r);
+        let mut r = Recorder::new(&dir, true);
+        let again = r.load("c2").unwrap().unwrap();
+        assert_eq!(again.graph(), keep.graph());
+        assert_eq!(again.sent(), keep.sent());
+        for n in 0..again.graph().len() as u64 {
+            let node = again.graph().get(n).unwrap();
+            assert!(!format!("{node:?}").contains(MARKER));
+        }
+        assert!(r.load("c1").unwrap().is_none());
+        let live: i64 = r
+            .store()
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(live as usize, keep.graph().len());
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blocked_truncate_is_best_effort_and_settle_retries() {
+        let dir = scratch("blocked");
+        let mut r = Recorder::new(&dir, true);
+        marked(&mut r, "c1");
+        assert!(r.remove("c1").unwrap());
+        // Another connection holds a read transaction on the WAL.
+        let reader = rusqlite::Connection::open(dir.join(DB_FILE)).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM events;")
+            .unwrap();
+        assert!(matches!(r.settle("c1"), Err(StoreError::CheckpointBlocked)));
+        // Rows are gone already; a fresh open does not fail and finishes nothing it cannot.
+        let n: i64 = r
+            .store()
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        let again = Store::open(&dir).unwrap();
+        drop(again);
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        r.settle("c1").unwrap();
+        let wal = std::fs::metadata(dir.join(format!("{DB_FILE}-wal"))).unwrap();
+        assert_eq!(wal.len(), 0);
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn many_overflow_conversations_leave_no_deleted_marker() {
+        let dir = scratch("stress");
+        let mut r = Recorder::new(&dir, true);
+        let m = |i: usize| format!("zq-stress-{i:04}-8c1e5a");
+        let mut keep = Vec::new();
+        for i in 0..200 {
+            let id = format!("c{i}");
+            let mut c = r.start(&id, None).unwrap();
+            let filler = "x".repeat(9000);
+            let a = r
+                .append(
+                    &mut c,
+                    None,
+                    Role::User,
+                    &format!("{} {filler} {}", m(i), m(i)),
+                )
+                .unwrap();
+            r.append(
+                &mut c,
+                Some(a),
+                Role::Assistant,
+                &format!("{filler} {}", m(i)),
+            )
+            .unwrap();
+            for v in 0..3 {
+                let t = format!("{} v{v} {}", m(i), "t".repeat(40 * (v + 1)));
+                r.set_meta(&c, &t, Some(&format!("f-{}", m(i))), Some(&m(i)))
+                    .unwrap();
+            }
+            keep.push(c);
+        }
+        let all = dir_bytes(&dir);
+        for i in 0..200 {
+            assert!(contains(&all, m(i).as_bytes()), "control {i}");
+        }
+        for i in (0..200).filter(|i| i % 2 == 0) {
+            let id = format!("c{i}");
+            assert!(r.remove(&id).unwrap());
+            r.settle(&id).unwrap();
+        }
+        let all = dir_bytes(&dir);
+        for i in 0..200 {
+            let found = contains(&all, m(i).as_bytes());
+            assert_eq!(found, i % 2 == 1, "marker {i} found={found}");
+        }
+        drop(r);
+        let all = dir_bytes(&dir);
+        for i in 0..200 {
+            assert_eq!(contains(&all, m(i).as_bytes()), i % 2 == 1, "closed {i}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sent_resolve_and_meta_refuse_a_tombstoned_id() {
+        let dir = scratch("tomb-sent");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = r.start("c1", None).unwrap();
+        let a = r.append(&mut c, None, Role::User, "hi").unwrap();
+        r.record_sent(&mut c, a, &[a], Delivery::HubSent).unwrap();
+        assert!(r.remove("c1").unwrap());
+        for settled in [false, true] {
+            if settled {
+                r.settle("c1").unwrap();
+            }
+            assert!(matches!(
+                r.record_sent(&mut c, a, &[a], Delivery::ProviderConfirmed),
+                Err(StoreError::Tombstoned(_))
+            ));
+            assert!(matches!(
+                r.resolve_scope(&mut c, Scope::HistoryOnly),
+                Err(StoreError::Tombstoned(_))
+            ));
+        }
+        // The database guards sent_delivery too (before the settle).
+        let dir2 = scratch("tomb-sent-raw");
+        let mut r2 = Recorder::new(&dir2, true);
+        let mut c2 = r2.start("d1", None).unwrap();
+        let a2 = r2.append(&mut c2, None, Role::User, "hi").unwrap();
+        r2.record_sent(&mut c2, a2, &[a2], Delivery::HubSent)
+            .unwrap();
+        assert!(r2.remove("d1").unwrap());
+        let conn = r2.store().unwrap().connection();
+        assert!(conn
+            .execute(
+                "INSERT INTO sent_delivery (sent_seq, delivery) VALUES (1, 'provider_confirmed')",
+                []
+            )
+            .is_err());
+        drop(r);
+        drop(r2);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    #[test]
+    fn remove_of_a_private_or_unknown_id_writes_nothing() {
+        let dir = scratch("remove-private");
+        let mut r = Recorder::new(&dir, true);
+        let mut p = r.start("p1", Some(Scope::Private)).unwrap();
+        r.append(&mut p, None, Role::User, &format!("secret {MARKER}"))
+            .unwrap();
+        assert!(!r.remove("p1").unwrap(), "no database file yet");
+        assert!(!dir.join(DB_FILE).exists());
+        // With a database present, an id it never stored still gets no tombstone.
+        marked(&mut r, "s1");
+        assert!(!r.remove("p1").unwrap());
+        assert!(!r.remove("never").unwrap());
+        let t: i64 = r
+            .store()
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM tombstones", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(t, 0);
+        assert!(r.remove("s1").unwrap());
+        r.settle("s1").unwrap();
+        assert!(!contains(&dir_bytes(&dir), MARKER.as_bytes()));
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
