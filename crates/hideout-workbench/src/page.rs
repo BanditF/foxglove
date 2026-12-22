@@ -530,6 +530,11 @@ pub fn failure_words_for(f: &Failure, engine: &str, key_route: bool) -> String {
             "The app hit a problem while starting {engine}, so your message wasn't sent. \
              Nothing was lost. Press Retry."
         ),
+        // (#2123 L3e e2) Only a chat-only conversation can end this way; its page says it in its
+        // own words, so this one is a plain fallback.
+        Failure::ContextFull => format!(
+            "This conversation is too long for {engine} to read at once, so your message wasn't answered. Start a new conversation."
+        ),
         Failure::Other(why) if key_route => format!(
             "{engine} stopped with an error: {}. Press Retry. If the same error comes back, start a new conversation in this folder; this one stays here to read.",
             // Masked again at the draw: an older log may hold text from before the mask.

@@ -223,6 +223,54 @@ pub fn request_from_refs(
         }
         messages.push(json!({ "role": n.role.as_str(), "content": n.text }));
     }
+    Ok(body_of(messages, opts))
+}
+
+/// (#2123 L3e e2) The request of a conversation that was copied from another kind: `intro` goes
+/// first as one system message (said to the model, never a node of the graph), then the user's
+/// messages and the replies' text in order. Messages that follow each other with the same role
+/// (a copy has lost the steps between them) are joined with a blank line, so the roles alternate
+/// as every model's template expects; replies before the first user message are left out. Text only: a tool node is refused, never sent.
+pub fn request_joined(
+    graph: &Graph,
+    refs: &[NodeId],
+    opts: &RequestOptions,
+    intro: Option<&str>,
+) -> Result<String, AdapterError> {
+    if refs.is_empty() {
+        return Err(AdapterError::EmptyRequest);
+    }
+    let mut turns: Vec<(&'static str, String)> = Vec::with_capacity(refs.len());
+    for &id in refs {
+        let n = graph.get(id).ok_or(AdapterError::UnknownNode(id))?;
+        if n.role == Role::Tool {
+            return Err(AdapterError::UnsupportedRole(id));
+        }
+        match turns.last_mut() {
+            Some((role, text)) if *role == n.role.as_str() => {
+                text.push_str("\n\n");
+                text.push_str(&n.text);
+            }
+            _ => turns.push((n.role.as_str(), n.text.clone())),
+        }
+    }
+    // A copy can begin with replies (the user's first message was an unreadable part of the
+    // original): they are left out, so the history starts with a user turn as templates expect.
+    // No text of the user is lost by it, and a request with no user turn at all keeps them.
+    if let Some(first_user) = turns.iter().position(|(r, _)| *r == "user") {
+        turns.drain(..first_user);
+    }
+    let mut messages = Vec::with_capacity(turns.len() + 1);
+    if let Some(line) = intro {
+        messages.push(json!({ "role": "system", "content": line }));
+    }
+    for (role, text) in turns {
+        messages.push(json!({ "role": role, "content": text }));
+    }
+    Ok(body_of(messages, opts))
+}
+
+fn body_of(messages: Vec<Value>, opts: &RequestOptions) -> String {
     let mut body = Map::new();
     body.insert("model".into(), json!(opts.model));
     body.insert("messages".into(), Value::Array(messages));
@@ -236,7 +284,7 @@ pub fn request_from_refs(
     if let Some(t) = opts.temperature {
         body.insert("temperature".into(), json!(t));
     }
-    Ok(Value::Object(body).to_string())
+    Value::Object(body).to_string()
 }
 
 /// The same request from a stored sent record, so a resend or a replay of a turn sends exactly
@@ -1108,6 +1156,55 @@ mod tests {
         assert_eq!(
             request_from_refs(&g, &[u2, t], &opts),
             Err(AdapterError::UnsupportedRole(t))
+        );
+    }
+
+    #[test]
+    fn a_joined_request_has_the_intro_first_and_alternating_roles() {
+        let mut g = Graph::new();
+        let u1 = g.push(None, Role::User, "one").unwrap();
+        let step = g.push(Some(u1), Role::Tool, "step\nSECRET-STEP").unwrap();
+        let a1 = g.push(Some(step), Role::Assistant, "two").unwrap();
+        let a2 = g.push(Some(a1), Role::Assistant, "two more").unwrap();
+        let u2 = g.push(Some(a2), Role::User, "three").unwrap();
+        let u3 = g.push(Some(u2), Role::User, "four").unwrap();
+        let opts = RequestOptions::new("m");
+        let body = request_joined(&g, &[u1, a1, a2, u2, u3], &opts, Some("INTRO-LINE")).unwrap();
+        assert!(!body.contains("SECRET-STEP"));
+        assert!(!body.contains("\"tools\""));
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let m = v["messages"].as_array().unwrap();
+        let shape: Vec<(&str, &str)> = m
+            .iter()
+            .map(|x| (x["role"].as_str().unwrap(), x["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("system", "INTRO-LINE"),
+                ("user", "one"),
+                ("assistant", "two\n\ntwo more"),
+                ("user", "three\n\nfour"),
+            ]
+        );
+        // Replies before the first user message are left out (no user text is lost by it).
+        let mut g2 = Graph::new();
+        let r0 = g2.push(None, Role::Assistant, "orphan").unwrap();
+        let r1 = g2.push(Some(r0), Role::Assistant, "orphan two").unwrap();
+        let v1 = g2.push(Some(r1), Role::User, "first").unwrap();
+        let lead = request_joined(&g2, &[r0, r1, v1], &opts, Some("INTRO-LINE")).unwrap();
+        assert!(!lead.contains("orphan"));
+        let m: Value = serde_json::from_str(&lead).unwrap();
+        assert_eq!(m["messages"][1]["role"], "user");
+        // With no user turn at all they are kept.
+        let only = request_joined(&g2, &[r0, r1], &opts, None).unwrap();
+        assert!(only.contains("orphan"));
+        // No intro, no system message; a tool node is refused, never sent.
+        let plain = request_joined(&g, &[u1], &opts, None).unwrap();
+        assert!(!plain.contains("system"));
+        assert_eq!(
+            request_joined(&g, &[u1, step], &opts, None),
+            Err(AdapterError::UnsupportedRole(step))
         );
     }
 
