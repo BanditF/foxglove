@@ -77,6 +77,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let mut root_lock = None;
     let mut folder_note = None;
+    // (#2123 L3e) The older folder conversations were handed over from: a delete takes the
+    // conversation's files there too.
+    let mut old_folder = None;
     let lab = source == store::Source::Lab;
     let dir = match source {
         store::Source::Lab => dir,
@@ -91,6 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Copies the old `<hub>\workbench` into the root once, before the store opens. The
             // root's lock is kept up to the store's open (no other Workbench gets in between).
             let old = store::hub_home().map(|h| h.join("workbench"));
+            old_folder = old.clone();
             let (choice, line) = hideout_workbench::migrate::choose(&dir, old.as_deref());
             if let Some(line) = line {
                 eprintln!("{ID}: {line}");
@@ -183,6 +187,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (read, write) = connect_pipe(&launch.pipe)?;
     let app = Service::live(store, Engine::claude_local(&model), &launch.instance, setup)
         .with_folder_note(folder_note)
+        .with_old_folder(old_folder)
         // (G4f) The Engines block for the picture and video maker: this PC is read when the page
         // is first in sight, never before, and nothing is downloaded or started by it.
         .with_maker(hideout_workbench::maker::Maker::shipped(dir.clone()));

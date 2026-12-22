@@ -2065,6 +2065,33 @@ fn target_keys(folder: &Path, t: &ToolCall, class: Class) -> Vec<String> {
     }
 }
 
+/// What a step's target reads as in a copied conversation's guard fact (L3e, #2123): a file
+/// change, move or delete names its normalised paths, a command its exact text; any other step
+/// its title. Text only, kept so a later build can match a step to the one it asks about again.
+pub(crate) fn import_target(folder: &Path, t: &ToolCall, class: Class) -> String {
+    match class {
+        Class::File | Class::Move | Class::Delete if !t.paths().is_empty() => t
+            .paths()
+            .iter()
+            .map(|p| key_path(folder, p))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Class::Command => t.command().unwrap_or_else(|| t.shown_title()),
+        _ => t.shown_title(),
+    }
+}
+
+/// The word a step's class has in a copied conversation's guard fact.
+pub(crate) fn import_class(class: Class) -> &'static str {
+    match class {
+        Class::File => "file",
+        Class::Move => "move",
+        Class::Delete => "delete",
+        Class::Command => "command",
+        Class::ReadOnly => "other",
+    }
+}
+
 /// Whether the result of the check settled the step: the change is there, or it was not made.
 fn settled(o: &Open, c: &Conversation) -> bool {
     matches!(

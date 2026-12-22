@@ -220,6 +220,9 @@ pub struct Conversation {
     jobs_chars: usize,
     /// Held card ticket -> its tool call id.
     tickets: HashMap<u64, String>,
+    /// (#2123 L3e) The page's rows about copying it to chat only, set by the app before each
+    /// draw. Empty (the default): the page is as it was.
+    pub copy_rows: Vec<serde_json::Value>,
 }
 
 impl Conversation {
@@ -273,6 +276,7 @@ impl Conversation {
             jobs: Vec::new(),
             jobs_chars: 0,
             tickets: HashMap::new(),
+            copy_rows: Vec::new(),
         }
     }
 

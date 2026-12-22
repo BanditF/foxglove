@@ -74,6 +74,102 @@ pub enum Kept {
         removed: Vec<PathBuf>,
         ours: bool,
     },
+    /// (#2123 L3e) A copy of the conversation list that can't be edited safely (damaged, a link,
+    /// too big) still names the conversation. It is never deleted or rewritten: Show folder.
+    ListCopy {
+        path: PathBuf,
+        removed: Vec<PathBuf>,
+        /// Which list file, and why it isn't edited.
+        what: ListNamed,
+        /// The engine's copy failed too (kept for good: Show folder): both are said.
+        other: Option<Box<Kept>>,
+    },
+}
+
+/// Which list file still names a deleted conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListFile {
+    /// A `conversations.json.broken-*` copy, set aside earlier.
+    SetAside,
+    /// The conversation list of the older folder.
+    Older,
+    /// The backup of that list.
+    Backup,
+}
+
+/// Why a list file that names a deleted conversation isn't edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamesWhy {
+    /// It can't be read as a list.
+    Damaged,
+    /// A link: never followed.
+    Link,
+    /// Too big to read.
+    TooBig,
+    /// The id is in it, but not as an entry's own: not for Hideout to guess at.
+    Elsewhere,
+}
+
+/// A list file that names a deleted conversation and was left exactly as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListNamed {
+    pub file: ListFile,
+    pub why: NamesWhy,
+}
+
+impl ListNamed {
+    /// What is wrong, as a clause ("a damaged copy of the conversation list, set aside
+    /// earlier, still names it").
+    fn clause(&self) -> &'static str {
+        use {ListFile::*, NamesWhy::*};
+        match (self.file, self.why) {
+            (SetAside, Damaged) => {
+                "a damaged copy of the conversation list, set aside earlier, still names it"
+            }
+            (SetAside, Link) => {
+                "a copy of the conversation list, set aside earlier, is a link, which Hideout \
+                 never follows, and may still name it"
+            }
+            (SetAside, TooBig) => {
+                "a copy of the conversation list, set aside earlier, is too big for Hideout to \
+                 change and may still name it"
+            }
+            (SetAside, Elsewhere) => {
+                "a copy of the conversation list, set aside earlier, names it somewhere \
+                 Hideout doesn't edit"
+            }
+            (Older, Damaged) => {
+                "the conversation list in the older folder is damaged and still names it"
+            }
+            (Older, Link) => {
+                "the conversation list in the older folder is a link, which Hideout never \
+                 follows, and may still name it"
+            }
+            (Older, TooBig) => {
+                "the conversation list in the older folder is too big for Hideout to change \
+                 and may still name it"
+            }
+            (Older, Elsewhere) => {
+                "the conversation list in the older folder names it somewhere Hideout doesn't edit"
+            }
+            (Backup, Damaged) => {
+                "the backup of the conversation list in the older folder is damaged and still \
+                 names it"
+            }
+            (Backup, Link) => {
+                "the backup of the conversation list in the older folder is a link, which \
+                 Hideout never follows, and may still name it"
+            }
+            (Backup, TooBig) => {
+                "the backup of the conversation list in the older folder is too big for \
+                 Hideout to change and may still name it"
+            }
+            (Backup, Elsewhere) => {
+                "the backup of the conversation list in the older folder names it somewhere \
+                 Hideout doesn't edit"
+            }
+        }
+    }
 }
 
 /// The one thing the user can do about a [`Kept`].
@@ -98,21 +194,25 @@ impl Kept {
     /// The path the copy stayed at (Show folder opens it).
     pub fn path(&self) -> &Path {
         match self {
-            Kept::Busy { path, .. } | Kept::NotOurs { path, .. } => path,
+            Kept::Busy { path, .. } | Kept::NotOurs { path, .. } | Kept::ListCopy { path, .. } => {
+                path
+            }
         }
     }
 
     /// What was removed before it stopped.
     pub fn removed(&self) -> &[PathBuf] {
         match self {
-            Kept::Busy { removed, .. } | Kept::NotOurs { removed, .. } => removed,
+            Kept::Busy { removed, .. }
+            | Kept::NotOurs { removed, .. }
+            | Kept::ListCopy { removed, .. } => removed,
         }
     }
 
     pub fn action(&self) -> KeptAction {
         match self {
             Kept::Busy { .. } => KeptAction::TryAgain,
-            Kept::NotOurs { .. } => KeptAction::ShowFolder,
+            Kept::NotOurs { .. } | Kept::ListCopy { .. } => KeptAction::ShowFolder,
         }
     }
 
@@ -137,6 +237,16 @@ impl Kept {
                     "\"{title}\" is deleted, but {what} still on this PC{reason}. {}",
                     why.next()
                 )
+            }
+            Kept::ListCopy { what, other, .. } => {
+                const NEXT: &str = "Hideout never changes it. Press Show folder to check it \
+                                    and remove it yourself.";
+                match other {
+                    None => format!("\"{title}\" is deleted, but {}. {NEXT}", what.clause()),
+                    Some(o) => {
+                        format!("{} Also, {}. {NEXT}", o.words(engine, title), what.clause())
+                    }
+                }
             }
             Kept::NotOurs { ours: true, .. } => format!(
                 "\"{title}\" is deleted, but some of its files were kept, because they're in a \
@@ -225,11 +335,28 @@ fn cut(s: &str, n: usize) -> String {
 /// stays. `title` and `folder` are shown words already (one line, cleaned); `engine` is
 /// "Claude".
 pub fn ask(title: &str, folder: &str, engine: &str) -> String {
+    ask_for(title, folder, engine, false)
+}
+
+/// [`ask`] for a conversation that has a chat-only copy (#2123 L3e): the last sentence says the
+/// copy stays too.
+pub fn ask_with_copy(title: &str, folder: &str, engine: &str) -> String {
+    ask_for(title, folder, engine, true)
+}
+
+fn ask_for(title: &str, folder: &str, engine: &str, copy: bool) -> String {
     let words = |t: &str, f: &str| {
-        format!(
-            "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed from \
-             this PC. Files {engine} changed in {f} stay as they are."
-        )
+        if copy {
+            format!(
+                "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed \
+                 from this PC. Its chat-only copy and the files {engine} changed in {f} stay."
+            )
+        } else {
+            format!(
+                "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed from \
+                 this PC. Files {engine} changed in {f} stay as they are."
+            )
+        }
     };
     let (mut t, mut f) = (title.chars().count(), folder.chars().count());
     loop {
@@ -297,6 +424,96 @@ pub struct Cleanup {
     pub undo_dir: PathBuf,
     /// None: the conversation had no session, or no engine folder is known.
     pub engine: Option<EngineCopy>,
+    /// (#2123 L3e) The older data folder this one was handed conversations from, if any: the
+    /// conversation's transcript, Undo copies and list entry there go too (only when this folder
+    /// was migrated from it).
+    pub old: Option<PathBuf>,
+}
+
+/// The list files in `dir` that can name a conversation: the set-aside copies
+/// (`conversations.json.broken-*`) and, with `plain` too, the list and its `.bak`.
+fn list_files(dir: &Path, plain: bool) -> Vec<PathBuf> {
+    let index = crate::store::INDEX;
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            is_set_aside(&n) || (plain && (n == index || n == format!("{index}.bak")))
+        })
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether `name` is a copy of the list the store set aside: `conversations.json.broken-` and
+/// the time it was moved, digits only (so a leftover `….broken-1.tmp` is not one).
+fn is_set_aside(name: &str) -> bool {
+    name.strip_prefix(&format!("{}.broken-", crate::store::INDEX))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What taking a conversation out of one list file did.
+#[derive(Debug, PartialEq, Eq)]
+enum Listed {
+    /// The id isn't in it (or nothing was there).
+    Clear,
+    /// Its entry was taken out, the file written again atomically.
+    Rewritten,
+    /// The file names the id and can't be edited safely (a link, too big, not a list): left
+    /// exactly as it is.
+    Names(NamesWhy),
+}
+
+/// Takes conversation `id`'s entry out of one list file, written atomically. `before` is given
+/// the bytes about to be written, right before they are (an error stops the edit). A file that doesn't
+/// hold the id as bytes is not touched; one that does and can't be rewritten is `Names`.
+fn forget_in_list(
+    file: &Path,
+    id: &str,
+    before: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<Listed> {
+    let m = match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Listed::Clear),
+        r => r?,
+    };
+    if hideout_acp::forget::is_link(&m) || !m.is_file() || m.len() > crate::store::RECORD_BYTES {
+        // A link or a huge file is not read: it may name the id, and is said to.
+        let why = if hideout_acp::forget::is_link(&m) || !m.is_file() {
+            NamesWhy::Link
+        } else {
+            NamesWhy::TooBig
+        };
+        return Ok(Listed::Names(why));
+    }
+    let bytes = std::fs::read(file)?;
+    if !bytes.windows(id.len()).any(|w| w == id.as_bytes()) {
+        return Ok(Listed::Clear);
+    }
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(Listed::Names(NamesWhy::Damaged));
+    };
+    let mut changed = false;
+    for key in ["conversations", "pending_forget"] {
+        if let Some(list) = v.get_mut(key).and_then(|l| l.as_array_mut()) {
+            let before = list.len();
+            list.retain(|e| e.get("id").and_then(|i| i.as_str()) != Some(id));
+            changed |= list.len() != before;
+        }
+    }
+    if !changed {
+        // The id is in it somewhere else than an entry: not ours to guess at.
+        return Ok(Listed::Names(NamesWhy::Elsewhere));
+    }
+    let out =
+        serde_json::to_vec_pretty(&v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    before(&out)?;
+    // As the store writes its own list: a name of its own that no other writer uses, written
+    // through, flushed, and moved over the old one in one step.
+    hideout_acl::write_replace(file, &out)?;
+    Ok(Listed::Rewritten)
 }
 
 /// Whether `dir` (`<data>\transcripts` or `<data>\undo`) is a plain folder right inside the
@@ -316,7 +533,8 @@ fn plain_inside(dir: &Path, data: &Path) -> bool {
 
 /// Runs `c`: Hideout's own files go even when the engine's copy is kept, and what was kept is
 /// said (Hideout's own files first: Try again handles both). Files Claude changed in the
-/// user's folder are never touched.
+/// user's folder are never touched. Every part counts: a part that can be tried again is never
+/// hidden by one that can't.
 pub fn cleanup(c: &Cleanup) -> Result<(), Kept> {
     let engine = match &c.engine {
         Some(e) => {
@@ -337,6 +555,38 @@ pub fn cleanup(c: &Cleanup) -> Result<(), Kept> {
         }
         None => Ok(()),
     };
+    merge(engine, own_files(c))
+}
+
+/// The engine's result and Hideout's own: the one that is tried again wins (its retry finds
+/// the rest); a list copy that still names it is said with a kept engine copy.
+fn merge(engine: Result<(), Kept>, ours: Result<(), Kept>) -> Result<(), Kept> {
+    match (engine, ours) {
+        (e, Ok(())) => e,
+        (Ok(()), o) => o,
+        (_, Err(o @ Kept::Busy { .. })) => Err(o),
+        (Err(e @ Kept::Busy { .. }), _) => Err(e),
+        (
+            Err(e),
+            Err(Kept::ListCopy {
+                path,
+                removed,
+                what,
+                other: None,
+            }),
+        ) => Err(Kept::ListCopy {
+            path,
+            removed,
+            what,
+            other: Some(Box::new(e)),
+        }),
+        (_, o) => o,
+    }
+}
+
+/// Hideout's own files of a deleted conversation: the transcript, Undo's copies, what an older
+/// data folder holds of it, and its entry in every list copy.
+fn own_files(c: &Cleanup) -> Result<(), Kept> {
     let busy = |path: &Path, e: io::Error| {
         log::warn!("workbench: {} wasn't removed: {e}", path.display());
         Kept::Busy {
@@ -370,7 +620,129 @@ pub fn cleanup(c: &Cleanup) -> Result<(), Kept> {
         }
     }
     crate::undo::Undo::remove_copies(&c.undo_dir).map_err(|e| busy(&c.undo_dir, e))?;
-    engine
+    // (#2123 L3e) What an older data folder holds of it, and its entry in every list copy, so
+    // "removed from this PC" stays true after a conversation was handed over or copied.
+    let Some(data) = c.transcript.parent().and_then(Path::parent) else {
+        return Ok(());
+    };
+    let mut named: Option<(PathBuf, ListNamed)> = None;
+    let mut visit = |file: &Path,
+                     file_kind: ListFile,
+                     before: &mut dyn FnMut(&[u8]) -> io::Result<()>|
+     -> Result<Listed, Kept> {
+        let r = forget_in_list(file, &c.id, before).map_err(|e| busy(file, e))?;
+        if let Listed::Names(why) = r {
+            log::warn!(
+                "workbench: {} names a deleted conversation and isn't edited",
+                file.display()
+            );
+            named.get_or_insert_with(|| {
+                (
+                    file.to_path_buf(),
+                    ListNamed {
+                        file: file_kind,
+                        why,
+                    },
+                )
+            });
+        }
+        Ok(r)
+    };
+    for file in list_files(data, false) {
+        visit(&file, ListFile::SetAside, &mut |_| Ok(()))?;
+    }
+    // Only the folder this one was migrated from (the marker is there), and never itself.
+    if let Some(old) = c
+        .old
+        .as_ref()
+        .filter(|o| data.join(crate::migrate::MARKER).is_file() && real_path(o) != real_path(data))
+        .filter(|o| o.is_dir())
+    {
+        for sub in [c.transcript.parent(), c.undo_dir.parent()]
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.file_name())
+        {
+            let dir = old.join(sub);
+            if !plain_inside(&dir, old) {
+                return Err(Kept::NotOurs {
+                    path: dir,
+                    removed: Vec::new(),
+                    ours: true,
+                });
+            }
+        }
+        let old_transcript = old
+            .join(
+                c.transcript
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .unwrap_or_default(),
+            )
+            .join(c.transcript.file_name().unwrap_or_default());
+        if let Err(e) = std::fs::remove_file(&old_transcript) {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(busy(&old_transcript, e));
+            }
+        }
+        let old_undo = old
+            .join(
+                c.undo_dir
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .unwrap_or_default(),
+            )
+            .join(c.undo_dir.file_name().unwrap_or_default());
+        crate::undo::Undo::remove_copies(&old_undo).map_err(|e| busy(&old_undo, e))?;
+        // Another Workbench alive on the older folder holds its lock: not written under it.
+        let _held = match crate::store::lock_if_present(old) {
+            Ok(h) => h,
+            Err(e) => return Err(busy(&old.join("conversations.lock"), e)),
+        };
+        let index = old.join(crate::store::INDEX);
+        // The migration's check compares the older list with the one it recorded; our own edit
+        // is not "the older folder is newer", but an entry an older Workbench added is.
+        let unchanged = crate::migrate::old_unchanged(data, old);
+        for file in list_files(old, true) {
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let kind = if name == crate::store::INDEX {
+                ListFile::Older
+            } else if is_set_aside(name) {
+                ListFile::SetAside
+            } else {
+                ListFile::Backup
+            };
+            let is_index = file == index;
+            let mut record = |bytes: &[u8]| -> io::Result<()> {
+                // The fingerprint of what is about to be written goes into the marker first: a
+                // stop between the two leaves a cleanup still owed (its retry writes the list
+                // and the fingerprint already fits), never an edit read as a newer folder.
+                if is_index && unchanged {
+                    crate::migrate::record_old_list(data, bytes)?;
+                }
+                Ok(())
+            };
+            let r = visit(&file, kind, &mut record)?;
+            if is_index && unchanged && r == Listed::Rewritten {
+                // The list's real date, now that it is written.
+                if let Err(e) = crate::migrate::record_old_index(data, old) {
+                    log::warn!("workbench: the older list's fingerprint wasn't updated: {e}");
+                }
+            }
+        }
+    }
+    if let Some((path, what)) = named {
+        return Err(Kept::ListCopy {
+            path,
+            removed: Vec::new(),
+            what,
+            other: None,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -428,6 +800,99 @@ mod tests {
              Show folder to check it and remove it yourself."
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_list_copy_case_has_honest_words_and_shows_the_folder() {
+        use {ListFile::*, NamesWhy::*};
+        let mut seen = std::collections::BTreeSet::new();
+        for file in [SetAside, Older, Backup] {
+            for why in [Damaged, Link, TooBig, Elsewhere] {
+                let kept = Kept::ListCopy {
+                    path: PathBuf::from(r"C:\d\conversations.json"),
+                    removed: vec![],
+                    what: ListNamed { file, why },
+                    other: None,
+                };
+                let w = kept.words("Claude", "Fox den");
+                assert!(w.starts_with("\"Fox den\" is deleted, but "), "{w}");
+                assert!(w.ends_with("Press Show folder to check it and remove it yourself."));
+                assert_eq!(kept.action(), KeptAction::ShowFolder);
+                let low = w.to_lowercase();
+                for banned in [
+                    "claude", "memory", "module", "plugin", "hash", "token", "hub",
+                ] {
+                    assert!(!low.contains(banned), "{banned}: {w}");
+                }
+                // Only a set-aside copy is "set aside"; only what was read is "damaged".
+                assert_eq!(w.contains("set aside"), file == SetAside, "{w}");
+                assert_eq!(w.contains("damaged"), why == Damaged, "{w}");
+                assert!(seen.insert(w), "two cases say the same");
+            }
+        }
+        // With a kept engine copy both are said, the list copy after the engine's.
+        let both = Kept::ListCopy {
+            path: PathBuf::from("x"),
+            removed: vec![],
+            what: ListNamed {
+                file: SetAside,
+                why: Damaged,
+            },
+            other: Some(Box::new(Kept::NotOurs {
+                path: PathBuf::from("y"),
+                removed: vec![],
+                ours: false,
+            })),
+        };
+        let w = both.words("Claude", "Fox den");
+        assert!(w.contains("Claude's own copy of it was kept") && w.contains(" Also, a damaged"));
+    }
+
+    #[test]
+    fn a_part_that_is_tried_again_is_never_hidden_by_one_that_isnt() {
+        let busy = || Kept::Busy {
+            path: PathBuf::from("b"),
+            why: Why::InUse,
+            removed: vec![],
+            ours: false,
+        };
+        let list = || Kept::ListCopy {
+            path: PathBuf::from("l"),
+            removed: vec![],
+            what: ListNamed {
+                file: ListFile::SetAside,
+                why: NamesWhy::Damaged,
+            },
+            other: None,
+        };
+        assert!(matches!(
+            merge(Err(busy()), Err(list())),
+            Err(Kept::Busy { .. })
+        ));
+        assert!(matches!(merge(Err(busy()), Ok(())), Err(Kept::Busy { .. })));
+        assert!(matches!(
+            merge(Ok(()), Err(list())),
+            Err(Kept::ListCopy { other: None, .. })
+        ));
+        assert!(matches!(merge(Ok(()), Ok(())), Ok(())));
+        let kept = Kept::NotOurs {
+            path: PathBuf::from("n"),
+            removed: vec![],
+            ours: false,
+        };
+        assert!(matches!(
+            merge(Err(kept), Err(list())),
+            Err(Kept::ListCopy { other: Some(_), .. })
+        ));
+    }
+
+    #[test]
+    fn only_digits_after_broken_make_a_set_aside_copy() {
+        assert!(is_set_aside("conversations.json.broken-1735689600000"));
+        assert!(!is_set_aside("conversations.json.broken-1735689600000.tmp"));
+        assert!(!is_set_aside("conversations.json.broken-"));
+        assert!(!is_set_aside("conversations.json.broken-x"));
+        assert!(!is_set_aside("conversations.json.bak"));
     }
 
     #[test]
@@ -550,6 +1015,7 @@ mod tests {
             transcript: data.join("transcripts").join(format!("{id}.jsonl")),
             undo_dir: data.join(crate::undo::FOLDER).join(id),
             engine: None,
+            old: None,
         };
         let kept = cleanup(&job(&data)).unwrap_err();
         assert_eq!(kept.action(), KeptAction::ShowFolder);

@@ -120,6 +120,18 @@ pub enum Input {
         purge: crate::layer::Purge,
         result: Result<(), hideout_converse::store::StoreError>,
     },
+    /// (#2123 L3e) A legacy conversation's transcript was read for its copy, off the loop thread.
+    Copied {
+        legacy: String,
+        title: String,
+        read: Result<crate::copy::Read, crate::copy::Failed>,
+    },
+    /// (#2123 L3e) The copy was written, off the loop thread.
+    CopyWritten {
+        legacy: String,
+        title: String,
+        result: Result<crate::layer::Copied, hideout_converse::store::StoreError>,
+    },
     /// (A3 S5) One of `id`'s engines ended, off the loop (`released`: every process of it).
     Closed {
         id: String,

@@ -26,8 +26,10 @@
 //!   meanwhile, and only then `migrated.json` is written, last and atomically, and the sentinel
 //!   removed. A torn copy is cleaned (sentinel last) and redone; a mismatch, a changed source or
 //!   an I/O error removes the partial copy and keeps the old folder in use.
-//! - The old folder is never deleted, moved or written to (a lock file that is missing is not
-//!   made there either).
+//! - The copy never deletes, moves or writes anything in the old folder (a lock file that is
+//!   missing is not made there either). The one later write there is a deleted conversation's
+//!   own: its files, and its entry in the list (and the copies of it), taken out by
+//!   [`crate::delete::cleanup`], which records the list's new fingerprint in the marker first.
 //! - A marker is final, but it is not blind: at every start, once, the old folder's
 //!   `conversations.json` is compared with what the marker recorded of it at copy time
 //!   (`old_index`: length, modified time, SHA-256), so a clock set back, or a restored identical
@@ -759,6 +761,52 @@ fn write_marker(
     }
     let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
     hideout_acl::write_replace(&root.join(MARKER), &text)
+}
+
+/// (#2123 L3e) Whether the old folder's list is as the marker recorded it (by its fingerprint,
+/// or by its date for a marker without one). `false` when it differs or can't be compared: then
+/// nothing is recorded, and the start's note about a newer older folder stays true.
+pub fn old_unchanged(root: &Path, old: &Path) -> bool {
+    old_is_newer(root, old).is_ok_and(|newer| !newer)
+}
+
+/// (#2123 L3e) Before the old folder's list is written as `bytes`: the marker's `old_index` is
+/// those bytes (length and SHA-256; the date is set to 0 so the bytes are compared, and the
+/// real date follows with [`record_old_index`]). A marker without `old_index` gets one.
+pub fn record_old_list(root: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = root.join(MARKER);
+    let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    marker["old_index"] = serde_json::json!({
+        "len": bytes.len() as u64,
+        "modified_ms": 0u64,
+        "sha256": hex(Sha256::digest(bytes).into()),
+    });
+    let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
+    hideout_acl::write_replace(&path, &text)
+}
+
+/// (#2123 L3e) After an entry was taken out of the old folder's list, the marker's `old_index`
+/// is that list as it is now, so the next start doesn't read the edit as "the old folder is
+/// newer". A marker without `old_index` stays as it is.
+pub fn record_old_index(root: &Path, old: &Path) -> io::Result<()> {
+    let path = root.join(MARKER);
+    let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if marker.get("old_index").is_none() {
+        return Ok(());
+    }
+    let p = old.join(INDEX);
+    let Some((len, hash)) = capped_sha(&p, INDEX_CAP)? else {
+        return Ok(());
+    };
+    marker["old_index"] = serde_json::json!({
+        "len": len,
+        "modified_ms": modified_ms(&fs::metadata(&p)?),
+        "sha256": hex(hash),
+    });
+    let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
+    hideout_acl::write_replace(&path, &text)
 }
 
 /// Copies `from` to `to` through `to.tmp` and a rename, streaming; returns length and SHA-256.

@@ -61,6 +61,7 @@
 
 pub mod context;
 pub mod conversation;
+pub mod copy;
 pub mod delete;
 pub mod diag;
 pub mod download;

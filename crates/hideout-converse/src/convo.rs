@@ -25,7 +25,7 @@ pub enum Delivery {
 }
 
 impl Delivery {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Delivery::HubSent => "hub_sent",
             Delivery::ProviderConfirmed => "provider_confirmed",
@@ -51,17 +51,17 @@ pub struct SentRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
-    id: String,
-    scope: ResolvedScope,
-    graph: Graph,
-    sent: Vec<SentRecord>,
+    pub(crate) id: String,
+    pub(crate) scope: ResolvedScope,
+    pub(crate) graph: Graph,
+    pub(crate) sent: Vec<SentRecord>,
     /// The unknown-outcome guard's facts (#2117, L4): inert data, never run.
-    guards: GuardLog,
+    pub(crate) guards: GuardLog,
     /// Stored guard rows this build could not read (an unknown kind or reason, no key). They are
     /// left in the file; a clear it can't read does not clear.
-    guards_skipped: usize,
+    pub(crate) guards_skipped: usize,
     /// True while every node and sent record so far is in the store.
-    durable: bool,
+    pub(crate) durable: bool,
 }
 
 impl Conversation {
@@ -119,6 +119,20 @@ impl Recorder {
     /// Flip the off switch. Conversations that missed writes while it was off stay unsaved.
     pub fn set_capture(&mut self, on: bool) {
         self.capture = on;
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Opens the database (made when absent), once.
+    pub(crate) fn open_store(&mut self) -> Result<(), StoreError> {
+        self.store().map(|_| ())
+    }
+
+    /// The store opened by [`Recorder::open_store`].
+    pub(crate) fn store_ref(&self) -> &Store {
+        self.store.as_ref().expect("opened first")
     }
 
     fn store(&mut self) -> Result<&Store, StoreError> {
@@ -382,7 +396,7 @@ impl Recorder {
         Ok(fresh.len())
     }
 
-    fn insert_guard(
+    pub(crate) fn insert_guard(
         tx: &rusqlite::Transaction<'_>,
         id: &str,
         r: &Record,

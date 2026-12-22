@@ -87,6 +87,12 @@ impl Handler for Service {
         self.in_sight.insert(id.clone());
         self.queue_pictures(&id);
         self.show_pictures(&id, false);
+        // What a press said before is not said again to a page that opens.
+        self.copy_page_opened(&id);
+        let rows = self.copy_rows_of(&id);
+        if let Some(c) = self.convs.get_mut(&id) {
+            c.copy_rows = rows;
+        }
         let tree = conversation_tree(&self.convs[&id]);
         self.sent_at.insert(id.clone(), Instant::now());
         self.held.remove(&id);

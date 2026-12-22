@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// The database file's name inside the caller's directory.
 pub const DB_FILE: &str = "conversations.sqlite3";
 /// The schema version this build writes and understands.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Migration 1 -> 2 (L1): conversation tables. Additive only; events and sent records are
 /// append-only (triggers refuse UPDATE and DELETE; `wipe` removes the files instead).
@@ -169,6 +169,27 @@ CREATE TRIGGER guard_events_no_delete BEFORE DELETE ON guard_events
     WHEN NOT EXISTS (SELECT 1 FROM purge_grants WHERE conversation_id = OLD.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'guard records are append-only'); END;
 CREATE TRIGGER guard_events_not_tombstoned BEFORE INSERT ON guard_events
+    WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
+    BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
+";
+/// Migration 4 -> 5 (L3e of #2123): the link from a copied legacy conversation to its copy. One
+/// row per legacy id (PRIMARY KEY), so a copy can never be made twice; the row is written in the
+/// same transaction as the copy's rows, so there is no half copy that looks complete. It holds two
+/// ids and a count, no text. Rows are never updated; one is removed only with its conversation
+/// (the tombstone), so deleting the copy lets the original be copied again.
+const MIGRATION_V5: &str = "
+CREATE TABLE imports (
+    legacy_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(id),
+    at INTEGER NOT NULL,
+    gaps INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER imports_no_update BEFORE UPDATE ON imports
+    BEGIN SELECT RAISE(ABORT, 'import links are not edited'); END;
+CREATE TRIGGER imports_no_delete BEFORE DELETE ON imports
+    WHEN NOT EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = OLD.conversation_id)
+    BEGIN SELECT RAISE(ABORT, 'an import link goes with its conversation'); END;
+CREATE TRIGGER imports_not_tombstoned BEFORE INSERT ON imports
     WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
 ";
@@ -366,6 +387,10 @@ impl Store {
             tx.execute_batch(MIGRATION_V4)?;
             tx.execute("UPDATE schema_version SET version = 4 WHERE id = 1", [])?;
         }
+        if version < 5 {
+            tx.execute_batch(MIGRATION_V5)?;
+            tx.execute("UPDATE schema_version SET version = 5 WHERE id = 1", [])?;
+        }
         tx.commit()?;
         let store = Store {
             conn,
@@ -455,7 +480,7 @@ impl Store {
         }
     }
 
-    fn immediate_tx(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+    pub(crate) fn immediate_tx(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
         Ok(rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
@@ -472,6 +497,9 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM conv_meta WHERE conversation_id = ?1", [id])?;
+        // The link to the original leaves with the title: the original can be copied again at
+        // once, and no list shows it as copied.
+        tx.execute("DELETE FROM imports WHERE conversation_id = ?1", [id])?;
         tx.commit()?;
         Ok(())
     }
@@ -519,6 +547,7 @@ impl Store {
         )?;
         // Foreign-key order: children before parents.
         tx.execute("DELETE FROM guard_events WHERE conversation_id = ?1", [id])?;
+        tx.execute("DELETE FROM imports WHERE conversation_id = ?1", [id])?;
         tx.execute(
             "DELETE FROM sent_delivery WHERE sent_seq IN
                  (SELECT seq FROM sent_turns WHERE conversation_id = ?1)",
