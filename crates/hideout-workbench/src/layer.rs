@@ -827,6 +827,7 @@ pub struct Layer {
     owed: Vec<Owed>,
     /// Purges running now (off the loop thread): not owed, and not found owed by a re-read.
     purging: std::collections::BTreeSet<String>,
+    hook: Option<PurgeHook>,
     read: bool,
     gen: u64,
     /// Why the drive couldn't be written, until a new conversation saves again.
@@ -850,12 +851,41 @@ pub struct Purge {
     pub title: String,
     /// A Try again, not the delete's own purge.
     pub retry: bool,
+    hook: Option<PurgeHook>,
 }
+
+/// A test seam for the purge: what runs first on the purge's thread. Never set in the app.
+#[derive(Clone)]
+pub struct PurgeHook(pub Arc<PurgeStep>);
+
+/// What a purge hook runs: the conversation's id in, the failure to give out.
+pub type PurgeStep = dyn Fn(&str) -> Result<(), StoreError> + Send + Sync;
+
+impl std::fmt::Debug for PurgeHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PurgeHook")
+    }
+}
+
+impl PartialEq for PurgeHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PurgeHook {}
 
 impl Purge {
     /// Runs the purge on a connection of its own (the loop's stays idle): the rows go, the freed
     /// pages are zeroed and the log is truncated. A purge that can't finish stays owed.
     pub fn run(&self) -> Result<(), StoreError> {
+        if let Some(h) = &self.hook {
+            (h.0)(&self.id)?;
+        }
+        // Opening a store makes the folder and the file: a purge never does (as `settle`).
+        if !self.dir.join(DB_FILE).exists() {
+            return Err(StoreError::NotTombstoned(self.id.clone()));
+        }
         hideout_converse::store::Store::open(&self.dir)?.purge(&self.id)
     }
 }
@@ -898,6 +928,7 @@ impl Layer {
             health: Health::Ok,
             owed: Vec::new(),
             purging: Default::default(),
+            hook: None,
             read: false,
             gen: 0,
             drive: None,
@@ -1643,11 +1674,26 @@ impl Layer {
             id: id.to_string(),
             title,
             retry: false,
+            hook: self.hook.clone(),
         })
     }
 
     /// The purge of a deleted conversation ended (`result`): gone, or kept and owed.
     pub fn purged(&mut self, p: &Purge, result: Result<(), StoreError>) -> Deleted {
+        let d = self.purged_one(p, result);
+        // Opening the purge's connection resumed every purge owed, so another line may be stale:
+        // what the store no longer lists as owed is gone (only when it can be read).
+        if self.db_exists() {
+            if let Ok(ids) = self.rec.owed() {
+                self.owed.retain(|o| {
+                    o.id == p.id || self.purging.contains(&o.id) || ids.contains(&o.id)
+                });
+            }
+        }
+        d
+    }
+
+    fn purged_one(&mut self, p: &Purge, result: Result<(), StoreError>) -> Deleted {
         self.purging.remove(&p.id);
         let title = p.title.clone();
         match result {
@@ -1717,15 +1763,28 @@ impl Layer {
             id: id.to_string(),
             title: o.title.clone(),
             retry: true,
+            hook: self.hook.clone(),
         })
     }
 
-    /// The conversation whose Try again is running now, for the page's "Removing…" line.
-    pub fn retrying(&self) -> Option<&str> {
+    /// The conversations whose Try again is running now, for the page's "Removing…" lines.
+    pub fn retrying(&self) -> Vec<&str> {
         self.owed
             .iter()
-            .find(|o| self.purging.contains(&o.id))
+            .filter(|o| self.purging.contains(&o.id))
             .map(|o| o.id.as_str())
+            .collect()
+    }
+
+    /// How many purges run now (a delete's own or a Try again).
+    pub fn purges_running(&self) -> usize {
+        self.purging.len()
+    }
+
+    /// Tests: a step every purge takes first (it may wait, or fail), in place of a failing disk.
+    #[doc(hidden)]
+    pub fn set_purge_hook(&mut self, hook: Option<PurgeHook>) {
+        self.hook = hook;
     }
 
     /// A conversation, as the tests and the page read its record.
@@ -2383,13 +2442,84 @@ mod tests {
         );
         assert!(matches!(failed, Deleted::Owed(ref o) if !o.again));
         let again = l.retry_begin("b2").expect("owed, so it can be tried again");
-        assert_eq!(l.retrying(), Some("b2"));
+        assert_eq!(l.retrying(), vec!["b2"]);
         assert!(l.retry_begin("b2").is_none(), "already running");
         again.run().unwrap();
         assert_eq!(l.purged(&again, Ok(())), Deleted::Done("hello b2".into()));
         assert!(l.owed().is_empty());
-        assert_eq!(l.retrying(), None);
+        assert!(l.retrying().is_empty());
         assert!(marker_free(&d, "hello b2", false));
+    }
+
+    #[test]
+    fn a_purge_never_makes_the_folder_or_the_file_and_says_so_as_an_owed_line() {
+        let d = dir("nopurgefile");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let Begun::Purge(real) = l.delete_begin("a1") else {
+            panic!()
+        };
+        // The database is not where the purge looks: nothing is made there.
+        let at = d.join("elsewhere");
+        let p = Purge {
+            dir: at.clone(),
+            ..real.clone()
+        };
+        let r = p.run();
+        assert!(matches!(r, Err(StoreError::NotTombstoned(_))), "{r:?}");
+        assert!(!at.exists(), "no folder, no file, no -wal or -shm");
+        assert!(matches!(l.purged(&p, r), Deleted::Owed(o) if o.id == "a1"));
+        assert_eq!(l.owed().len(), 1, "a line the page can say");
+    }
+
+    #[test]
+    fn a_purge_that_resumed_another_clears_that_line() {
+        let d = dir("stale");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        chat(&mut l, "b2", None, "m");
+        let Begun::Purge(pa) = l.delete_begin("a1") else {
+            panic!()
+        };
+        let Begun::Purge(pb) = l.delete_begin("b2") else {
+            panic!()
+        };
+        let denied = || StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        l.purged(&pa, Err(denied()));
+        l.purged(&pb, Err(denied()));
+        assert_eq!(l.owed().len(), 2);
+        // Opening a's purge connection resumed b's purge too.
+        let again = l.retry_begin("a1").unwrap();
+        again.run().unwrap();
+        assert_eq!(l.purged(&again, Ok(())), Deleted::Done("hello a1".into()));
+        assert!(
+            l.owed().is_empty(),
+            "b's line went with its purge: {:?}",
+            l.owed()
+        );
+        assert!(marker_free(&d, "hello b2", false));
+    }
+
+    #[test]
+    fn every_running_try_again_is_listed() {
+        let d = dir("two-retries");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        chat(&mut l, "b2", None, "m");
+        let Begun::Purge(pa) = l.delete_begin("a1") else {
+            panic!()
+        };
+        let Begun::Purge(pb) = l.delete_begin("b2") else {
+            panic!()
+        };
+        let denied = || StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        // The store can't be purged for either (a hook, as a read-only drive would).
+        l.purged(&pa, Err(denied()));
+        l.purged(&pb, Err(denied()));
+        let _a = l.retry_begin("a1").unwrap();
+        let _b = l.retry_begin("b2").unwrap();
+        assert_eq!(l.retrying(), vec!["a1", "b2"]);
+        assert_eq!(l.purges_running(), 2);
     }
 
     #[test]

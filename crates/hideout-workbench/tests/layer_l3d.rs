@@ -863,61 +863,146 @@ fn a_start_on_the_second_role_holds_it_and_a_delete_mid_start_hands_the_turn_bac
     assert!(!warm.busy_other("catcher"));
 }
 
-/// Makes `path` read-only (or writable again).
-fn read_only(path: &Path, on: bool) {
-    let mut p = std::fs::metadata(path).unwrap().permissions();
-    p.set_readonly(on);
-    std::fs::set_permissions(path, p).unwrap();
+/// A purge hook in place of a failing or slow drive: every purge waits until its id is let go,
+/// and fails (permission denied) while `fail` is set.
+#[derive(Clone, Default)]
+struct Gate {
+    open: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    fail: Arc<AtomicBool>,
+    all: Arc<AtomicBool>,
 }
 
-#[test]
-fn a_purge_that_fails_is_owed_and_try_again_runs_off_the_loop_with_its_line() {
-    let w = world("owed", Script::Complete(vec!["answer"]), true);
-    let mark = marker();
-    let mut a = app(&w);
-    let id = chat(&mut a, &w, &format!("title {mark}"), None);
-    // The database can't be opened for writing by the purge's own connection.
-    let db = w.data.join("converse").join("conversations.sqlite3");
-    read_only(&db, true);
+impl Gate {
+    fn hook(&self) -> hideout_workbench::layer::PurgeHook {
+        let g = self.clone();
+        hideout_workbench::layer::PurgeHook(Arc::new(move |id: &str| {
+            let end = Instant::now() + WAIT;
+            while !g.all.load(Ordering::SeqCst)
+                && !g.open.lock().unwrap().contains(id)
+                && Instant::now() < end
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if g.fail.load(Ordering::SeqCst) {
+                return Err(hideout_converse::store::StoreError::Io(
+                    std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+                ));
+            }
+            Ok(())
+        }))
+    }
+
+    fn let_go(&self, id: &str) {
+        self.open.lock().unwrap().insert(id.to_string());
+    }
+}
+
+fn delete_press(a: &mut Service, id: &str) {
     let out = hub(
-        &mut a,
+        a,
         call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
     );
     assert!(answer_of(&out).get("error").is_none(), "{out:?}");
-    assert!(a.children().groups.iter().all(|g| g.rows.is_empty()));
-    until(&mut a, "the purge to fail", |a| {
-        !a.layer().owed().is_empty()
+}
+
+fn status(a: &Service) -> String {
+    find(&a.page_tree(), "wb-delete-status")
+        .map(text_of)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_purge_that_fails_is_owed_and_try_again_runs_off_the_loop_with_its_lines() {
+    let w = world("owed", Script::Complete(vec!["answer"]), true);
+    let (m1, m2) = (marker(), marker());
+    let mut a = app(&w);
+    let gate = Gate::default();
+    gate.all.store(true, Ordering::SeqCst);
+    gate.fail.store(true, Ordering::SeqCst);
+    a.set_purge_hook(Some(gate.hook()));
+    let id1 = chat(&mut a, &w, &format!("one {m1}"), None);
+    let id2 = chat(&mut a, &w, &format!("two {m2}"), None);
+    delete_press(&mut a, &id1);
+    delete_press(&mut a, &id2);
+    until(&mut a, "both purges to fail", |a| {
+        a.layer().owed().len() == 2
     });
-    let o = a.layer().owed()[0].clone();
-    assert!(!o.again);
+    let owed = a.layer().owed().to_vec();
     let tree = a.page_tree();
-    let line = format!("wb-owed-{}", o.id);
-    assert!(find(&tree, &line).is_some(), "the owed line is on the page");
-    assert!(
-        find(&tree, &format!("{line}-again")).is_some(),
-        "with Try again"
-    );
-    // Fixed, Try again: "Removing…" at once and no button, then the removed line.
-    read_only(&db, false);
-    let out = hub(
-        &mut a,
-        event_on_page(&format!("{line}-again"), "click", json!(null)),
-    );
-    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    for o in &owed {
+        let line = format!("wb-owed-{}", o.id);
+        assert!(!o.again);
+        assert!(find(&tree, &line).is_some(), "the owed line is on the page");
+        assert!(
+            find(&tree, &format!("{line}-again")).is_some(),
+            "with Try again"
+        );
+    }
+    // Both Try agains run at once: each line says Removing and has no button.
+    gate.all.store(false, Ordering::SeqCst);
+    gate.fail.store(false, Ordering::SeqCst);
+    for o in &owed {
+        let out = hub(
+            &mut a,
+            event_on_page(&format!("wb-owed-{}-again", o.id), "click", json!(null)),
+        );
+        assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    }
     let tree = a.page_tree();
+    for o in &owed {
+        let line = format!("wb-owed-{}", o.id);
+        assert_eq!(
+            text_of(find(&tree, &line).unwrap()),
+            hideout_workbench::layer_page::words::removing(&o.title)
+        );
+        assert!(find(&tree, &format!("{line}-again")).is_none());
+    }
+    for o in &owed {
+        gate.let_go(&o.id);
+    }
+    until(&mut a, "the purges", |a| a.layer().owed().is_empty());
+    assert!(marker_in(&w.data.join("converse"), &m1).is_empty());
+    assert!(marker_in(&w.data.join("converse"), &m2).is_empty());
+}
+
+#[test]
+fn one_delete_ending_never_replaces_the_progress_line_of_another() {
+    let w = world("twodel", Script::Complete(vec!["answer"]), true);
+    let (m1, m2) = (marker(), marker());
+    let mut a = app(&w);
+    let gate = Gate::default();
+    a.set_purge_hook(Some(gate.hook()));
+    let id1 = chat(&mut a, &w, &format!("one {m1}"), None);
+    let id2 = chat(&mut a, &w, &format!("two {m2}"), None);
+    delete_press(&mut a, &id1);
+    let (t1, t2) = (format!("one {m1}"), format!("two {m2}"));
     assert_eq!(
-        text_of(find(&tree, &line).unwrap()),
-        hideout_workbench::layer_page::words::removing(&o.title)
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t1)
     );
-    assert!(find(&tree, &format!("{line}-again")).is_none());
-    until(&mut a, "the purge", |a| a.layer().owed().is_empty());
-    let tree = a.page_tree();
-    assert!(find(&tree, &line).is_none());
+    delete_press(&mut a, &id2);
     assert_eq!(
-        text_of(find(&tree, "wb-delete-status").unwrap()),
-        hideout_workbench::layer_page::words::removed(&o.title)
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t2)
     );
-    assert!(marker_in(&w.data.join("converse"), &mark).is_empty());
+    // A ends first: B's line stays.
+    gate.let_go(&id1);
+    until(&mut a, "A's purge", |_| {
+        marker_in(&w.data.join("converse"), &m1).is_empty()
+    });
+    until(&mut a, "A's end to be heard", |a| {
+        a.layer().purges_running() == 1
+    });
+    assert_eq!(
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t2)
+    );
+    // B ends: its own end is said.
+    gate.let_go(&id2);
+    until(&mut a, "B's end", |a| {
+        status(a) == hideout_workbench::service::words::deleted(&t2)
+    });
+    assert!(marker_in(&w.data.join("converse"), &m2).is_empty());
 }
 
 #[test]

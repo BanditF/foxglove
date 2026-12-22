@@ -432,7 +432,19 @@ impl Store {
         first.map_or(Ok(()), Err)
     }
 
+    /// Best-effort log truncate after a purge, outside any write transaction of ours: a PASSIVE
+    /// checkpoint first (it never waits for a reader or a writer, and does most of the copying),
+    /// then TRUNCATE last, which is what zeroes the file. TRUNCATE holds the write lock while it
+    /// waits for readers, so a Send on another connection waits for it at most `BUSY_TIMEOUT`;
+    /// only after that does the Send fail (the layer's "drive couldn't be written" state). A
+    /// blocked truncate is `CheckpointBlocked`: the rows are gone, the next settle or open tries
+    /// again.
     fn checkpoint_truncate(&self) -> Result<(), StoreError> {
+        let _: (i64, i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
         let busy: i64 = self
             .conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;

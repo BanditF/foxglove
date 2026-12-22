@@ -557,6 +557,8 @@ pub struct Service {
     leftovers: Vec<(Pending, Kept)>,
     /// (A3 S5) The Workbench page's line about the last delete, and its tone.
     delete_status: Option<(String, &'static str)>,
+    /// The "Deleting…" line of each chat-only delete whose purge still runs, oldest first.
+    purge_lines: Vec<(String, String)>,
     /// (A3 S4) Every conversation's undo journal, under `<data>\undo`.
     undo: Undo,
     /// (A3 S4) The last Undo or Redo press that was refused, per conversation and step.
@@ -966,6 +968,7 @@ impl Service {
             in_use: Arc::default(),
             leftovers: Vec::new(),
             delete_status: None,
+            purge_lines: Vec::new(),
             earlier,
             sent,
             in_sight: HashSet::new(),

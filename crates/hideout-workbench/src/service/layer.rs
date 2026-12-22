@@ -418,7 +418,10 @@ impl Service {
                 self.delete_status = Some((words::deleted(&shown(&t, TITLE_CHARS)), "neutral"));
             }
             layer::Begun::Purge(p) => {
-                self.delete_status = Some((lw::deleting(&title), "neutral"));
+                // Said at once, and kept until its own purge ends (others may run beside it).
+                let line = lw::deleting(&title);
+                self.purge_lines.push((p.id.clone(), line.clone()));
+                self.delete_status = Some((line, "neutral"));
                 self.launch_purge(p);
             }
             layer::Begun::Failed => return Err(refused(lw::DELETE_FAILED)),
@@ -441,6 +444,12 @@ impl Service {
         self.gone(id);
         self.page_changed();
         Ok(json!({}))
+    }
+
+    /// Tests: a step every purge takes first, in place of a failing disk.
+    #[doc(hidden)]
+    pub fn set_purge_hook(&mut self, hook: Option<layer::PurgeHook>) {
+        self.layer.set_purge_hook(hook);
     }
 
     /// Runs a purge on its own thread (its own connection, the loop's stays idle); the end comes
@@ -476,7 +485,16 @@ impl Service {
                 t
             }
         };
-        match self.layer.purged(&p, result) {
+        let done = self.layer.purged(&p, result);
+        self.purge_lines.retain(|(id, _)| id != &p.id);
+        // Another delete is still going: its progress line stays; this one's end shows on the
+        // page's own lines (the list, the owed line) and not over it.
+        if let Some((_, line)) = self.purge_lines.last() {
+            self.delete_status = Some((line.clone(), "neutral"));
+            self.page_changed();
+            return;
+        }
+        match done {
             Deleted::Done(t) if p.retry => {
                 self.delete_status = Some((lw::removed(&title(&t)), "neutral"));
             }
@@ -516,7 +534,7 @@ impl Service {
 
     /// The Workbench page's lines for saved messages still owed a purge.
     pub(super) fn layer_lines(&self) -> Vec<Value> {
-        page::owed_rows(self.layer.owed(), self.layer.retrying())
+        page::owed_rows(self.layer.owed(), &self.layer.retrying())
     }
 
     /// Gaming mode or the reservation began: the replies that run end, and Retry waits for it.
