@@ -73,6 +73,9 @@ pub enum Kept {
         path: PathBuf,
         removed: Vec<PathBuf>,
         ours: bool,
+        /// The engine's copy was kept for the same reason (Hideout's own files are `ours`):
+        /// both are said, and Show folder opens the engine's.
+        other: Option<Box<Kept>>,
     },
     /// (#2123 L3e) A copy of the conversation list that can't be edited safely (damaged, a link,
     /// too big) still names the conversation. It is never deleted or rewritten: Show folder.
@@ -191,21 +194,29 @@ impl KeptAction {
 }
 
 impl Kept {
-    /// The path the copy stayed at (Show folder opens it).
+    /// The path the copy stayed at (Show folder opens it): when the engine's copy was kept for
+    /// good too, its folder; otherwise the one that matters here (a list file's folder, or the
+    /// folder that wasn't ours).
     pub fn path(&self) -> &Path {
         match self {
-            Kept::Busy { path, .. } | Kept::NotOurs { path, .. } | Kept::ListCopy { path, .. } => {
-                path
+            Kept::Busy { path, .. } => path,
+            Kept::NotOurs { path, other, .. } | Kept::ListCopy { path, other, .. } => {
+                other.as_deref().map_or(path, Kept::path)
             }
         }
     }
 
-    /// What was removed before it stopped.
-    pub fn removed(&self) -> &[PathBuf] {
+    /// What was removed before it stopped, the engine's copy's files too when both are said.
+    pub fn removed(&self) -> Vec<PathBuf> {
         match self {
-            Kept::Busy { removed, .. }
-            | Kept::NotOurs { removed, .. }
-            | Kept::ListCopy { removed, .. } => removed,
+            Kept::Busy { removed, .. } => removed.clone(),
+            Kept::NotOurs { removed, other, .. } | Kept::ListCopy { removed, other, .. } => {
+                let mut all = removed.clone();
+                if let Some(o) = other {
+                    all.extend(o.removed());
+                }
+                all
+            }
         }
     }
 
@@ -241,13 +252,42 @@ impl Kept {
             Kept::ListCopy { what, other, .. } => {
                 const NEXT: &str = "Hideout never changes it. Press Show folder to check it \
                                     and remove it yourself.";
-                match other {
+                match other.as_deref() {
                     None => format!("\"{title}\" is deleted, but {}. {NEXT}", what.clause()),
+                    // The engine's copy and the list file, said once each, with one next step.
+                    Some(Kept::NotOurs {
+                        ours: false,
+                        removed,
+                        ..
+                    }) => format!(
+                        "\"{title}\" is deleted, but {}{engine}'s own copy of it was kept, \
+                         because it's in a folder Hideout doesn't manage and Hideout never \
+                         deletes there. Also, {}. Hideout changes neither. Press Show folder to \
+                         open {engine}'s copy and check it, then check the list file named above \
+                         and remove both yourself.",
+                        if removed.is_empty() { "" } else { "part of " },
+                        what.clause()
+                    ),
                     Some(o) => {
                         format!("{} Also, {}. {NEXT}", o.words(engine, title), what.clause())
                     }
                 }
             }
+            Kept::NotOurs {
+                ours: true,
+                other: Some(o),
+                ..
+            } => match &**o {
+                Kept::NotOurs { removed, .. } => format!(
+                    "\"{title}\" is deleted, but some of its files and {}{engine}'s own copy of \
+                     it were kept, because they're in folders Hideout doesn't manage and \
+                     Hideout never deletes there. Press Show folder to open {engine}'s copy \
+                     and check it, then check the other files in Hideout's own data folder and \
+                     remove them yourself.",
+                    if removed.is_empty() { "" } else { "part of " },
+                ),
+                other => other.words(engine, title),
+            },
             Kept::NotOurs { ours: true, .. } => format!(
                 "\"{title}\" is deleted, but some of its files were kept, because they're in a \
                  folder Hideout doesn't manage and Hideout never deletes there. Press Show folder \
@@ -299,11 +339,13 @@ pub fn engine_copy(
                 path: config_dir.to_path_buf(),
                 removed,
                 ours: false,
+                other: None,
             },
             ForgetError::Outside(path) => Kept::NotOurs {
                 path,
                 removed,
                 ours: false,
+                other: None,
             },
             ForgetError::Io(path, e) => Kept::Busy {
                 path,
@@ -580,6 +622,21 @@ fn merge(engine: Result<(), Kept>, ours: Result<(), Kept>) -> Result<(), Kept> {
             what,
             other: Some(Box::new(e)),
         }),
+        // Hideout's own folder and the engine's both stayed: both are said.
+        (
+            Err(e @ Kept::NotOurs { ours: false, .. }),
+            Err(Kept::NotOurs {
+                path,
+                removed,
+                ours: true,
+                other: None,
+            }),
+        ) => Err(Kept::NotOurs {
+            path,
+            removed,
+            ours: true,
+            other: Some(Box::new(e)),
+        }),
         (_, o) => o,
     }
 }
@@ -611,6 +668,7 @@ fn own_files(c: &Cleanup) -> Result<(), Kept> {
                 path: dir.to_path_buf(),
                 removed: Vec::new(),
                 ours: true,
+                other: None,
             });
         }
     }
@@ -669,6 +727,7 @@ fn own_files(c: &Cleanup) -> Result<(), Kept> {
                     path: dir,
                     removed: Vec::new(),
                     ours: true,
+                    other: None,
                 });
             }
         }
@@ -842,6 +901,7 @@ mod tests {
                 path: PathBuf::from("y"),
                 removed: vec![],
                 ours: false,
+                other: None,
             })),
         };
         let w = both.words("Claude", "Fox den");
@@ -879,11 +939,81 @@ mod tests {
             path: PathBuf::from("n"),
             removed: vec![],
             ours: false,
+            other: None,
         };
         assert!(matches!(
             merge(Err(kept), Err(list())),
             Err(Kept::ListCopy { other: Some(_), .. })
         ));
+    }
+
+    #[test]
+    fn a_list_copy_with_a_kept_engine_copy_says_each_part_once_and_opens_the_engines_folder() {
+        let engine = Kept::NotOurs {
+            path: PathBuf::from(r"C:\engine"),
+            removed: vec![PathBuf::from("gone.jsonl")],
+            ours: false,
+            other: None,
+        };
+        let kept = Kept::ListCopy {
+            path: PathBuf::from(r"C:\old\conversations.json"),
+            removed: vec![PathBuf::from("own.jsonl")],
+            what: ListNamed {
+                file: ListFile::Backup,
+                why: NamesWhy::TooBig,
+            },
+            other: Some(Box::new(engine.clone())),
+        };
+        let w = kept.words("Claude", "Fox den");
+        // The engine's sentence once, its next step not repeated, the list file once.
+        assert_eq!(w.matches("Press Show folder").count(), 1, "{w}");
+        assert_eq!(w.matches("remove it yourself").count(), 0, "{w}");
+        assert_eq!(w.matches("Claude's own copy").count(), 1, "{w}");
+        assert!(w.contains("part of Claude's own copy"), "{w}");
+        assert!(w.contains("the backup of the conversation list"), "{w}");
+        assert_eq!(kept.path(), Path::new(r"C:\engine"));
+        assert_eq!(
+            kept.removed(),
+            vec![PathBuf::from("own.jsonl"), PathBuf::from("gone.jsonl")]
+        );
+        assert_eq!(kept.action(), KeptAction::ShowFolder);
+        // Without the engine's part the list file's folder opens.
+        let alone = Kept::ListCopy {
+            path: PathBuf::from(r"C:\old\conversations.json"),
+            removed: vec![],
+            what: ListNamed {
+                file: ListFile::Backup,
+                why: NamesWhy::TooBig,
+            },
+            other: None,
+        };
+        assert_eq!(alone.path(), Path::new(r"C:\old\conversations.json"));
+    }
+
+    #[test]
+    fn two_folders_hideout_doesnt_manage_are_both_said_and_the_engines_opens() {
+        let engine = Kept::NotOurs {
+            path: PathBuf::from(r"C:\engine"),
+            removed: vec![],
+            ours: false,
+            other: None,
+        };
+        let own = Kept::NotOurs {
+            path: PathBuf::from(r"C:\data\transcripts"),
+            removed: vec![PathBuf::from("a")],
+            ours: true,
+            other: None,
+        };
+        let k = merge(Err(engine), Err(own)).unwrap_err();
+        let w = k.words("Claude", "Fox den");
+        assert!(
+            w.contains("some of its files and Claude's own copy of it"),
+            "{w}"
+        );
+        assert_eq!(w.matches("Press Show folder").count(), 1, "{w}");
+        assert_eq!(k.path(), Path::new(r"C:\engine"));
+        assert_eq!(k.removed(), vec![PathBuf::from("a")]);
+        assert_eq!(k.action(), KeptAction::ShowFolder);
     }
 
     #[test]
@@ -982,6 +1112,7 @@ mod tests {
             path: PathBuf::from(r"C:\e\projects\C--w\x"),
             removed: vec![PathBuf::from(r"C:\e\projects\C--w\x.jsonl")],
             ours: false,
+            other: None,
         };
         let words = part.words("Claude", "Fox den");
         assert!(

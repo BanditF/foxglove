@@ -13,6 +13,12 @@ impl Service {
         layer::switch_on(self.store.dir())
     }
 
+    /// Whether a copy that started with the switch on may stand: only a settings file that says
+    /// it is off ends it. One that can't be read (after a few short tries) is not "off".
+    pub(super) fn chat_only_kept(&self) -> bool {
+        layer::switch_still_on(self.store.dir())
+    }
+
     /// Whether a new conversation on `route` is a chat-only one: the switch is on, it runs on
     /// this PC, nothing keeps the data folder from being written, and the layer's data is
     /// readable (one written by a newer Hideout is left alone).
@@ -568,7 +574,15 @@ impl Service {
 
     /// The Workbench page's lines for saved messages still owed a purge.
     pub(super) fn layer_lines(&self) -> Vec<Value> {
-        page::owed_rows(self.layer.owed(), &self.layer.retrying())
+        // A copy that goes quietly is not listed as owed while its purge runs.
+        let owed: Vec<layer::Owed> = self
+            .layer
+            .owed()
+            .iter()
+            .filter(|o| !self.silent_purges.contains(&o.id))
+            .cloned()
+            .collect();
+        page::owed_rows(&owed, &self.layer.retrying())
     }
 
     /// Gaming mode or the reservation began: the replies that run end, and Retry waits for it.
@@ -588,6 +602,8 @@ pub(super) struct CopyState {
     pub said: Option<(String, &'static str)>,
     /// Set to end the read (a delete, a quit).
     pub cancel: Option<Arc<AtomicBool>>,
+    /// The id of the copy being written, from the moment its write starts.
+    pub writing: Option<String>,
 }
 
 const OK: &str = "ok";
@@ -824,6 +840,7 @@ impl Service {
         if let Some(s) = self.copying.get_mut(id) {
             s.ui = None;
             s.cancel = None;
+            s.writing = None;
         }
         self.copy_said(id, said);
         if self.visible.contains(id) {
@@ -859,8 +876,9 @@ impl Service {
                     Some((lw::unreadable(title), ATTENTION))
                 }
                 Err(Failed::TooLong) => Some((lw::too_long(title), ATTENTION)),
-                // The switch went off while it was read: nothing is written.
-                Ok(_) if !self.chat_only_on() => None,
+                // The switch went off while it was read: nothing is written. A settings file
+                // that can't be read now is not "off".
+                Ok(_) if !self.chat_only_kept() => None,
                 Ok(read) => {
                     self.copy_write(legacy, title, read);
                     return;
@@ -896,8 +914,13 @@ impl Service {
         let cancel = self.copying.get(legacy).and_then(|s| s.cancel.clone());
         let data = self.store.dir().to_path_buf();
         let go: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-            !cancel.as_ref().is_none_or(|c| c.load(Ordering::SeqCst)) && layer::switch_on(&data)
+            !cancel.as_ref().is_none_or(|c| c.load(Ordering::SeqCst))
+                && layer::switch_still_on(&data)
         });
+        // A delete of the original while this writes marks this id as deleted, durably.
+        if let Some(s) = self.copying.get_mut(legacy) {
+            s.writing = Some(id.clone());
+        }
         let job = self.layer.import_job(
             layer::CopyIn {
                 legacy_id: legacy.to_string(),
@@ -956,8 +979,8 @@ impl Service {
         };
         // Written, but the original was deleted (or the switch turned off, or the app is
         // closing) after the last check: the copy goes again, unseen, and nothing is said.
-        let stale = !self.store.get(legacy).is_some()
-            || !self.chat_only_on()
+        let stale = self.store.get(legacy).is_none()
+            || !self.chat_only_kept()
             || self
                 .copying
                 .get(legacy)
@@ -974,7 +997,7 @@ impl Service {
             }
             Ok(Copied::New(..)) if stale => {
                 if let Some(id) = made {
-                    self.layer_forget_copy(&id);
+                    self.layer_forget_copy(&id, title);
                 }
                 self.copy_ended(legacy, None);
                 return;
@@ -989,10 +1012,15 @@ impl Service {
 
     /// Deletes a copy nobody was told about (its original went, or the switch went off, while it
     /// was written): its purge runs quietly, and it is never listed.
-    fn layer_forget_copy(&mut self, id: &str) {
-        if let layer::Begun::Purge(p) = self.layer.delete_begin(id) {
-            self.silent_purges.insert(id.to_string());
-            self.launch_purge(p);
+    /// One that can't be deleted now stays owed and says so (Try again), never dropped.
+    fn layer_forget_copy(&mut self, id: &str, title: &str) {
+        // Quiet before anything is read, so a mark it was given earlier never draws a line.
+        self.silent_purges.insert(id.to_string());
+        match self.layer.forget_begin(id, title) {
+            Some(p) => self.launch_purge(p),
+            None => {
+                self.silent_purges.remove(id);
+            }
         }
     }
 
@@ -1010,6 +1038,18 @@ impl Service {
         if let Some(s) = self.copying.remove(id) {
             if let Some(c) = s.cancel {
                 c.store(true, Ordering::SeqCst);
+            }
+            // Its write may commit after this: the copy's id is marked as deleted now, so a
+            // restart purges it and the write itself stops when it finds the mark.
+            // Off the loop (it may wait for the write); the flag already stops the write, so the
+            // mark finishing later changes nothing but a restart's cleanup.
+            if let Some(copy) = s.writing {
+                let dir = self.layer.mark_dir();
+                live::background("workbench-copy-mark", move || {
+                    if let Err(e) = layer::mark_deleted(&dir, &copy) {
+                        log::warn!("workbench: a copy couldn't be marked as deleted: {e}");
+                    }
+                });
             }
         }
     }

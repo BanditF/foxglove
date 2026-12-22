@@ -1499,9 +1499,19 @@ fn delete_page(a: &mut Service, id: &str) {
     ));
 }
 
+/// Pumps until the loop has taken what the threads sent and no purge runs: a few quiet rounds
+/// in a row, each after a short pump, bounded by `WAIT`.
 fn settle(a: &mut Service) {
-    for _ in 0..40 {
+    let end = Instant::now() + WAIT;
+    let mut quiet = 0;
+    while quiet < 6 {
+        assert!(Instant::now() < end, "timed out waiting for the purges");
         a.pump(Duration::from_millis(25));
+        if a.layer().purges_running() == 0 {
+            quiet += 1;
+        } else {
+            quiet = 0;
+        }
     }
 }
 
@@ -1521,6 +1531,11 @@ fn deleting_the_original_between_the_read_and_the_write_makes_no_copy() {
     pump_until(&mut a, "the write's thread", |_| {
         here.load(Ordering::SeqCst)
     });
+    // Positive control: the words are in the original's transcript before it is deleted.
+    assert!(
+        !marker_in(&w.data.join("transcripts"), &m).is_empty(),
+        "the marker isn't in the transcript, so the checks below prove nothing"
+    );
     delete_page(&mut a, &e.id);
     go.store(true, Ordering::SeqCst);
     settle(&mut a);
@@ -1556,6 +1571,16 @@ fn a_copy_written_just_as_its_original_is_deleted_is_removed_unseen_and_scrubbed
     pump_until(&mut a, "the committed write", |_| {
         here.load(Ordering::SeqCst)
     });
+    // Positive controls: while the write is paused after its commit the words are in the copy's
+    // database, and they are in the original's transcript before it is deleted.
+    assert!(
+        !marker_in(&w.data.join("converse"), &m).is_empty(),
+        "the marker isn't in the copy's database, so the scrub below proves nothing"
+    );
+    assert!(
+        !marker_in(&w.data.join("transcripts"), &m).is_empty(),
+        "the marker isn't in the transcript"
+    );
     delete_page(&mut a, &e.id);
     go.store(true, Ordering::SeqCst);
     settle(&mut a);
@@ -1664,6 +1689,364 @@ fn a_file_of_exactly_the_line_cap_is_read_and_one_more_line_is_too_long() {
     assert_eq!(
         copy::read_with(&path, &e.folder, "m", None, caps, &flag).unwrap_err(),
         copy::Failed::TooLong
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Third review round.
+
+fn copy_in(w: &World, e: &Entry, copy: &str) -> hideout_workbench::layer::CopyIn {
+    hideout_workbench::layer::CopyIn {
+        legacy_id: e.id.clone(),
+        id: copy.to_string(),
+        title: e.title.clone(),
+        folder: e.folder.clone(),
+        model: "Qwen 27B".into(),
+        role: None,
+        read: read(w, e).unwrap(),
+    }
+}
+
+#[test]
+fn a_cancelled_copy_never_removes_a_database_another_copy_committed_to() {
+    use hideout_workbench::layer::{Copied, ImportJob, Layer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let w = world("twocopies", true);
+    let m = marker();
+    let (x, y) = (
+        entry(&w, 1, "Hello", "Qwen 27B"),
+        entry(&w, 2, "Other", "Qwen 27B"),
+    );
+    legacy(
+        &w,
+        &[
+            (x.clone(), jsonl(&plain_lines(&m))),
+            (y.clone(), jsonl(&plain_lines("other-words"))),
+        ],
+    );
+    let mut layer = Layer::new(&w.data);
+    let always: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
+    let job_x: Arc<Mutex<Option<ImportJob>>> = Arc::new(Mutex::new(Some(
+        layer.import_job(copy_in(&w, &x, &id(0x81)), always),
+    )));
+    // Y started when there was no database. Before it opens anything, X writes and commits (and
+    // makes the database); then Y's last word is no (its original was deleted).
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (c2, x2) = (calls.clone(), job_x.clone());
+    let go_y: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        if c2.fetch_add(1, Ordering::SeqCst) == 0 {
+            let job = x2.lock().unwrap().take().unwrap();
+            assert!(matches!(job.run().unwrap(), Copied::New(..)));
+            true
+        } else {
+            false
+        }
+    });
+    assert!(!w
+        .data
+        .join("converse")
+        .join("conversations.sqlite3")
+        .exists());
+    let job_y = layer.import_job(copy_in(&w, &y, &id(0x82)), go_y);
+    assert!(matches!(job_y.run().unwrap(), Copied::Cancelled));
+    layer.read();
+    assert!(
+        layer.copy_of(&x.id).is_some(),
+        "X's copy was taken with Y's database"
+    );
+    assert!(layer.copy_of(&y.id).is_none());
+    assert_eq!(layer.rows().len(), 1);
+    assert!(!marker_in(&w.data.join("converse"), &m).is_empty());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_that_cant_be_marked_as_deleted_stays_owed_and_try_again_removes_it() {
+    use std::sync::atomic::Ordering;
+    let w = world("owedcopy", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(format!("written:{}", e.id));
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the committed write", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    // Nothing can be marked as deleted in the database from now on.
+    hideout_converse::import::block_marks_for_tests(&w.data.join("converse"), true).unwrap();
+    delete_page(&mut a, &e.id);
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    // Not listed as a copy, not dropped: owed, with its line and Try again.
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    assert!(a.layer().copy_of(&e.id).is_none());
+    let owed = a.layer().owed().to_vec();
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].title, "Hello");
+    let line = format!("wb-owed-{}", owed[0].id);
+    let tree = a.page_tree();
+    assert!(find(&tree, &line).is_some(), "the owed line is on the page");
+    assert!(
+        find(&tree, &format!("{line}-again")).is_some(),
+        "with Try again"
+    );
+    assert!(!marker_in(&w.data.join("converse"), &m).is_empty());
+    // Once the database can be marked again, Try again removes it.
+    hideout_converse::import::block_marks_for_tests(&w.data.join("converse"), false).unwrap();
+    ok(&hub(
+        &mut a,
+        call(
+            "ui.event",
+            json!({"panel": PANEL, "node": format!("{line}-again"), "kind": "click", "value": null}),
+        ),
+    ));
+    pump_until(&mut a, "the purge", |a| a.layer().owed().is_empty());
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty());
+    assert!(
+        marker_in(&w.data.join("converse"), &m).is_empty(),
+        "{:?}",
+        marker_in(&w.data.join("converse"), &m)
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_whose_list_cant_be_read_after_its_write_stays_owed_and_is_not_dropped() {
+    use std::sync::atomic::Ordering;
+    let w = world("unknowncopy", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(format!("written:{}", e.id));
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the committed write", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    // The links can't be read from now on: the list reads as empty and held.
+    hideout_converse::import::break_links_for_tests(&w.data.join("converse")).unwrap();
+    delete_page(&mut a, &e.id);
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    let owed = a.layer().owed().to_vec();
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].title, "Hello");
+    assert!(!marker_in(&w.data.join("converse"), &m).is_empty());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_committed_around_the_delete_is_purged_or_owed_after_a_restart() {
+    use std::sync::atomic::Ordering;
+    let w = world("restart", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(format!("written:{}", e.id));
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the committed write", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    assert!(!marker_in(&w.data.join("converse"), &m).is_empty());
+    delete_page(&mut a, &e.id);
+    // The app stops before it hears that the write ended: nothing purged the copy in memory.
+    go.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(400));
+    drop(a);
+    let mut b = app(&w);
+    let _ = row_notes(&b);
+    settle(&mut b);
+    assert!(
+        b.layer().rows().is_empty(),
+        "a copy was listed after a restart"
+    );
+    assert!(b.layer().copy_of(&e.id).is_none());
+    assert!(
+        marker_in(&w.data.join("converse"), &m).is_empty() || !b.layer().owed().is_empty(),
+        "neither scrubbed nor owed"
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_settings_file_that_cant_be_read_does_not_cancel_a_copy_started_with_the_switch_on() {
+    use std::sync::atomic::Ordering;
+    let w = world("unreadable", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(e.id.clone());
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the write's thread", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    // The settings file can't be read now (a folder stands where it is).
+    let toml = w.data.join("workbench.toml");
+    std::fs::remove_file(&toml).unwrap();
+    std::fs::create_dir(&toml).unwrap();
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert_eq!(a.layer().rows().len(), 1, "the copy was taken");
+    assert!(a.layer().copy_of(&e.id).is_some());
+    assert!(a.layer().owed().is_empty());
+    assert!(!marker_in(&w.data.join("converse"), &m).is_empty());
+    // A file that says it is off still stops one; one that says on, or can't be read, doesn't.
+    assert!(hideout_workbench::layer::switch_still_on(&w.data));
+    std::fs::remove_dir(&toml).unwrap();
+    std::fs::write(&toml, "chat_only = false\n").unwrap();
+    assert!(!hideout_workbench::layer::switch_still_on(&w.data));
+    std::fs::write(&toml, "chat_only = true\n").unwrap();
+    assert!(hideout_workbench::layer::switch_still_on(&w.data));
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// A copy written and committed with its original deleted meanwhile, paused before the app hears
+/// of it. `block`: nothing can be marked as deleted.
+fn committed_then_deleted(
+    w: &World,
+    e: &Entry,
+    block: bool,
+    block_purges: bool,
+) -> (Service, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    let mut a = app(w);
+    let (hook, here, go) = gate(format!("written:{}", e.id));
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the committed write", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    if block {
+        hideout_converse::import::block_marks_for_tests(&w.data.join("converse"), true).unwrap();
+    }
+    if block_purges {
+        hideout_converse::import::block_purges_for_tests(&w.data.join("converse"), true).unwrap();
+    }
+    delete_page(&mut a, &e.id);
+    (a, go)
+}
+
+#[test]
+fn an_owed_copy_that_couldnt_be_marked_stays_owed_when_another_purge_ends() {
+    let w = world("owedstays", true);
+    let m = marker();
+    let (e, f) = (
+        entry(&w, 1, "Hello", "Qwen 27B"),
+        entry(&w, 2, "Second", "Qwen 27B"),
+    );
+    legacy(
+        &w,
+        &[
+            (e.clone(), jsonl(&plain_lines(&m))),
+            (f.clone(), jsonl(&plain_lines("second-words"))),
+        ],
+    );
+    let (mut a, go) = committed_then_deleted(&w, &e, true, false);
+    go.store(true, std::sync::atomic::Ordering::SeqCst);
+    settle(&mut a);
+    assert_eq!(a.layer().owed().len(), 1);
+    // Another conversation is copied and deleted: its purge ends.
+    hideout_converse::import::block_marks_for_tests(&w.data.join("converse"), false).unwrap();
+    let _ = copy_it(&mut a, &f.id);
+    let second = copy_id(&a, &f.id);
+    delete_page(&mut a, &second);
+    settle(&mut a);
+    let owed = a.layer().owed().to_vec();
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].title, "Hello");
+    let tree = a.page_tree();
+    assert!(find(&tree, &format!("wb-owed-{}-again", owed[0].id)).is_some());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn deleting_the_original_during_a_long_write_does_not_wait_for_the_database() {
+    use std::sync::atomic::Ordering;
+    let w = world("longwrite", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(e.id.clone());
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the write's thread", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    // Another writer holds the database for a long time: a wait on it would take seconds.
+    let lock =
+        hideout_converse::import::hold_write_lock_for_tests(&w.data.join("converse")).unwrap();
+    let t = Instant::now();
+    delete_page(&mut a, &e.id);
+    let took = t.elapsed();
+    assert!(
+        took < Duration::from_millis(1000),
+        "the delete waited {took:?}"
+    );
+    drop(lock);
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    assert!(a.layer().copy_of(&e.id).is_none());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_quiet_purge_that_fails_says_the_copys_title_and_not_tried_again() {
+    let w = world("quietfail", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let (mut a, go) = committed_then_deleted(&w, &e, false, true);
+    // Its mark is written (off the loop) before the app hears of the write.
+    std::thread::sleep(Duration::from_millis(500));
+    go.store(true, std::sync::atomic::Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty());
+    let owed = a.layer().owed().to_vec();
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].title, "Hello");
+    assert!(!owed[0].again, "said tried again, though nobody pressed it");
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_write_whose_id_was_marked_as_deleted_first_is_stopped_and_makes_no_database() {
+    use hideout_workbench::layer::{mark_deleted, Copied, Layer};
+    let w = world("markfirst", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("words")))]);
+    let dir = w.data.join("converse");
+    mark_deleted(&dir, &id(0x91)).unwrap();
+    let mut layer = Layer::new(&w.data);
+    let job = layer.import_job(copy_in(&w, &e, &id(0x91)), std::sync::Arc::new(|| true));
+    assert!(matches!(job.run().unwrap(), Copied::Cancelled));
+    assert!(
+        files(&w.data).keys().all(|p| !is_db(p)),
+        "the stopped write left a database"
     );
     let _ = std::fs::remove_dir_all(&w.root);
 }

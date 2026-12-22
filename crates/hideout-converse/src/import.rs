@@ -190,10 +190,13 @@ impl Recorder {
         guards.import(fresh.clone());
         self.open_store()?;
         let store = self.store_ref();
+        let tx = store.immediate_tx()?;
+        // Inside the transaction: a delete that commits first is seen, and one that comes after
+        // waits for this to end. (Checked outside it, a mark landing between the check and the
+        // write would only show as a failed insert.)
         if store.is_tombstoned(&req.id)? {
             return Err(StoreError::Tombstoned(req.id.clone()));
         }
-        let tx = store.immediate_tx()?;
         let have: Option<String> = rusqlite::OptionalExtension::optional(tx.query_row(
             "SELECT conversation_id FROM imports WHERE legacy_id = ?1",
             [&req.legacy_id],
@@ -297,6 +300,76 @@ impl Recorder {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Whether the database in `dir` holds nothing but, at most, the tombstone of `id`: no
+/// conversation, no title, no event, no link and no other delete's tombstone. A caller that made
+/// the database only for a write that was stopped removes it only when this holds, so a database
+/// another copy committed to is never taken. False when it can't be told.
+pub fn is_blank_except(dir: &Path, id: &str) -> bool {
+    if !dir.join(DB_FILE).exists() {
+        return false;
+    }
+    let Ok(store) = Store::open(dir) else {
+        return false;
+    };
+    store
+        .connection()
+        .query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM conversations)
+                AND NOT EXISTS (SELECT 1 FROM conv_meta)
+                AND NOT EXISTS (SELECT 1 FROM events)
+                AND NOT EXISTS (SELECT 1 FROM imports)
+                AND NOT EXISTS (SELECT 1 FROM tombstones WHERE conversation_id <> ?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+}
+
+/// Tests of other crates: holds the database's write lock in `dir` until the guard is dropped.
+#[doc(hidden)]
+pub struct HeldLock(Store);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.connection().execute_batch("ROLLBACK");
+    }
+}
+
+/// Tests of other crates: takes the write lock (making the database if there is none).
+#[doc(hidden)]
+pub fn hold_write_lock_for_tests(dir: &Path) -> Result<HeldLock, StoreError> {
+    let store = Store::open(dir)?;
+    store.connection().execute_batch("BEGIN IMMEDIATE")?;
+    Ok(HeldLock(store))
+}
+
+/// Tests of other crates: makes every delete's mark fail to write in the database in `dir`.
+#[doc(hidden)]
+pub fn block_marks_for_tests(dir: &Path, on: bool) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    store.connection().execute_batch(if on {
+        "CREATE TRIGGER IF NOT EXISTS test_block_marks BEFORE INSERT ON tombstones
+         BEGIN SELECT RAISE(ABORT, 'blocked by a test'); END"
+    } else {
+        "DROP TRIGGER IF EXISTS test_block_marks"
+    })?;
+    Ok(())
+}
+
+/// Tests of other crates: makes every purge's row delete fail in the database in `dir`.
+#[doc(hidden)]
+pub fn block_purges_for_tests(dir: &Path, on: bool) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    store.connection().execute_batch(if on {
+        "CREATE TRIGGER IF NOT EXISTS test_block_purges BEFORE DELETE ON events
+         WHEN EXISTS (SELECT 1 FROM purge_grants WHERE conversation_id = OLD.conversation_id)
+         BEGIN SELECT RAISE(ABORT, 'blocked by a test'); END"
+    } else {
+        "DROP TRIGGER IF EXISTS test_block_purges"
+    })?;
+    Ok(())
 }
 
 /// Tests of other crates: drops the table of links in the database in `dir`, so that reading
