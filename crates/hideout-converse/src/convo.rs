@@ -359,6 +359,34 @@ impl Recorder {
         self.store()?.set_meta(&c.id, title, folder, model)
     }
 
+    /// Deleted conversations whose purge is still owed. A read: it does not look at the capture
+    /// switch, and makes no database.
+    pub fn owed(&mut self) -> Result<Vec<String>, StoreError> {
+        if !self.dir.join(DB_FILE).exists() {
+            return Ok(Vec::new());
+        }
+        self.store()?.owed_purges()
+    }
+
+    /// Like [`Recorder::list`], but also while capture is off: reading what is kept is not a
+    /// capture. Nothing is written or made.
+    pub fn list_kept(&mut self) -> Result<Vec<ConvMeta>, StoreError> {
+        if !self.dir.join(DB_FILE).exists() {
+            return Ok(Vec::new());
+        }
+        self.store()?.list_meta()
+    }
+
+    /// Like [`Recorder::load`], but also while capture is off. The conversation it returns is
+    /// only written to while capture is on.
+    pub fn load_kept(&mut self, id: &str) -> Result<Option<Conversation>, StoreError> {
+        let was = self.capture;
+        self.capture = true;
+        let r = self.load(id);
+        self.capture = was;
+        r
+    }
+
     /// Live conversations' metadata (removed ones are never listed).
     pub fn list(&mut self) -> Result<Vec<ConvMeta>, StoreError> {
         if !self.capture || !self.dir.join(DB_FILE).exists() {

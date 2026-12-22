@@ -52,6 +52,10 @@
 //!   Save, Replace and Remove, and the words; the key goes to the hub and nowhere else.
 //! - [`memory`] (W3-3): the Memory picker: Everyday or Long per conversation, the default in
 //!   Engines, and which Long sizes are offered.
+//! - [`layer`], [`layer_page`] (#2123 L3d): chat-only conversations through the conversation layer,
+//!   behind the Engines switch (off by default): one streamed request to the model on this PC, no
+//!   helper program, saved in the layer's own database (never in `conversations.json`) or, when
+//!   Private, in memory only; Saving, the Active context meter, Stop, Retry, delete forever.
 //! - [`settings`] (A3 S6): `workbench.toml`, the engine's install folder, defaulting to the
 //!   hub's runtime folder for the pinned engine.
 
@@ -67,6 +71,8 @@ pub mod gaming;
 pub mod generate;
 pub mod key;
 pub mod keyroute;
+pub mod layer;
+pub mod layer_page;
 pub mod library;
 pub mod linked;
 pub mod live;

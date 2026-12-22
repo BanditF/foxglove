@@ -334,8 +334,25 @@ impl Store {
             conn,
             dir: dir.to_path_buf(),
         };
-        store.resume_purges()?;
+        // Best effort: a purge that can't finish (a file in use, a full drive) never makes the
+        // store unusable. It stays owed ([`Store::owed_purges`]) and runs again at the next open
+        // and on `purge`.
+        let _ = store.resume_purges_with(&|s, id| s.purge_rows(id));
         Ok(store)
+    }
+
+    /// The ids deleted (tombstoned) whose rows are still here: a purge that is owed.
+    pub fn owed_purges(&self) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT conversation_id FROM tombstones t WHERE
+                EXISTS (SELECT 1 FROM conversations WHERE id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM events WHERE conversation_id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM sent_turns WHERE conversation_id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM conv_meta WHERE conversation_id = t.conversation_id)
+             ORDER BY conversation_id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// An interrupted purge (tombstone, rows still there) runs again when the database opens. The
@@ -343,7 +360,10 @@ impl Store {
     /// while the WAL file still holds data (a purge that committed but died before its checkpoint
     /// leaves freed content there and no row to point at it). A blocked truncate never fails the
     /// open; the next `settle` or open tries again.
-    fn resume_purges(&self) -> Result<(), StoreError> {
+    fn resume_purges_with(
+        &self,
+        purge: &dyn Fn(&Store, &str) -> Result<bool, StoreError>,
+    ) -> Result<(), StoreError> {
         let ids: Vec<String> = {
             let mut stmt = self.conn.prepare(
                 "SELECT conversation_id FROM tombstones t WHERE
@@ -355,8 +375,13 @@ impl Store {
             let rows = stmt.query_map([], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
+        // One id that can't be purged never keeps the others (or the WAL truncate) from running:
+        // it stays owed, and the first failure is what is returned.
+        let mut first: Option<StoreError> = None;
         for id in &ids {
-            self.purge_rows(id)?;
+            if let Err(e) = purge(self, id) {
+                first.get_or_insert(e);
+            }
         }
         let any: bool =
             self.conn
@@ -367,7 +392,7 @@ impl Store {
         if !ids.is_empty() || (any && wal_has_data) {
             let _ = self.checkpoint_truncate();
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     fn checkpoint_truncate(&self) -> Result<(), StoreError> {
@@ -743,6 +768,55 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn one_failed_purge_doesnt_keep_the_others_or_the_truncate() {
+        let dir = scratch("resume-one-fails");
+        let s = Store::open(&dir).unwrap();
+        for id in ["a", "b"] {
+            s.connection()
+                .execute_batch(&format!(
+                    "INSERT INTO conversations VALUES ('{id}', 'standard');
+                     INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                         VALUES ('{id}', 'node', 0, NULL, 'user', 'zz-marker-{id}');"
+                ))
+                .unwrap();
+            s.tombstone(id).unwrap();
+        }
+        let r = s.resume_purges_with(&|s, id| {
+            if id == "a" {
+                Err(StoreError::Corrupt("injected".into()))
+            } else {
+                s.purge_rows(id)
+            }
+        });
+        assert!(r.is_err());
+        assert_eq!(s.owed_purges().unwrap(), ["a"]);
+        let wal = dir.join(format!("{DB_FILE}-wal"));
+        assert_eq!(fs::metadata(&wal).map_or(0, |m| m.len()), 0, "truncated");
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unfinished_purge_is_owed_and_never_stops_the_open() {
+        let dir = scratch("owed-purge");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute_batch(
+                "INSERT INTO conversations VALUES ('c', 'standard');
+                 INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                     VALUES ('c', 'node', 0, NULL, 'user', 'stay');",
+            )
+            .unwrap();
+        assert!(s.owed_purges().unwrap().is_empty());
+        s.tombstone("c").unwrap();
+        assert_eq!(s.owed_purges().unwrap(), ["c"]);
+        s.purge("c").unwrap();
+        assert!(s.owed_purges().unwrap().is_empty());
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
