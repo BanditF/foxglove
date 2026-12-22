@@ -87,6 +87,10 @@ impl Handler for Service {
         self.in_sight.insert(id.clone());
         self.queue_pictures(&id);
         self.show_pictures(&id, false);
+        let rows = self.copy_rows_of(&id);
+        if let Some(c) = self.convs.get_mut(&id) {
+            c.copy_rows = rows;
+        }
         let tree = conversation_tree(&self.convs[&id]);
         self.sent_at.insert(id.clone(), Instant::now());
         self.held.remove(&id);

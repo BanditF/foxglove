@@ -94,6 +94,7 @@ fn job(data: &Path, e: &Entry) -> Cleanup {
         transcript: data.join("transcripts").join(format!("{}.jsonl", e.id)),
         undo_dir: data.join("undo").join(&e.id),
         engine: None,
+        old: None,
     }
 }
 
@@ -279,19 +280,44 @@ fn leftover_inventory_matches_policy() {
     // The files that may still hold a deleted conversation's marker after delete, settle and a
     // damaged-index restart: only the set-aside copy of the damaged index (never deleted, by
     // design), and only if it was written while the conversation was live. Engine copies marked
-    // not-ours and the old pre-F6 folder are outside this store and listed in the plan, not here.
+    // not-ours are outside this store and listed in the plan, not here. (#2123 L3e) The old pre-F6
+    // folder's transcript and Undo copies of it, and its entry in a list copy set aside earlier,
+    // go with the cleanup; the copy made of it in the conversation layer is checked end to end in
+    // `copy_l3e.rs` (after deleting the original the marker is only in the copy's rows, after
+    // deleting both nowhere).
     let dir = scratch("inventory");
     let m = marker("inv");
     let e = entry(1, &format!("C:\\dev\\{m}"), &m);
     let (mut s, _) = Store::open(&dir);
     s.put(e.clone()).unwrap();
     write_transcript(&dir, &e, &m);
+    let old = dir.parent().unwrap().join(format!(
+        "{}-old",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(old.join("transcripts")).unwrap();
+    std::fs::write(old.join("transcripts").join(format!("{}.jsonl", e.id)), &m).unwrap();
+    std::fs::create_dir_all(old.join("undo").join(&e.id)).unwrap();
+    std::fs::write(old.join("undo").join(&e.id).join("f.bin"), &m).unwrap();
+    std::fs::write(
+        dir.join(format!("{INDEX}.broken-1")),
+        std::fs::read(dir.join(INDEX)).unwrap(),
+    )
+    .unwrap();
     // The index as a crash leaves it: the live index, torn at the end.
     let live = std::fs::read(dir.join(INDEX)).unwrap();
     s.remove(&e.id, pending_of(&e)).unwrap();
-    cleanup(&job(&dir, &e)).unwrap();
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    cleanup(&j).unwrap();
     s.settle(&e.id).unwrap();
     drop(s);
+    assert!(scan(&old, &m).is_empty(), "the older folder still holds it");
+    assert!(
+        scan(&dir, &m).is_empty(),
+        "the set-aside copy still names it"
+    );
     std::fs::write(dir.join(INDEX), &live[..live.len() - 3]).unwrap();
     let (_s, opened) = Store::open(&dir);
     let Opened::FromBackup(aside) = opened else {
@@ -299,6 +325,7 @@ fn leftover_inventory_matches_policy() {
     };
     assert_eq!(scan(&dir, &m), vec![aside]);
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
 }
 
 /// Fails the move onto the main index only.

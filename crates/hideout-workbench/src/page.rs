@@ -612,7 +612,7 @@ pub(crate) fn duration_words(s: u64) -> String {
 }
 
 /// One tool step as one line, through the call's display accessors.
-fn step_words(t: &ToolCall) -> String {
+pub(crate) fn step_words(t: &ToolCall) -> String {
     use hideout_acp::model::ToolStatus::*;
     if t.is_compact() {
         return match t.status {
@@ -1194,6 +1194,8 @@ fn header(c: &Conversation) -> Vec<Value> {
     if let Some(h) = &c.memory {
         out.push(h.node());
     }
+    // (#2123 L3e) Copy to chat only: nothing here unless the app set rows.
+    out.extend(c.copy_rows.iter().cloned());
     out
 }
 

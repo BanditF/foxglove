@@ -87,7 +87,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -350,7 +350,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -604,7 +604,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -867,7 +867,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -1130,7 +1130,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -1363,7 +1363,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.",
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
                 "tone": "off"
               }
             },

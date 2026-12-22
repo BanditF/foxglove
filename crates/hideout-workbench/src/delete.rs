@@ -225,11 +225,28 @@ fn cut(s: &str, n: usize) -> String {
 /// stays. `title` and `folder` are shown words already (one line, cleaned); `engine` is
 /// "Claude".
 pub fn ask(title: &str, folder: &str, engine: &str) -> String {
+    ask_for(title, folder, engine, false)
+}
+
+/// [`ask`] for a conversation that has a chat-only copy (#2123 L3e): the last sentence says the
+/// copy stays too.
+pub fn ask_with_copy(title: &str, folder: &str, engine: &str) -> String {
+    ask_for(title, folder, engine, true)
+}
+
+fn ask_for(title: &str, folder: &str, engine: &str, copy: bool) -> String {
     let words = |t: &str, f: &str| {
-        format!(
-            "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed from \
-             this PC. Files {engine} changed in {f} stay as they are."
-        )
+        if copy {
+            format!(
+                "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed \
+                 from this PC. Its chat-only copy and the files {engine} changed in {f} stay."
+            )
+        } else {
+            format!(
+                "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed from \
+                 this PC. Files {engine} changed in {f} stay as they are."
+            )
+        }
     };
     let (mut t, mut f) = (title.chars().count(), folder.chars().count());
     loop {
@@ -297,6 +314,65 @@ pub struct Cleanup {
     pub undo_dir: PathBuf,
     /// None: the conversation had no session, or no engine folder is known.
     pub engine: Option<EngineCopy>,
+    /// (#2123 L3e) The older data folder this one was handed conversations from, if any: the
+    /// conversation's transcript and Undo copies there go too. Its list file is never touched.
+    pub old: Option<PathBuf>,
+}
+
+/// The files of a list that was set aside (`conversations.json.broken-*`) in `data`.
+fn set_aside_files(data: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(data) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = dir
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{}.broken-", crate::store::INDEX))
+        })
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Takes conversation `id`'s entry out of one set-aside list copy, written atomically. A copy
+/// that isn't a plain file, is too big, doesn't hold the id or can't be read as a list is left
+/// as it is: a damaged one is not rewritten (it is never read by Hideout either).
+fn forget_in_aside(file: &Path, id: &str) -> io::Result<()> {
+    let m = std::fs::symlink_metadata(file)?;
+    if hideout_acp::forget::is_link(&m) || !m.is_file() || m.len() > crate::store::RECORD_BYTES {
+        return Ok(());
+    }
+    let bytes = std::fs::read(file)?;
+    if !bytes.windows(id.len()).any(|w| w == id.as_bytes()) {
+        return Ok(());
+    }
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for key in ["conversations", "pending_forget"] {
+        if let Some(list) = v.get_mut(key).and_then(|l| l.as_array_mut()) {
+            let before = list.len();
+            list.retain(|e| e.get("id").and_then(|i| i.as_str()) != Some(id));
+            changed |= list.len() != before;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let out =
+        serde_json::to_vec_pretty(&v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let tmp = file.with_extension(format!(
+        "{}.tmp",
+        file.extension().and_then(|e| e.to_str()).unwrap_or("x")
+    ));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Whether `dir` (`<data>\transcripts` or `<data>\undo`) is a plain folder right inside the
@@ -370,6 +446,54 @@ pub fn cleanup(c: &Cleanup) -> Result<(), Kept> {
         }
     }
     crate::undo::Undo::remove_copies(&c.undo_dir).map_err(|e| busy(&c.undo_dir, e))?;
+    // (#2123 L3e) What an older data folder holds of it, and its entry in the list copies that
+    // were set aside, so "removed from this PC" stays true after a conversation was handed over.
+    if let (Some(old), Some(data)) = (&c.old, c.transcript.parent().and_then(Path::parent)) {
+        if real_path(old) != real_path(data) && old.is_dir() {
+            for sub in [c.transcript.parent(), c.undo_dir.parent()]
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.file_name())
+            {
+                let dir = old.join(sub);
+                if !plain_inside(&dir, old) {
+                    return Err(Kept::NotOurs {
+                        path: dir,
+                        removed: Vec::new(),
+                        ours: true,
+                    });
+                }
+            }
+            let name = c.transcript.file_name().unwrap_or_default();
+            let old_transcript = old
+                .join(
+                    c.transcript
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .unwrap_or_default(),
+                )
+                .join(name);
+            if let Err(e) = std::fs::remove_file(&old_transcript) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(busy(&old_transcript, e));
+                }
+            }
+            let old_undo = old
+                .join(
+                    c.undo_dir
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .unwrap_or_default(),
+                )
+                .join(c.undo_dir.file_name().unwrap_or_default());
+            crate::undo::Undo::remove_copies(&old_undo).map_err(|e| busy(&old_undo, e))?;
+        }
+    }
+    if let Some(data) = c.transcript.parent().and_then(Path::parent) {
+        for file in set_aside_files(data) {
+            forget_in_aside(&file, &c.id).map_err(|e| busy(&file, e))?;
+        }
+    }
     engine
 }
 
@@ -550,6 +674,7 @@ mod tests {
             transcript: data.join("transcripts").join(format!("{id}.jsonl")),
             undo_dir: data.join(crate::undo::FOLDER).join(id),
             engine: None,
+            old: None,
         };
         let kept = cleanup(&job(&data)).unwrap_err();
         assert_eq!(kept.action(), KeptAction::ShowFolder);

@@ -186,6 +186,9 @@ impl Service {
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
         }
+        if self.layer.chat(id).is_some_and(|c| c.copy.is_some()) {
+            return Err(refused(lw::READONLY_HINT));
+        }
         let (unknown, running) = self
             .layer
             .chat(id)
@@ -211,6 +214,9 @@ impl Service {
     fn layer_retry(&mut self, id: &str) -> Result<Value, RpcError> {
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
+        }
+        if self.layer.chat(id).is_some_and(|c| c.copy.is_some()) {
+            return Err(refused(lw::READONLY_HINT));
         }
         if self.layer.chat(id).is_some_and(layer::Chat::running) {
             return Err(refused(lw::BUSY));
@@ -330,6 +336,10 @@ impl Service {
             on: self.chat_only_on(),
             intro: self.chat_only_on() && self.intro_visible(),
             note,
+            original_there: self
+                .layer
+                .link_of_copy(id)
+                .is_some_and(|l| self.store.get(&l.legacy_id).is_some()),
         }))
     }
 
@@ -383,7 +393,12 @@ impl Service {
                 t
             }
         };
-        let (ask, confirm) = if r.private {
+        let (ask, confirm) = if r.copy {
+            (
+                lw::ask_delete_copy(&title),
+                words::DELETE_FOREVER.to_string(),
+            )
+        } else if r.private {
             (
                 lw::ask_private(&title),
                 lw::DELETE_CONFIRM_PRIVATE.to_string(),
@@ -398,7 +413,9 @@ impl Service {
         });
         let mut row = self.row(&r.id, title, action);
         if row.said.is_none() {
-            row.said = Some(if r.private {
+            row.said = Some(if r.copy {
+                lw::ROW_COPY.to_string()
+            } else if r.private {
                 lw::ROW_NOTE_PRIVATE.to_string()
             } else {
                 lw::ROW_NOTE.to_string()
@@ -541,4 +558,282 @@ impl Service {
     pub(super) fn layer_hold(&mut self) {
         self.layer.hold();
     }
+}
+
+/// Where a press of Copy to chat only on a legacy conversation is.
+#[derive(Debug, Default)]
+pub(super) struct CopyState {
+    pub ui: Option<page::CopyUi>,
+    /// The line the last press ended with.
+    pub said: Option<String>,
+    /// Set to end the read (a delete, a quit).
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Service {
+    /// Whether the original `id` may be copied now, or the words that say why not, `(long, short)`.
+    fn copy_blocked(&self, id: &str) -> Option<(String, &'static str)> {
+        let c = self.convs.get(id)?;
+        if c.thread.waiting() > 0 {
+            return Some((lw::BUSY_CARD.to_string(), lw::BUSY_CARD_SHORT));
+        }
+        if matches!(c.phase, Phase::Starting | Phase::Working) {
+            return Some((lw::BUSY_RUN.to_string(), lw::BUSY_RUN_SHORT));
+        }
+        None
+    }
+
+    /// The button may show: the switch is on, the conversation is saved and idle, and the
+    /// chat-only conversations can be written.
+    fn copy_can(&self, id: &str) -> bool {
+        self.chat_only_on()
+            && !self.unfinished()
+            && self.layer.health() == layer::Health::Ok
+            && self.store.get(id).is_some()
+            && self.convs.get(id).is_some_and(|c| {
+                c.thread.waiting() == 0 && matches!(c.phase, Phase::Ready | Phase::Closed)
+            })
+    }
+
+    /// The rows of legacy conversation `id`'s page about its copy. Nothing at all with the switch
+    /// off and no copy made, so such a page is as it always was.
+    pub(super) fn copy_rows_of(&mut self, id: &str) -> Vec<Value> {
+        self.layer.ensure_read();
+        let link = self
+            .layer
+            .copy_of(id)
+            .map(|l| (l.conversation_id.clone(), l.at));
+        let state = self.copying.get(id);
+        let can = self.copy_can(id) && state.is_none_or(|s| s.ui != Some(page::CopyUi::Copying));
+        let title = self.store.get(id).map(Self::row_title).unwrap_or_default();
+        let ask = state.and_then(|s| s.ui.clone());
+        let ask = match ask {
+            Some(page::CopyUi::Ask { .. }) => Some(self.copy_ask_ui(id)),
+            other => other,
+        };
+        let said = state.and_then(|s| s.said.as_deref());
+        page::legacy_rows(&page::LegacyView {
+            title: &title,
+            ui: ask,
+            said,
+            copy: link.as_ref().map(|(c, at)| (c.as_str(), *at)),
+            can,
+        })
+    }
+
+    /// The confirm's variant for `id`: an unfinished step, a long record.
+    fn copy_ask_ui(&self, id: &str) -> page::CopyUi {
+        let unfinished = self.convs.get(id).is_some_and(|c| {
+            c.thread.turns.iter().any(|t| {
+                matches!(&t.end, Some(hideout_acp::model::TurnEnd::Stopped(r)) if r == hideout_acp::model::INTERRUPTED)
+                    && !crate::outcome::open_steps(t).is_empty()
+            })
+        });
+        let long = std::fs::metadata(self.store.transcript(id))
+            .is_ok_and(|m| m.len() > crate::copy::LONG_FILE);
+        page::CopyUi::Ask { unfinished, long }
+    }
+
+    fn copy_said(&mut self, id: &str, said: Option<String>) {
+        let st = self.copying.entry(id.to_string()).or_default();
+        st.said = said;
+        if st.ui.is_none() && st.said.is_none() && st.cancel.is_none() {
+            self.copying.remove(id);
+        }
+    }
+
+    fn copy_draw(&mut self, id: &str) {
+        self.send_page(id);
+        self.page_changed();
+    }
+
+    /// A press on a legacy conversation's page about copying. `None`: not one of them.
+    pub(super) fn copy_event(&mut self, id: &str, node: &str) -> Option<Result<Value, RpcError>> {
+        if !matches!(node, page::COPY | page::COPY_YES | page::COPY_NO) {
+            return None;
+        }
+        if self.store.get(id).is_none() || self.layer.has(id) {
+            return Some(Err(refused(crate::long::STALE)));
+        }
+        Some(match node {
+            page::COPY => self.copy_ask(id),
+            page::COPY_NO => {
+                if let Some(s) = self.copying.get_mut(id) {
+                    if s.ui != Some(page::CopyUi::Copying) {
+                        s.ui = None;
+                    }
+                }
+                self.copy_draw(id);
+                Ok(json!({}))
+            }
+            _ => self.copy_go(id),
+        })
+    }
+
+    fn copy_ask(&mut self, id: &str) -> Result<Value, RpcError> {
+        let title = shown_title_of(&self.store, id);
+        self.layer.ensure_read();
+        if let Some((long, short)) = self.copy_blocked(id) {
+            self.copy_said(id, Some(long));
+            self.copy_draw(id);
+            return Err(refused(short));
+        }
+        if self.layer.copy_of(id).is_some() {
+            self.copy_said(id, Some(lw::already(&title)));
+            self.copy_draw(id);
+            return Ok(json!({}));
+        }
+        if !self.copy_can(id) {
+            return Err(refused(crate::long::STALE));
+        }
+        let ui = self.copy_ask_ui(id);
+        let st = self.copying.entry(id.to_string()).or_default();
+        st.ui = Some(ui);
+        st.said = None;
+        self.copy_draw(id);
+        Ok(json!({}))
+    }
+
+    /// Copy was pressed in the confirm: the transcript is read off this thread.
+    fn copy_go(&mut self, id: &str) -> Result<Value, RpcError> {
+        let title = shown_title_of(&self.store, id);
+        if self.copying.get(id).and_then(|s| s.ui.as_ref()).is_none() {
+            return Err(refused(crate::long::STALE));
+        }
+        if let Some((long, short)) = self.copy_blocked(id) {
+            let st = self.copying.entry(id.to_string()).or_default();
+            st.ui = None;
+            self.copy_said(id, Some(long));
+            self.copy_draw(id);
+            return Err(refused(short));
+        }
+        let Some(entry) = self.store.get(id).cloned() else {
+            return Err(refused(crate::long::STALE));
+        };
+        let path = self.store.transcript(id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let st = self.copying.entry(id.to_string()).or_default();
+        st.ui = Some(page::CopyUi::Copying);
+        st.said = Some(lw::copying(&title));
+        st.cancel = Some(cancel.clone());
+        let (tx, legacy, t2) = (self.tx.clone(), id.to_string(), title.clone());
+        let started = live::background("workbench-copy", move || {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::copy::read(&path, &entry.folder, &entry.model.name, &cancel)
+            }))
+            .unwrap_or(Err(crate::copy::Failed::Nothing));
+            let _ = tx.send(Input::Copied {
+                legacy,
+                title: t2,
+                read,
+            });
+        });
+        if !started {
+            let st = self.copying.entry(id.to_string()).or_default();
+            st.ui = None;
+            st.cancel = None;
+            st.said = Some(lw::copy_failed(&title, crate::delete::Why::Other));
+        }
+        self.copy_draw(id);
+        Ok(json!({}))
+    }
+
+    /// The transcript was read (or not): the copy is written in one step, if the original is
+    /// still there.
+    pub(super) fn copy_read(
+        &mut self,
+        legacy: &str,
+        title: &str,
+        read: Result<crate::copy::Read, crate::copy::Failed>,
+    ) {
+        use crate::copy::Failed;
+        let cancelled = self
+            .copying
+            .get(legacy)
+            .and_then(|s| s.cancel.as_ref())
+            .is_none_or(|c| c.load(Ordering::SeqCst));
+        if let Some(s) = self.copying.get_mut(legacy) {
+            s.ui = None;
+            s.cancel = None;
+        }
+        let said: Option<String> = if self.store.get(legacy).is_none() {
+            // Deleted meanwhile: nothing is written.
+            Some(lw::deleted_meanwhile(title))
+        } else if cancelled || matches!(read, Err(Failed::Cancelled)) {
+            None
+        } else {
+            match read {
+                Err(Failed::Unreadable(why)) => Some(lw::copy_failed(title, why)),
+                Err(Failed::Nothing) | Err(Failed::Cancelled) => Some(lw::unreadable(title)),
+                Err(Failed::TooLong) => Some(lw::too_long(title)),
+                // The switch went off while it was read: nothing is written.
+                Ok(_) if !self.chat_only_on() => None,
+                Ok(read) => Some(self.copy_write(legacy, title, read)),
+            }
+        };
+        self.copy_said(legacy, said);
+        if self.visible.contains(legacy) {
+            self.copy_draw(legacy);
+        }
+        self.list();
+        self.page_changed();
+    }
+
+    fn copy_write(&mut self, legacy: &str, title: &str, read: crate::copy::Read) -> String {
+        use crate::layer::{Copied, Health};
+        self.layer.ensure_read();
+        match self.layer.health() {
+            Health::Newer => return lw::copy_unavailable(title, true),
+            Health::Broken => return lw::copy_unavailable(title, false),
+            Health::Ok => {}
+        }
+        let Some(entry) = self.store.get(legacy).cloned() else {
+            return lw::deleted_meanwhile(title);
+        };
+        let id = store::new_id(|i| self.store.get(i).is_some() || self.layer.has(i));
+        let role = entry.role.clone();
+        let model = self.role_model_name(&role);
+        let gaps = read.gaps;
+        let done = self.layer.import(layer::CopyIn {
+            legacy_id: legacy.to_string(),
+            id,
+            title: entry.title.clone(),
+            folder: entry.folder.clone(),
+            model,
+            role,
+            read,
+        });
+        match done {
+            Ok(Copied::New(..)) if gaps == 0 => lw::copied(title),
+            Ok(Copied::New(..)) => lw::partial(title, gaps),
+            Ok(Copied::Already(_)) => lw::already(title),
+            Err(e) => lw::copy_drive(title, layer::Cant::of(&e)),
+        }
+    }
+
+    /// A quit or a delete ends every read.
+    pub(super) fn copy_cancel_all(&mut self) {
+        for s in self.copying.values() {
+            if let Some(c) = &s.cancel {
+                c.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Original `id` was deleted: its read, if one runs, ends and nothing is written.
+    pub(super) fn copy_cancel(&mut self, id: &str) {
+        if let Some(s) = self.copying.remove(id) {
+            if let Some(c) = s.cancel {
+                c.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// The title of legacy conversation `id` as a line says it.
+fn shown_title_of(store: &Store, id: &str) -> String {
+    store
+        .get(id)
+        .map(Service::row_title)
+        .unwrap_or_else(|| words::NEW.to_string())
 }

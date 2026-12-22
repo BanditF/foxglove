@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::layer::{Cant, Chat, Context, Cut, Health, Owed, Pick};
 use crate::page::{button, label, node, toned, with_children, COMPOSER, SHOWN_REPLY, STATUS};
 use hideout_converse::graph::Role;
+use hideout_converse::import::Kind;
 
 /// The switch's row in Engines.
 pub const SWITCH: &str = "wb-engine-chatonly";
@@ -27,13 +28,24 @@ pub const CHATONLY_OFF: &str = "wb-chatonly-off";
 pub const ROUTE_NOTE: &str = "wb-route-note";
 pub const CONTEXT: &str = "wb-context";
 pub const DRIVE: &str = "wb-saving-drive";
+/// (L3e) A conversation's copy: the button, its confirm, the lines, the links.
+pub const COPY: &str = "wb-copy";
+pub const COPY_ASK: &str = "wb-copy-ask";
+pub const COPY_YES: &str = "wb-copy-yes";
+pub const COPY_NO: &str = "wb-copy-no";
+pub const COPY_SAID: &str = "wb-copy-said";
+pub const COPIED: &str = "wb-copied";
+pub const COPY_OF: &str = "wb-copy-of";
+pub const COPY_READONLY: &str = "wb-copy-readonly";
+pub const OPEN_ORIGINAL: &str = "wb-copy-original";
+pub const OPEN_COPY: &str = "wb-copy-open";
 
 /// Every word of the page of a chat-only conversation.
 pub mod words {
     pub const SWITCH_LABEL: &str = "Chat-only conversations on this PC (preview)";
     pub const SWITCH_ON: &str = "New conversations on this PC are chat only: the model answers in text and can't open, change or run anything in the folder. Conversations you already have don't change.";
     pub const SWITCH_OFF: &str = "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.";
-    pub const SWITCH_NOTE: &str = "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.";
+    pub const SWITCH_NOTE: &str = "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.";
     pub const NEWER: &str = "Chat-only conversations on this PC were saved by a newer version of Hideout, so they don't show here, and new conversations work as before, with files and commands. Update Hideout to use them.";
     pub const BROKEN: &str = "Hideout couldn't read the chat-only conversations on this PC, so they don't show right now, and new conversations work as before, with files and commands. Restart Hideout to try again.";
     pub const OWED_TITLE: &str = "A chat-only conversation";
@@ -88,6 +100,176 @@ pub mod words {
     pub const TRY_AGAIN: &str = "Try again";
     pub const BUSY: &str = "The reply is still coming. Press Stop or wait, then press Send again.";
     pub const GONE: &str = "It's gone. Press New conversation to start one.";
+
+    // ---- (L3e) Copying a conversation to chat only. The UX plan's words, one for one.
+    pub const COPY_BUTTON: &str = "Copy to chat only";
+    pub const COPY_YES: &str = "Copy";
+    pub const COPY_NO: &str = "Cancel";
+    pub const OPEN_COPY: &str = "Open copy";
+    pub const OPEN_ORIGINAL: &str = "Open original";
+    pub const ROW_COPY: &str = "Chat-only copy";
+    pub const ROW_HAS_COPY: &str = "Has a chat-only copy";
+    pub const GAP: &str =
+        "A part of the original couldn't be read here, so it's missing from this copy.";
+    pub const NOT_ANSWERED: &str = "Stopped before you answered.";
+    pub const OPEN_STEP_LINE: &str = "Hideout closed while this was running in the original conversation. Here it's only a note: nothing in this copy runs or checks it. To check it, open the original.";
+    pub const READONLY: &str = "This copy can be read and deleted. Sending in copies isn't on yet; keep talking in the original.";
+    pub const READONLY_HINT: &str = "Sending in copies isn't on yet.";
+    pub const BUSY_RUN_SHORT: &str = "Wait for the reply to end, then copy it.";
+    pub const BUSY_CARD_SHORT: &str = "Answer the question first, then copy it.";
+    pub const BUSY_RUN: &str = "Wait for the reply to end, or press Stop, then copy it.";
+    pub const BUSY_CARD: &str = "Answer the question below first, then copy it.";
+    pub const LONG_NOTE: &str = "It's long, so copying may take a minute.";
+
+    pub fn closed_one() -> &'static str {
+        "Hideout closed during this reply, while a change was running. The step below says what was known when it was copied."
+    }
+
+    pub fn closed_many(n: usize) -> String {
+        format!("Hideout closed during this reply, while {n} changes were running. Each step below says what was known when it was copied.")
+    }
+
+    /// The confirm, a block of the page (not a row's question: the hub's 240 bytes don't apply).
+    /// `title` is a shown title already.
+    pub fn ask_copy(title: &str, unfinished: bool, long: bool) -> String {
+        let steps = if unfinished {
+            "Its steps, including the one running when Hideout closed, become notes that never run."
+        } else {
+            "Its steps become notes and never run again."
+        };
+        let tail = if long {
+            format!(" {LONG_NOTE}")
+        } else {
+            String::new()
+        };
+        format!("Copy \"{title}\" to chat only? Its messages are copied as text for the model on this PC. {steps} Undo isn't copied. The original stays as it is.{tail}")
+    }
+
+    pub fn copying(title: &str) -> String {
+        format!("Copying \"{title}\"\u{2026}")
+    }
+
+    pub fn copied(title: &str) -> String {
+        format!("Copied \"{title}\". The chat-only copy is at the top of the list.")
+    }
+
+    pub fn partial(title: &str, n: u32) -> String {
+        if n == 1 {
+            format!("Copied \"{title}\", but 1 part of it couldn't be read, so it's missing from the copy. The gap is marked there. The original is unchanged.")
+        } else {
+            format!("Copied \"{title}\", but {n} parts of it couldn't be read, so they're missing from the copy. Each gap is marked there. The original is unchanged.")
+        }
+    }
+
+    pub fn already(title: &str) -> String {
+        format!("\"{title}\" is already copied. Press Open copy to see it.")
+    }
+
+    pub fn deleted_meanwhile(title: &str) -> String {
+        format!("\"{title}\" was deleted, so it wasn't copied.")
+    }
+
+    /// The saved messages can't be opened: the reason and the next step.
+    pub fn copy_failed(title: &str, why: crate::delete::Why) -> String {
+        use crate::delete::Why;
+        let (reason, next) = match why {
+            Why::InUse => (
+                Some("another app has it open"),
+                "Close it in other apps, then press Copy to chat only again.",
+            ),
+            Why::Denied => (
+                Some("Windows denied access"),
+                "Check that Hideout's folder isn't read-only, then press Copy to chat only again.",
+            ),
+            Why::ReadOnly => (
+                Some("the drive is read-only"),
+                "Make it writable, then press Copy to chat only again.",
+            ),
+            Why::Other => (
+                None,
+                "Close it in other apps, then press Copy to chat only again.",
+            ),
+        };
+        let reason = reason.map_or(String::new(), |r| format!(": {r}"));
+        format!("Couldn't copy \"{title}\"{reason}. Nothing was copied and the original is unchanged. {next}")
+    }
+
+    /// Hideout can't save to this PC's drive right now.
+    pub fn copy_drive(title: &str, cant: crate::layer::Cant) -> String {
+        let (reason, next) = match cant {
+            crate::layer::Cant::Full => (Some("the drive is full"), "Free some space on the drive"),
+            crate::layer::Cant::Denied => (
+                Some("Windows denied access"),
+                "Check that Hideout's folder isn't read-only",
+            ),
+            crate::layer::Cant::Other => (None, "Restart Hideout"),
+        };
+        let why = reason.map_or(String::new(), |r| format!(": {r}"));
+        format!("Couldn't copy \"{title}\": Hideout can't save conversations to this PC's drive right now{why}. Nothing was copied. {next}, then press Copy to chat only again.")
+    }
+
+    /// Chat-only conversations can't be used now (written by a newer Hideout, or not readable).
+    pub fn copy_unavailable(title: &str, newer: bool) -> String {
+        format!(
+            "Couldn't copy \"{title}\". {}",
+            if newer { NEWER } else { BROKEN }
+        )
+    }
+
+    pub fn unreadable(title: &str) -> String {
+        format!("Couldn't copy \"{title}\": Hideout can't read any of its saved messages. Nothing was copied and the original is unchanged. Open it to see what's kept, and keep using it as before.")
+    }
+
+    pub fn too_long(title: &str) -> String {
+        format!("\"{title}\" is too long to copy to chat only. Nothing was copied. Keep using it as before, or start a new chat-only conversation.")
+    }
+
+    /// The copy's line about its original. `date` is the day it was copied.
+    pub fn copy_of(date: &str, original_there: bool) -> String {
+        if original_there {
+            format!("Copied on {date} from a conversation that's still in the list. The original hasn't changed. Deleting one leaves the other.")
+        } else {
+            format!("Copied on {date} from a conversation that has since been deleted. This copy is the only one left.")
+        }
+    }
+
+    /// The original's line about its copy.
+    pub fn copied_on(date: &str) -> String {
+        format!("A chat-only copy of this conversation was made on {date}. Messages sent here after that aren't in it. Deleting one leaves the other.")
+    }
+
+    pub fn ask_delete_copy(title: &str) -> String {
+        format!("Delete the copy \"{title}\" forever? Its messages are removed from this PC. The original it was copied from stays as it is. This can't be undone.")
+    }
+
+    /// A day as the page says it: "22 December 2026" (UTC).
+    pub fn date(secs: i64) -> String {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        // Days since 1970-01-01 to a civil date (Hinnant).
+        let z = secs.div_euclid(86_400) + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+    }
 
     pub fn silence(n: u64) -> String {
         format!("The model on this PC sent nothing for {n} seconds, so this reply was ended. The part above is kept. Press Retry to ask again, or send a new message.")
@@ -260,6 +442,87 @@ pub fn switch_rows(on: bool, health: Health) -> Vec<Value> {
     ]
 }
 
+/// A button that opens another conversation's page (`child:<id>`): no event is sent.
+pub fn opens(id: &str, label: &str, child: &str) -> Value {
+    node(
+        "button",
+        id,
+        json!({"label": label, "opens": format!("child:{child}")}),
+    )
+}
+
+/// (L3e) What a legacy conversation's page shows about copying it to chat only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyUi {
+    /// The button, when it may be shown.
+    Button,
+    /// The confirm.
+    Ask { unfinished: bool, long: bool },
+    /// The progress line.
+    Copying,
+}
+
+/// The rows of a legacy conversation's page for its copy (appended after its header). Empty when
+/// nothing is to be said, so a page with the switch off is as it was.
+pub struct LegacyView<'a> {
+    pub title: &'a str,
+    /// The state of a press, when one is going.
+    pub ui: Option<CopyUi>,
+    /// The line a press ended with, and whether it is a failure.
+    pub said: Option<&'a str>,
+    /// The copy made of it: its id and the day (unix seconds).
+    pub copy: Option<(&'a str, i64)>,
+    /// The button may show: the switch is on, saved and idle, the layer readable.
+    pub can: bool,
+}
+
+pub fn legacy_rows(v: &LegacyView) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some((id, at)) = v.copy {
+        out.push(toned(COPIED, words::copied_on(&words::date(at)), "off"));
+        out.push(opens(OPEN_COPY, words::OPEN_COPY, id));
+    } else {
+        match &v.ui {
+            Some(CopyUi::Copying) => {}
+            Some(CopyUi::Ask { unfinished, long }) => {
+                out.push(toned(
+                    COPY_ASK,
+                    words::ask_copy(v.title, *unfinished, *long),
+                    "off",
+                ));
+                out.push(with_children(
+                    node("row", "wb-copy-buttons", json!({})),
+                    vec![
+                        node(
+                            "button",
+                            COPY_YES,
+                            json!({"label": words::COPY_YES, "focus_after": COPY_SAID}),
+                        ),
+                        node(
+                            "button",
+                            COPY_NO,
+                            json!({"label": words::COPY_NO, "focus_after": COPY}),
+                        ),
+                    ],
+                ));
+            }
+            _ => {
+                if v.can {
+                    out.push(node(
+                        "button",
+                        COPY,
+                        json!({"label": words::COPY_BUTTON, "focus_after": COPY_NO}),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(said) = v.said {
+        out.push(live(toned(COPY_SAID, said, "off")));
+    }
+    out
+}
+
 fn live(mut n: Value) -> Value {
     n["props"]["live"] = json!(true);
     n
@@ -354,6 +617,8 @@ pub struct View<'a> {
     pub intro: bool,
     /// The step of the local route's waking, and its quiet notes.
     pub note: Option<&'a str>,
+    /// (L3e) For a copy: whether its original is still in the list.
+    pub original_there: bool,
 }
 
 fn first_line_of(text: &str) -> String {
@@ -373,6 +638,16 @@ pub fn tree(v: &View) -> Value {
         label("wb-model", format!("Model: {model}")),
         toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"),
     ];
+    if let Some(of) = &c.copy {
+        kids.push(toned(
+            COPY_OF,
+            words::copy_of(&words::date(of.at), v.original_there),
+            "off",
+        ));
+        if v.original_there {
+            kids.push(opens(OPEN_ORIGINAL, words::OPEN_ORIGINAL, &of.legacy_id));
+        }
+    }
     if !v.on {
         kids.push(toned(CHATONLY_OFF, words::OFF_LINE, "attention"));
     }
@@ -380,6 +655,8 @@ pub fn tree(v: &View) -> Value {
     let g = c.graph();
     let path = c.path();
     let mut turn = 0usize;
+    // The replies of the turn so far: a copy may hold several (a reply, a step, a reply).
+    let mut replies = 0usize;
     let last_user = path
         .iter()
         .rev()
@@ -394,6 +671,7 @@ pub fn tree(v: &View) -> Value {
                     .filter(|x| g.get(**x).is_some_and(|y| y.role == Role::User))
                     .count()
                     - 1;
+                replies = 0;
                 kids.push(label(format!("t{turn}-who"), "You"));
                 kids.push(node(
                     "text",
@@ -409,21 +687,43 @@ pub fn tree(v: &View) -> Value {
                 if c.running() && c.incomplete_reply(*id) && path.last() == Some(id) {
                     continue;
                 }
-                kids.push(label(
-                    format!("t{turn}-engine"),
-                    visible::one_line(c.reply_model(*id)),
-                ));
+                let (engine, text) = if replies == 0 {
+                    (format!("t{turn}-engine"), format!("t{turn}-0"))
+                } else {
+                    (
+                        format!("t{turn}-engine-{replies}"),
+                        format!("t{turn}-{replies}-more"),
+                    )
+                };
+                replies += 1;
+                kids.push(label(engine, visible::one_line(c.reply_model(*id))));
                 kids.push(node(
                     "markdown",
-                    format!("t{turn}-0"),
+                    text,
                     json!({"text": first_line_of(&n.text)}),
                 ));
             }
-            _ => {}
+            Role::Tool => {
+                let (kind, text) = hideout_converse::import::read_tool(&n.text);
+                let nid = format!("t{turn}-n{id}");
+                let text = first_line_of(text);
+                match kind {
+                    Kind::Step | Kind::Answer => kids.push(label(nid, text)),
+                    Kind::OpenStep => {
+                        kids.push(toned(nid.clone(), text, "off"));
+                        kids.push(toned(format!("{nid}-o-line"), words::OPEN_STEP_LINE, "off"));
+                    }
+                    Kind::Note | Kind::Closed => kids.push(toned(nid, text, "off")),
+                    Kind::Gap => kids.push(toned(format!("{nid}-gap"), text, "off")),
+                }
+            }
+            Role::System => {}
         }
     }
     // The reply being streamed.
-    if let Some(r) = &c.run {
+    if c.copy.is_some() {
+        // A copy has no reply running, no Retry and nothing unfinished to ask again.
+    } else if let Some(r) = &c.run {
         if last_user.is_some() {
             kids.push(label(format!("t{turn}-engine"), model.clone()));
             if !r.partial.is_empty() {
@@ -495,7 +795,11 @@ pub fn tree(v: &View) -> Value {
         ),
         // Never "Ready" when it may not be: held, unreadable Saving, after a failure or a cut.
         None => {
-            let can_send = v.on && !unknown && c.failed.is_none() && c.open_turn().is_none();
+            let can_send = v.on
+                && !unknown
+                && c.copy.is_none()
+                && c.failed.is_none()
+                && c.open_turn().is_none();
             (
                 if can_send {
                     words::WAITING.to_string()
@@ -511,7 +815,9 @@ pub fn tree(v: &View) -> Value {
         STATUS,
         json!({"label": model, "value": status, "tone": tone, "live": true}),
     ));
-    kids.push(toned(CONTEXT, context_words(c.context()), "off"));
+    if c.copy.is_none() {
+        kids.push(toned(CONTEXT, context_words(c.context()), "off"));
+    }
     if unknown {
         kids.push(toned(SAVING_UNKNOWN, words::UNKNOWN, "attention"));
     } else if v.intro && c.saving_off().is_none() {
@@ -524,7 +830,11 @@ pub fn tree(v: &View) -> Value {
     ));
     let mut composer =
         json!({"label": "Message", "multiline": true, "home": true, "activity": true});
-    if !v.on {
+    if c.copy.is_some() && v.on {
+        // (L3e e1) A copy is read and deleted; sending in it comes with the next slice.
+        kids.push(toned(COPY_READONLY, words::READONLY, "off"));
+        composer["hint"] = json!(words::READONLY_HINT);
+    } else if !v.on {
         composer["hint"] = json!(words::OFF_HINT);
     } else if unknown {
         composer["hint"] = json!(words::UNKNOWN_HINT);
@@ -654,6 +964,53 @@ mod tests {
         v.push(deleting("hello"));
         v.push(removing("hello"));
         v.push(removed("hello"));
+        // (L3e) Copying to chat only.
+        for w in [
+            COPY_BUTTON,
+            COPY_YES,
+            COPY_NO,
+            OPEN_COPY,
+            OPEN_ORIGINAL,
+            ROW_COPY,
+            ROW_HAS_COPY,
+            GAP,
+            NOT_ANSWERED,
+            OPEN_STEP_LINE,
+            READONLY,
+            READONLY_HINT,
+            BUSY_RUN,
+            BUSY_RUN_SHORT,
+            BUSY_CARD,
+            BUSY_CARD_SHORT,
+            LONG_NOTE,
+            closed_one(),
+        ] {
+            v.push(w.to_string());
+        }
+        v.push(closed_many(3));
+        for (unfinished, long) in [(false, false), (true, false), (false, true), (true, true)] {
+            v.push(ask_copy("hello", unfinished, long));
+        }
+        v.push(copying("hello"));
+        v.push(copied("hello"));
+        v.push(partial("hello", 1));
+        v.push(partial("hello", 4));
+        v.push(already("hello"));
+        v.push(deleted_meanwhile("hello"));
+        v.push(unreadable("hello"));
+        v.push(too_long("hello"));
+        v.push(copy_of("22 December 2026", true));
+        v.push(copy_of("22 December 2026", false));
+        v.push(copied_on("22 December 2026"));
+        v.push(ask_delete_copy("hello"));
+        for why in [Why::InUse, Why::Denied, Why::ReadOnly, Why::Other] {
+            v.push(copy_failed("hello", why));
+        }
+        for c in [Cant::Full, Cant::Denied, Cant::Other] {
+            v.push(copy_drive("hello", c));
+        }
+        v.push(copy_unavailable("hello", true));
+        v.push(copy_unavailable("hello", false));
         for why in [Why::InUse, Why::Denied, Why::ReadOnly, Why::Other] {
             v.push(owed("hello", why, false));
             v.push(owed("hello", why, true));
@@ -750,6 +1107,20 @@ mod tests {
                 assert!(!low.contains(banned), "{banned:?} in reused {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_day_reads_as_day_month_year_and_the_confirm_reads_as_the_plan_words_it() {
+        assert_eq!(words::date(0), "1 January 1970");
+        assert_eq!(words::date(1_797_900_000), "22 December 2026");
+        assert_eq!(words::date(951_782_400), "29 February 2000");
+        // The plan's sentences, word for word.
+        assert_eq!(
+            words::ask_copy("Fix", false, false),
+            "Copy \"Fix\" to chat only? Its messages are copied as text for the model on this PC. Its steps become notes and never run again. Undo isn't copied. The original stays as it is."
+        );
+        assert!(words::ask_copy("Fix", true, true)
+            .ends_with("It's long, so copying may take a minute."));
     }
 
     #[test]

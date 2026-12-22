@@ -48,6 +48,8 @@
 mod engines;
 mod handler;
 mod layer;
+use crate::layer_page::words as page_words;
+use layer::CopyState;
 mod outcome;
 mod pictures;
 mod undo;
@@ -595,6 +597,11 @@ pub struct Service {
     intro_hidden: bool,
     /// (#2123 L3d) The route's quiet note for a chat-only conversation's reply.
     layer_notes: HashMap<String, String>,
+    /// (#2123 L3e) The older data folder conversations were handed over from, if any.
+    old_folder: Option<PathBuf>,
+    /// (#2123 L3e) Copying legacy conversations to chat only: per original, where a press is and
+    /// what it last said.
+    copying: HashMap<String, CopyState>,
     /// (#2123 L3d) Requests waiting for the first answer about Gaming mode.
     deferred_layer: Vec<crate::layer::Job>,
     /// (#2123 L3d) The limits of one streamed request (tests make them short).
@@ -988,6 +995,8 @@ impl Service {
             },
             intro_hidden: false,
             layer_notes: HashMap::new(),
+            copying: HashMap::new(),
+            old_folder: None,
             deferred_layer: Vec::new(),
             stream_limits: Default::default(),
         }
@@ -1085,6 +1094,13 @@ impl Service {
     }
 
     /// Whether the folder is open only because an unfinished copy sits in the data root (#2006).
+    /// (#2123 L3e) The older data folder this one's conversations came from: a delete takes the
+    /// conversation's files there too.
+    pub fn with_old_folder(mut self, old: Option<PathBuf>) -> Service {
+        self.old_folder = old;
+        self
+    }
+
     fn unfinished(&self) -> bool {
         matches!(self.store.opened(), crate::store::Opened::Unfinished)
     }
@@ -2159,9 +2175,14 @@ impl Service {
         } else {
             name
         };
+        let has_copy = self.layer.copy_of(&e.id).is_some();
         RowAction {
             label: words::DELETE.into(),
-            ask: delete::ask(title, &folder, &self.engine.short),
+            ask: if has_copy {
+                delete::ask_with_copy(title, &folder, &self.engine.short)
+            } else {
+                delete::ask(title, &folder, &self.engine.short)
+            },
             confirm: words::DELETE_FOREVER.into(),
         }
     }
@@ -2184,7 +2205,11 @@ impl Service {
         for e in self.store.entries() {
             let title = Self::row_title(e);
             let action = Some(self.delete_action(e, &title));
-            add(&e.folder, e.last_active, self.row(&e.id, title, action));
+            let mut row = self.row(&e.id, title, action);
+            if row.said.is_none() && self.layer.copy_of(&e.id).is_some() {
+                row.said = Some(page_words::ROW_HAS_COPY.to_string());
+            }
+            add(&e.folder, e.last_active, row);
         }
         // (#2123 L3d) Chat-only conversations: one list, two homes, merged here in memory.
         for r in self.layer.rows() {
@@ -2586,10 +2611,16 @@ impl Service {
             return;
         }
         self.sync_turn_words(id);
-        let (Some(c), Some(e)) = (self.convs.get(id), self.store.get(id)) else {
+        let (Some(_), Some(e)) = (self.convs.get(id), self.store.get(id)) else {
             return;
         };
-        let (title, tree) = (Self::row_title(e), conversation_tree(c));
+        let title = Self::row_title(e);
+        let rows = self.copy_rows_of(id);
+        let Some(c) = self.convs.get_mut(id) else {
+            return;
+        };
+        c.copy_rows = rows;
+        let tree = conversation_tree(c);
         self.set_page(id, title, tree);
     }
 
@@ -3758,6 +3789,11 @@ impl Service {
             Input::HubLog(line) => self.out.push(Out::Log(line)),
             Input::Forgot { id, result } => self.forgot(&id, result),
             Input::Purged { purge, result } => self.layer_purged(purge, result),
+            Input::Copied {
+                legacy,
+                title,
+                read,
+            } => self.copy_read(&legacy, &title, read),
             Input::Closed {
                 id,
                 session,
@@ -4462,6 +4498,7 @@ impl Service {
     pub fn shutdown(&mut self) {
         // The hub is gone: its answers to a key read never come.
         self.key_waits.clear();
+        self.copy_cancel_all();
         self.layer.stop_all();
         let engines: Vec<_> = self
             .runners
@@ -4594,6 +4631,8 @@ impl Service {
             log::warn!("workbench: couldn't delete {id} from the index: {e}");
             return Err(refused(words::DELETE_FAILED));
         }
+        // (#2123 L3e) A copy being read of it ends: nothing is written for a deleted original.
+        self.copy_cancel(&id);
         // Its engine ends first: a message waiting for room is let go, a start is stopped,
         // and an engine still closing or starting is waited for (review 1767 S1).
         self.room.retain(|r| r != &id);
@@ -5182,6 +5221,7 @@ impl Service {
             transcript: self.store.transcript(&p.id),
             undo_dir: self.undo.dir(&p.id),
             engine: engine_copy,
+            old: self.old_folder.clone(),
         };
         let tx = self.tx.clone();
         let started = live::background("workbench-delete", move || {
@@ -5385,6 +5425,12 @@ impl Service {
         // (#2123 L3d) Saving, the first-run line, Stop and Retry of a chat-only conversation.
         if let Some(r) = self.layer_child_event(&id, event) {
             return r;
+        }
+        // (#2123 L3e) Copy to chat only, on a legacy conversation's page.
+        if event.kind == "click" {
+            if let Some(r) = self.copy_event(&id, &event.node) {
+                return r;
+            }
         }
         match (event.node.as_str(), event.kind.as_str()) {
             ("wb-pick", "picked") => self.picked(&id, &event.value),
