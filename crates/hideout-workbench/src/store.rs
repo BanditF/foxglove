@@ -581,6 +581,11 @@ impl Store {
             return (store, Opened::InUse);
         }
         store._lock = held;
+        // A write that stopped halfway leaves its temp file: it holds an index (titles, folders),
+        // and no later write reads it. Gone before anything is read or written (L3a, #2123).
+        for tmp in [format!("{INDEX}.tmp"), format!("{INDEX}.bak.tmp")] {
+            let _ = std::fs::remove_file(dir.join(tmp));
+        }
         // Moves the unreadable index aside (never deleted), or says why not.
         let aside = |store: &mut Store| -> Option<PathBuf> {
             let to = dir.join(format!("{INDEX}.broken-{}", now_ms()));
@@ -708,7 +713,7 @@ impl Store {
         self.index
             .pending_forget
             .push(serde_json::to_value(&pending).map_err(io::Error::other)?);
-        let saved = self.save();
+        let saved = self.save_bak_first();
         if saved.is_err() {
             self.index = before;
         }
@@ -722,7 +727,7 @@ impl Store {
         }
         let before = self.index.pending_forget.clone();
         self.index.pending_forget.retain(|v| v["id"] != id);
-        let saved = self.save();
+        let saved = self.save_bak_first();
         if saved.is_err() {
             self.index.pending_forget = before;
         }
@@ -731,6 +736,18 @@ impl Store {
 
     /// Writes the index: `.bak` from the last good index, then `.tmp`, flushed, moved over it.
     pub fn save(&mut self) -> io::Result<()> {
+        self.write_index(false)
+    }
+
+    /// [`Store::save`] for a delete and its settle (L3a, #2123): the new index goes to `.bak`
+    /// first, then to the main file, so neither copy lists a deleted conversation as live. A
+    /// damaged main file then reads back from a `.bak` that already holds the removal and its
+    /// pending record (or its settle), never the entry as it was.
+    fn save_bak_first(&mut self) -> io::Result<()> {
+        self.write_index(true)
+    }
+
+    fn write_index(&mut self, bak_first: bool) -> io::Result<()> {
         if !self.writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -741,7 +758,12 @@ impl Store {
         let mut bytes = serde_json::to_vec_pretty(&self.index).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let main = self.dir.join(INDEX);
-        if let Some(good) = &self.last_good {
+        let behind = if bak_first {
+            Some(&bytes)
+        } else {
+            self.last_good.as_ref()
+        };
+        if let Some(good) = behind {
             let tmp = self.dir.join(format!("{INDEX}.bak.tmp"));
             write_flushed(&tmp, good)?;
             (self.replace)(&tmp, &self.dir.join(format!("{INDEX}.bak")))?;

@@ -890,3 +890,48 @@ fn without_folder_rows(v: &mut serde_json::Value) {
         _ => {}
     }
 }
+
+/// (L3a, #2123) A delete the app ended before its cleanup finished, then a damaged main index:
+/// the next start reads the `.bak`, which already holds the removal. The conversation is not
+/// listed, its cleanup is retried and finishes, and no engine is started for it (a started
+/// session would write its file under the engine's folder again).
+#[test]
+fn a_damaged_index_after_a_delete_neither_lists_it_nor_starts_its_engine() {
+    let w = world("damaged");
+    let s1 = "11e81f40-b87c-4e44-a0f0-26a6c530f91c";
+    let one = saved(&w, 1, &w.den, s1);
+    {
+        let mut store = Store::open(&w.data).0;
+        store.put(one.clone()).unwrap();
+    }
+    let mut a = app(&w, "damaged", &scenario(0));
+    // The engine's copy is in use: the delete stays recorded.
+    let held = hold(&w.project(&w.den).join(format!("{s1}.jsonl")));
+    delete(&mut a, &one.id);
+    cleaned(&mut a);
+    assert_eq!(a.store().pending().len(), 1);
+    a.shutdown();
+    drop(a);
+    drop(held);
+    std::fs::write(w.data.join("conversations.json"), b"{\"version\":1,\"conv").unwrap();
+    let mut b = app(&w, "damaged-2", &scenario(0));
+    assert!(!listed(&b, &one.id), "the deleted chat is listed again");
+    assert!(b.store().get(&one.id).is_none());
+    assert_eq!(
+        b.store().pending().len(),
+        1,
+        "its cleanup is still recorded"
+    );
+    b.retry_pending();
+    cleaned(&mut b);
+    assert!(b.store().pending().is_empty());
+    // Give a wrongly started engine time to show itself: nothing opened the session again.
+    b.pump(Duration::from_millis(300));
+    assert!(
+        !w.project(&w.den).exists(),
+        "an engine opened the deleted session"
+    );
+    assert!(!listed(&b, &one.id));
+    b.shutdown();
+    let _ = std::fs::remove_dir_all(&w.root);
+}
