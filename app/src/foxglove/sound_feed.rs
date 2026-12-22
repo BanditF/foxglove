@@ -588,7 +588,9 @@ mod tests {
             unreachable!("no thread for a wish that ends")
         });
         wait("the thread's end", &|| hub().wake.is_none());
-        assert_eq!(latest(), Now::default());
+        // The thread clears `wake` first and forgets the level a moment later, outside the
+        // lock: wait for that last step itself, not just for the first.
+        wait("the level to be forgotten", &|| latest() == Now::default());
         let after = reads.load(Ordering::SeqCst);
         std::thread::sleep(PLAYING * 6);
         assert_eq!(reads.load(Ordering::SeqCst), after);
