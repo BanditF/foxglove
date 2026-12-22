@@ -9,8 +9,15 @@
 //!   own never falls back to `%LOCALAPPDATA%`. It is never the user's own Claude folder.
 //! - The index is `{"version":1,"conversations":[…],"pending_forget":[…]}`. A write goes to
 //!   `.tmp`, is flushed to the disk, and replaces the index in one move (`MoveFileExW` with
-//!   `REPLACE_EXISTING | WRITE_THROUGH`). The last good index is kept as `.bak` first, so a torn
-//!   or broken index is read back from it. The app is the only writer.
+//!   `REPLACE_EXISTING | WRITE_THROUGH`). A save keeps the last good index as `.bak` first (the
+//!   `.bak` is one write behind); a delete and its settle write the new index to `.bak` first,
+//!   then to the main file (so after them `.bak` equals the index, and after a crash between
+//!   the two moves it can be one write ahead). Open reads the main file first and the `.bak`
+//!   only when the main file is unreadable. That is safe: the main file is never newer than the
+//!   `.bak` after a delete, and a `.bak` one write ahead holds the removal with its pending
+//!   cleanup, never the deleted chat as live. If the main write of a delete fails, the `.bak`
+//!   is put back, so a failed delete stays failed. Stale `.tmp` files go when the store opens.
+//!   The app is the only writer.
 //! - `transcripts\<id>.jsonl` holds one line per event, as received or sent; the page is drawn
 //!   from it. A torn last line is skipped when read.
 //! - No key, no child environment and no model server token is ever written here.
@@ -188,7 +195,7 @@ pub enum Opened {
     Fresh,
     /// The index, read.
     Read,
-    /// The index couldn't be read and the `.bak` (one write behind) was: the unread index was
+    /// The index couldn't be read and the `.bak` (one write behind, or equal to it after a delete or settle) was: the unread index was
     /// moved aside to this file, never deleted.
     FromBackup(PathBuf),
     /// Some entries couldn't be read and were left out; the index as it was is kept in this
@@ -581,6 +588,11 @@ impl Store {
             return (store, Opened::InUse);
         }
         store._lock = held;
+        // A write that stopped halfway leaves its temp file: it holds an index (titles, folders),
+        // and no later write reads it. Gone before anything is read or written (L3a, #2123).
+        for tmp in [format!("{INDEX}.tmp"), format!("{INDEX}.bak.tmp")] {
+            let _ = std::fs::remove_file(dir.join(tmp));
+        }
         // Moves the unreadable index aside (never deleted), or says why not.
         let aside = |store: &mut Store| -> Option<PathBuf> {
             let to = dir.join(format!("{INDEX}.broken-{}", now_ms()));
@@ -708,7 +720,7 @@ impl Store {
         self.index
             .pending_forget
             .push(serde_json::to_value(&pending).map_err(io::Error::other)?);
-        let saved = self.save();
+        let saved = self.save_bak_first();
         if saved.is_err() {
             self.index = before;
         }
@@ -722,7 +734,7 @@ impl Store {
         }
         let before = self.index.pending_forget.clone();
         self.index.pending_forget.retain(|v| v["id"] != id);
-        let saved = self.save();
+        let saved = self.save_bak_first();
         if saved.is_err() {
             self.index.pending_forget = before;
         }
@@ -731,6 +743,18 @@ impl Store {
 
     /// Writes the index: `.bak` from the last good index, then `.tmp`, flushed, moved over it.
     pub fn save(&mut self) -> io::Result<()> {
+        self.write_index(false)
+    }
+
+    /// [`Store::save`] for a delete and its settle (L3a, #2123): the new index goes to `.bak`
+    /// first, then to the main file, so neither copy lists a deleted conversation as live. A
+    /// damaged main file then reads back from a `.bak` that already holds the removal and its
+    /// pending record (or its settle), never the entry as it was.
+    fn save_bak_first(&mut self) -> io::Result<()> {
+        self.write_index(true)
+    }
+
+    fn write_index(&mut self, bak_first: bool) -> io::Result<()> {
         if !self.writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -741,14 +765,32 @@ impl Store {
         let mut bytes = serde_json::to_vec_pretty(&self.index).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let main = self.dir.join(INDEX);
-        if let Some(good) = &self.last_good {
+        let behind = if bak_first {
+            Some(&bytes)
+        } else {
+            self.last_good.as_ref()
+        };
+        if let Some(good) = behind {
             let tmp = self.dir.join(format!("{INDEX}.bak.tmp"));
             write_flushed(&tmp, good)?;
             (self.replace)(&tmp, &self.dir.join(format!("{INDEX}.bak")))?;
         }
         let tmp = self.dir.join(format!("{INDEX}.tmp"));
-        write_flushed(&tmp, &bytes)?;
-        (self.replace)(&tmp, &main)?;
+        let wrote = write_flushed(&tmp, &bytes).and_then(|()| (self.replace)(&tmp, &main));
+        if let Err(e) = wrote {
+            if bak_first {
+                // The main file stays as it was, so the failed delete (or settle) stays failed:
+                // the `.bak` goes back to the last good index, best effort, so a later damaged
+                // main file can't complete it.
+                if let Some(good) = &self.last_good {
+                    let tmp = self.dir.join(format!("{INDEX}.bak.tmp"));
+                    let _ = write_flushed(&tmp, good).and_then(|()| {
+                        (self.replace)(&tmp, &self.dir.join(format!("{INDEX}.bak")))
+                    });
+                }
+            }
+            return Err(e);
+        }
         self.last_good = Some(bytes);
         Ok(())
     }
