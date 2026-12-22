@@ -979,8 +979,19 @@ impl Layer {
         }
         match self.rec.list_kept() {
             Ok(list) => {
+                match self.rec.imports() {
+                    Ok(links) => self.links = links,
+                    Err(e) => {
+                        // The links say which conversations are copies: unread, a copy would be
+                        // drawn and used as a normal one. Held, as an unreadable list is.
+                        log::warn!("workbench: the chat-only copies' links couldn't be read: {e}");
+                        self.metas.clear();
+                        self.links.clear();
+                        self.health = Health::Broken;
+                        return;
+                    }
+                }
                 self.metas = list;
-                self.links = self.rec.imports().unwrap_or_default();
                 self.health = Health::Ok;
                 if let Ok(ids) = self.rec.owed() {
                     for id in ids {
@@ -1824,50 +1835,33 @@ impl Layer {
         self.links.iter().find(|l| l.conversation_id == id)
     }
 
-    /// (L3e) Writes a copy of a legacy conversation as a new conversation, in one transaction,
-    /// once per original. It starts as Saved. The caller has checked that the original is still
-    /// there. A drive that can't be written is `Err` and nothing was made.
-    pub fn import(&mut self, req: CopyIn) -> Result<Copied, StoreError> {
-        use hideout_converse::import::{Import, Imported};
+    /// (L3e) The write of a copy, to run off the loop thread on a connection of its own (the
+    /// loop's stays idle): one transaction, once per original, starting as Saved. The caller has
+    /// checked that the original is still there.
+    pub fn import_job(&mut self, req: CopyIn) -> ImportJob {
         // A copy tries the drive again, as a new conversation does.
-        self.rec.set_capture(true);
         self.drive = None;
-        let mut pin = Pin {
-            model: req.model.clone(),
-            role: req.role.clone(),
-            end: None,
-            replies: req.read.replies.clone(),
-        };
-        // Every reply keeps the label of the original, also one equal to the model's own name.
-        pin.replies
-            .retain(|n, _| *n < req.read.nodes.len() as NodeId);
-        let id = req.id.clone();
-        let done = self.rec.import_conversation(Import {
-            legacy_id: req.legacy_id.clone(),
-            id: id.clone(),
-            scope: Pick::Saved.scope(),
-            title: req.title.clone(),
-            folder: Some(req.folder.clone()),
-            model: Some(pin.encode()),
-            nodes: req.read.nodes,
-            sent: req.read.sent,
-            guards: req.read.guards,
-            gaps: req.read.gaps,
-        });
-        let out = match done {
-            Ok(Imported::New(..)) => Copied::New(id, req.read.gaps),
-            Ok(Imported::Already(other)) => Copied::Already(other),
+        ImportJob {
+            dir: self.dir.clone(),
+            req,
+        }
+    }
+
+    /// (L3e) A copy's write ended. `Err`: nothing was made (a drive that can't be written).
+    pub fn imported(&mut self, result: Result<Copied, StoreError>) -> Result<Copied, StoreError> {
+        match &result {
+            Ok(_) => {
+                self.drive = None;
+                self.health = Health::Ok;
+                self.read = false;
+                self.read();
+            }
             Err(e) => {
                 log::warn!("workbench: a conversation couldn't be copied: {e}");
-                self.drive = Some(Cant::of(&e));
-                return Err(e);
+                self.drive = Some(Cant::of(e));
             }
-        };
-        self.drive = None;
-        self.health = Health::Ok;
-        self.read = false;
-        self.read();
-        Ok(out)
+        }
+        result
     }
 
     /// Tests: a step every purge takes first (it may wait, or fail), in place of a failing disk.
@@ -1893,6 +1887,47 @@ pub struct CopyIn {
     pub model: String,
     pub role: Option<String>,
     pub read: crate::copy::Read,
+}
+
+/// (L3e) A copy's write, runnable on any thread ([`Layer::import_job`]).
+pub struct ImportJob {
+    dir: PathBuf,
+    req: CopyIn,
+}
+
+impl ImportJob {
+    /// Writes the copy in one transaction, on a connection of its own.
+    pub fn run(self) -> Result<Copied, StoreError> {
+        use hideout_converse::import::{Import, Imported};
+        let ImportJob { dir, req } = self;
+        let mut rec = Recorder::new(&dir, true);
+        let mut pin = Pin {
+            model: req.model.clone(),
+            role: req.role.clone(),
+            end: None,
+            replies: req.read.replies.clone(),
+        };
+        // Every reply keeps the label of the original, also one equal to the model's own name.
+        pin.replies
+            .retain(|n, _| *n < req.read.nodes.len() as NodeId);
+        let id = req.id.clone();
+        let gaps = req.read.gaps;
+        match rec.import_conversation(Import {
+            legacy_id: req.legacy_id,
+            id: id.clone(),
+            scope: Pick::Saved.scope(),
+            title: req.title,
+            folder: Some(req.folder),
+            model: Some(pin.encode()),
+            nodes: req.read.nodes,
+            sent: req.read.sent,
+            guards: req.read.guards,
+            gaps,
+        })? {
+            Imported::New(..) => Ok(Copied::New(id, gaps)),
+            Imported::Already(other) => Ok(Copied::Already(other)),
+        }
+    }
 }
 
 /// (L3e) What a copy did.

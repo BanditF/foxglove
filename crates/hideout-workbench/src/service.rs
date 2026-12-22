@@ -3794,6 +3794,11 @@ impl Service {
                 title,
                 read,
             } => self.copy_read(&legacy, &title, read),
+            Input::CopyWritten {
+                legacy,
+                title,
+                result,
+            } => self.copy_written(&legacy, &title, result),
             Input::Closed {
                 id,
                 session,

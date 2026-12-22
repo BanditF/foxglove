@@ -20,6 +20,7 @@ use crate::guard::{GuardLog, Imported as GuardCounts, Record};
 use crate::scope::{ResolvedScope, Scope};
 use crate::store::{Store, StoreError, DB_FILE};
 use rusqlite::params;
+use std::path::Path;
 
 /// What a copied `Role::Tool` node is. The text of a tool node is `{tag}\n{text}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +276,15 @@ impl Recorder {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// Tests of other crates: drops the table of links in the database in `dir`, so that reading
+/// them fails.
+#[doc(hidden)]
+pub fn break_links_for_tests(dir: &Path) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    store.connection().execute_batch("DROP TABLE imports")?;
+    Ok(())
 }
 
 #[cfg(test)]

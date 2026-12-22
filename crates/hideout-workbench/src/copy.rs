@@ -109,14 +109,77 @@ fn open_failed(e: &io::Error) -> Failed {
     }
 }
 
-/// Reads `path` line by line. Nothing is written; the file is opened for reading only.
-fn read_lines(path: &Path, cancel: &AtomicBool) -> Result<Lines, Failed> {
+/// What a read may take: the most bytes of the file, bytes of one line, and lines. A source over
+/// any of them is refused whole (a part of a conversation without saying so is not a copy).
+#[derive(Debug, Clone, Copy)]
+pub struct Caps {
+    pub file: u64,
+    pub line: usize,
+    pub lines: usize,
+}
+
+impl Default for Caps {
+    fn default() -> Caps {
+        Caps {
+            file: MAX_FILE,
+            line: MAX_LINE,
+            lines: MAX_LINES,
+        }
+    }
+}
+
+/// The most bytes of one line that are kept; a longer line is a part that can't be read (or a
+/// picture, when its start says so).
+pub const MAX_LINE: usize = 16 * 1024 * 1024;
+/// The most lines of a transcript.
+pub const MAX_LINES: usize = 4_000_000;
+/// How much of an over-long line is looked at for a picture.
+const PICTURE_LOOK: usize = 1024 * 1024;
+
+/// The next line of `r` into `buf` (at most `max` bytes of it kept; the rest of a longer one is
+/// read and dropped). `Ok(None)`: the end. `Ok(Some(true))`: the line was longer than `max`.
+fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> io::Result<Option<bool>> {
+    buf.clear();
+    let mut any = false;
+    let mut over = false;
+    loop {
+        let chunk = r.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(any.then_some(over));
+        }
+        any = true;
+        let (end, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        let room = max.saturating_sub(buf.len());
+        if end > room {
+            over = true;
+        }
+        buf.extend_from_slice(&chunk[..end.min(room)]);
+        r.consume(end);
+        if done {
+            return Ok(Some(over));
+        }
+    }
+}
+
+/// Reads `path` line by line, at most `upto` bytes of it when given (what was there when the
+/// copy was asked for: a line written after is not part of it, and nothing torn is counted).
+/// Nothing is written; the file is opened for reading only.
+fn read_lines(
+    path: &Path,
+    upto: Option<u64>,
+    caps: Caps,
+    cancel: &AtomicBool,
+) -> Result<Lines, Failed> {
     let file = std::fs::File::open(path).map_err(|e| open_failed(&e))?;
     let len = file.metadata().map_err(|e| open_failed(&e))?.len();
-    if len > MAX_FILE {
+    let len = upto.map_or(len, |u| len.min(u));
+    if len > caps.file {
         return Err(Failed::TooLong);
     }
-    let mut reader = io::BufReader::new(file);
+    let mut reader = io::BufReader::new(io::Read::take(file, len));
     let mut out = Lines {
         lines: Vec::new(),
         gaps: Vec::new(),
@@ -124,14 +187,16 @@ fn read_lines(path: &Path, cancel: &AtomicBool) -> Result<Lines, Failed> {
     let mut raw = Vec::new();
     let mut n = 0usize;
     loop {
-        raw.clear();
         n += 1;
+        if n > caps.lines {
+            return Err(Failed::TooLong);
+        }
         if n.is_multiple_of(512) && cancel.load(Ordering::SeqCst) {
             return Err(Failed::Cancelled);
         }
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) => return Ok(out),
-            Ok(_) => {}
+        let over = match next_line(&mut reader, &mut raw, caps.line) {
+            Ok(None) => return Ok(out),
+            Ok(Some(over)) => over,
             Err(e) => {
                 // Read as far as it went: what comes after is one part that couldn't be read.
                 if out.lines.is_empty() {
@@ -140,16 +205,27 @@ fn read_lines(path: &Path, cancel: &AtomicBool) -> Result<Lines, Failed> {
                 out.gaps.push(out.lines.len());
                 return Ok(out);
             }
-        }
+        };
         let text = raw.trim_ascii();
         if text.is_empty() {
             continue;
         }
         // A reply's picture is not copied (and a line that big isn't parsed for it).
-        if text.len() > PICTURE_LINE
-            && std::str::from_utf8(text).is_ok_and(|t| t.contains(r#""type":"image""#))
-        {
-            continue;
+        let big = over || text.len() > PICTURE_LINE;
+        if big {
+            let look = &text[..text.len().min(PICTURE_LOOK)];
+            let has = if over {
+                String::from_utf8_lossy(look).contains(r#""type":"image""#)
+            } else {
+                std::str::from_utf8(text).is_ok_and(|t| t.contains(r#""type":"image""#))
+            };
+            if has {
+                continue;
+            }
+            if over {
+                out.gaps.push(out.lines.len());
+                continue;
+            }
         }
         match serde_json::from_slice::<Value>(text) {
             Ok(v) if v.is_object() => out.lines.push(v),
@@ -298,9 +374,29 @@ pub fn read(
     transcript: &Path,
     folder: &str,
     model_name: &str,
+    upto: Option<u64>,
     cancel: &AtomicBool,
 ) -> Result<Read, Failed> {
-    let Lines { lines, gaps } = read_lines(transcript, cancel)?;
+    read_with(
+        transcript,
+        folder,
+        model_name,
+        upto,
+        Caps::default(),
+        cancel,
+    )
+}
+
+/// [`read`] with other caps (tests make them small).
+pub fn read_with(
+    transcript: &Path,
+    folder: &str,
+    model_name: &str,
+    upto: Option<u64>,
+    caps: Caps,
+    cancel: &AtomicBool,
+) -> Result<Read, Failed> {
+    let Lines { lines, gaps } = read_lines(transcript, upto, caps, cancel)?;
     let mut c = Conversation::new(PathBuf::from(folder), "Claude", "default");
     let places = fold_with_gaps(&mut c, &lines, &gaps);
     let notes = notes_of(&lines);
@@ -315,7 +411,7 @@ pub fn read(
     let mut kept: Vec<NodeId> = Vec::new();
     b.gaps_at(None, 0)?;
     let mut user_nodes: Vec<Option<NodeId>> = Vec::new();
-    let turns = c.thread.turns.clone();
+    let turns = &c.thread.turns;
     for (n, turn) in turns.iter().enumerate() {
         let interrupted = matches!(&turn.end, Some(TurnEnd::Stopped(r)) if r == INTERRUPTED);
         let open = if interrupted {
@@ -386,9 +482,8 @@ pub fn read(
                             .unwrap_or_else(|| "Deny".into());
                         format!("You chose {chosen}.")
                     }
-                    Answer::Cancelled | Answer::Expired => {
-                        crate::layer_page::words::NOT_ANSWERED.to_string()
-                    }
+                    Answer::Cancelled => crate::layer_page::words::NOT_ANSWERED.to_string(),
+                    Answer::Expired => crate::layer_page::words::NO_ANSWER_IN_TIME.to_string(),
                 };
                 b.push(Role::Tool, Kind::Answer.body(&words))?;
             }

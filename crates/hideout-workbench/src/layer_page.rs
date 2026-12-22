@@ -114,6 +114,9 @@ pub mod words {
     pub const NOT_ANSWERED: &str = "Stopped before you answered.";
     pub const OPEN_STEP_LINE: &str = "Hideout closed while this was running in the original conversation. Here it's only a note: nothing in this copy runs or checks it. To check it, open the original.";
     pub const READONLY: &str = "This copy can be read and deleted. Sending in copies isn't on yet; keep talking in the original.";
+    pub const READONLY_ALONE: &str =
+        "This copy can be read and deleted. Sending in copies isn't on yet.";
+    pub const NO_ANSWER_IN_TIME: &str = "No answer in time, so Hideout said no for you.";
     pub const READONLY_HINT: &str = "Sending in copies isn't on yet.";
     pub const BUSY_RUN_SHORT: &str = "Wait for the reply to end, then copy it.";
     pub const BUSY_CARD_SHORT: &str = "Answer the question first, then copy it.";
@@ -239,11 +242,18 @@ pub mod words {
     }
 
     pub fn ask_delete_copy(title: &str) -> String {
-        format!("Delete the copy \"{title}\" forever? Its messages are removed from this PC. The original it was copied from stays as it is. This can't be undone.")
+        fitted(title, |t| {
+            format!("Delete the copy \"{t}\" forever? Its messages are removed from this PC. The original it was copied from stays as it is. This can't be undone.")
+        })
     }
 
-    /// A day as the page says it: "22 December 2026" (UTC).
+    /// A day as the page says it: "22 December 2026", the day it was on this PC's clock.
     pub fn date(secs: i64) -> String {
+        let (y, m, d) = civil(local_secs(secs));
+        format!("{d} {} {y}", month_name(m))
+    }
+
+    fn month_name(m: i64) -> &'static str {
         const MONTHS: [&str; 12] = [
             "January",
             "February",
@@ -258,6 +268,11 @@ pub mod words {
             "November",
             "December",
         ];
+        MONTHS[(m.clamp(1, 12) - 1) as usize]
+    }
+
+    /// The civil date `(year, month, day)` of unix seconds read as a clock.
+    pub fn civil(secs: i64) -> (i64, i64, i64) {
         // Days since 1970-01-01 to a civil date (Hinnant).
         let z = secs.div_euclid(86_400) + 719_468;
         let era = z.div_euclid(146_097);
@@ -267,8 +282,57 @@ pub mod words {
         let mp = (5 * doy + 2) / 153;
         let day = doy - (153 * mp + 2) / 5 + 1;
         let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = yoe + era * 400 + i64::from(month <= 2);
-        format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+        (yoe + era * 400 + i64::from(month <= 2), month, day)
+    }
+
+    /// Unix seconds as this PC's clock read at that moment (its zone and daylight time then).
+    #[cfg(windows)]
+    pub fn local_secs(secs: i64) -> i64 {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+        let (y, mo, d) = civil(secs);
+        let r = secs.rem_euclid(86_400);
+        let utc = SYSTEMTIME {
+            wYear: y as u16,
+            wMonth: mo as u16,
+            wDayOfWeek: 0,
+            wDay: d as u16,
+            wHour: (r / 3600) as u16,
+            wMinute: (r % 3600 / 60) as u16,
+            wSecond: (r % 60) as u16,
+            wMilliseconds: 0,
+        };
+        // SAFETY: plain values in and out; no time zone given means this PC's own.
+        let local = unsafe {
+            let mut local: SYSTEMTIME = std::mem::zeroed();
+            if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
+                return secs;
+            }
+            local
+        };
+        let days = days_from_civil(
+            i64::from(local.wYear),
+            i64::from(local.wMonth),
+            i64::from(local.wDay),
+        );
+        days * 86_400
+            + i64::from(local.wHour) * 3600
+            + i64::from(local.wMinute) * 60
+            + i64::from(local.wSecond)
+    }
+
+    #[cfg(not(windows))]
+    pub fn local_secs(secs: i64) -> i64 {
+        secs
+    }
+
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = y - i64::from(m <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400);
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
     }
 
     pub fn silence(n: u64) -> String {
@@ -293,12 +357,36 @@ pub mod words {
         format!("Message {model}")
     }
 
+    /// `make(title)` with the title cut (ending in an ellipsis) until the whole fits the hub's
+    /// question limit, so the sentences after it are never the ones that are cut.
+    fn fitted(title: &str, make: impl Fn(&str) -> String) -> String {
+        let mut n = title.chars().count();
+        loop {
+            let cut: String = if n >= title.chars().count() {
+                title.to_string()
+            } else {
+                let mut c: String = title.chars().take(n.saturating_sub(1)).collect();
+                c.push('\u{2026}');
+                c
+            };
+            let s = make(&cut);
+            if s.len() <= crate::delete::ASK_BYTES || n <= 1 {
+                return s;
+            }
+            n -= 1;
+        }
+    }
+
     pub fn ask_saved(title: &str) -> String {
-        format!("Delete \"{title}\" forever? Its messages, and every copy Hideout saved of them, are removed from this PC. This can't be undone.")
+        fitted(title, |t| {
+            format!("Delete \"{t}\" forever? Its messages, and every copy Hideout saved of them, are removed from this PC. This can't be undone.")
+        })
     }
 
     pub fn ask_private(title: &str) -> String {
-        format!("Delete \"{title}\"? It isn't saved, so its messages are gone as soon as you press Delete.")
+        fitted(title, |t| {
+            format!("Delete \"{t}\"? It isn't saved, so its messages are gone as soon as you press Delete.")
+        })
     }
 
     pub fn deleting(title: &str) -> String {
@@ -468,8 +556,8 @@ pub struct LegacyView<'a> {
     pub title: &'a str,
     /// The state of a press, when one is going.
     pub ui: Option<CopyUi>,
-    /// The line a press ended with, and whether it is a failure.
-    pub said: Option<&'a str>,
+    /// The line a press ended with and its tone ("ok", "attention", "neutral").
+    pub said: Option<(&'a str, &'a str)>,
     /// The copy made of it: its id and the day (unix seconds).
     pub copy: Option<(&'a str, i64)>,
     /// The button may show: the switch is on, saved and idle, the layer readable.
@@ -517,8 +605,8 @@ pub fn legacy_rows(v: &LegacyView) -> Vec<Value> {
             }
         }
     }
-    if let Some(said) = v.said {
-        out.push(live(toned(COPY_SAID, said, "off")));
+    if let Some((said, tone)) = v.said {
+        out.push(live(toned(COPY_SAID, said, tone)));
     }
     out
 }
@@ -636,8 +724,11 @@ pub fn tree(v: &View) -> Value {
     let mut kids = vec![
         label("wb-title", words::title(&folder)),
         label("wb-model", format!("Model: {model}")),
-        toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"),
     ];
+    // A copy says nothing of how a reply would be answered: none is made in it.
+    if c.copy.is_none() {
+        kids.push(toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"));
+    }
     if let Some(of) = &c.copy {
         kids.push(toned(
             COPY_OF,
@@ -648,7 +739,7 @@ pub fn tree(v: &View) -> Value {
             kids.push(opens(OPEN_ORIGINAL, words::OPEN_ORIGINAL, &of.legacy_id));
         }
     }
-    if !v.on {
+    if !v.on && c.copy.is_none() {
         kids.push(toned(CHATONLY_OFF, words::OFF_LINE, "attention"));
     }
     let unknown = c.pick().is_none();
@@ -830,9 +921,15 @@ pub fn tree(v: &View) -> Value {
     ));
     let mut composer =
         json!({"label": "Message", "multiline": true, "home": true, "activity": true});
-    if c.copy.is_some() && v.on {
-        // (L3e e1) A copy is read and deleted; sending in it comes with the next slice.
-        kids.push(toned(COPY_READONLY, words::READONLY, "off"));
+    if c.copy.is_some() {
+        // (L3e e1) A copy is read and deleted; sending in it comes with the next slice. Said in
+        // both switch states: the switch isn't what holds it.
+        let line = if v.original_there {
+            words::READONLY
+        } else {
+            words::READONLY_ALONE
+        };
+        kids.push(toned(COPY_READONLY, line, "off"));
         composer["hint"] = json!(words::READONLY_HINT);
     } else if !v.on {
         composer["hint"] = json!(words::OFF_HINT);
@@ -977,6 +1074,8 @@ mod tests {
             NOT_ANSWERED,
             OPEN_STEP_LINE,
             READONLY,
+            READONLY_ALONE,
+            NO_ANSWER_IN_TIME,
             READONLY_HINT,
             BUSY_RUN,
             BUSY_RUN_SHORT,
@@ -1111,9 +1210,15 @@ mod tests {
 
     #[test]
     fn a_day_reads_as_day_month_year_and_the_confirm_reads_as_the_plan_words_it() {
-        assert_eq!(words::date(0), "1 January 1970");
-        assert_eq!(words::date(1_797_900_000), "22 December 2026");
-        assert_eq!(words::date(951_782_400), "29 February 2000");
+        assert_eq!(words::civil(0), (1970, 1, 1));
+        assert_eq!(words::civil(1_797_900_000), (2026, 12, 22));
+        assert_eq!(words::civil(951_782_400), (2000, 2, 29));
+        // The shown day is the PC's own: within a day of the UTC one, with the plan's shape.
+        let d = words::date(1_797_900_000 + 12 * 3600);
+        assert!(
+            d.ends_with(" December 2026") || d.ends_with(" January 2027"),
+            "{d}"
+        );
         // The plan's sentences, word for word.
         assert_eq!(
             words::ask_copy("Fix", false, false),
@@ -1121,6 +1226,29 @@ mod tests {
         );
         assert!(words::ask_copy("Fix", true, true)
             .ends_with("It's long, so copying may take a minute."));
+    }
+
+    #[test]
+    fn delete_questions_fit_the_hub_with_any_title_and_keep_their_last_sentences() {
+        let emoji = "\u{1F98A}".repeat(60);
+        let cjk = "\u{72D0}\u{72F8}\u{5C71}".repeat(20);
+        for t in [emoji.as_str(), cjk.as_str(), "short", &"x".repeat(400)] {
+            for q in [
+                words::ask_saved(t),
+                words::ask_private(t),
+                words::ask_delete_copy(t),
+            ] {
+                assert!(q.len() <= crate::delete::ASK_BYTES, "{} bytes", q.len());
+            }
+            assert!(words::ask_saved(t).ends_with("This can't be undone."));
+            let c = words::ask_delete_copy(t);
+            assert!(c.ends_with(
+                "The original it was copied from stays as it is. This can't be undone."
+            ));
+            assert!(words::ask_private(t).ends_with("gone as soon as you press Delete."));
+        }
+        // A short title is never touched.
+        assert!(words::ask_saved("short").contains("\"short\""));
     }
 
     #[test]

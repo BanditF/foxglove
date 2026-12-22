@@ -761,6 +761,29 @@ fn write_marker(
     hideout_acl::write_replace(&root.join(MARKER), &text)
 }
 
+/// (#2123 L3e) After an entry was taken out of the old folder's list, the marker's `old_index`
+/// is that list as it is now, so the next start doesn't read the edit as "the old folder is
+/// newer". A marker without `old_index` stays as it is.
+pub fn record_old_index(root: &Path, old: &Path) -> io::Result<()> {
+    let path = root.join(MARKER);
+    let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if marker.get("old_index").is_none() {
+        return Ok(());
+    }
+    let p = old.join(INDEX);
+    let Some((len, hash)) = capped_sha(&p, INDEX_CAP)? else {
+        return Ok(());
+    };
+    marker["old_index"] = serde_json::json!({
+        "len": len,
+        "modified_ms": modified_ms(&fs::metadata(&p)?),
+        "sha256": hex(hash),
+    });
+    let text = serde_json::to_vec_pretty(&marker).map_err(io::Error::other)?;
+    hideout_acl::write_replace(&path, &text)
+}
+
 /// Copies `from` to `to` through `to.tmp` and a rename, streaming; returns length and SHA-256.
 fn copy_file(from: &Path, to: &Path) -> io::Result<(u64, [u8; 32])> {
     let mut tmp = to.as_os_str().to_owned();

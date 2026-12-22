@@ -328,22 +328,51 @@ fn pump_until(app: &mut Service, what: &str, mut done: impl FnMut(&mut Service) 
     }
 }
 
-fn said(app: &mut Service, id: &str) -> String {
-    find(&page(app, id), "wb-copy-said")
-        .map(text_of)
-        .unwrap_or_default()
+/// What the app pushed since (the pages it draws as things happen), without opening any.
+fn flushed(app: &mut Service) -> Vec<Value> {
+    let mut s = Session::new(std::io::empty(), Vec::new());
+    app.flush(&mut s).unwrap();
+    sent(s.writer_mut())
+}
+
+/// The last tree pushed for page `id` in `out`.
+fn set_tree(out: &[Value], id: &str) -> Option<Value> {
+    out.iter()
+        .rev()
+        .find(|m| m["method"] == "ui.child.set" && m["params"]["panel"] == format!("{PANEL}.{id}"))
+        .map(|m| m["params"]["tree"].clone())
+}
+
+/// A press whose answer drew the page: that tree.
+fn press_tree(app: &mut Service, id: &str, node: &str) -> Value {
+    let out = press(app, id, node);
+    ok(&out);
+    set_tree(&out, id).expect("the page was drawn")
+}
+
+/// Waits for the end of a copy that was confirmed: the line it ended with, and the page as it
+/// was pushed then (nothing is reopened: reopening clears the line).
+fn await_copy(app: &mut Service, legacy_id: &str, mut last: Value) -> (String, Value) {
+    pump_until(app, "the copy", |a| {
+        if let Some(t) = set_tree(&flushed(a), legacy_id) {
+            last = t;
+        }
+        find(&last, "wb-copy-said").is_some_and(|n| !text_of(n).starts_with("Copying"))
+    });
+    let said = text_of(find(&last, "wb-copy-said").unwrap());
+    (said, last)
+}
+
+fn copy_run(app: &mut Service, legacy_id: &str) -> (String, Value) {
+    let _ = page(app, legacy_id);
+    ok(&press(app, legacy_id, "wb-copy"));
+    let last = press_tree(app, legacy_id, "wb-copy-yes");
+    await_copy(app, legacy_id, last)
 }
 
 /// Copy was asked and confirmed; waits for its end.
 fn copy_it(app: &mut Service, legacy_id: &str) -> String {
-    let _ = page(app, legacy_id);
-    ok(&press(app, legacy_id, "wb-copy"));
-    ok(&press(app, legacy_id, "wb-copy-yes"));
-    pump_until(app, "the copy", |a| {
-        let t = page(a, legacy_id);
-        find(&t, "wb-copy-said").is_some_and(|n| !text_of(n).starts_with("Copying"))
-    });
-    said(app, legacy_id)
+    copy_run(app, legacy_id).0
 }
 
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -404,6 +433,7 @@ fn read(w: &World, e: &Entry) -> Result<copy::Read, copy::Failed> {
         &w.data.join("transcripts").join(format!("{}.jsonl", e.id)),
         &e.folder,
         &e.model.name,
+        None,
         &std::sync::atomic::AtomicBool::new(false),
     )
 }
@@ -569,6 +599,7 @@ fn nothing_readable_and_a_source_over_the_cap_copy_nothing() {
             &w.data.join("transcripts").join(format!("{}.jsonl", e.id)),
             &e.folder,
             "m",
+            None,
             &flag
         )
         .unwrap_err(),
@@ -643,9 +674,9 @@ fn a_copy_is_made_once_read_only_and_the_original_is_never_changed() {
         before[&w.data.join(INDEX)]
     );
     // Run again: already copied, nothing is written twice.
-    ok(&press(&mut a, &legacy_id, "wb-copy"));
+    let t = press_tree(&mut a, &legacy_id, "wb-copy");
     assert_eq!(
-        said(&mut a, &legacy_id),
+        text_of(find(&t, "wb-copy-said").unwrap()),
         "\"Hello\" is already copied. Press Open copy to see it."
     );
     assert_eq!(a.layer().rows().len(), 1);
@@ -747,12 +778,8 @@ fn collect_buttons(n: &Value, out: &mut Vec<String>) {
 
 /// Copy was asked already: confirms and waits.
 fn copy_it_after_ask(app: &mut Service, legacy_id: &str) -> String {
-    ok(&press(app, legacy_id, "wb-copy-yes"));
-    pump_until(app, "the copy", |a| {
-        let t = page(a, legacy_id);
-        find(&t, "wb-copy-said").is_some_and(|n| !text_of(n).starts_with("Copying"))
-    });
-    said(app, legacy_id)
+    let last = press_tree(app, legacy_id, "wb-copy-yes");
+    await_copy(app, legacy_id, last).0
 }
 
 #[test]
@@ -813,6 +840,9 @@ fn deleting_the_original_keeps_the_copy_and_removes_the_old_folder_and_set_aside
     let aside = w.data.join(format!("{INDEX}.broken-5"));
     let index: Value = serde_json::from_slice(&std::fs::read(w.data.join(INDEX)).unwrap()).unwrap();
     std::fs::write(&aside, serde_json::to_vec(&index).unwrap()).unwrap();
+    // The older folder's own list names it too, and this folder was migrated from it.
+    std::fs::write(w.old.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+    std::fs::write(w.data.join("migrated.json"), "{}").unwrap();
     assert!(!marker_in(&w.old, &m).is_empty() && !marker_in(&w.data, &m).is_empty());
     let mut a = app(&w);
     copy_it(&mut a, &e.id);
@@ -865,6 +895,19 @@ fn deleting_the_original_keeps_the_copy_and_removes_the_old_folder_and_set_aside
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids, vec![keep.id.clone()]);
+    let old_list: Value =
+        serde_json::from_slice(&std::fs::read(w.old.join(INDEX)).unwrap()).unwrap();
+    let old_ids: Vec<_> = old_list["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        old_ids,
+        vec![keep.id.clone()],
+        "the older list names only the other one"
+    );
     assert!(a.layer().chat(&cid).is_some() || a.layer().has(&cid));
     let t = page(&mut a, &cid);
     assert_unique_ids(&t);
@@ -920,6 +963,8 @@ fn deleting_the_copy_leaves_the_original_and_its_files() {
     std::fs::write(old_t.join(format!("{}.jsonl", e.id)), format!("old {m}")).unwrap();
     let aside = w.data.join(format!("{INDEX}.broken-5"));
     std::fs::copy(w.data.join(INDEX), &aside).unwrap();
+    std::fs::copy(w.data.join(INDEX), w.old.join(INDEX)).unwrap();
+    std::fs::write(w.data.join("migrated.json"), "{}").unwrap();
     let originals: BTreeMap<_, _> = files(&w.root)
         .into_iter()
         .filter(|(p, _)| !is_db(p) && !p.extension().is_some_and(|e| e == "lock"))
@@ -1082,5 +1127,335 @@ fn a_busy_conversation_and_a_missing_transcript_say_why_and_write_nothing() {
         files(&w.root).keys().all(|p| !is_db(p)),
         "a database for nothing"
     );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review round: tones, lines that don't come back, the held composer, one press at a time.
+
+fn tone_of(t: &Value, id: &str) -> String {
+    find(t, id).unwrap()["props"]["tone"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[test]
+fn result_lines_have_their_tones_and_are_not_said_again() {
+    let w = world("tones", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    let g = entry(&w, 2, "Gappy", "Qwen 27B");
+    let n = entry(&w, 3, "Nothing", "Qwen 27B");
+    let mut torn = String::new();
+    for (i, l) in plain_lines("m").iter().enumerate() {
+        if i == 9 {
+            torn.push_str("{\"dir\":\"in\",\"kind\":\"upd\n");
+        }
+        torn.push_str(&format!("{l}\n"));
+    }
+    legacy(
+        &w,
+        &[
+            (e.clone(), jsonl(&plain_lines("m"))),
+            (g.clone(), torn),
+            (n.clone(), String::new()),
+        ],
+    );
+    let mut a = app(&w);
+    assert_eq!(
+        tone_of(&copy_run(&mut a, &g.id).1, "wb-copy-said"),
+        "attention"
+    );
+    assert_eq!(
+        tone_of(&copy_run(&mut a, &n.id).1, "wb-copy-said"),
+        "attention"
+    );
+    assert_eq!(tone_of(&copy_run(&mut a, &e.id).1, "wb-copy-said"), "ok");
+    // Opened again later, the page doesn't say it again (a press is the only cause).
+    let t = page(&mut a, &e.id);
+    let t2 = page(&mut a, &e.id);
+    assert!(find(&t2, "wb-copy-said").is_none(), "{t:?}");
+    assert!(find(&t2, "wb-copied").is_some());
+    // The copy is deleted: the original shows a Copy button and no "Copied" line.
+    let cid = copy_id(&a, &e.id);
+    ok(&hub(
+        &mut a,
+        call(
+            "ui.child.action",
+            json!({"panel": format!("{PANEL}.{cid}")}),
+        ),
+    ));
+    let t = page(&mut a, &e.id);
+    assert!(find(&t, "wb-copy-said").is_none());
+    assert!(find(&t, "wb-copied").is_none());
+    assert!(find(&t, "wb-copy").is_some());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_page_is_held_the_same_with_the_switch_on_or_off_and_without_its_original() {
+    let w = world("held", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    copy_it(&mut a, &e.id);
+    let cid = copy_id(&a, &e.id);
+    let on = page(&mut a, &cid);
+    assert!(
+        find(&on, "wb-saving-intro").is_none(),
+        "no first-run line in a copy"
+    );
+    assert!(
+        find(&on, "wb-route-note").is_none(),
+        "no 'answers here' line in a copy"
+    );
+    drop(a);
+    // The switch off: the same held line, never the line that says to turn it on.
+    std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap();
+    let mut b = app(&w);
+    let off = page(&mut b, &cid);
+    assert_unique_ids(&off);
+    assert_eq!(
+        text_of(find(&off, "wb-copy-readonly").unwrap()),
+        lw::READONLY
+    );
+    assert!(find(&off, "wb-engine-chatonly-off").is_none());
+    let mut all = Vec::new();
+    texts(&off, &mut all);
+    assert!(all.iter().all(|(_, t)| !t.contains("turn")), "{all:?}");
+    assert!(find(&off, "wb-composer").unwrap()["props"]
+        .get("send")
+        .is_none());
+    // The original deleted: the line ends where it should.
+    let out = hub(
+        &mut b,
+        call(
+            "ui.child.action",
+            json!({"panel": format!("{PANEL}.{}", e.id)}),
+        ),
+    );
+    ok(&out);
+    let alone = page(&mut b, &cid);
+    assert_eq!(
+        text_of(find(&alone, "wb-copy-readonly").unwrap()),
+        "This copy can be read and deleted. Sending in copies isn't on yet."
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_second_press_while_copying_changes_nothing() {
+    let w = world("double", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    // Both again while the first is going: refused, nothing replaced.
+    for node in ["wb-copy", "wb-copy-yes"] {
+        let out = press(&mut a, &e.id, node);
+        assert!(answer_of(&out).get("error").is_some(), "{node}: {out:?}");
+    }
+    pump_until(&mut a, "the copy", |a| a.layer().copy_of(&e.id).is_some());
+    assert_eq!(a.layer().rows().len(), 1, "written once");
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn an_unreadable_link_table_holds_the_copies_instead_of_drawing_them_as_chats() {
+    let w = world("links", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    copy_it(&mut a, &e.id);
+    let cid = copy_id(&a, &e.id);
+    drop(a);
+    let b_dir = app(&w).layer().dir().to_path_buf();
+    hideout_converse::import::break_links_for_tests(&b_dir).unwrap();
+    let b = app(&w);
+    assert_eq!(b.layer().health(), hideout_workbench::layer::Health::Broken);
+    assert!(b.layer().rows().is_empty());
+    assert!(!b.layer().has(&cid));
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_read_stops_at_what_was_there_and_never_counts_a_torn_tail() {
+    let w = world("upto", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    let text = jsonl(&plain_lines("m"));
+    legacy(&w, &[(e.clone(), format!("{text}{{\"dir\":\"out\",\"ki"))]);
+    let path = w.data.join("transcripts").join(format!("{}.jsonl", e.id));
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    // Up to the end of the whole lines: the half line after it is not a part that can't be read.
+    let r = copy::read(&path, &e.folder, "m", Some(text.len() as u64), &flag).unwrap();
+    assert_eq!(r.gaps, 0);
+    // Without the limit it is one.
+    assert_eq!(
+        copy::read(&path, &e.folder, "m", None, &flag).unwrap().gaps,
+        1
+    );
+}
+
+#[test]
+fn caps_on_lines_and_on_one_line_are_held_before_anything_is_parsed() {
+    let w = world("caps", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    let path = w.data.join("transcripts").join(format!("{}.jsonl", e.id));
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let caps = copy::Caps {
+        file: 1 << 20,
+        line: 4_096,
+        lines: 50,
+    };
+    // Tiny lines, past the count.
+    let tiny: String = (0..80).map(|_| "{}\n").collect();
+    legacy(&w, &[(e.clone(), tiny)]);
+    assert_eq!(
+        copy::read_with(&path, &e.folder, "m", None, caps, &flag).unwrap_err(),
+        copy::Failed::TooLong
+    );
+    // One huge line: a part that can't be read; the rest is copied, and nothing big is kept.
+    let mut lines = plain_lines("m");
+    let huge = format!(
+        "{{\"dir\":\"in\",\"kind\":\"update\",\"x\":\"{}\"}}",
+        "y".repeat(100_000)
+    );
+    let mut text = String::new();
+    for (i, l) in lines.drain(..).enumerate() {
+        if i == 3 {
+            text.push_str(&huge);
+            text.push('\n');
+        }
+        text.push_str(&format!("{l}\n"));
+    }
+    legacy(&w, &[(e.clone(), text)]);
+    let caps = copy::Caps {
+        file: 1 << 20,
+        line: 4_096,
+        lines: 1_000,
+    };
+    let r = copy::read_with(&path, &e.folder, "m", None, caps, &flag).unwrap();
+    assert_eq!(r.gaps, 1);
+    assert_eq!(r.messages(), 5);
+    // A file over its cap is refused whole.
+    let caps = copy::Caps {
+        file: 100,
+        ..copy::Caps::default()
+    };
+    assert_eq!(
+        copy::read_with(&path, &e.folder, "m", None, caps, &flag).unwrap_err(),
+        copy::Failed::TooLong
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Nothing in a copy runs: a counting route, a counting tool runner and a counting listener.
+
+mod never_run {
+    use super::*;
+    use hideout_acp::Limits;
+    use hideout_workbench::live::Setup;
+    use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    pub struct Counting(pub AtomicUsize);
+
+    impl Machine for Counting {
+        fn list(&self, _: Duration) -> Option<Value> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        fn tool_present(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+        fn run_tool(&self, _: &[String], _: Duration) -> Ran {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ran::Exited(1)
+        }
+        fn free_vram_mib(&self) -> Option<u64> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        fn reserved_file(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+        fn lock(&self, _: &str, _: Duration, _: &mut dyn FnMut()) -> Option<Held> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    pub fn live_app(w: &World, machine: Arc<Counting>, address: String) -> Service {
+        let mut spec = LocalSpec::shipped();
+        spec.address = address;
+        let setup = Setup {
+            spec: hideout_acp::claude_agent(),
+            install: None,
+            lookup: None,
+            config_dir: w.root.join("engine-config"),
+            extra_args: vec![],
+            parent: Some(Arc::new(|_: &str| None)),
+            limits: Limits::default(),
+            route: Arc::new(Mutex::new(LocalRoute::new(spec))),
+            machine,
+            settings: Some(w.data.join("workbench.toml")),
+            search: None,
+        };
+        Service::live(
+            Store::open(&w.data).0,
+            Engine::claude_local(MODEL),
+            "i1",
+            setup,
+        )
+        .with_old_folder(Some(w.old.clone()))
+    }
+}
+
+#[test]
+fn opening_and_copying_a_conversation_with_an_unfinished_step_runs_nothing() {
+    use std::sync::atomic::Ordering;
+    let w = world("never", true);
+    let e = entry(&w, 1, "Open", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&open_step_lines()))]);
+    // A listener nothing may connect to.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let machine = std::sync::Arc::new(never_run::Counting::default());
+    let mut a = never_run::live_app(&w, machine.clone(), address);
+    let before = machine.0.load(Ordering::SeqCst);
+    let line = copy_it(&mut a, &e.id);
+    assert!(line.starts_with("Copied \"Open\""), "{line}");
+    let cid = copy_id(&a, &e.id);
+    let t = page(&mut a, &cid);
+    assert!(
+        find(&t, "t0-n2-o-line").is_some() || {
+            let mut all = Vec::new();
+            texts(&t, &mut all);
+            all.iter().any(|(id, _)| id.ends_with("-o-line"))
+        }
+    );
+    // The copy's page and a press that arrives anyway start nothing.
+    let out = press(&mut a, &cid, "t0-open");
+    let _ = out;
+    for _ in 0..10 {
+        a.pump(Duration::from_millis(20));
+    }
+    assert_eq!(
+        machine.0.load(Ordering::SeqCst),
+        before,
+        "the route's tool, lock or listing was used"
+    );
+    assert!(
+        listener.accept().is_err(),
+        "something connected to the model's address"
+    );
+    assert!(a.layer().chat(&cid).is_some_and(|c| !c.running()));
     let _ = std::fs::remove_dir_all(&w.root);
 }

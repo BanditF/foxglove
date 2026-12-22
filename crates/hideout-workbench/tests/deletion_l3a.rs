@@ -300,6 +300,8 @@ fn leftover_inventory_matches_policy() {
     std::fs::write(old.join("transcripts").join(format!("{}.jsonl", e.id)), &m).unwrap();
     std::fs::create_dir_all(old.join("undo").join(&e.id)).unwrap();
     std::fs::write(old.join("undo").join(&e.id).join("f.bin"), &m).unwrap();
+    std::fs::write(old.join(INDEX), std::fs::read(dir.join(INDEX)).unwrap()).unwrap();
+    std::fs::write(dir.join("migrated.json"), "{}").unwrap();
     std::fs::write(
         dir.join(format!("{INDEX}.broken-1")),
         std::fs::read(dir.join(INDEX)).unwrap(),
@@ -313,7 +315,11 @@ fn leftover_inventory_matches_policy() {
     cleanup(&j).unwrap();
     s.settle(&e.id).unwrap();
     drop(s);
-    assert!(scan(&old, &m).is_empty(), "the older folder still holds it");
+    assert!(
+        scan(&old, &m).is_empty(),
+        "the older folder still holds it: {:?}",
+        scan(&old, &m)
+    );
     assert!(
         scan(&dir, &m).is_empty(),
         "the set-aside copy still names it"
@@ -355,4 +361,78 @@ fn a_delete_whose_main_write_fails_stays_failed_after_a_damaged_index() {
     assert!(s.get(&e.id).is_some(), "a failed delete went through");
     assert!(s.pending().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (#2123 L3e) A list copy that names the conversation and can't be edited is never deleted or
+/// rewritten: the cleanup keeps it and says so. Also in the older folder, whose own list loses
+/// the entry (the marker's fingerprint of it follows), and only when this folder was migrated.
+#[test]
+fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edited() {
+    use hideout_workbench::delete::Kept;
+    let dir = scratch("listcopies");
+    let m = marker("lc");
+    let e = entry(1, &format!("C:\\dev\\{m}"), &m);
+    let keep = entry(2, "C:\\dev\\keep", "Keep");
+    let (mut s, _) = Store::open(&dir);
+    s.put(e.clone()).unwrap();
+    s.put(keep.clone()).unwrap();
+    write_transcript(&dir, &e, &m);
+    let old = dir.parent().unwrap().join(format!(
+        "{}-old",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(&old).unwrap();
+    let live = std::fs::read(dir.join(INDEX)).unwrap();
+    // The older folder's list names both; its fingerprint is in the marker.
+    std::fs::write(old.join(INDEX), &live).unwrap();
+    std::fs::write(
+        dir.join("migrated.json"),
+        serde_json::to_vec(&serde_json::json!({"old_index": {
+            "len": live.len(), "modified_ms": 1, "sha256": "0".repeat(64)}}))
+        .unwrap(),
+    )
+    .unwrap();
+    // A set-aside copy that no longer reads as a list but holds the marker.
+    let damaged = format!("{{\"version\":1,\"conv {} {m}", e.id).into_bytes();
+    std::fs::write(dir.join(format!("{INDEX}.broken-9")), &damaged).unwrap();
+    s.remove(&e.id, pending_of(&e)).unwrap();
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    let kept = cleanup(&j).unwrap_err();
+    assert!(matches!(kept, Kept::ListCopy { .. }), "{kept:?}");
+    assert_eq!(kept.action(), hideout_workbench::KeptAction::ShowFolder);
+    assert_eq!(kept.path(), dir.join(format!("{INDEX}.broken-9")));
+    assert!(kept
+        .words("Claude", "T")
+        .contains("damaged copy of the conversation list"));
+    // Never deleted, never rewritten.
+    assert_eq!(
+        std::fs::read(dir.join(format!("{INDEX}.broken-9"))).unwrap(),
+        damaged
+    );
+    // The older list lost the entry and kept the other; the marker follows the new bytes.
+    let old_list: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(old.join(INDEX)).unwrap()).unwrap();
+    let ids: Vec<_> = old_list["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, vec![keep.id.clone()]);
+    let marker_now: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("migrated.json")).unwrap()).unwrap();
+    assert_eq!(
+        marker_now["old_index"]["len"].as_u64().unwrap(),
+        std::fs::metadata(old.join(INDEX)).unwrap().len()
+    );
+    // Without the marker, the older folder is not this folder's to clean.
+    std::fs::write(old.join(INDEX), &live).unwrap();
+    std::fs::remove_file(dir.join("migrated.json")).unwrap();
+    let _ = std::fs::remove_file(dir.join(format!("{INDEX}.broken-9")));
+    cleanup(&j).unwrap();
+    assert_eq!(std::fs::read(old.join(INDEX)).unwrap(), live);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
 }
