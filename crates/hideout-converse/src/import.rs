@@ -299,6 +299,44 @@ impl Recorder {
     }
 }
 
+/// Whether the database in `dir` holds nothing but, at most, the tombstone of `id`: no
+/// conversation, no title, no event, no link and no other delete's tombstone. A caller that made
+/// the database only for a write that was stopped removes it only when this holds, so a database
+/// another copy committed to is never taken. False when it can't be told.
+pub fn is_blank_except(dir: &Path, id: &str) -> bool {
+    if !dir.join(DB_FILE).exists() {
+        return false;
+    }
+    let Ok(store) = Store::open(dir) else {
+        return false;
+    };
+    store
+        .connection()
+        .query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM conversations)
+                AND NOT EXISTS (SELECT 1 FROM conv_meta)
+                AND NOT EXISTS (SELECT 1 FROM events)
+                AND NOT EXISTS (SELECT 1 FROM imports)
+                AND NOT EXISTS (SELECT 1 FROM tombstones WHERE conversation_id <> ?1)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+}
+
+/// Tests of other crates: makes every delete's mark fail to write in the database in `dir`.
+#[doc(hidden)]
+pub fn block_marks_for_tests(dir: &Path, on: bool) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    store.connection().execute_batch(if on {
+        "CREATE TRIGGER IF NOT EXISTS test_block_marks BEFORE INSERT ON tombstones
+         BEGIN SELECT RAISE(ABORT, 'blocked by a test'); END"
+    } else {
+        "DROP TRIGGER IF EXISTS test_block_marks"
+    })?;
+    Ok(())
+}
+
 /// Tests of other crates: drops the table of links in the database in `dir`, so that reading
 /// them fails.
 #[doc(hidden)]

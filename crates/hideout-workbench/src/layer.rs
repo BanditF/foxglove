@@ -50,8 +50,54 @@ pub fn intro_seen(data: &Path) -> bool {
     flag(data, INTRO_KEY)
 }
 
+/// What the settings file says about the switch now, or that it can't be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    Off,
+    /// The file couldn't be read this time (a failed or slow read): neither on nor off.
+    Unknown,
+}
+
+/// The switch as the file says now. A file that is missing or has no usable value is off; one
+/// that can't be read at all is unknown, which is not off.
+pub fn switch_state(data: &Path) -> Switch {
+    match crate::context::read_capped(&data.join(crate::settings::FILE)) {
+        Err(_) => Switch::Unknown,
+        Ok(bytes) => {
+            if flag_in(bytes, SWITCH_KEY) {
+                Switch::On
+            } else {
+                Switch::Off
+            }
+        }
+    }
+}
+
+/// Whether a write that started with the switch on may go on: it stops only when the file says
+/// it is off. An unreadable file is read again a couple of times, briefly (three reads, two short
+/// waits); if it still can't be read the write goes on, as the switch was on when it started.
+pub fn switch_still_on(data: &Path) -> bool {
+    for n in 0..3 {
+        match switch_state(data) {
+            Switch::On => return true,
+            Switch::Off => return false,
+            Switch::Unknown if n < 2 => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Switch::Unknown => {}
+        }
+    }
+    true
+}
+
 fn flag(data: &Path, key: &str) -> bool {
-    let Ok(Some(bytes)) = crate::context::read_capped(&data.join(crate::settings::FILE)) else {
+    let Ok(bytes) = crate::context::read_capped(&data.join(crate::settings::FILE)) else {
+        return false;
+    };
+    flag_in(bytes, key)
+}
+
+fn flag_in(bytes: Option<Vec<u8>>, key: &str) -> bool {
+    let Some(bytes) = bytes else {
         return false;
     };
     std::str::from_utf8(&bytes)
@@ -848,6 +894,8 @@ pub struct Layer {
     drive: Option<Cant>,
     /// (L3e) The copies made: each original's id and its copy's.
     links: Vec<hideout_converse::import::Link>,
+    /// (L3e) Owed copies whose tombstone couldn't be written: their retry writes it first.
+    unmarked: std::collections::BTreeSet<String>,
 }
 
 /// A deleted conversation whose saved messages are still on this PC.
@@ -867,6 +915,8 @@ pub struct Purge {
     pub title: String,
     /// A Try again, not the delete's own purge.
     pub retry: bool,
+    /// The tombstone is written first (a copy whose tombstone failed earlier).
+    mark: bool,
     hook: Option<PurgeHook>,
 }
 
@@ -902,7 +952,11 @@ impl Purge {
         if !self.dir.join(DB_FILE).exists() {
             return Err(StoreError::NotTombstoned(self.id.clone()));
         }
-        hideout_converse::store::Store::open(&self.dir)?.purge(&self.id)
+        let store = hideout_converse::store::Store::open(&self.dir)?;
+        if self.mark {
+            store.tombstone(&self.id)?;
+        }
+        store.purge(&self.id)
     }
 }
 
@@ -950,6 +1004,7 @@ impl Layer {
             gen: 0,
             drive: None,
             links: Vec::new(),
+            unmarked: Default::default(),
         }
     }
 
@@ -995,6 +1050,10 @@ impl Layer {
                     }
                 }
                 self.metas = list;
+                // A copy that is owed a delete whose mark couldn't be written is not a copy.
+                self.metas.retain(|m| !self.unmarked.contains(&m.id));
+                self.links
+                    .retain(|l| !self.unmarked.contains(&l.conversation_id));
                 self.health = Health::Ok;
                 if let Ok(ids) = self.rec.owed() {
                     for id in ids {
@@ -1721,6 +1780,7 @@ impl Layer {
             id: id.to_string(),
             title,
             retry: false,
+            mark: false,
             hook: self.hook.clone(),
         })
     }
@@ -1745,6 +1805,7 @@ impl Layer {
         let title = p.title.clone();
         match result {
             Ok(()) | Err(StoreError::CheckpointBlocked) => {
+                self.unmarked.remove(&p.id);
                 // A blocked truncate is retried by the next settle and at open; the rows are gone.
                 self.owed.retain(|x| x.id != p.id);
                 Deleted::Done(title)
@@ -1810,6 +1871,7 @@ impl Layer {
             id: id.to_string(),
             title: o.title.clone(),
             retry: true,
+            mark: self.unmarked.contains(id),
             hook: self.hook.clone(),
         })
     }
@@ -1826,6 +1888,66 @@ impl Layer {
     /// How many purges run now (a delete's own or a Try again).
     pub fn purges_running(&self) -> usize {
         self.purging.len()
+    }
+
+    /// (L3e) Marks `id` as deleted for good before its copy is written or just after: a write
+    /// that finds the mark stops, and one that already committed leaves a mark the next start (or
+    /// [`Layer::forget_begin`]) purges. Written on the loop's thread, now.
+    pub fn forbid(&mut self, id: &str) {
+        let marked = hideout_converse::store::Store::open(&self.dir).and_then(|s| s.tombstone(id));
+        if let Err(e) = marked {
+            log::warn!("workbench: a copy couldn't be marked as deleted: {e}");
+        }
+    }
+
+    /// (L3e) A copy nobody was told about goes (its original was deleted, or the switch went off,
+    /// while it was written). The purge to run quietly, if one is left. A copy that can't be
+    /// deleted now (the mark can't be written, or the list can't be read) is never dropped
+    /// silently and never listed as a normal one: it is owed, with Try again.
+    pub fn forget_begin(&mut self, id: &str, title: &str) -> Option<Purge> {
+        let mut first = self.delete_begin(id);
+        if matches!(first, Begun::Unknown) {
+            // A failed read left the list empty: read it again before saying it isn't there.
+            self.read = false;
+            self.ensure_read();
+            first = self.delete_begin(id);
+        }
+        match first {
+            Begun::Purge(p) => Some(p),
+            Begun::Done(_) => None,
+            Begun::Failed => {
+                self.owe(id, title, true);
+                None
+            }
+            Begun::Unknown => {
+                if self.health != Health::Ok {
+                    self.owe(id, title, true);
+                    None
+                } else if self.owed.iter().any(|o| o.id == id) {
+                    // Marked as deleted already: its rows are what is left.
+                    self.retry_begin(id)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// `id` is owed a purge that couldn't start: out of every list, said as owed.
+    fn owe(&mut self, id: &str, title: &str, unmarked: bool) {
+        self.chats.remove(id);
+        self.metas.retain(|m| m.id != id);
+        self.links.retain(|l| l.conversation_id != id);
+        self.owed.retain(|o| o.id != id);
+        self.owed.push(Owed {
+            id: id.to_string(),
+            title: title.to_string(),
+            why: crate::delete::Why::Other,
+            again: false,
+        });
+        if unmarked {
+            self.unmarked.insert(id.to_string());
+        }
     }
 
     /// (L3e) The copy of legacy conversation `legacy_id`, if one was made.
@@ -1925,7 +2047,6 @@ impl ImportJob {
             (h.0)(&req.legacy_id)?;
         }
         let legacy = req.legacy_id.clone();
-        let existed = dir.join(DB_FILE).exists();
         let mut rec = Recorder::new(&dir, true);
         let mut pin = Pin {
             model: req.model.clone(),
@@ -1953,7 +2074,12 @@ impl ImportJob {
             },
             &*go,
         );
-        let done = done?;
+        let done = match done {
+            // Marked as deleted before it was written (its original was deleted): the same as
+            // a write that was stopped.
+            Err(StoreError::Tombstoned(t)) if t == id => Imported::Cancelled,
+            d => d?,
+        };
         if let (Some(h), Imported::New(..)) = (&hook, &done) {
             // Tests: after the commit, before the loop is told.
             let _ = (h.0)(&format!("written:{}", legacy));
@@ -1963,8 +2089,10 @@ impl ImportJob {
             Imported::Already(other) => Ok(Copied::Already(other)),
             Imported::Cancelled => {
                 drop(rec);
-                if !existed {
-                    // The write made the database for nothing: it goes again (best effort).
+                // The write may have made the database for nothing: it goes again, best effort,
+                // but only while nothing is kept in it. Another copy that committed meanwhile
+                // (or any conversation) keeps it, and so does a delete's tombstone.
+                if hideout_converse::import::is_blank_except(&dir, &id) {
                     let base = dir.join(DB_FILE);
                     for ext in ["", "-wal", "-shm"] {
                         let mut f = base.clone().into_os_string();
