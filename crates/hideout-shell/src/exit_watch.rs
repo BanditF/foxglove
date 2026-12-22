@@ -70,10 +70,16 @@ pub fn ctrl_ends(kind: u32) -> bool {
 
 unsafe extern "system" fn on_ctrl(kind: u32) -> windows::core::BOOL {
     if ctrl_ends(kind) {
-        log::info!("console signal {kind}: clean exit");
+        log::info!(
+            "console signal {}: clean exit",
+            crate::exit_evidence::ctrl_name(kind)
+        );
         crate::session_end::quit(crate::session_end::CONSOLE_WAIT);
         clean_exit();
-        log::logger().flush();
+        crate::exit_evidence::reason(&format!(
+            "console signal {}",
+            crate::exit_evidence::ctrl_name(kind)
+        ));
     }
     // FALSE: the default handler ends the process as before.
     false.into()
@@ -92,7 +98,7 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         end_now(crate::session_end::ends_now());
     }
     if msg == WM_ENDSESSION {
-        log::info!("Windows cancelled the session's end");
+        log::info!("Windows cancelled the session's end (no exit)");
         crate::watchdog::session_ending(false);
         crate::session_end::cancelled();
         return LRESULT(0);
@@ -115,7 +121,7 @@ fn end_now(e: crate::session_end::Ended) -> ! {
         e.took.as_millis()
     );
     clean_exit();
-    log::logger().flush();
+    crate::exit_evidence::reason("Windows session end");
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), 0);

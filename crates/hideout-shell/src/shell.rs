@@ -406,7 +406,7 @@ impl Shared {
         // A clean end (#1033): it doesn't count toward safe mode.
         crate::exit_watch::clean_exit();
         tray::remove();
-        log::logger().flush();
+        crate::exit_evidence::reason("quit by the user (tray or window menu)");
         std::process::exit(0)
     }
 }
