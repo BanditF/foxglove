@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// The database file's name inside the caller's directory.
 pub const DB_FILE: &str = "conversations.sqlite3";
 /// The schema version this build writes and understands.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Migration 1 -> 2 (L1): conversation tables. Additive only; events and sent records are
 /// append-only (triggers refuse UPDATE and DELETE; `wipe` removes the files instead).
@@ -142,6 +142,36 @@ CREATE TRIGGER conv_meta_not_tombstoned BEFORE INSERT ON conv_meta
     WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
 ";
+/// Migration 3 -> 4 (L4 of #2123): the unknown-outcome guard (#2117) as inert data. One
+/// append-only table of facts, one row each; what is open, cleared or stopped is read by folding
+/// the rows in `seq` order (`guard.rs`), never by updating one. Nothing here is ever run: a row
+/// names a step, it does not carry a command to execute. Rows follow the conversation's scope
+/// (a Private chat writes none), refuse UPDATE always, DELETE only under a purge grant, and INSERT
+/// once the conversation is tombstoned, exactly like `events`.
+const MIGRATION_V4: &str = "
+CREATE TABLE guard_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    kind TEXT NOT NULL CHECK (kind IN ('open', 'clear', 'unasked', 'stopped_guard', 'mode_back')),
+    key TEXT,
+    turn INTEGER,
+    class TEXT,
+    target TEXT,
+    detail TEXT,
+    why TEXT,
+    back TEXT,
+    name TEXT,
+    FOREIGN KEY (conversation_id, turn) REFERENCES events(conversation_id, node_id)
+);
+CREATE TRIGGER guard_events_no_update BEFORE UPDATE ON guard_events
+    BEGIN SELECT RAISE(ABORT, 'guard records are append-only'); END;
+CREATE TRIGGER guard_events_no_delete BEFORE DELETE ON guard_events
+    WHEN NOT EXISTS (SELECT 1 FROM purge_grants WHERE conversation_id = OLD.conversation_id)
+    BEGIN SELECT RAISE(ABORT, 'guard records are append-only'); END;
+CREATE TRIGGER guard_events_not_tombstoned BEFORE INSERT ON guard_events
+    WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
+    BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
+";
 /// Sidecar suffixes SQLite may leave beside the database (WAL mode and rollback journal).
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -168,6 +198,8 @@ pub enum StoreError {
     Tombstoned(String),
     /// A purge was asked for an id with no tombstone: deletion is two steps, remove then purge.
     NotTombstoned(String),
+    /// A guard record was refused (no key, or a clear or stop for a guard that was never opened).
+    Guard(crate::guard::Refused),
     /// The WAL could not be truncated (a reader holds it); freed content may still sit in it.
     CheckpointBlocked,
 }
@@ -186,6 +218,7 @@ impl std::fmt::Display for StoreError {
             StoreError::ScopeBlocked(m) => write!(f, "scope change refused: {m}"),
             StoreError::Tombstoned(id) => write!(f, "conversation {id} was deleted"),
             StoreError::NotTombstoned(id) => write!(f, "conversation {id} is not removed yet"),
+            StoreError::Guard(r) => write!(f, "{r}"),
             StoreError::CheckpointBlocked => write!(f, "WAL checkpoint was blocked"),
             StoreError::NewerSchema { found, supported } => {
                 write!(
@@ -329,6 +362,10 @@ impl Store {
             tx.execute_batch(MIGRATION_V3)?;
             tx.execute("UPDATE schema_version SET version = 3 WHERE id = 1", [])?;
         }
+        if version < 4 {
+            tx.execute_batch(MIGRATION_V4)?;
+            tx.execute("UPDATE schema_version SET version = 4 WHERE id = 1", [])?;
+        }
         tx.commit()?;
         let store = Store {
             conn,
@@ -469,6 +506,7 @@ impl Store {
             [id],
         )?;
         // Foreign-key order: children before parents.
+        tx.execute("DELETE FROM guard_events WHERE conversation_id = ?1", [id])?;
         tx.execute(
             "DELETE FROM sent_delivery WHERE sent_seq IN
                  (SELECT seq FROM sent_turns WHERE conversation_id = ?1)",
@@ -667,13 +705,13 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&dir).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 3);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         let c = s.connection();
         let body: String = c
             .query_row("SELECT body FROM events", [], |r| r.get(0))
             .unwrap();
         assert_eq!(body, "kept-v2-row");
-        for t in ["tombstones", "purge_grants", "conv_meta"] {
+        for t in ["tombstones", "purge_grants", "conv_meta", "guard_events"] {
             c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| {
                 r.get::<_, i64>(0)
             })
@@ -693,6 +731,62 @@ mod tests {
         assert!(c.execute("DELETE FROM events", []).is_err());
         assert!(c.execute("UPDATE tombstones SET at = 0", []).is_err());
         assert!(c.execute("DELETE FROM tombstones", []).is_err());
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn v3_to_v4_keeps_rows_and_adds_the_guard_table() {
+        let dir = scratch("v3-to-v4");
+        fs::create_dir_all(&dir).unwrap();
+        {
+            let c = Connection::open(dir.join(DB_FILE)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+                 INSERT INTO schema_version VALUES (1, 3);",
+            )
+            .unwrap();
+            c.execute_batch(MIGRATION_V2).unwrap();
+            c.execute_batch(MIGRATION_V3).unwrap();
+            c.execute_batch(
+                "INSERT INTO conversations VALUES ('c', 'standard');
+                 INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                     VALUES ('c', 'node', 0, NULL, 'user', 'kept-v3-row');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let c = s.connection();
+        let body: String = c
+            .query_row("SELECT body FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(body, "kept-v3-row");
+        c.execute(
+            "INSERT INTO guard_events (conversation_id, kind, key, turn) VALUES ('c', 'open', 'k', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(c.execute("UPDATE guard_events SET key = 'x'", []).is_err());
+        assert!(c.execute("DELETE FROM guard_events", []).is_err());
+        assert!(c
+            .execute(
+                "INSERT INTO guard_events (conversation_id, kind) VALUES ('c', 'run')",
+                []
+            )
+            .is_err());
+        s.tombstone("c").unwrap();
+        assert!(c
+            .execute(
+                "INSERT INTO guard_events (conversation_id, kind, key) VALUES ('c', 'open', 'k2')",
+                []
+            )
+            .is_err());
+        s.purge("c").unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM guard_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
         s.wipe().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }

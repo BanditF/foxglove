@@ -354,6 +354,13 @@ impl Chat {
         self.convo().graph()
     }
 
+    /// The unknown-outcome guard's records (#2117, L4), as the store kept them: open, stopped
+    /// and cleared guards. Inert data: reading it starts nothing, and nothing in a chat-only
+    /// conversation (no tools until L8) writes it yet; the legacy import (L3e) will.
+    pub fn guards(&self) -> &hideout_converse::guard::GuardLog {
+        self.convo().guards()
+    }
+
     /// How it is saved. None: the stored way can't be read (kept as it is).
     pub fn pick(&self) -> Option<Pick> {
         match self.convo().scope() {
@@ -1958,5 +1965,44 @@ mod tests {
         l.lost("a1", &StoreError::Corrupt("later".into()));
         assert_eq!(l.drive(), Some(Cant::Full));
         assert_eq!(l.chat("a1").unwrap().off, Some(Cant::Full));
+    }
+
+    #[test]
+    fn a_guard_open_at_a_crash_comes_back_open_in_the_layer() {
+        use hideout_converse::guard::{ClearWhy, Record};
+        let d = dir("guard-crash");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        {
+            let Layer { rec, chats, .. } = &mut l;
+            let c = chats.get_mut("a1").unwrap().convo.as_mut().unwrap();
+            for k in ["t1", "t2"] {
+                rec.record_guard(
+                    c,
+                    Record::Open {
+                        key: k.into(),
+                        turn: Some(0),
+                        class: "command".into(),
+                        target: "npm test".into(),
+                        detail: String::new(),
+                    },
+                )
+                .unwrap();
+            }
+            rec.clear_guard(c, "t2", ClearWhy::Answered).unwrap();
+            rec.record_unasked(c, "t3", &["t1".to_string()]).unwrap();
+        }
+        assert!(l.chat("a1").unwrap().guards().is_open("t1"));
+        // The process is gone: nothing clears a guard, nothing runs again.
+        std::mem::forget(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        let g = l.open("a1").unwrap().guards().clone();
+        assert!(g.is_open("t1") && g.is_stopped("t1"));
+        assert!(!g.is_open("t2"));
+        assert_eq!(g.open().len(), 1);
+        // Opening it again, and deleting it, leave nothing behind.
+        assert!(matches!(l.delete("a1"), Deleted::Done(_)));
+        assert!(marker_free(&d, "npm test", false));
     }
 }
