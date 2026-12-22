@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use hideout_workbench::delete::{cleanup, Cleanup};
-use hideout_workbench::store::{Entry, ModelPin, Opened, Pending, Store, TitleFrom};
+use hideout_workbench::store::{replace_file, Entry, ModelPin, Opened, Pending, Store, TitleFrom};
 
 const INDEX: &str = "conversations.json";
 
@@ -106,7 +106,11 @@ fn scan(dir: &Path, marker: &str) -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 todo.push(p);
-            } else if let Ok(b) = std::fs::read(&p) {
+            } else if p.file_name().is_some_and(|n| n == "conversations.lock") {
+                // Held open with no sharing by the store: can't be read, holds no text.
+            } else {
+                let b = std::fs::read(&p)
+                    .unwrap_or_else(|e| panic!("the scan can't read {}: {e}", p.display()));
                 if b.windows(marker.len()).any(|w| w == marker.as_bytes()) {
                     out.push(p);
                 }
@@ -294,5 +298,34 @@ fn leftover_inventory_matches_policy() {
         panic!("{opened:?}")
     };
     assert_eq!(scan(&dir, &m), vec![aside]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fails the move onto the main index only.
+fn main_refused(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.file_name().is_some_and(|n| n == INDEX) {
+        return Err(std::io::Error::other("the main index is locked"));
+    }
+    replace_file(from, to)
+}
+
+#[test]
+fn a_delete_whose_main_write_fails_stays_failed_after_a_damaged_index() {
+    let dir = scratch("failed-main");
+    let m = marker("fm");
+    let e = entry(1, &format!("C:\\dev\\{m}"), &m);
+    let (mut s, _) = Store::open(&dir);
+    s.put(e.clone()).unwrap();
+    s.put(entry(2, "C:\\dev\\keep", "Keep")).unwrap();
+    drop(s);
+    let (mut s, _) = Store::open_with(&dir, main_refused);
+    assert!(s.remove(&e.id, pending_of(&e)).is_err());
+    assert!(s.get(&e.id).is_some());
+    drop(s);
+    damage_main(&dir);
+    let (s, opened) = Store::open(&dir);
+    assert!(matches!(opened, Opened::FromBackup(_)), "{opened:?}");
+    assert!(s.get(&e.id).is_some(), "a failed delete went through");
+    assert!(s.pending().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

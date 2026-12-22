@@ -9,8 +9,15 @@
 //!   own never falls back to `%LOCALAPPDATA%`. It is never the user's own Claude folder.
 //! - The index is `{"version":1,"conversations":[…],"pending_forget":[…]}`. A write goes to
 //!   `.tmp`, is flushed to the disk, and replaces the index in one move (`MoveFileExW` with
-//!   `REPLACE_EXISTING | WRITE_THROUGH`). The last good index is kept as `.bak` first, so a torn
-//!   or broken index is read back from it. The app is the only writer.
+//!   `REPLACE_EXISTING | WRITE_THROUGH`). A save keeps the last good index as `.bak` first (the
+//!   `.bak` is one write behind); a delete and its settle write the new index to `.bak` first,
+//!   then to the main file (so after them `.bak` equals the index, and after a crash between
+//!   the two moves it can be one write ahead). Open reads the main file first and the `.bak`
+//!   only when the main file is unreadable. That is safe: the main file is never newer than the
+//!   `.bak` after a delete, and a `.bak` one write ahead holds the removal with its pending
+//!   cleanup, never the deleted chat as live. If the main write of a delete fails, the `.bak`
+//!   is put back, so a failed delete stays failed. Stale `.tmp` files go when the store opens.
+//!   The app is the only writer.
 //! - `transcripts\<id>.jsonl` holds one line per event, as received or sent; the page is drawn
 //!   from it. A torn last line is skipped when read.
 //! - No key, no child environment and no model server token is ever written here.
@@ -188,7 +195,7 @@ pub enum Opened {
     Fresh,
     /// The index, read.
     Read,
-    /// The index couldn't be read and the `.bak` (one write behind) was: the unread index was
+    /// The index couldn't be read and the `.bak` (one write behind, or equal to it after a delete or settle) was: the unread index was
     /// moved aside to this file, never deleted.
     FromBackup(PathBuf),
     /// Some entries couldn't be read and were left out; the index as it was is kept in this
@@ -769,8 +776,21 @@ impl Store {
             (self.replace)(&tmp, &self.dir.join(format!("{INDEX}.bak")))?;
         }
         let tmp = self.dir.join(format!("{INDEX}.tmp"));
-        write_flushed(&tmp, &bytes)?;
-        (self.replace)(&tmp, &main)?;
+        let wrote = write_flushed(&tmp, &bytes).and_then(|()| (self.replace)(&tmp, &main));
+        if let Err(e) = wrote {
+            if bak_first {
+                // The main file stays as it was, so the failed delete (or settle) stays failed:
+                // the `.bak` goes back to the last good index, best effort, so a later damaged
+                // main file can't complete it.
+                if let Some(good) = &self.last_good {
+                    let tmp = self.dir.join(format!("{INDEX}.bak.tmp"));
+                    let _ = write_flushed(&tmp, good).and_then(|()| {
+                        (self.replace)(&tmp, &self.dir.join(format!("{INDEX}.bak")))
+                    });
+                }
+            }
+            return Err(e);
+        }
         self.last_good = Some(bytes);
         Ok(())
     }
