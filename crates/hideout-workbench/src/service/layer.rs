@@ -192,9 +192,7 @@ impl Service {
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
         }
-        if self.layer.chat(id).is_some_and(|c| c.copy.is_some()) {
-            return Err(refused(lw::READONLY_HINT));
-        }
+        self.copy_model_now(id);
         let (unknown, running) = self
             .layer
             .chat(id)
@@ -221,12 +219,18 @@ impl Service {
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
         }
-        if self.layer.chat(id).is_some_and(|c| c.copy.is_some()) {
-            return Err(refused(lw::READONLY_HINT));
+        if self
+            .layer
+            .chat(id)
+            .is_some_and(|c| matches!(c.failed, Some(Failure::ContextFull)))
+        {
+            // No Retry is drawn for it; a press that arrives anyway changes nothing.
+            return Err(refused(lw::TOO_LONG_SHORT));
         }
         if self.layer.chat(id).is_some_and(layer::Chat::running) {
             return Err(refused(lw::BUSY));
         }
+        self.copy_model_now(id);
         let plan = self
             .layer
             .again(id)
@@ -234,6 +238,22 @@ impl Service {
         self.layer_go(id, plan);
         self.list();
         Ok(json!({}))
+    }
+
+    /// (L3e e2) A copy was pinned to the model on this PC when it was made. When it is sent in,
+    /// the header and the replies made here name the model on this PC now (the copied replies
+    /// keep the names they had).
+    fn copy_model_now(&mut self, id: &str) {
+        let Some(c) = self.layer.chat(id) else { return };
+        if c.copy.is_none() || c.running() {
+            return;
+        }
+        let model = self.role_model_name(&c.role.clone());
+        if let Some(c) = self.layer.chat_mut(id) {
+            if !model.trim().is_empty() && c.model != model {
+                c.model = model;
+            }
+        }
     }
 
     /// The request goes: the route is made ready on its own thread, then one streamed request.
@@ -255,6 +275,7 @@ impl Service {
             gen,
             graph: plan.graph,
             refs: plan.refs,
+            copy: plan.copy,
             setup,
             warm: self.warm().cloned(),
             memory: self.default_memory(),
@@ -379,6 +400,7 @@ impl Service {
             return Err(gone());
         }
         self.visible.insert(id.to_string());
+        self.copy_model_now(id);
         let tree = self.layer_tree(id).ok_or_else(gone)?;
         self.sent_at.insert(id.to_string(), Instant::now());
         self.held.remove(id);

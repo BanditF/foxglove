@@ -234,6 +234,8 @@ pub enum Fail {
     Reserved(bool),
     Busy,
     Problem,
+    /// (L3e e2) The model's window can't hold the conversation: no Retry.
+    TooLong,
     /// A kind whose words name something (a model, a server, the other conversation's model):
     /// kept with those names, so the reopened line says the same as the one before the restart.
     Named(Failure),
@@ -266,6 +268,7 @@ impl Fail {
             Failure::GpuReserved { during_reply } => Fail::Reserved(*during_reply),
             Failure::GpuBusy => Fail::Busy,
             Failure::StartProblem => Fail::Problem,
+            Failure::ContextFull => Fail::TooLong,
             Failure::OtherModelBusy { .. }
             | Failure::ServerMissing { .. }
             | Failure::ServerDown { .. }
@@ -288,6 +291,7 @@ impl Fail {
             },
             Fail::Busy => Failure::GpuBusy,
             Fail::Problem => Failure::StartProblem,
+            Fail::TooLong => Failure::ContextFull,
             Fail::Named(f) => f.clone(),
         }
     }
@@ -301,6 +305,7 @@ impl Fail {
             Fail::Reserved(false) => vec!["reserved".into()],
             Fail::Busy => vec!["busy".into()],
             Fail::Problem => vec!["problem".into()],
+            Fail::TooLong => vec!["too-long".into()],
             Fail::Named(f) => match f {
                 Failure::OtherModelBusy { busy, wanted } => {
                     vec!["busy-with".into(), clean(busy), clean(wanted)]
@@ -341,6 +346,7 @@ impl Fail {
             ("reserved", 1) => Fail::Reserved(false),
             ("busy", 1) => Fail::Busy,
             ("problem", 1) => Fail::Problem,
+            ("too-long", 1) => Fail::TooLong,
             ("busy-with", 3) => Fail::Named(Failure::OtherModelBusy {
                 busy: s(1),
                 wanted: s(2),
@@ -383,6 +389,9 @@ pub struct Pin {
     pub end: Option<(NodeId, Saved)>,
     /// Replies labelled with another model than `model`, by node.
     pub replies: BTreeMap<NodeId, String>,
+    /// (L3e e2) A copy: how many of its first nodes were copied in (history, never open and
+    /// never incomplete). None: not a copy, or one made before this was kept.
+    pub imported: Option<u64>,
 }
 
 impl Pin {
@@ -415,9 +424,13 @@ impl Pin {
             Self::SEP,
             end
         );
-        if !replies.is_empty() {
+        if !replies.is_empty() || self.imported.is_some() {
             out.push(Self::SEP);
             out.push_str(&replies);
+        }
+        if let Some(n) = self.imported {
+            out.push(Self::SEP);
+            out.push_str(&n.to_string());
         }
         out
     }
@@ -448,11 +461,13 @@ impl Pin {
                 Some((n.parse::<NodeId>().ok()?, m.to_string()))
             })
             .collect();
+        let imported = it.next().and_then(|n| n.parse::<u64>().ok());
         Pin {
             model,
             role,
             end,
             replies,
+            imported,
         }
     }
 }
@@ -504,8 +519,16 @@ pub struct Chat {
     pub said: Option<(String, bool)>,
     /// The title of the first message is kept in the layer.
     titled: bool,
-    /// (L3e) It is a copy of a legacy conversation: read-only in this slice.
+    /// (L3e) It is a copy of a legacy conversation.
     pub copy: Option<CopyOf>,
+    /// (L3e e2) A copy: how many of its first nodes were copied in. They are history: a copied
+    /// reply is never "incomplete" and a copied message is never an open turn.
+    imported: u64,
+    /// The count above is kept with the conversation (a copy made before e2 gets it at its
+    /// first message here).
+    imported_kept: bool,
+    /// The failure happened in this run of Hideout (it is announced; one read back is not).
+    pub failed_now: bool,
 }
 
 /// What a copy knows of its original: the original's id (the link, kept with the copy and never
@@ -604,7 +627,30 @@ impl Chat {
     pub fn incomplete_reply(&self, node: NodeId) -> bool {
         let g = self.graph();
         let Some(n) = g.get(node) else { return false };
-        n.role == Role::Assistant && n.parent.is_some_and(|p| !self.confirmed(p))
+        !self.is_history(node)
+            && n.role == Role::Assistant
+            && n.parent.is_some_and(|p| !self.confirmed(p))
+    }
+
+    /// (L3e e2) Whether `node` was copied in from the original: history, not something this
+    /// conversation said.
+    pub fn is_history(&self, node: NodeId) -> bool {
+        self.copy.is_some() && node < self.imported
+    }
+
+    /// (L3e e2) Whether a message was sent in this conversation (not copied into it).
+    pub fn said_here(&self) -> bool {
+        self.graph()
+            .nodes()
+            .iter()
+            .any(|n| n.role == Role::User && !self.is_history(n.id))
+    }
+
+    /// Whether a reply of this conversation (not a copied one) finished.
+    pub fn answered_here(&self) -> bool {
+        self.graph().nodes().iter().any(|n| {
+            n.role == Role::Assistant && !self.is_history(n.id) && !self.incomplete_reply(n.id)
+        })
     }
 
     /// The last message of the path is the user's with no finished reply and nothing running:
@@ -620,16 +666,21 @@ impl Chat {
             g.get(*id)
                 .is_some_and(|n| n.role == Role::User && self.sent_for(*id).is_some())
         })?;
-        (!self.confirmed(user)).then_some(user)
+        // A copied message is history: Hideout closing during it is a note there, not a turn
+        // to ask again.
+        (!self.confirmed(user) && !self.is_history(user)).then_some(user)
     }
 
-    /// What the next request sends: the path to `leaf`, without any unfinished reply.
+    /// What the next request sends: the path to `leaf`, without any unfinished reply and without
+    /// the steps, notes, answers and marks a copy holds (those are never sent).
     fn refs_to(&self, leaf: NodeId) -> Result<Vec<NodeId>, StoreError> {
         let refs = openai::refs_for_leaf(self.graph(), leaf)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let g = self.graph();
         Ok(refs
             .into_iter()
             .filter(|n| !self.incomplete_reply(*n))
+            .filter(|n| g.get(*n).is_some_and(|x| x.role != Role::Tool))
             .collect())
     }
 
@@ -639,12 +690,8 @@ impl Chat {
             (Some(used), size) => Context::Used { used, size },
             (None, _) if self.no_reading => Context::NoReading,
             (None, _) => {
-                let replied = self
-                    .graph()
-                    .nodes()
-                    .iter()
-                    .any(|n| n.role == Role::Assistant && !self.incomplete_reply(n.id));
-                if replied {
+                // A copied reply is no reading and no reply made here.
+                if self.answered_here() {
                     Context::NoReading
                 } else {
                     Context::NotYet
@@ -675,6 +722,8 @@ pub struct Job {
     pub gen: u64,
     pub graph: Graph,
     pub refs: Vec<NodeId>,
+    /// (L3e e2) A copy: the request says where it came from, and joins same-role neighbours.
+    pub copy: bool,
     pub setup: Arc<Setup>,
     pub warm: Option<Warm>,
     pub memory: Memory,
@@ -725,6 +774,22 @@ fn used_of(u: &openai::Usage) -> Option<u64> {
     }
 }
 
+/// Whether a model server's error words say the request was over the model's window. Read from
+/// the words the servers of this PC use (LM Studio: "Context size has been exceeded"; llama.cpp:
+/// "exceeds the available context size"; the OpenAI shape: "maximum context length").
+pub fn says_too_long(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+        "context size",
+        "context length",
+        "context window",
+        "exceed_context",
+        "n_ctx",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
 fn failure_of(e: &StreamError) -> Failure {
     use openai::AdapterError as A;
     match e {
@@ -732,6 +797,12 @@ fn failure_of(e: &StreamError) -> Failure {
             status: Some(429 | 503),
             ..
         }) => Failure::Overloaded,
+        // (L3e e2) The server says the conversation doesn't fit the model's window: asking
+        // again can't help.
+        StreamError::Server(A::Server {
+            status: Some(400 | 413 | 422),
+            message,
+        }) if says_too_long(message) => Failure::ContextFull,
         _ => Failure::Offline,
     }
 }
@@ -826,7 +897,17 @@ fn run(job: &Job, tx: &Tx) {
         });
     }
     let opts = openai::RequestOptions::new(prepared.api_id.clone());
-    let body = match openai::request_from_refs(&job.graph, &job.refs, &opts) {
+    let built = if job.copy {
+        openai::request_joined(
+            &job.graph,
+            &job.refs,
+            &opts,
+            Some(crate::layer_page::words::COPY_MODEL_LINE),
+        )
+    } else {
+        openai::request_from_refs(&job.graph, &job.refs, &opts)
+    };
+    let body = match built {
         Ok(b) => b,
         Err(_) => return end(Ended::Failed(Failure::StartProblem)),
     };
@@ -1164,6 +1245,15 @@ impl Layer {
                     (n.id, m.clone())
                 })
                 .collect();
+            let link = self.links.iter().find(|l| l.conversation_id == id);
+            // A copy keeps how many nodes were copied in. One made before that was kept has had
+            // no message sent in it (it was read-only), so every node it holds was copied.
+            let imported = match (link.is_some(), pin.imported) {
+                (false, _) => 0,
+                (true, Some(n)) => n,
+                (true, None) => convo.graph().len() as u64,
+            };
+            let imported_kept = link.is_none() || pin.imported.is_some();
             let mut chat = Chat {
                 id: id.to_string(),
                 folder: meta.folder.clone().unwrap_or_default(),
@@ -1185,15 +1275,14 @@ impl Layer {
                 no_reading: false,
                 said: None,
                 titled: true,
-                copy: self
-                    .links
-                    .iter()
-                    .find(|l| l.conversation_id == id)
-                    .map(|l| CopyOf {
-                        legacy_id: l.legacy_id.clone(),
-                        at: l.at,
-                        gaps: l.gaps,
-                    }),
+                copy: link.map(|l| CopyOf {
+                    legacy_id: l.legacy_id.clone(),
+                    at: l.at,
+                    gaps: l.gaps,
+                }),
+                imported,
+                imported_kept,
+                failed_now: false,
             };
             // What ended the last turn is what was kept; only a turn with no end kept was open
             // when Hideout closed.
@@ -1260,6 +1349,9 @@ impl Layer {
             said: None,
             titled: false,
             copy: None,
+            imported: 0,
+            imported_kept: true,
+            failed_now: false,
         };
         self.chats.insert(id.to_string(), chat);
         &self.chats[id]
@@ -1373,6 +1465,18 @@ impl Layer {
             }
             self.save_meta(id);
         }
+        // A copy made before the count of what was copied in was kept: it is kept before the first
+        // message of its own, so a restart in between can't take that message for a copied one.
+        if self
+            .chats
+            .get(id)
+            .is_some_and(|c| c.copy.is_some() && !c.imported_kept)
+        {
+            if let Some(c) = self.chats.get_mut(id) {
+                c.imported_kept = true;
+            }
+            self.save_meta(id);
+        }
         let user = self.append(id, parent, Role::User, text)?;
         let refs = {
             let c = &self.chats[id];
@@ -1382,6 +1486,7 @@ impl Layer {
         if let Some(c) = self.chats.get_mut(id) {
             c.last_active = now_ms;
             c.failed = None;
+            c.failed_now = false;
             c.cut = None;
             c.said = None;
             c.end = None;
@@ -1400,6 +1505,7 @@ impl Layer {
             .ok_or_else(|| StoreError::Corrupt("nothing to send again".into()))?;
         if let Some(c) = self.chats.get_mut(id) {
             c.failed = None;
+            c.failed_now = false;
             c.cut = None;
             c.end = None;
         }
@@ -1417,6 +1523,7 @@ impl Layer {
             user,
             refs,
             graph: c.graph().clone(),
+            copy: c.copy.is_some(),
         })
     }
 
@@ -1437,6 +1544,7 @@ impl Layer {
                 .filter(|(_, m)| **m != c.pinned)
                 .map(|(n, m)| (*n, m.clone()))
                 .collect(),
+            imported: (c.copy.is_some() && c.imported_kept).then_some(c.imported),
         }
         .encode();
         let Some(convo) = c.convo.as_ref() else {
@@ -1536,11 +1644,7 @@ impl Layer {
                         c.model = model;
                     }
                     // The model that answers first is the one kept with the conversation.
-                    let answered = c
-                        .graph()
-                        .nodes()
-                        .iter()
-                        .any(|n| n.role == Role::Assistant && !c.incomplete_reply(n.id));
+                    let answered = c.answered_here();
                     if !answered && c.pinned != c.model {
                         c.pinned = c.model.clone();
                         repin = true;
@@ -1633,6 +1737,7 @@ impl Layer {
                 if let Some(c) = self.chats.get_mut(id) {
                     c.end = Some((user, Saved::Failed(Fail::of(&f))));
                     c.failed = Some(f);
+                    c.failed_now = true;
                 }
             }
         }
@@ -2070,6 +2175,7 @@ impl ImportJob {
             role: req.role.clone(),
             end: None,
             replies: req.read.replies.clone(),
+            imported: Some(req.read.nodes.len() as u64),
         };
         // Every reply keeps the label of the original, also one equal to the model's own name.
         pin.replies
@@ -2164,6 +2270,8 @@ pub struct Plan {
     pub user: NodeId,
     pub refs: Vec<NodeId>,
     pub graph: Graph,
+    /// (L3e e2) The conversation is a copy: its request carries the fixed line.
+    pub copy: bool,
 }
 
 /// What the app's loop does after the thread said something.
@@ -2641,6 +2749,7 @@ mod tests {
             role: None,
             end: Some((3, Saved::Failed(Fail::parse(&w)))),
             replies: BTreeMap::new(),
+            imported: None,
         };
         assert_eq!(Pin::parse(&pin.encode()), pin);
     }
@@ -2727,6 +2836,62 @@ mod tests {
     }
 
     #[test]
+    fn the_count_of_copied_nodes_is_kept_in_the_pin_and_older_builds_ignore_it() {
+        let copy = Pin {
+            model: "m".into(),
+            role: None,
+            end: None,
+            replies: BTreeMap::new(),
+            imported: Some(12),
+        };
+        let text = copy.encode();
+        assert_eq!(Pin::parse(&text), copy);
+        assert_eq!(Pin::parse(&text).imported, Some(12));
+        // The first fields read as they always did.
+        assert_eq!(Pin::parse(&text).model, "m");
+        let named = Pin {
+            replies: BTreeMap::from([(1, "Earlier reply".to_string())]),
+            ..copy
+        };
+        assert_eq!(Pin::parse(&named.encode()), named);
+        assert_eq!(Pin::parse("m\u{1f}\u{1f}").imported, None);
+    }
+
+    #[test]
+    fn a_server_that_says_the_window_is_full_is_too_long_and_no_other_error_is() {
+        use hideout_converse::openai::{error_from_body, AdapterError};
+        // Recorded error bodies: LM Studio, llama.cpp's server, and the OpenAI shape.
+        let bodies: [(u16, &str); 3] = [
+            (400, r#"{"error":"Context size has been exceeded."}"#),
+            (
+                400,
+                r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":9000,"n_ctx":8192}}"#,
+            ),
+            (
+                400,
+                r#"{"error":{"message":"This model's maximum context length is 8192 tokens.","type":"invalid_request_error"}}"#,
+            ),
+        ];
+        for (status, body) in bodies {
+            let e = StreamError::Server(error_from_body(status, body.as_bytes()));
+            assert_eq!(failure_of(&e), Failure::ContextFull, "{body}");
+        }
+        // Other words, or another status, are what they were.
+        let other = StreamError::Server(error_from_body(400, br#"{"error":"bad request"}"#));
+        assert_eq!(failure_of(&other), Failure::Offline);
+        let busy = StreamError::Server(AdapterError::Server {
+            status: Some(503),
+            message: "context size".into(),
+        });
+        assert_eq!(failure_of(&busy), Failure::Overloaded);
+        assert_eq!(
+            Fail::of(&Failure::ContextFull).failure(),
+            Failure::ContextFull
+        );
+        assert_eq!(Fail::parse(&Fail::TooLong.word()), Fail::TooLong);
+    }
+
+    #[test]
     fn the_pin_stays_readable_by_an_older_build_and_reads_an_older_value() {
         // No reply differs: byte for byte what the build before this one wrote.
         let plain = Pin {
@@ -2734,6 +2899,7 @@ mod tests {
             role: Some("deep".into()),
             end: Some((3, Saved::Cut(Cut::Stopped))),
             replies: BTreeMap::new(),
+            imported: None,
         };
         assert_eq!(plain.encode(), "m\u{1f}deep\u{1f}3:stopped");
         assert_eq!(Pin::parse("m\u{1f}deep\u{1f}3:stopped"), plain);

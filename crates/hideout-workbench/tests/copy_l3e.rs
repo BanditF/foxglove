@@ -5,7 +5,8 @@
 //! What must hold:
 //! - The copy is one transaction, once per original; the original's files are never changed.
 //! - A damaged part of the source is marked as a gap in the copy; the rest is copied.
-//! - A copy is read-only in this slice: its composer is held and Send/Retry are refused.
+//! - A copy answers like any chat-only conversation (e2): see `copy_l3e2.rs`; here it is only
+//!   checked that its page offers Send with the switch on and holds it with the switch off.
 //! - Deleting the original keeps the copy and takes the original's files out of the older data
 //!   folder and out of the set-aside list copies; deleting the copy leaves all of those alone.
 //! - Switch off: no database, the index and every transcript byte-identical, no copy control.
@@ -611,7 +612,7 @@ fn nothing_readable_and_a_source_over_the_cap_copy_nothing() {
 // Through the app.
 
 #[test]
-fn a_copy_is_made_once_read_only_and_the_original_is_never_changed() {
+fn a_copy_is_made_once_and_the_original_is_never_changed() {
     let w = world("flow", true);
     let m = marker();
     let e = entry(&w, 1, "Hello", "Qwen 27B");
@@ -656,6 +657,9 @@ fn a_copy_is_made_once_read_only_and_the_original_is_never_changed() {
     assert!(find(&t, "wb-copy").is_none(), "no second copy is offered");
     assert!(text_of(find(&t, "wb-copied").unwrap())
         .starts_with("A chat-only copy of this conversation was made on "));
+    assert!(text_of(find(&t, "wb-copied").unwrap()).ends_with(
+        " Messages sent in either one after that aren't in the other. Deleting one leaves the other."
+    ));
     assert_eq!(text_of(find(&t, "wb-copy-open").unwrap()), "Open copy");
     assert_eq!(
         find(&t, "wb-copy-open").unwrap()["props"]["opens"],
@@ -691,28 +695,31 @@ fn a_copy_is_made_once_read_only_and_the_original_is_never_changed() {
     assert_words(&t, true);
     let of = text_of(find(&t, "wb-copy-of").unwrap());
     assert!(
-        of.contains("from a conversation that's still in the list"),
+        of.contains("from a conversation that's still in the list. Messages sent in either one after that aren't in the other. Deleting one leaves the other."),
         "{of}"
     );
     assert_eq!(
         text_of(find(&t, "wb-copy-original").unwrap()),
         "Open original"
     );
+    // (e2) The copy can be sent in: the one-time line says what the model reads, and Send is there.
+    let model = text_of(find(&t, "wb-model").unwrap());
+    let model = model.strip_prefix("Model: ").unwrap().to_string();
     assert_eq!(
-        text_of(find(&t, "wb-copy-readonly").unwrap()),
-        "This copy can be read and deleted. Sending in copies isn't on yet; keep talking in the original."
+        text_of(find(&t, "wb-copy-continue").unwrap()),
+        lw::copy_continue(&model, 0)
     );
     let composer = find(&t, "wb-composer").unwrap();
-    assert!(composer["props"].get("send").is_none(), "no Send in a copy");
-    assert_eq!(composer["props"]["hint"], "Sending in copies isn't on yet.");
-    assert!(find(&t, "wb-retry").is_none());
+    assert_eq!(composer["props"]["send"], "Send");
+    assert_eq!(composer["props"]["hint"], lw::hint(&model));
+    assert!(find(&t, "t1-retry").is_none() && find(&t, "t0-retry").is_none());
     let mut all = Vec::new();
     texts(&t, &mut all);
     assert!(all
         .iter()
         .any(|(_, t)| t.contains(&format!("Make hello.txt {m}"))));
     assert!(all.iter().any(|(_, t)| t.contains("You chose Allow.")));
-    // Sending in a copy is refused.
+    // The app has no live side here: a message sent in the copy is taken and kept, nothing more.
     let out = hub(
         &mut a,
         call(
@@ -721,7 +728,13 @@ fn a_copy_is_made_once_read_only_and_the_original_is_never_changed() {
                    "kind": "submit", "value": "hi"}),
         ),
     );
-    assert!(answer_of(&out).get("error").is_some(), "{out:?}");
+    ok(&out);
+    assert!(a.layer().chat(&cid).unwrap().said_here());
+    let t = page(&mut a, &cid);
+    assert!(
+        find(&t, "wb-copy-continue").is_none(),
+        "said once, gone after the first message"
+    );
     assert_eq!(
         a.layer()
             .chat(&cid)
@@ -1193,7 +1206,7 @@ fn result_lines_have_their_tones_and_are_not_said_again() {
 }
 
 #[test]
-fn a_copy_page_is_held_the_same_with_the_switch_on_or_off_and_without_its_original() {
+fn a_copy_page_says_it_can_be_sent_in_with_the_switch_on_and_is_held_with_it_off() {
     let w = world("held", true);
     let e = entry(&w, 1, "Hello", "Qwen 27B");
     legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
@@ -1205,27 +1218,37 @@ fn a_copy_page_is_held_the_same_with_the_switch_on_or_off_and_without_its_origin
         find(&on, "wb-saving-intro").is_none(),
         "no first-run line in a copy"
     );
-    assert!(
-        find(&on, "wb-route-note").is_none(),
-        "no 'answers here' line in a copy"
+    // (e2) A copy answers in text like any chat-only conversation: the route note, the meter and
+    // the one-time line are there, and the composer sends.
+    assert!(find(&on, "wb-route-note").is_some());
+    assert_eq!(
+        text_of(find(&on, "wb-context").unwrap()),
+        lw::NOT_YET,
+        "copied replies are no reading"
+    );
+    assert!(find(&on, "wb-copy-continue").is_some());
+    assert_eq!(
+        find(&on, "wb-composer").unwrap()["props"]["send"],
+        json!("Send")
     );
     drop(a);
-    // The switch off: the same held line, never the line that says to turn it on.
+    // The switch off: the off words and the held composer, never the one-time line.
     std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap();
     let mut b = app(&w);
     let off = page(&mut b, &cid);
     assert_unique_ids(&off);
     assert_eq!(
-        text_of(find(&off, "wb-copy-readonly").unwrap()),
-        lw::READONLY
+        text_of(find(&off, "wb-chatonly-off").unwrap()),
+        lw::OFF_LINE
     );
-    assert!(find(&off, "wb-engine-chatonly-off").is_none());
-    let mut all = Vec::new();
-    texts(&off, &mut all);
-    assert!(all.iter().all(|(_, t)| !t.contains("turn")), "{all:?}");
+    assert!(find(&off, "wb-copy-continue").is_none());
     assert!(find(&off, "wb-composer").unwrap()["props"]
         .get("send")
         .is_none());
+    assert_eq!(
+        find(&off, "wb-composer").unwrap()["props"]["hint"],
+        json!(lw::OFF_HINT)
+    );
     // The original deleted: the line ends where it should.
     let out = hub(
         &mut b,
@@ -1236,9 +1259,13 @@ fn a_copy_page_is_held_the_same_with_the_switch_on_or_off_and_without_its_origin
     );
     ok(&out);
     let alone = page(&mut b, &cid);
+    assert!(find(&alone, "wb-copy-original").is_none());
     assert_eq!(
-        text_of(find(&alone, "wb-copy-readonly").unwrap()),
-        "This copy can be read and deleted. Sending in copies isn't on yet."
+        text_of(find(&alone, "wb-copy-of").unwrap())
+            .split_once(" from ")
+            .unwrap()
+            .1,
+        "a conversation that has since been deleted. This copy is the only one left."
     );
     let _ = std::fs::remove_dir_all(&w.root);
 }

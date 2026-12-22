@@ -1250,6 +1250,9 @@ pub enum Failure {
     /// "The app hit a problem while starting Claude, so your message wasn't sent. Nothing was
     /// lost. Press Retry."
     StartProblem,
+    /// (#2123 L3e e2) The local model's window can't hold this conversation: its server said the
+    /// context size was exceeded. Retrying can't help, so the page offers no Retry.
+    ContextFull,
     /// Anything else, with the engine's message (shown as text only).
     Other(String),
 }

@@ -36,7 +36,8 @@ pub const COPY_NO: &str = "wb-copy-no";
 pub const COPY_SAID: &str = "wb-copy-said";
 pub const COPIED: &str = "wb-copied";
 pub const COPY_OF: &str = "wb-copy-of";
-pub const COPY_READONLY: &str = "wb-copy-readonly";
+/// (L3e e2) The one-time line on a copy that can be sent in, until a message is sent there.
+pub const COPY_CONTINUE: &str = "wb-copy-continue";
 pub const OPEN_ORIGINAL: &str = "wb-copy-original";
 pub const OPEN_COPY: &str = "wb-copy-open";
 
@@ -113,11 +114,14 @@ pub mod words {
         "A part of the original couldn't be read here, so it's missing from this copy.";
     pub const NOT_ANSWERED: &str = "Stopped before you answered.";
     pub const OPEN_STEP_LINE: &str = "Hideout closed while this was running in the original conversation. Here it's only a note: nothing in this copy runs or checks it. To check it, open the original.";
-    pub const READONLY: &str = "This copy can be read and deleted. Sending in copies isn't on yet; keep talking in the original.";
-    pub const READONLY_ALONE: &str =
-        "This copy can be read and deleted. Sending in copies isn't on yet.";
+    /// (L3e e2) The same line once the original has been deleted: there is nothing to open.
+    pub const OPEN_STEP_LINE_GONE: &str = "Hideout closed while this was running in the original conversation, which has since been deleted. Here it's only a note: nothing in this copy runs or checks it. Look in the folder yourself if it matters.";
+    /// (L3e e2) What the model is told, once, ahead of the history, on every request from a copy.
+    /// Never shown as a message and never kept as one.
+    pub const COPY_MODEL_LINE: &str = "This conversation was copied from one where another assistant could read and change files and run commands. Its steps are not included. You can't open, change or run anything: answer in text.";
+    /// (L3e e2) The refusal of a press on a conversation the model can't read at once.
+    pub const TOO_LONG_SHORT: &str = "Too long for this model. Start a new conversation.";
     pub const NO_ANSWER_IN_TIME: &str = "No answer in time, so Hideout said no for you.";
-    pub const READONLY_HINT: &str = "Sending in copies isn't on yet.";
     pub const BUSY_RUN_SHORT: &str = "Wait for the reply to end, then copy it.";
     pub const BUSY_CARD_SHORT: &str = "Answer the question first, then copy it.";
     pub const BUSY_RUN: &str = "Wait for the reply to end, or press Stop, then copy it.";
@@ -230,7 +234,7 @@ pub mod words {
     /// The copy's line about its original. `date` is the day it was copied.
     pub fn copy_of(date: &str, original_there: bool) -> String {
         if original_there {
-            format!("Copied on {date} from a conversation that's still in the list. The original hasn't changed. Deleting one leaves the other.")
+            format!("Copied on {date} from a conversation that's still in the list. Messages sent in either one after that aren't in the other. Deleting one leaves the other.")
         } else {
             format!("Copied on {date} from a conversation that has since been deleted. This copy is the only one left.")
         }
@@ -238,7 +242,29 @@ pub mod words {
 
     /// The original's line about its copy.
     pub fn copied_on(date: &str) -> String {
-        format!("A chat-only copy of this conversation was made on {date}. Messages sent here after that aren't in it. Deleting one leaves the other.")
+        format!("A chat-only copy of this conversation was made on {date}. Messages sent in either one after that aren't in the other. Deleting one leaves the other.")
+    }
+
+    /// The one-time line on a copy that can be sent in. `gaps`: parts of the original that
+    /// couldn't be read.
+    pub fn copy_continue(model: &str, gaps: u32) -> String {
+        let more = if gaps > 0 {
+            " It doesn't get the missing parts either."
+        } else {
+            ""
+        };
+        format!("You can keep talking here. {model} reads your messages and the earlier replies, but not the steps, notes and answers between them. It's told it can't open, change or run anything, and nothing above runs again.{more}")
+    }
+
+    /// A conversation too long for the model to read at once. `original_there`: a copy whose
+    /// original is still in the list, where talking on in the original is a way to go on.
+    pub fn too_long_for_model(model: &str, original_there: bool) -> String {
+        let next = if original_there {
+            "To go on, start a new chat-only conversation, or keep talking in the original."
+        } else {
+            "To go on, start a new chat-only conversation."
+        };
+        format!("This conversation is too long for {model} to read at once, so your message wasn't answered. It's kept here. {next}")
     }
 
     pub fn ask_delete_copy(title: &str) -> String {
@@ -725,10 +751,7 @@ pub fn tree(v: &View) -> Value {
         label("wb-title", words::title(&folder)),
         label("wb-model", format!("Model: {model}")),
     ];
-    // A copy says nothing of how a reply would be answered: none is made in it.
-    if c.copy.is_none() {
-        kids.push(toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"));
-    }
+    kids.push(toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"));
     if let Some(of) = &c.copy {
         kids.push(toned(
             COPY_OF,
@@ -739,7 +762,7 @@ pub fn tree(v: &View) -> Value {
             kids.push(opens(OPEN_ORIGINAL, words::OPEN_ORIGINAL, &of.legacy_id));
         }
     }
-    if !v.on && c.copy.is_none() {
+    if !v.on {
         kids.push(toned(CHATONLY_OFF, words::OFF_LINE, "attention"));
     }
     let unknown = c.pick().is_none();
@@ -802,7 +825,12 @@ pub fn tree(v: &View) -> Value {
                     Kind::Step | Kind::Answer => kids.push(label(nid, text)),
                     Kind::OpenStep => {
                         kids.push(toned(nid.clone(), text, "off"));
-                        kids.push(toned(format!("{nid}-o-line"), words::OPEN_STEP_LINE, "off"));
+                        let line = if v.original_there {
+                            words::OPEN_STEP_LINE
+                        } else {
+                            words::OPEN_STEP_LINE_GONE
+                        };
+                        kids.push(toned(format!("{nid}-o-line"), line, "off"));
                     }
                     Kind::Note | Kind::Closed => kids.push(toned(nid, text, "off")),
                     Kind::Gap => kids.push(toned(format!("{nid}-gap"), text, "off")),
@@ -812,9 +840,7 @@ pub fn tree(v: &View) -> Value {
         }
     }
     // The reply being streamed.
-    if c.copy.is_some() {
-        // A copy has no reply running, no Retry and nothing unfinished to ask again.
-    } else if let Some(r) = &c.run {
+    if let Some(r) = &c.run {
         if last_user.is_some() {
             kids.push(label(format!("t{turn}-engine"), model.clone()));
             if !r.partial.is_empty() {
@@ -825,6 +851,16 @@ pub fn tree(v: &View) -> Value {
                 ));
             }
         }
+    } else if matches!(c.failed, Some(hideout_acp::model::Failure::ContextFull)) {
+        // Too long for the model: asking again can't help, so there is no Retry. The message is
+        // kept above; the way on is a new conversation.
+        let p = format!("t{turn}");
+        let words = words::too_long_for_model(&model, c.copy.is_some() && v.original_there);
+        let line = toned(format!("{p}-failed-words"), words, "attention");
+        kids.push(with_children(
+            node("column", format!("{p}-failed"), json!({})),
+            vec![if c.failed_now { live(line) } else { line }],
+        ));
     } else if let Some(f) = &c.failed {
         let p = format!("t{turn}");
         kids.push(with_children(
@@ -886,11 +922,7 @@ pub fn tree(v: &View) -> Value {
         ),
         // Never "Ready" when it may not be: held, unreadable Saving, after a failure or a cut.
         None => {
-            let can_send = v.on
-                && !unknown
-                && c.copy.is_none()
-                && c.failed.is_none()
-                && c.open_turn().is_none();
+            let can_send = v.on && !unknown && c.failed.is_none() && c.open_turn().is_none();
             (
                 if can_send {
                     words::WAITING.to_string()
@@ -906,9 +938,7 @@ pub fn tree(v: &View) -> Value {
         STATUS,
         json!({"label": model, "value": status, "tone": tone, "live": true}),
     ));
-    if c.copy.is_none() {
-        kids.push(toned(CONTEXT, context_words(c.context()), "off"));
-    }
+    kids.push(toned(CONTEXT, context_words(c.context()), "off"));
     if unknown {
         kids.push(toned(SAVING_UNKNOWN, words::UNKNOWN, "attention"));
     } else if v.intro && c.saving_off().is_none() {
@@ -921,17 +951,18 @@ pub fn tree(v: &View) -> Value {
     ));
     let mut composer =
         json!({"label": "Message", "multiline": true, "home": true, "activity": true});
-    if c.copy.is_some() {
-        // (L3e e1) A copy is read and deleted; sending in it comes with the next slice. Said in
-        // both switch states: the switch isn't what holds it.
-        let line = if v.original_there {
-            words::READONLY
-        } else {
-            words::READONLY_ALONE
-        };
-        kids.push(toned(COPY_READONLY, line, "off"));
-        composer["hint"] = json!(words::READONLY_HINT);
-    } else if !v.on {
+    // (L3e e2) A copy that can be sent in says once what the model reads, until the first message
+    // is sent there (worked out from the data, so it survives a restart).
+    if let Some(of) = &c.copy {
+        if v.on && !unknown && !c.said_here() {
+            kids.push(toned(
+                COPY_CONTINUE,
+                words::copy_continue(&model, of.gaps),
+                "off",
+            ));
+        }
+    }
+    if !v.on {
         composer["hint"] = json!(words::OFF_HINT);
     } else if unknown {
         composer["hint"] = json!(words::UNKNOWN_HINT);
@@ -1073,10 +1104,10 @@ mod tests {
             GAP,
             NOT_ANSWERED,
             OPEN_STEP_LINE,
-            READONLY,
-            READONLY_ALONE,
+            OPEN_STEP_LINE_GONE,
+            COPY_MODEL_LINE,
+            TOO_LONG_SHORT,
             NO_ANSWER_IN_TIME,
-            READONLY_HINT,
             BUSY_RUN,
             BUSY_RUN_SHORT,
             BUSY_CARD,
@@ -1098,6 +1129,10 @@ mod tests {
         v.push(deleted_meanwhile("hello"));
         v.push(unreadable("hello"));
         v.push(too_long("hello"));
+        v.push(copy_continue("Qwen 27B", 0));
+        v.push(copy_continue("Qwen 27B", 2));
+        v.push(too_long_for_model("Qwen 27B", true));
+        v.push(too_long_for_model("Qwen 27B", false));
         v.push(copy_of("22 December 2026", true));
         v.push(copy_of("22 December 2026", false));
         v.push(copied_on("22 December 2026"));
@@ -1161,6 +1196,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_too_long_refusal_is_the_plans_words_and_fits_a_refusal_line() {
+        // The plan says "51 bytes"; its string is 50. The words are the plan's, word for word.
+        assert_eq!(
+            words::TOO_LONG_SHORT,
+            "Too long for this model. Start a new conversation."
+        );
+        assert!(words::TOO_LONG_SHORT.len() <= 64);
+    }
+
     /// The words this page takes from the rest of the app are held to the same list.
     #[test]
     fn reused_words_are_held_to_the_same_list() {
@@ -1171,6 +1216,7 @@ mod tests {
             Failure::Overloaded,
             Failure::Gaming,
             Failure::StartProblem,
+            Failure::ContextFull,
             Failure::GpuReserved { during_reply: true },
             Failure::GpuReserved {
                 during_reply: false,
