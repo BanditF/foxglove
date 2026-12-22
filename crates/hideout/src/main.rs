@@ -645,11 +645,12 @@ fn main() {
         eprintln!("hideout: {e}");
         std::process::exit(1);
     }
-    hideout_shell::exit_evidence::reason("the shell returned");
     // The shell returned: the local services that stop with the app (v1.44) stop first.
     hideout_shell::session_end::quit(hideout_shell::session_end::QUIT_WAIT);
     // An end on purpose (a no-op in a second hub, which installed nothing).
     hideout_shell::exit_watch::clean_exit();
+    // After the teardown above: a hang or crash in it must not read as an orderly end.
+    hideout_shell::exit_evidence::reason("the shell returned");
     drop(started);
 }
 

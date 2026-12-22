@@ -8,7 +8,8 @@
 //! - [`previous_run_summary`]: at the next start, when the previous run's log last spoke and
 //!   which target said it, from a bounded read of the log's tail.
 //!
-//! Lines are for the log, not for the user: no user text and no path beyond `file:line`.
+//! Lines are for the log, not for the user: a panic line has the source location (its path cut to
+//! the part after `src`) and at most the first 3 plain words of the message, never a value.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -16,9 +17,6 @@ use std::time::Duration;
 
 /// The most of the log's end that a start reads to find the previous run's last line.
 pub const TAIL_BYTES: u64 = 64 * 1024;
-
-/// Longest panic message the line keeps, in characters.
-const MESSAGE_CHARS: usize = 80;
 
 /// Logs `exit reason: <why>` and flushes, so the line is on the disk before the process ends.
 /// Bounded: a logger lock held by a stuck thread can't keep the process from ending.
@@ -65,21 +63,48 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// `panic: thread 'x' at src\a.rs:12: message`. The message is cut short and dropped when it
-/// looks like it holds a path; the thread name is cut short too.
+/// `panic: thread 'x' at b.rs:12: first words`. The location's path is cut to the part after the
+/// last `src` folder (or its last two components), and the message to its first 3 plain words
+/// (see [`plain_words`]); the thread name is cut short too.
 pub fn panic_line(thread: &str, at: Option<(&str, u32)>, message: Option<&str>) -> String {
     let place = match at {
-        Some((file, line)) => format!("{file}:{line}"),
+        Some((file, line)) => format!("{}:{line}", short_path(file)),
         None => "unknown location".to_owned(),
     };
-    let msg = match message {
+    let msg = match message.map(plain_words) {
         None => "(no text)".to_owned(),
-        Some(m) if m.contains(['\\', '/']) || m.contains(":\\") => {
-            "(withheld: may hold a path)".to_owned()
-        }
-        Some(m) => one_line(m, MESSAGE_CHARS),
+        Some(w) if w.is_empty() => "(withheld)".to_owned(),
+        Some(w) => w,
     };
     format!("panic: thread '{}' at {place}: {msg}", one_line(thread, 40))
+}
+
+/// The part of a source path after its last `src` folder; else its last two components. A panic
+/// location inside a dependency can be an absolute path under the user's profile.
+pub fn short_path(file: &str) -> String {
+    let parts: Vec<&str> = file.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+    let keep = match parts.iter().rposition(|p| *p == "src") {
+        Some(i) if i + 1 < parts.len() => &parts[i + 1..],
+        _ => &parts[parts.len().saturating_sub(2)..],
+    };
+    keep.join("/")
+}
+
+/// The first 3 words of a message, stopping before the first word that holds anything but
+/// letters and `_ : . , ( ) -` (digits, quotes, slashes: where a value would start), at most 40
+/// characters. A serde error's quoted value never gets here.
+pub fn plain_words(m: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for w in m.split_whitespace().take(3) {
+        if !w
+            .chars()
+            .all(|c| c.is_alphabetic() || "_:.,()-".contains(c))
+        {
+            break;
+        }
+        out.push(w);
+    }
+    one_line(&out.join(" "), 40)
 }
 
 /// One line of at most `max` characters (control characters become spaces).
@@ -130,9 +155,12 @@ pub fn previous_run_summary(log: &Path, now_secs: u64) -> Option<String> {
 /// [`previous_run_summary`] on the bytes already read.
 pub fn summarize_tail(tail: &[u8], now_secs: u64) -> Option<String> {
     let text = String::from_utf8_lossy(tail);
-    let last = text.lines().rev().find(|l| !l.trim().is_empty())?;
-    let (stamp, rest) = last.split_once(' ')?;
-    let at = parse_stamp(stamp)?;
+    // Back to the last line that starts with a time: a line torn by a kill mid-write, or the
+    // cut first line of the tail, doesn't hide it.
+    let (stamp, rest, at) = text.lines().rev().find_map(|l| {
+        let (s, r) = l.split_once(' ')?;
+        Some((s, r, parse_stamp(s)?))
+    })?;
     // `LEVEL target: message`: keep the level and the target, not the message.
     let who: Vec<&str> = rest.split_whitespace().take(2).collect();
     let who = who.join(" ");
@@ -210,21 +238,37 @@ mod tests {
     }
 
     #[test]
-    fn panic_lines_keep_place_and_a_short_message_only() {
+    fn panic_lines_keep_a_short_place_and_three_plain_words_only() {
         assert_eq!(
             panic_line(
                 "main",
                 Some(("crates/a/src/b.rs", 12)),
                 Some("index out of bounds")
             ),
-            "panic: thread 'main' at crates/a/src/b.rs:12: index out of bounds"
+            "panic: thread 'main' at b.rs:12: index out of"
         );
-        let l = panic_line("w", Some(("x.rs", 1)), Some(&"y".repeat(300)));
-        assert!(l.len() < 140 && l.ends_with("..."), "{l}");
-        for m in [r"C:\Users\someone\notes.txt", "/home/x/y", "a\\b"] {
+        // A registry-style absolute path under the user's profile.
+        let reg = r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde_json-1.0.1\src\de.rs";
+        let l = panic_line("w", Some((reg, 7)), Some("x"));
+        assert!(l.contains(" at de.rs:7:") && !l.contains("someone"), "{l}");
+        assert_eq!(short_path(r"C:\Users\someone\build\gen.rs"), "build/gen.rs");
+        // A serde-style error carrying a quoted user value.
+        let m = r#"invalid type: string "alice@example.test", expected u32"#;
+        let l = panic_line("w", Some(("x.rs", 1)), Some(m));
+        assert!(l.ends_with("invalid type: string"), "{l}");
+        assert!(!l.contains("alice"));
+        // A value in the first words, or a path, is withheld.
+        for m in [
+            r#""alice" failed"#,
+            r"C:\Users\someone\notes.txt",
+            "/home/x/y",
+            "12 apples",
+        ] {
             let l = panic_line("w", Some(("x.rs", 1)), Some(m));
-            assert!(l.contains("withheld") && !l.contains("someone"), "{l}");
+            assert!(l.ends_with("(withheld)"), "{l}");
         }
+        let l = panic_line("w", Some(("x.rs", 1)), Some(&"y".repeat(300)));
+        assert!(l.len() < 100 && l.ends_with("..."), "{l}");
         assert_eq!(
             panic_line("w", None, None),
             "panic: thread 'w' at unknown location: (no text)"
@@ -264,6 +308,11 @@ mod tests {
         assert!(summarize_tail(cut.as_bytes(), 0)
             .unwrap()
             .contains("0 s before"));
+        // A line torn by a kill mid-write: the line before it is used.
+        let torn = "2026-12-22T07:49:15Z INFO  t: x\n2026-12-22T07:5";
+        assert!(summarize_tail(torn.as_bytes(), now)
+            .unwrap()
+            .contains("07:49:15Z (INFO t)"));
         assert_eq!(summarize_tail(b"", now), None);
         assert_eq!(summarize_tail(b"not a log line\n", now), None);
         assert_eq!(human(3 * 3600 + 125), "3 h 2 min");
