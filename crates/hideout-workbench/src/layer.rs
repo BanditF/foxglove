@@ -1793,7 +1793,10 @@ impl Layer {
         if self.db_exists() {
             if let Ok(ids) = self.rec.owed() {
                 self.owed.retain(|o| {
-                    o.id == p.id || self.purging.contains(&o.id) || ids.contains(&o.id)
+                    o.id == p.id
+                        || self.purging.contains(&o.id)
+                        || self.unmarked.contains(&o.id)
+                        || ids.contains(&o.id)
                 });
             }
         }
@@ -1890,14 +1893,9 @@ impl Layer {
         self.purging.len()
     }
 
-    /// (L3e) Marks `id` as deleted for good before its copy is written or just after: a write
-    /// that finds the mark stops, and one that already committed leaves a mark the next start (or
-    /// [`Layer::forget_begin`]) purges. Written on the loop's thread, now.
-    pub fn forbid(&mut self, id: &str) {
-        let marked = hideout_converse::store::Store::open(&self.dir).and_then(|s| s.tombstone(id));
-        if let Err(e) = marked {
-            log::warn!("workbench: a copy couldn't be marked as deleted: {e}");
-        }
+    /// (L3e) Where the marks of [`mark_deleted`] are written.
+    pub fn mark_dir(&self) -> PathBuf {
+        self.dir.clone()
     }
 
     /// (L3e) A copy nobody was told about goes (its original was deleted, or the switch went off,
@@ -1923,9 +1921,21 @@ impl Layer {
                 if self.health != Health::Ok {
                     self.owe(id, title, true);
                     None
-                } else if self.owed.iter().any(|o| o.id == id) {
-                    // Marked as deleted already: its rows are what is left.
-                    self.retry_begin(id)
+                } else if let Some(at) = self.owed.iter().position(|o| o.id == id) {
+                    // Marked as deleted already: its rows are what is left. Its purge starts
+                    // by itself (quiet), so it is no "tried again", and it has the copy's title.
+                    if !self.purging.insert(id.to_string()) {
+                        return None;
+                    }
+                    self.owed[at].title = title.to_string();
+                    Some(Purge {
+                        dir: self.dir.clone(),
+                        id: id.to_string(),
+                        title: title.to_string(),
+                        retry: false,
+                        mark: false,
+                        hook: self.hook.clone(),
+                    })
                 } else {
                     None
                 }
@@ -2015,6 +2025,13 @@ impl Layer {
     pub fn nodes_of(&self, id: &str) -> usize {
         self.chats.get(id).map_or(0, |c| c.graph().len())
     }
+}
+
+/// (L3e) Marks `id` as deleted for good (a copy's id, before or just after its write): a write
+/// that finds the mark stops, and one that already committed leaves a mark the next start purges.
+/// Blocking: run it off the app's loop.
+pub fn mark_deleted(dir: &Path, id: &str) -> Result<(), StoreError> {
+    hideout_converse::store::Store::open(dir)?.tombstone(id)
 }
 
 /// (L3e) What to copy in.

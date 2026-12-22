@@ -263,7 +263,8 @@ impl Kept {
                         "\"{title}\" is deleted, but {}{engine}'s own copy of it was kept, \
                          because it's in a folder Hideout doesn't manage and Hideout never \
                          deletes there. Also, {}. Hideout changes neither. Press Show folder to \
-                         open {engine}'s copy, then check both and remove them yourself.",
+                         open {engine}'s copy and check it, then check the list file named above \
+                         and remove both yourself.",
                         if removed.is_empty() { "" } else { "part of " },
                         what.clause()
                     ),
@@ -280,8 +281,9 @@ impl Kept {
                 Kept::NotOurs { removed, .. } => format!(
                     "\"{title}\" is deleted, but some of its files and {}{engine}'s own copy of \
                      it were kept, because they're in folders Hideout doesn't manage and \
-                     Hideout never deletes there. Press Show folder to open {engine}'s copy, \
-                     then check both and remove them yourself.",
+                     Hideout never deletes there. Press Show folder to open {engine}'s copy \
+                     and check it, then check the other files in Hideout's own data folder and \
+                     remove them yourself.",
                     if removed.is_empty() { "" } else { "part of " },
                 ),
                 other => other.words(engine, title),

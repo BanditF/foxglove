@@ -1041,8 +1041,15 @@ impl Service {
             }
             // Its write may commit after this: the copy's id is marked as deleted now, so a
             // restart purges it and the write itself stops when it finds the mark.
+            // Off the loop (it may wait for the write); the flag already stops the write, so the
+            // mark finishing later changes nothing but a restart's cleanup.
             if let Some(copy) = s.writing {
-                self.layer.forbid(&copy);
+                let dir = self.layer.mark_dir();
+                live::background("workbench-copy-mark", move || {
+                    if let Err(e) = layer::mark_deleted(&dir, &copy) {
+                        log::warn!("workbench: a copy couldn't be marked as deleted: {e}");
+                    }
+                });
             }
         }
     }
