@@ -1181,7 +1181,16 @@ impl Service {
     fn role_of(&self, id: &str) -> Option<String> {
         match self.start_roles.get(id) {
             Some(r) => r.clone(),
-            None => self.store.get(id).and_then(|e| e.role.clone()),
+            None => self.entry_role(id),
+        }
+    }
+
+    /// The role `id` was made with: a conversation's entry, or a chat-only conversation's
+    /// record (read from the layer's store when it isn't open yet).
+    fn entry_role(&self, id: &str) -> Option<String> {
+        match self.store.get(id) {
+            Some(e) => e.role.clone(),
+            None => self.layer.role_of(id),
         }
     }
 
@@ -1294,7 +1303,7 @@ impl Service {
                 } else {
                     w.roles()
                         .spec()
-                        .resolve_role(self.store.get(id).and_then(|e| e.role.as_deref()))
+                        .resolve_role(self.entry_role(id).as_deref())
                 }
             }
             None => match w.roles().spec().page_wakes {
@@ -1313,7 +1322,7 @@ impl Service {
         let spec = w.roles().spec();
         let mut add = |id: &str| {
             let r = spec
-                .resolve_role(self.store.get(id).and_then(|e| e.role.as_deref()))
+                .resolve_role(self.entry_role(id).as_deref())
                 .unwrap_or_default();
             *by.entry(r).or_insert(0) += 1;
         };
@@ -1324,6 +1333,10 @@ impl Service {
         }
         for id in self.room.iter().filter(|id| !self.is_key(id)) {
             add(id);
+        }
+        // (#2123 L3d) A chat-only reply on this PC holds its model like a start does.
+        for c in self.layer.running() {
+            add(&c.id);
         }
         by
     }
@@ -1706,7 +1719,7 @@ impl Service {
             // (#2123 L3d) The chat-only switch, right under the memory row.
             rows.extend(crate::layer_page::switch_rows(
                 self.chat_only_on(),
-                self.layer.health() == crate::layer::Health::Newer,
+                self.layer.health(),
             ));
             rows.extend(self.key.rows());
             // (G4f) The picture and video maker: the last row of the section.
@@ -2873,6 +2886,11 @@ impl Service {
         // A Send on a running engine only counts as input: its model is checked, and loaded
         // again under its own name, by the reload (SD1), never by a new warm-up beside it.
         let running = self.runners.get(id).is_some_and(|r| r.engine.is_some());
+        // (#2123 L3d) A chat-only conversation's role is in the layer's record: read it before
+        // the warm-up is asked for, so the right model wakes.
+        if self.layer.has(id) {
+            let _ = self.layer.open(id);
+        }
         // (W3-4b) A conversation with the user's own key leaves Claude on this PC alone.
         let key = self.is_key(id);
         if let (Some(w), false) = (self.warm(), key) {
@@ -2949,6 +2967,12 @@ impl Service {
         // (#2123 L3d) With the switch on, a new conversation on this PC is chat only.
         if self.layer_wanted(route) {
             return self.submit_layer_draft(id, text, draft);
+        }
+        // A Private conversation is never sent as a saved one: when chat-only isn't in use now
+        // (the switch is off or can't be read, the route changed, the data isn't usable), it
+        // isn't sent at all.
+        if draft.saving == crate::layer::Pick::Private {
+            return Err(refused(crate::layer_page::words::PRIVATE_NOT_HERE));
         }
         let draft_role = self.draft_role(&draft);
         let Some(folder) = draft.folder else {

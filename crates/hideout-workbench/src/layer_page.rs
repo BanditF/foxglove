@@ -7,7 +7,7 @@
 use hideout_acp::visible;
 use serde_json::{json, Value};
 
-use crate::layer::{Cant, Chat, Context, Cut, Owed, Pick};
+use crate::layer::{Cant, Chat, Context, Cut, Health, Owed, Pick};
 use crate::page::{button, label, node, toned, with_children, COMPOSER, SHOWN_REPLY, STATUS};
 use hideout_converse::graph::Role;
 
@@ -15,7 +15,6 @@ use hideout_converse::graph::Role;
 pub const SWITCH: &str = "wb-engine-chatonly";
 pub const SWITCH_HELP: &str = "wb-engine-chatonly-help";
 pub const SWITCH_NOTE_ID: &str = "wb-engine-chatonly-note";
-pub const SWITCH_NEWER_ID: &str = "wb-engine-chatonly-newer";
 /// Saving, by the composer.
 pub const SAVING: &str = "wb-saving";
 pub const SAVING_HELP: &str = "wb-saving-help";
@@ -35,7 +34,14 @@ pub mod words {
     pub const SWITCH_ON: &str = "New conversations on this PC are chat only: the model answers in text and can't open, change or run anything in the folder. Conversations you already have don't change.";
     pub const SWITCH_OFF: &str = "New conversations on this PC work as before, with files and commands. Chat-only conversations you already have stay in the list, and you can read and delete them.";
     pub const SWITCH_NOTE: &str = "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations; they're back when you update.";
-    pub const NEWER: &str = "These chat-only conversations were saved by a newer version of Hideout. You can read them here. Update Hideout to keep chatting in them.";
+    pub const NEWER: &str = "Chat-only conversations on this PC were saved by a newer version of Hideout, so they don't show here, and new conversations work as before, with files and commands. Update Hideout to use them.";
+    pub const BROKEN: &str = "Hideout couldn't read the chat-only conversations on this PC, so they don't show right now, and new conversations work as before, with files and commands. Restart Hideout to try again.";
+    pub const OWED_TITLE: &str = "A chat-only conversation";
+    pub const UNKNOWN_PRIVATE_SHORT: &str = "Pick Saved or History only here.";
+    pub const UNKNOWN_PRIVATE_LONG: &str = "Pick Saved or History only in Saving to go on. Private can't be picked for this conversation: to talk without saving, press New conversation, pick Private, then send.";
+    pub const PRIVATE_NOT_HERE: &str = "Private needs chat-only conversations on this PC to be on and working. Check Engines, or press New conversation.";
+    pub const SMALLER_WINDOW: &str = "This reply was given a smaller context size than usual, so the model fits on your graphics card.";
+    pub const WAITING: &str = "Waiting for your message";
 
     pub const OFF_HINT: &str = "Turn on Chat-only conversations in Engines to send here.";
     pub const OFF_LINE: &str = "This is a chat-only conversation. To send in it, turn on Chat-only conversations on this PC in Engines on the Workbench page. You can still read and delete it.";
@@ -156,6 +162,10 @@ pub mod words {
 
     /// The meter: sizes as the page writes them (262K, 1M).
     pub fn context(used: u64, size: Option<u64>) -> String {
+        // No tokens counted is no reading, never "0 of 262K".
+        if used == 0 {
+            return NO_READING.to_string();
+        }
         let said = |n: u64| {
             if n >= 1_000_000 {
                 format!("{}M", n / 1_000_000)
@@ -210,14 +220,13 @@ pub fn context_words(c: Context) -> String {
 }
 
 /// The switch's rows in Engines: the toggle, its help (by state), and the second line.
-pub fn switch_rows(on: bool, newer: bool) -> Vec<Value> {
-    let mut out = vec![
-        node(
-            "toggle",
-            SWITCH,
-            json!({"label": words::SWITCH_LABEL, "value": on}),
-        ),
-        toned(
+pub fn switch_rows(on: bool, health: Health) -> Vec<Value> {
+    // The help line tells the truth about the stored conversations: when they can't be read it
+    // says so, and never the line that promises they can be read.
+    let help = match health {
+        Health::Newer => toned(SWITCH_HELP, words::NEWER, "attention"),
+        Health::Broken => toned(SWITCH_HELP, words::BROKEN, "attention"),
+        Health::Ok => toned(
             SWITCH_HELP,
             if on {
                 words::SWITCH_ON
@@ -226,12 +235,16 @@ pub fn switch_rows(on: bool, newer: bool) -> Vec<Value> {
             },
             "off",
         ),
+    };
+    vec![
+        node(
+            "toggle",
+            SWITCH,
+            json!({"label": words::SWITCH_LABEL, "value": on}),
+        ),
+        help,
         toned(SWITCH_NOTE_ID, words::SWITCH_NOTE, "off"),
-    ];
-    if newer {
-        out.push(toned(SWITCH_NEWER_ID, words::NEWER, "attention"));
-    }
-    out
+    ]
 }
 
 fn live(mut n: Value) -> Value {
@@ -266,7 +279,7 @@ fn saving_rows(pick: Option<Pick>, off: bool, said: Option<&(String, bool)>) -> 
     out
 }
 
-fn intro_rows() -> Vec<Value> {
+fn intro_rows(after_got_it: &str) -> Vec<Value> {
     vec![
         toned(INTRO, words::INTRO, "off"),
         with_children(
@@ -280,7 +293,7 @@ fn intro_rows() -> Vec<Value> {
                 node(
                     "button",
                     INTRO_GOT_IT,
-                    json!({"label": words::GOT_IT, "focus_after": STATUS}),
+                    json!({"label": words::GOT_IT, "focus_after": after_got_it}),
                 ),
             ],
         ),
@@ -310,8 +323,10 @@ pub fn draft_rows(v: &DraftView) -> Vec<Value> {
     if let Some(c) = v.drive {
         out.push(live(toned(DRIVE, words::drive(c, true), "attention")));
     }
+    out.push(toned(CONTEXT, words::NOT_YET, "off"));
     if v.intro && v.drive.is_none() {
-        out.extend(intro_rows());
+        // A new conversation has no status line: Got it hands the keyboard to Saving.
+        out.extend(intro_rows(SAVING));
     }
     out.extend(saving_rows(Some(v.pick), false, None));
     out
@@ -374,7 +389,15 @@ pub fn tree(v: &View) -> Value {
                 ));
             }
             Role::Assistant => {
-                kids.push(label(format!("t{turn}-engine"), model.clone()));
+                // While a retry streams, the kept part of the earlier try is not drawn: the
+                // streamed reply has its place (a node id is used once on a page).
+                if c.running() && c.incomplete_reply(*id) {
+                    continue;
+                }
+                kids.push(label(
+                    format!("t{turn}-engine"),
+                    visible::one_line(c.reply_model(*id)),
+                ));
                 kids.push(node(
                     "markdown",
                     format!("t{turn}-0"),
@@ -455,7 +478,18 @@ pub fn tree(v: &View) -> Value {
                 .unwrap_or_else(|| format!("{model} is answering")),
             "active",
         ),
-        None => ("Ready".to_string(), "off"),
+        // Never "Ready" when it may not be: held, unreadable Saving, after a failure or a cut.
+        None => {
+            let can_send = v.on && !unknown && c.failed.is_none() && c.open_turn().is_none();
+            (
+                if can_send {
+                    words::WAITING.to_string()
+                } else {
+                    String::new()
+                },
+                "off",
+            )
+        }
     };
     kids.push(node(
         "value",
@@ -466,7 +500,7 @@ pub fn tree(v: &View) -> Value {
     if unknown {
         kids.push(toned(SAVING_UNKNOWN, words::UNKNOWN, "attention"));
     } else if v.intro && c.saving_off().is_none() {
-        kids.extend(intro_rows());
+        kids.extend(intro_rows(STATUS));
     }
     kids.extend(saving_rows(
         c.pick(),
@@ -549,6 +583,13 @@ mod tests {
             SWITCH_OFF,
             SWITCH_NOTE,
             NEWER,
+            BROKEN,
+            OWED_TITLE,
+            UNKNOWN_PRIVATE_SHORT,
+            UNKNOWN_PRIVATE_LONG,
+            PRIVATE_NOT_HERE,
+            SMALLER_WINDOW,
+            WAITING,
             OFF_HINT,
             OFF_LINE,
             ROW_NOTE,
@@ -638,10 +679,59 @@ mod tests {
                 "acp",
                 "hub",
                 "lm studio",
+                "claude",
+                "memory",
                 "vram",
             ] {
                 // "hub" is not a part of any word of ours ("github" included); the others neither.
                 assert!(!low.contains(banned), "{banned:?} in {w:?}");
+            }
+        }
+    }
+
+    /// The words this page takes from the rest of the app are held to the same list.
+    #[test]
+    fn reused_words_are_held_to_the_same_list() {
+        use hideout_acp::model::Failure;
+        let mut v = Vec::new();
+        for f in [
+            Failure::Offline,
+            Failure::Overloaded,
+            Failure::Gaming,
+            Failure::StartProblem,
+            Failure::GpuReserved { during_reply: true },
+            Failure::GpuReserved {
+                during_reply: false,
+            },
+        ] {
+            v.push(crate::page::failure_words(&f, "Qwen 27B"));
+        }
+        for why in [Why::InUse, Why::Denied, Why::ReadOnly, Why::Other] {
+            v.push(why.words().unwrap_or_default().to_string());
+            v.push(why.next().to_string());
+        }
+        for w in v {
+            let low = w.to_lowercase();
+            for banned in [
+                "scope",
+                "database",
+                "server",
+                "token",
+                "module",
+                "plugin",
+                "hash",
+                "grant",
+                "provider",
+                "runner",
+                "vendor",
+                "sdk",
+                "acp",
+                "lm studio",
+                "vram",
+                "claude",
+                "memory",
+            ] {
+                assert!(!low.contains(banned), "{banned:?} in reused {w:?}");
             }
         }
     }
@@ -680,6 +770,8 @@ mod tests {
             words::context(1_500_000, Some(1_000_000)),
             "Active context: 1M of 1M (full)"
         );
+        // A count of nothing is no reading, never "0 of 262K".
+        assert_eq!(words::context(0, Some(262_144)), words::NO_READING);
         // Never "0%": one token of a big window is "under 1%".
         assert!(!words::context(1, Some(262_144)).contains("(0%)"));
     }
@@ -713,7 +805,7 @@ mod tests {
 
     #[test]
     fn every_control_is_named_by_its_visible_words() {
-        let rows = switch_rows(true, false);
+        let rows = switch_rows(true, Health::Ok);
         let t = &rows[0];
         assert_eq!(t["type"], "toggle");
         assert_eq!(t["props"]["label"], words::SWITCH_LABEL);
@@ -762,13 +854,30 @@ mod tests {
 
     #[test]
     fn the_switch_has_its_two_help_lines_and_the_second_line() {
-        let on = switch_rows(true, false);
-        let off = switch_rows(false, false);
+        let on = switch_rows(true, Health::Ok);
+        let off = switch_rows(false, Health::Ok);
         assert_eq!(on[1]["props"]["text"], words::SWITCH_ON);
         assert_eq!(off[1]["props"]["text"], words::SWITCH_OFF);
         assert_eq!(on[2]["props"]["text"], words::SWITCH_NOTE);
         assert_eq!(off.len(), 3);
-        assert_eq!(switch_rows(true, true).len(), 4);
+    }
+
+    #[test]
+    fn the_switch_never_promises_what_can_t_be_read() {
+        for (health, line) in [
+            (Health::Newer, words::NEWER),
+            (Health::Broken, words::BROKEN),
+        ] {
+            for on in [true, false] {
+                let rows = switch_rows(on, health);
+                assert_eq!(rows.len(), 3);
+                assert_eq!(rows[1]["props"]["text"], line);
+                assert_eq!(rows[1]["props"]["tone"], "attention");
+            }
+        }
+        assert!(!words::NEWER.contains("read them here"));
+        assert!(words::NEWER.ends_with("Update Hideout to use them."));
+        assert!(words::BROKEN.ends_with("Restart Hideout to try again."));
     }
 
     #[test]

@@ -216,10 +216,6 @@ fn answer(
             let _ = conn.flush();
             let end = Instant::now() + WAIT;
             while !release.load(Ordering::SeqCst) && Instant::now() < end {
-                // The client leaving is seen as a failed write.
-                if conn.write_all(b": keep\n\n").is_err() && false {
-                    break;
-                }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
@@ -253,7 +249,11 @@ fn world(name: &str, script: Script, on: bool) -> World {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&den).unwrap();
     if on {
-        std::fs::write(data.join("workbench.toml"), "chat_only = true\n").unwrap();
+        std::fs::write(
+            data.join("workbench.toml"),
+            "chat_only = true\nproject_search = true\n",
+        )
+        .unwrap();
     }
     World {
         root,
@@ -288,7 +288,9 @@ fn app(w: &World) -> Service {
         route: Arc::new(Mutex::new(LocalRoute::new(spec))),
         machine: Arc::new(Fake::new()),
         settings: Some(w.data.join("workbench.toml")),
-        search: None,
+        // Project search is wired and on, as it is on a PC that uses it: a chat-only conversation
+        // must never reach it (no folder of it, no index, no tool is started for a reply).
+        search: Some(hideout_workbench::search::Search::new(&w.data, None, None)),
     };
     let mut a = Service::live(
         Store::open(&w.data).0,
@@ -512,7 +514,9 @@ fn switch_off_creates_no_db_and_index_byte_identical() {
     assert!(find(&d, "wb-asks").is_some(), "today's page");
     a.shutdown();
     drop(a);
-    let after = files(&w.data);
+    // (The pause file of project search is made by that feature at every start, switch or not.)
+    let mut after = files(&w.data);
+    after.retain(|p, _| !p.starts_with(w.data.join("search")));
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
         after.keys().collect::<Vec<_>>(),
@@ -665,14 +669,16 @@ fn interrupted_stream_not_resent_after_restart() {
     let mut a = app(&w);
     let t = page(&mut a, &id);
     assert_eq!(text_of(find(&t, "t0-0").unwrap()), "Half an answ");
+    // The way it ended was kept: a cut-off reply is still said to be cut off, and only a turn that
+    // was open when the process died says Hideout closed.
     assert_eq!(
         text_of(find(&t, "t0-incomplete").unwrap()),
-        hideout_workbench::layer_page::words::RESTART
+        hideout_workbench::layer_page::words::CUT_OFF
     );
     std::thread::sleep(Duration::from_millis(400));
     a.pump(Duration::from_millis(100));
     assert_eq!(w.server.requests().len(), 1, "never sent again by itself");
-    assert_eq!(a.layer().chat(&id).unwrap().cut, Some(Cut::Restart));
+    assert_eq!(a.layer().chat(&id).unwrap().cut, Some(Cut::Off));
     // Retry is a press: one more request, which sends the same message, and now it finishes.
     w.server.set(Script::Complete(vec!["Whole answer."]));
     let out = hub(&mut a, event(&id, "t0-retry", "click", Value::Null));
@@ -867,4 +873,157 @@ fn event_on_page(node: &str, kind: &str, value: Value) -> Value {
         "ui.event",
         json!({"panel": PANEL, "node": node, "kind": kind, "value": value}),
     )
+}
+
+/// Every node id of a tree, with a count: the hub rejects a page that uses one twice.
+fn ids_of(n: &Value, out: &mut BTreeMap<String, usize>) {
+    if let Some(id) = n["id"].as_str() {
+        *out.entry(id.to_string()).or_default() += 1;
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        ids_of(c, out);
+    }
+}
+
+fn assert_unique_ids(tree: &Value) {
+    let mut ids = BTreeMap::new();
+    ids_of(tree, &mut ids);
+    let twice: Vec<_> = ids.iter().filter(|(_, n)| **n > 1).collect();
+    assert!(twice.is_empty(), "node ids used twice: {twice:?}");
+}
+
+#[test]
+fn a_retry_that_streams_draws_every_id_once() {
+    let w = world("retryids", Script::Cut(vec!["Half ", "an answ"]), true);
+    let mut a = app(&w);
+    let id = chat(&mut a, &w, "tell me", None);
+    assert_unique_ids(&page(&mut a, &id));
+    // Retry, and the new try streams while the old part is kept.
+    w.server.set(Script::Stall(vec!["New ", "words"]));
+    let out = hub(&mut a, event(&id, "t0-retry", "click", Value::Null));
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    until(&mut a, "the streamed words", |a| {
+        a.layer()
+            .chat(&id)
+            .and_then(|c| c.run.as_ref().map(|r| r.partial.clone()))
+            .is_some_and(|p| p.contains("words"))
+    });
+    let t = page(&mut a, &id);
+    assert_unique_ids(&t);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "New words");
+    assert!(find(&t, "wb-stop").is_some(), "Stop is there");
+    w.server.release.store(true, Ordering::SeqCst);
+    let out = hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    assert!(answer_of(&out).get("error").is_none());
+    until(&mut a, "the end", |a| idle(a, &id));
+    assert_unique_ids(&page(&mut a, &id));
+}
+
+#[test]
+fn a_private_draft_is_never_sent_as_a_saved_conversation() {
+    for how in ["off", "unreadable"] {
+        let w = world(
+            &format!("privdraft-{how}"),
+            Script::Complete(vec!["x"]),
+            true,
+        );
+        let mut a = app(&w);
+        let id = new_draft(&mut a, &w);
+        let out = hub(&mut a, event(&id, "wb-saving", "change", json!("Private")));
+        assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+        match how {
+            "off" => std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap(),
+            _ => std::fs::write(w.data.join("workbench.toml"), b"\xff\xfe not toml [").unwrap(),
+        }
+        let out = try_send(&mut a, &id, "secret");
+        assert_eq!(
+            answer_of(&out)["error"]["data"]["reason"],
+            hideout_workbench::layer_page::words::PRIVATE_NOT_HERE,
+            "{how}"
+        );
+        // Nothing was started, saved or listed.
+        assert!(w.server.requests().is_empty());
+        assert!(!w.data.join("conversations.json").exists());
+        assert!(!w.data.join("converse").exists());
+        assert!(a.layer().rows().is_empty());
+        assert!(a.store().entries().is_empty());
+    }
+}
+
+#[test]
+fn a_stop_is_still_a_stop_after_a_restart_and_only_an_open_turn_says_hideout_closed() {
+    let w = world("stopkept", Script::Stall(vec!["First ", "words"]), true);
+    let id;
+    {
+        let mut a = app(&w);
+        id = new_draft(&mut a, &w);
+        send(&mut a, &id, "go on");
+        until(&mut a, "some words", |a| {
+            a.layer()
+                .chat(&id)
+                .and_then(|c| c.run.as_ref().map(|r| r.partial.clone()))
+                .is_some_and(|p| p.contains("words"))
+        });
+        let _ = hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+        until(&mut a, "the stop", |a| idle(a, &id));
+        w.server.release.store(true, Ordering::SeqCst);
+        a.shutdown();
+    }
+    let mut a = app(&w);
+    let t = page(&mut a, &id);
+    assert_eq!(
+        text_of(find(&t, "t0-incomplete").unwrap()),
+        hideout_workbench::layer_page::words::STOPPED
+    );
+    // A turn that was running when the process died is the one that says Hideout closed.
+    w.server.release.store(false, Ordering::SeqCst);
+    send(&mut a, &id, "and more");
+    until(&mut a, "words again", |a| {
+        a.layer()
+            .chat(&id)
+            .and_then(|c| c.run.as_ref().map(|r| r.partial.clone()))
+            .is_some_and(|p| p.contains("words"))
+    });
+    std::mem::forget(a);
+    let mut a = app_plain(&w);
+    let t = page(&mut a, &id);
+    assert_eq!(
+        text_of(find(&t, "t1-incomplete").unwrap()),
+        hideout_workbench::layer_page::words::RESTART_EMPTY
+    );
+    w.server.release.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn a_failure_with_no_text_is_not_said_to_be_a_closed_hideout_after_a_restart() {
+    let w = world("failkept", Script::Cut(vec![]), true);
+    let id;
+    {
+        let mut a = app(&w);
+        id = chat(&mut a, &w, "hello", None);
+        a.shutdown();
+    }
+    let mut a = app(&w);
+    let t = page(&mut a, &id);
+    assert!(find(&t, "t0-incomplete").is_none(), "not Hideout closed");
+    assert!(find(&t, "t0-failed").is_some(), "the failure and Retry");
+    assert!(find(&t, "t0-retry").is_some());
+    // Not "Ready" when it may not be: nothing is claimed after a failure.
+    let status = find(&t, hideout_workbench::page::STATUS).unwrap();
+    assert_eq!(status["props"]["value"], "");
+}
+
+#[test]
+fn the_status_says_waiting_only_when_sending_is_possible() {
+    let w = world("status", Script::Complete(vec!["ok"]), true);
+    let mut a = app(&w);
+    let id = chat(&mut a, &w, "hello", None);
+    let t = page(&mut a, &id);
+    let value =
+        |t: &Value| find(t, hideout_workbench::page::STATUS).unwrap()["props"]["value"].clone();
+    assert_eq!(value(&t), hideout_workbench::layer_page::words::WAITING);
+    // The switch off holds the composer: no claim of waiting.
+    std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap();
+    let t = page(&mut a, &id);
+    assert_eq!(value(&t), "");
 }

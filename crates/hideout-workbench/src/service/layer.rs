@@ -121,7 +121,11 @@ impl Service {
                 Some(self.chat_saving(id, &event.value))
             }
             (page::INTRO_CHANGE | page::INTRO_GOT_IT, "click") if draft || chat => {
-                self.intro_done();
+                // Change only moves the keyboard to Saving: the line goes after a real pick, or
+                // Got it.
+                if node == page::INTRO_GOT_IT {
+                    self.intro_done();
+                }
                 if draft {
                     self.redraw_drafts();
                 } else {
@@ -274,11 +278,15 @@ impl Service {
     pub(super) fn layer_input(&mut self, id: &str, gen: u64, say: layer::Say) {
         let prepared = matches!(say, layer::Say::Prepared { .. });
         if !self.layer.current(id, gen) {
-            // Stopped, deleted or replaced meanwhile: a turn it counted on the model is given back.
+            // Stopped, deleted or replaced meanwhile: a turn it counted on the model is given
+            // back, under the role the start began with (kept until this arrives).
             if prepared {
                 if let Some(w) = self.warm().cloned() {
                     w.turn_ended_for(self.role_of(id).as_deref());
                 }
+            }
+            if (prepared || matches!(say, layer::Say::Ended(_))) && !self.layer.has(id) {
+                self.start_roles.remove(id);
             }
             return;
         }
@@ -297,13 +305,11 @@ impl Service {
             Outcome::Redraw => self.layer_changed(id),
             Outcome::Prepared { note, short } => {
                 self.layer_notes.remove(id);
-                let line = [note, short]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !line.is_empty() {
-                    self.layer_notes.insert(id.to_string(), line);
+                // The route's own notes speak of another engine and of "memory": a chat-only
+                // page says it in its own words.
+                if note.is_some() || short.is_some() {
+                    self.layer_notes
+                        .insert(id.to_string(), lw::SMALLER_WINDOW.to_string());
                 }
                 self.layer_changed(id);
             }
@@ -419,7 +425,14 @@ impl Service {
                 self.delete_status = Some((words::deleted(&title), "neutral"));
             }
         }
+        // A start still waiting for its model keeps its role until the model answers, so the turn
+        // it counts is handed back under it.
+        let counted = self.warm_turns.contains_key(id);
+        let started = self.start_roles.get(id).cloned();
         self.warm_turn_ended(id);
+        if let (false, Some(role)) = (counted, started) {
+            self.start_roles.insert(id.to_string(), role);
+        }
         self.forget_page(id);
         self.layer_notes.remove(id);
         self.gone(id);

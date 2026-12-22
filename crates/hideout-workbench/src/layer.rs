@@ -170,6 +170,69 @@ pub enum Cut {
     Restart,
 }
 
+/// How the last unfinished turn ended, kept with the conversation so a reopened page tells a
+/// stop, a cut and a failure from a Hideout that closed in the middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Cut(Cut),
+    /// No word came: the request failed.
+    Failed,
+}
+
+/// What a conversation keeps besides its messages, in the one text column the layer has for it
+/// (the model pin): the model that answered first, the role it runs on, how its last unfinished
+/// turn ended. Fields are separated by U+001F; an older or odd value reads as far as it can.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pin {
+    pub model: String,
+    pub role: Option<String>,
+    pub end: Option<(NodeId, Saved)>,
+}
+
+impl Pin {
+    const SEP: char = '\u{1f}';
+
+    pub fn encode(&self) -> String {
+        let end = self.end.map_or(String::new(), |(n, s)| {
+            let what = match s {
+                Saved::Failed => "failed".to_string(),
+                Saved::Cut(Cut::Off) => "off".to_string(),
+                Saved::Cut(Cut::Silence(n)) => format!("silence:{n}"),
+                Saved::Cut(Cut::Stopped) => "stopped".to_string(),
+                // Never kept: it is what no end at all reads as.
+                Saved::Cut(Cut::Restart) => return String::new(),
+            };
+            format!("{n}:{what}")
+        });
+        format!(
+            "{}{}{}{}{}",
+            self.model,
+            Self::SEP,
+            self.role.as_deref().unwrap_or_default(),
+            Self::SEP,
+            end
+        )
+    }
+
+    pub fn parse(text: &str) -> Pin {
+        let mut it = text.split(Self::SEP);
+        let model = it.next().unwrap_or_default().to_string();
+        let role = it.next().filter(|r| !r.is_empty()).map(str::to_string);
+        let end = it.next().and_then(|e| {
+            let (n, what) = e.split_once(':')?;
+            let n = n.parse::<NodeId>().ok()?;
+            let saved = match what {
+                "failed" => Saved::Failed,
+                "off" => Saved::Cut(Cut::Off),
+                "stopped" => Saved::Cut(Cut::Stopped),
+                w => Saved::Cut(Cut::Silence(w.strip_prefix("silence:")?.parse().ok()?)),
+            };
+            Some((n, saved))
+        });
+        Pin { model, role, end }
+    }
+}
+
 /// A reply being streamed.
 #[derive(Debug)]
 pub struct Run {
@@ -192,8 +255,14 @@ pub struct Chat {
     pub model: String,
     pub created: u64,
     pub last_active: u64,
-    /// The local role it runs on (not kept past this run).
+    /// The local role it runs on (kept with the conversation).
     pub role: Option<String>,
+    /// The model that answered first: what the conversation keeps (its pin).
+    pub pinned: String,
+    /// The model that gave each reply, as it was when it did (earlier ones are never relabelled).
+    pub reply_models: BTreeMap<NodeId, String>,
+    /// How the last unfinished turn ended, as kept.
+    pub end: Option<(NodeId, Saved)>,
     convo: Option<Convo>,
     pub run: Option<Run>,
     /// The last request failed before a word came: Retry sends it again.
@@ -241,6 +310,13 @@ impl Chat {
             (self.pick().is_some_and(|p| p != Pick::Private) && !self.stored())
                 .then_some(Cant::Other)
         })
+    }
+
+    /// The name a reply is labelled with: the model that gave it.
+    pub fn reply_model(&self, node: NodeId) -> &str {
+        self.reply_models
+            .get(&node)
+            .map_or(self.pinned.as_str(), String::as_str)
     }
 
     pub fn is_private(&self) -> bool {
@@ -316,7 +392,7 @@ impl Chat {
 
     /// The window and the reading the meter shows, as numbers.
     pub fn context(&self) -> Context {
-        match (self.reading, self.window) {
+        match (self.reading.filter(|u| *u > 0), self.window) {
             (Some(used), size) => Context::Used { used, size },
             (None, _) if self.no_reading => Context::NoReading,
             (None, _) => {
@@ -627,16 +703,30 @@ impl Layer {
 
     /// Reads the list of stored conversations, once (and again after a change). Nothing is
     /// created when there is no database: a PC that never turned the switch on stays as it was.
+    /// Reading is not capturing: it works after a write failed too. Purges still owed from an
+    /// earlier run are found here and shown as owed.
     pub fn read(&mut self) {
         self.read = true;
         if !self.db_exists() {
             self.metas.clear();
             return;
         }
-        match self.rec.list() {
+        match self.rec.list_kept() {
             Ok(list) => {
                 self.metas = list;
                 self.health = Health::Ok;
+                if let Ok(ids) = self.rec.owed() {
+                    for id in ids {
+                        if !self.owed.iter().any(|o| o.id == id) {
+                            self.owed.push(Owed {
+                                id,
+                                title: crate::layer_page::words::OWED_TITLE.to_string(),
+                                why: crate::delete::Why::Other,
+                                again: false,
+                            });
+                        }
+                    }
+                }
             }
             Err(StoreError::NewerSchema { .. }) => {
                 self.metas.clear();
@@ -659,6 +749,15 @@ impl Layer {
 
     pub fn has(&self, id: &str) -> bool {
         self.chats.contains_key(id) || self.metas.iter().any(|m| m.id == id)
+    }
+
+    /// The role conversation `id` runs on: its open record's, else the one kept in its pin.
+    pub fn role_of(&self, id: &str) -> Option<String> {
+        if let Some(c) = self.chats.get(id) {
+            return c.role.clone();
+        }
+        let m = self.metas.iter().find(|m| m.id == id)?;
+        Pin::parse(m.model.as_deref().unwrap_or_default()).role
     }
 
     pub fn owed(&self) -> &[Owed] {
@@ -707,17 +806,21 @@ impl Layer {
             let Some(meta) = self.metas.iter().find(|m| m.id == id).cloned() else {
                 return Err(StoreError::Corrupt("no such conversation".into()));
             };
-            let Some(convo) = self.rec.load(id)? else {
+            let Some(convo) = self.rec.load_kept(id)? else {
                 return Err(StoreError::Corrupt("no such conversation".into()));
             };
+            let pin = Pin::parse(meta.model.as_deref().unwrap_or_default());
             let mut chat = Chat {
                 id: id.to_string(),
                 folder: meta.folder.clone().unwrap_or_default(),
                 title: meta.title.clone(),
-                model: meta.model.clone().unwrap_or_default(),
+                model: pin.model.clone(),
                 created: meta.created_at.max(0) as u64 * 1000,
                 last_active: meta.updated_at.max(0) as u64 * 1000,
-                role: None,
+                role: pin.role.clone(),
+                pinned: pin.model.clone(),
+                reply_models: BTreeMap::new(),
+                end: pin.end,
                 convo: Some(convo),
                 run: None,
                 failed: None,
@@ -729,9 +832,16 @@ impl Layer {
                 said: None,
                 titled: true,
             };
-            // A reply that was open when Hideout closed: said once, as what it is.
-            if chat.open_turn().is_some() {
-                chat.cut = Some(Cut::Restart);
+            // What ended the last turn is what was kept; only a turn with no end kept was open
+            // when Hideout closed.
+            if let Some(user) = chat.open_turn() {
+                match chat.end {
+                    Some((n, Saved::Cut(cut))) if n == user => chat.cut = Some(cut),
+                    Some((n, Saved::Failed)) if n == user => {
+                        chat.failed = Some(Failure::Offline);
+                    }
+                    _ => chat.cut = Some(Cut::Restart),
+                }
             }
             self.chats.insert(id.to_string(), chat);
         }
@@ -773,6 +883,9 @@ impl Layer {
             created: now_ms,
             last_active: now_ms,
             role,
+            pinned: model.to_string(),
+            reply_models: BTreeMap::new(),
+            end: None,
             convo: Some(convo),
             run: None,
             failed: None,
@@ -849,8 +962,28 @@ impl Layer {
     }
 
     /// The user's message `text` goes into conversation `id` and the request that sends it is
-    /// returned. `None`: refused (the caller said why first).
+    /// returned. The first message writes the conversation's title before anything else, so a
+    /// crash in between leaves a listed conversation that can be opened and deleted, never an
+    /// unlisted one; a first message that is not taken leaves nothing behind.
     pub fn begin(&mut self, id: &str, text: &str, now_ms: u64) -> Result<Plan, StoreError> {
+        let fresh = self.chats.get(id).is_some_and(|c| !c.titled);
+        let r = self.begin_inner(id, text, now_ms);
+        if r.is_err() && fresh {
+            self.discard(id);
+        }
+        r
+    }
+
+    /// A conversation that never took its first message: gone, with no row kept.
+    fn discard(&mut self, id: &str) {
+        if matches!(self.rec.remove(id), Ok(true)) {
+            let _ = self.rec.settle(id);
+        }
+        self.chats.remove(id);
+        self.metas.retain(|m| m.id != id);
+    }
+
+    fn begin_inner(&mut self, id: &str, text: &str, now_ms: u64) -> Result<Plan, StoreError> {
         let (parent, first) = {
             let c = self
                 .chats
@@ -859,12 +992,6 @@ impl Layer {
             let path = c.path();
             (path.last().copied(), !c.titled)
         };
-        let user = self.append(id, parent, Role::User, text)?;
-        let refs = {
-            let c = &self.chats[id];
-            c.refs_to(user)?
-        };
-        self.sent(id, user, &refs, Delivery::HubSent)?;
         if first {
             let title: String = text
                 .lines()
@@ -877,15 +1004,24 @@ impl Layer {
             if let Some(c) = self.chats.get_mut(id) {
                 c.title = title;
                 c.titled = true;
+                c.last_active = now_ms;
             }
             self.save_meta(id);
         }
+        let user = self.append(id, parent, Role::User, text)?;
+        let refs = {
+            let c = &self.chats[id];
+            c.refs_to(user)?
+        };
+        self.sent(id, user, &refs, Delivery::HubSent)?;
         if let Some(c) = self.chats.get_mut(id) {
             c.last_active = now_ms;
             c.failed = None;
             c.cut = None;
             c.said = None;
+            c.end = None;
         }
+        self.save_meta(id);
         self.after_change();
         self.plan(id, user)
     }
@@ -900,7 +1036,9 @@ impl Layer {
         if let Some(c) = self.chats.get_mut(id) {
             c.failed = None;
             c.cut = None;
+            c.end = None;
         }
+        self.save_meta(id);
         self.plan(id, user)
     }
 
@@ -922,22 +1060,27 @@ impl Layer {
         if !c.stored() {
             return;
         }
-        let (title, folder, model) = (c.title.clone(), c.folder.clone(), c.model.clone());
+        let (title, folder) = (c.title.clone(), c.folder.clone());
+        let pin = Pin {
+            model: c.pinned.clone(),
+            role: c.role.clone(),
+            end: c.end,
+        }
+        .encode();
         let Some(convo) = c.convo.as_ref() else {
             return;
         };
-        if let Err(e) = self
-            .rec
-            .set_meta(convo, &title, Some(&folder), Some(&model))
-        {
+        if let Err(e) = self.rec.set_meta(convo, &title, Some(&folder), Some(&pin)) {
             self.lost(id, &e);
         }
     }
 
     /// Refreshes the list from the database after a write.
     fn after_change(&mut self) {
+        // Reading is not capturing: the list is refreshed after a failed write too, and an
+        // answer that can't be read leaves the list as it was (never emptied by the failure).
         if self.db_exists() && self.health == Health::Ok {
-            if let Ok(list) = self.rec.list() {
+            if let Ok(list) = self.rec.list_kept() {
                 self.metas = list;
             }
         }
@@ -1010,14 +1153,28 @@ impl Layer {
                 note,
                 short,
             } => {
+                let mut repin = false;
                 if let Some(c) = self.chats.get_mut(id) {
                     if !model.trim().is_empty() && c.model != model {
                         c.model = model;
+                    }
+                    // The model that answers first is the one kept with the conversation.
+                    let answered = c
+                        .graph()
+                        .nodes()
+                        .iter()
+                        .any(|n| n.role == Role::Assistant && !c.incomplete_reply(n.id));
+                    if !answered && c.pinned != c.model {
+                        c.pinned = c.model.clone();
+                        repin = true;
                     }
                     c.window = window;
                     if let Some(r) = c.run.as_mut() {
                         r.step = None;
                     }
+                }
+                if repin {
+                    self.save_meta(id);
                 }
                 Outcome::Prepared { note, short }
             }
@@ -1041,6 +1198,12 @@ impl Layer {
         };
         let run = c.run.take();
         let held = run.as_ref().is_some_and(|r| r.held);
+        // A Stop pressed before the end was handled wins: that reply is stopped, not complete.
+        let pressed = run.as_ref().is_some_and(|r| r.stop.load(Ordering::SeqCst));
+        let e = match e {
+            Ended::Complete { text, .. } if pressed => Ended::Stopped { partial: text },
+            e => e,
+        };
         let user = c
             .path()
             .iter()
@@ -1051,10 +1214,13 @@ impl Layer {
         c.last_active = crate::store::now_ms();
         match e {
             Ended::Complete { text, used } => {
+                let used = used.filter(|u| *u > 0);
                 c.reading = used;
                 c.no_reading = used.is_none();
+                c.end = None;
                 let refs = c.sent_for(user).map(|r| r.refs.clone()).unwrap_or_default();
-                if self.append(id, Some(user), Role::Assistant, &text).is_ok() {
+                if let Ok(node) = self.append(id, Some(user), Role::Assistant, &text) {
+                    self.name_reply(id, node);
                     let _ = self.sent(id, user, &refs, Delivery::ProviderConfirmed);
                 }
             }
@@ -1062,21 +1228,21 @@ impl Layer {
                 self.keep_partial(id, user, &partial);
                 if let Some(c) = self.chats.get_mut(id) {
                     c.cut = Some(cut);
+                    c.end = Some((user, Saved::Cut(cut)));
                     c.no_reading = true;
                     c.reading = None;
                 }
             }
             Ended::Stopped { partial } => {
-                if held {
-                    // A hold, not the user: the reply failed and Retry waits for the hold.
-                    self.keep_partial(id, user, &partial);
-                    if let Some(c) = self.chats.get_mut(id) {
+                self.keep_partial(id, user, &partial);
+                if let Some(c) = self.chats.get_mut(id) {
+                    if held {
+                        // A hold, not the user: the reply failed and Retry waits for the hold.
                         c.failed = Some(Failure::GpuReserved { during_reply: true });
-                    }
-                } else {
-                    self.keep_partial(id, user, &partial);
-                    if let Some(c) = self.chats.get_mut(id) {
+                        c.end = Some((user, Saved::Failed));
+                    } else {
                         c.cut = Some(Cut::Stopped);
+                        c.end = Some((user, Saved::Cut(Cut::Stopped)));
                         c.no_reading = true;
                         c.reading = None;
                     }
@@ -1085,10 +1251,20 @@ impl Layer {
             Ended::Failed(f) => {
                 if let Some(c) = self.chats.get_mut(id) {
                     c.failed = Some(f);
+                    c.end = Some((user, Saved::Failed));
                 }
             }
         }
+        self.save_meta(id);
         self.after_change();
+    }
+
+    /// The reply `node` is labelled with the model that gave it, for good.
+    fn name_reply(&mut self, id: &str, node: NodeId) {
+        if let Some(c) = self.chats.get_mut(id) {
+            let m = c.model.clone();
+            c.reply_models.insert(node, m);
+        }
     }
 
     fn keep_partial(&mut self, id: &str, user: NodeId, partial: &str) {
@@ -1097,7 +1273,9 @@ impl Layer {
         }
         // Kept as a reply that never finished: its message stays unconfirmed, so it is shown as
         // unfinished and never sent again.
-        let _ = self.append(id, Some(user), Role::Assistant, partial);
+        if let Ok(node) = self.append(id, Some(user), Role::Assistant, partial) {
+            self.name_reply(id, node);
+        }
     }
 
     /// The user picked how `id` is saved.
@@ -1123,6 +1301,10 @@ impl Layer {
             return Ok(None);
         }
         let hold = match (now, pick) {
+            (None, Pick::Private) => Some(Refused {
+                short: crate::layer_page::words::UNKNOWN_PRIVATE_SHORT,
+                long: crate::layer_page::words::UNKNOWN_PRIVATE_LONG,
+            }),
             (Some(Pick::Private), _) => Some(Refused {
                 short: crate::layer_page::words::PRIVATE_SHORT,
                 long: crate::layer_page::words::PRIVATE_LONG,
@@ -1358,7 +1540,271 @@ mod tests {
             nodes,
             "the record was kept as it was"
         );
-        // Picking one of the two ways that save makes it a saved conversation again.
-        assert!(l.pick("a1", Pick::HistoryOnly).is_err() || l.chat("a1").unwrap().pick().is_some());
+        // With a message taken unsaved, saving can't be picked up again (the record would
+        // have a hole): the press is refused and nothing changes.
+        let mut l2 = Layer::new(&d);
+        l2.read();
+        l2.open("a1").unwrap();
+        let _ = l2.begin("a1", "more", 4);
+        assert!(l2.pick("a1", Pick::HistoryOnly).is_err());
+        assert_eq!(l2.chat("a1").unwrap().pick(), None);
+        drop(l2);
+        // Untouched since, picking one of the two ways that save makes it a saved one again.
+        assert_eq!(l.pick("a1", Pick::HistoryOnly), Ok(Some("History only")));
+        assert_eq!(l.chat("a1").unwrap().pick(), Some(Pick::HistoryOnly));
+        assert!(l.chat("a1").unwrap().stored());
+    }
+
+    fn chat(l: &mut Layer, id: &str, role: Option<&str>, model: &str) {
+        l.make(
+            id,
+            Pick::Saved,
+            "C:\\den",
+            model,
+            role.map(str::to_string),
+            1,
+        );
+        l.begin(id, &format!("hello {id}"), 2).unwrap();
+    }
+
+    fn answer(l: &mut Layer, id: &str, model: &str, text: &str) {
+        let (gen, _) = l.run_begins(id).unwrap();
+        l.said(
+            id,
+            gen,
+            Say::Prepared {
+                model: model.into(),
+                window: Some(1000),
+                note: None,
+                short: None,
+            },
+        );
+        l.said(
+            id,
+            gen,
+            Say::Ended(Ended::Complete {
+                text: text.into(),
+                used: Some(10),
+            }),
+        );
+    }
+
+    #[test]
+    fn reads_still_work_after_a_failed_write() {
+        let d = dir("readsoff");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        answer(&mut l, "a1", "m", "hi");
+        chat(&mut l, "b2", None, "m");
+        // The drive fails once: capture is off from here.
+        l.lost("b2", &StoreError::Io(std::io::Error::other("full")));
+        assert!(!l.rec.capture_enabled());
+        // Nothing saved is hidden by it: the list is read again, and a stored one still opens.
+        l.after_change();
+        l.read();
+        let ids: Vec<_> = l.rows().into_iter().map(|r| r.id).collect();
+        assert!(ids.contains(&"a1".to_string()) && ids.contains(&"b2".to_string()));
+        drop(l);
+        // After a restart both are there, and a stored one opens and deletes with capture off.
+        let mut l = Layer::new(&d);
+        l.read();
+        l.rec.set_capture(false);
+        l.after_change();
+        assert!(l.rows().iter().any(|r| r.id == "a1"));
+        assert_eq!(l.open("a1").unwrap().graph().len(), 2);
+        assert!(matches!(l.delete("a1"), Deleted::Done(_)));
+        assert!(!l.rows().iter().any(|r| r.id == "a1"));
+        assert!(marker_free(&d, "hello a1", false));
+    }
+
+    /// Whether the bytes of every file under `d` hold `needle` (`want`: they should).
+    fn marker_free(d: &Path, needle: &str, want: bool) -> bool {
+        let mut found = false;
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&p) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let q = e.path();
+                if q.is_dir() {
+                    stack.push(q);
+                } else if let Ok(b) = std::fs::read(&q) {
+                    found |= b.windows(needle.len()).any(|w| w == needle.as_bytes());
+                }
+            }
+        }
+        found == want
+    }
+
+    #[test]
+    fn a_crash_after_the_first_message_leaves_it_listed_and_deletable() {
+        let d = dir("crash");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        // No shutdown, nothing after the first message: the process is gone.
+        std::mem::forget(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        assert_eq!(l.health(), Health::Ok);
+        assert!(l
+            .rows()
+            .iter()
+            .any(|r| r.id == "a1" && r.title == "hello a1"));
+        assert!(l.open("a1").is_ok());
+        assert!(matches!(l.delete("a1"), Deleted::Done(_)));
+        assert!(marker_free(&d, "hello a1", false));
+    }
+
+    #[test]
+    fn a_first_message_that_is_not_taken_leaves_no_row() {
+        let d = dir("discard");
+        let mut l = Layer::new(&d);
+        l.make("a1", Pick::Saved, "C:\\den", "m", None, 1);
+        l.discard("a1");
+        assert!(l.rows().is_empty());
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        assert!(l.rows().is_empty());
+        assert!(l.owed().is_empty());
+        assert_eq!(l.health(), Health::Ok);
+    }
+
+    #[test]
+    fn the_role_and_first_answering_model_are_kept_and_replies_keep_their_names() {
+        let d = dir("pin");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", Some("deep"), "Draft name");
+        answer(&mut l, "a1", "First model", "one");
+        // A later reply from another model doesn't relabel the earlier one, nor the pin.
+        {
+            let (gen, _) = l.run_begins("a1").unwrap();
+            let _ = gen;
+        }
+        let c = l.chat_mut("a1").unwrap();
+        c.run = None;
+        l.begin("a1", "again", 3).unwrap();
+        answer(&mut l, "a1", "Second model", "two");
+        let c = l.chat("a1").unwrap();
+        let replies: Vec<_> = c
+            .graph()
+            .nodes()
+            .iter()
+            .filter(|n| n.role == Role::Assistant)
+            .map(|n| (c.reply_model(n.id)).to_string())
+            .collect();
+        assert_eq!(replies, ["First model", "Second model"]);
+        assert_eq!(c.pinned, "First model");
+        assert_eq!(l.role_of("a1"), Some("deep".into()));
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        assert_eq!(l.role_of("a1"), Some("deep".into()), "before it is opened");
+        let c = l.open("a1").unwrap();
+        assert_eq!(c.role.as_deref(), Some("deep"));
+        assert_eq!(c.model, "First model");
+        assert_eq!(c.pinned, "First model");
+    }
+
+    #[test]
+    fn a_stop_pressed_before_the_end_is_handled_is_a_stop_not_a_complete() {
+        let d = dir("stoprace");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let (gen, _) = l.run_begins("a1").unwrap();
+        l.stop("a1");
+        l.said(
+            "a1",
+            gen,
+            Say::Ended(Ended::Complete {
+                text: "whole".into(),
+                used: Some(5),
+            }),
+        );
+        let c = l.chat("a1").unwrap();
+        assert_eq!(c.cut, Some(Cut::Stopped));
+        let user = c.open_turn().expect("the turn is open: not confirmed");
+        assert!(!c.confirmed(user));
+        assert_eq!(c.reading, None);
+    }
+
+    #[test]
+    fn what_ended_a_turn_is_what_a_reopened_page_says() {
+        let d = dir("ends");
+        let mut l = Layer::new(&d);
+        for (id, how) in [("s", "stop"), ("f", "fail"), ("c", "cut"), ("o", "open")] {
+            chat(&mut l, id, None, "m");
+            let (gen, _) = l.run_begins(id).unwrap();
+            let e = match how {
+                "stop" => Some(Ended::Stopped {
+                    partial: "part".into(),
+                }),
+                "fail" => Some(Ended::Failed(Failure::Offline)),
+                "cut" => Some(Ended::Cut {
+                    partial: "part".into(),
+                    cut: Cut::Silence(30),
+                }),
+                _ => None,
+            };
+            if let Some(e) = e {
+                l.said(id, gen, Say::Ended(e));
+            }
+        }
+        std::mem::forget(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        for id in ["s", "f", "c", "o"] {
+            l.open(id).unwrap();
+        }
+        assert_eq!(l.chat("s").unwrap().cut, Some(Cut::Stopped));
+        assert!(l.chat("f").unwrap().failed.is_some());
+        assert_eq!(l.chat("f").unwrap().cut, None);
+        assert_eq!(l.chat("c").unwrap().cut, Some(Cut::Silence(30)));
+        assert_eq!(
+            l.chat("o").unwrap().cut,
+            Some(Cut::Restart),
+            "only the open one"
+        );
+    }
+
+    #[test]
+    fn private_can_t_be_picked_when_saving_can_t_be_read() {
+        let d = dir("unkpriv");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let at = l.dir().to_path_buf();
+        drop(l);
+        let db = at.join(DB_FILE);
+        let mut bytes = std::fs::read(&db).unwrap();
+        let n = b"standard";
+        let i = bytes.windows(n.len()).rposition(|w| w == n).unwrap();
+        bytes[i..i + n.len()].copy_from_slice(b"mystery!");
+        std::fs::write(&db, bytes).unwrap();
+        let mut l = Layer::new(&d);
+        l.read();
+        l.open("a1").unwrap();
+        let r = l.pick("a1", Pick::Private).unwrap_err();
+        assert_eq!(r.short, crate::layer_page::words::UNKNOWN_PRIVATE_SHORT);
+        assert!(r.long.starts_with("Pick Saved or History only"));
+    }
+
+    #[test]
+    fn an_interrupted_purge_does_not_hide_the_rest() {
+        let d = dir("resume");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        chat(&mut l, "b2", None, "m");
+        // Tombstoned, never purged: the process died between the two steps.
+        assert!(l.rec.remove("a1").unwrap());
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        assert_eq!(l.health(), Health::Ok);
+        let ids: Vec<_> = l.rows().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["b2"]);
+        assert!(l.owed().is_empty(), "resumed at open");
+        assert!(marker_free(&d, "hello b2", true), "b2 is still there");
+        assert!(marker_free(&d, "hello a1", false));
     }
 }

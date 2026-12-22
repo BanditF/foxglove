@@ -334,8 +334,25 @@ impl Store {
             conn,
             dir: dir.to_path_buf(),
         };
-        store.resume_purges()?;
+        // Best effort: a purge that can't finish (a file in use, a full drive) never makes the
+        // store unusable. It stays owed ([`Store::owed_purges`]) and runs again at the next open
+        // and on `purge`.
+        let _ = store.resume_purges();
         Ok(store)
+    }
+
+    /// The ids deleted (tombstoned) whose rows are still here: a purge that is owed.
+    pub fn owed_purges(&self) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT conversation_id FROM tombstones t WHERE
+                EXISTS (SELECT 1 FROM conversations WHERE id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM events WHERE conversation_id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM sent_turns WHERE conversation_id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM conv_meta WHERE conversation_id = t.conversation_id)
+             ORDER BY conversation_id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// An interrupted purge (tombstone, rows still there) runs again when the database opens. The
@@ -743,6 +760,26 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn an_unfinished_purge_is_owed_and_never_stops_the_open() {
+        let dir = scratch("owed-purge");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute_batch(
+                "INSERT INTO conversations VALUES ('c', 'standard');
+                 INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                     VALUES ('c', 'node', 0, NULL, 'user', 'stay');",
+            )
+            .unwrap();
+        assert!(s.owed_purges().unwrap().is_empty());
+        s.tombstone("c").unwrap();
+        assert_eq!(s.owed_purges().unwrap(), ["c"]);
+        s.purge("c").unwrap();
+        assert!(s.owed_purges().unwrap().is_empty());
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
