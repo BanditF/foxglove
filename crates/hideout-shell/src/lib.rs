@@ -17,6 +17,7 @@ pub mod autostart;
 pub mod connected;
 pub mod dev_settings;
 pub mod dismiss;
+pub mod exit_evidence;
 pub mod flyout;
 pub mod frame_rate;
 pub mod icon;

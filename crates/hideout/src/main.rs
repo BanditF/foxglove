@@ -139,6 +139,10 @@ fn closes_and_exit(
     (closes_after(home, s, saved, searching), exit)
 }
 
+/// What the previous run's log last said (#2093), read in `start` before this run writes.
+#[cfg(windows)]
+static PREVIOUS_RUN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 /// The 3-in-5 rule on what the start found; answers whether the closes turned safe mode on.
 #[cfg(windows)]
 fn closes_after(
@@ -153,9 +157,13 @@ fn closes_after(
     }
     if s.unclean && !s.enter_safe_mode {
         log::info!(
-            "the last run ended without a clean exit ({} in 5 minutes; safe mode at {})",
+            "the last run ended without a clean exit ({} in 5 minutes; safe mode at {}); {}",
             s.recent,
-            closes::KEEP
+            closes::KEEP,
+            PREVIOUS_RUN
+                .get()
+                .and_then(|p| p.as_deref())
+                .unwrap_or("its log's last line is not known")
         );
     }
     let mut reg = match hideout_registry::Registry::open_from_env(home) {
@@ -268,9 +276,18 @@ fn start(
     secrets: Box<dyn hideout_router::secrets::SecretStore>,
 ) -> Started {
     use hideout_shell::logfile::FileLog;
+    // What the previous run last logged, read before this run adds a line (#2093); a bounded
+    // read of the log's tail.
+    let _ = PREVIOUS_RUN.set(hideout_shell::exit_evidence::previous_run_summary(
+        &paths.logs_dir().join(hideout_shell::logfile::FILE_NAME),
+        unix_ms() / 1000,
+    ));
     match FileLog::open(&paths.logs_dir(), log::LevelFilter::Info) {
         Ok(l) => {
-            let _ = l.install();
+            if l.install().is_ok() {
+                // A panic on any thread leaves a line (#2093).
+                hideout_shell::exit_evidence::install_panic_hook();
+            }
         }
         Err(e) => eprintln!("hideout: log {}: {e}", paths.logs_dir().display()),
     }
@@ -624,9 +641,11 @@ fn main() {
     };
     if let Err(e) = hideout_shell::run(opts) {
         log::error!("hub stopped: {e}");
+        hideout_shell::exit_evidence::reason("the shell stopped with an error (exit code 1)");
         eprintln!("hideout: {e}");
         std::process::exit(1);
     }
+    hideout_shell::exit_evidence::reason("the shell returned");
     // The shell returned: the local services that stop with the app (v1.44) stop first.
     hideout_shell::session_end::quit(hideout_shell::session_end::QUIT_WAIT);
     // An end on purpose (a no-op in a second hub, which installed nothing).

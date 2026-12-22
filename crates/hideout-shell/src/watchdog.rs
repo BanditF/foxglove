@@ -689,6 +689,7 @@ fn recover(ui: u32, record: &Path, stalled: Duration, restarts: bool) {
             }
         }
     }
+    crate::exit_evidence::reason("hang watchdog ended the hub");
     die();
 }
 
