@@ -41,6 +41,7 @@ pub mod words {
     pub const UNKNOWN_PRIVATE_LONG: &str = "Pick Saved or History only in Saving to go on. Private can't be picked for this conversation: to talk without saving, press New conversation, pick Private, then send.";
     pub const PRIVATE_NOT_HERE: &str = "Private needs chat-only conversations on this PC to be on and working. Check Engines, or press New conversation.";
     pub const SMALLER_WINDOW: &str = "This reply was given a smaller context size than usual, so the model fits on your graphics card.";
+    pub const FALLBACK_MODEL: &str = "A different model answered this time, because the usual one didn't fit on your graphics card.";
     pub const WAITING: &str = "Waiting for your message";
 
     pub const OFF_HINT: &str = "Turn on Chat-only conversations in Engines to send here.";
@@ -198,6 +199,18 @@ pub mod words {
                 said(used)
             ),
         }
+    }
+}
+
+/// The quiet line under a reply about how the model was got ready: the fallback model, or a
+/// smaller context size. The route's own words speak of another engine, so these are ours.
+pub fn route_line(note: bool, short: bool) -> Option<&'static str> {
+    if note {
+        Some(words::FALLBACK_MODEL)
+    } else if short {
+        Some(words::SMALLER_WINDOW)
+    } else {
+        None
     }
 }
 
@@ -391,7 +404,9 @@ pub fn tree(v: &View) -> Value {
             Role::Assistant => {
                 // While a retry streams, the kept part of the earlier try is not drawn: the
                 // streamed reply has its place (a node id is used once on a page).
-                if c.running() && c.incomplete_reply(*id) {
+                // Only the unfinished reply that is the last node of the page is the one being
+                // retried; an earlier one (a stopped reply, then a new message) stays.
+                if c.running() && c.incomplete_reply(*id) && path.last() == Some(id) {
                     continue;
                 }
                 kids.push(label(
@@ -589,6 +604,7 @@ mod tests {
             UNKNOWN_PRIVATE_LONG,
             PRIVATE_NOT_HERE,
             SMALLER_WINDOW,
+            FALLBACK_MODEL,
             WAITING,
             OFF_HINT,
             OFF_LINE,
@@ -734,6 +750,15 @@ mod tests {
                 assert!(!low.contains(banned), "{banned:?} in reused {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_route_line_tells_a_fallback_from_a_smaller_window() {
+        assert_eq!(route_line(true, true), Some(words::FALLBACK_MODEL));
+        assert_eq!(route_line(true, false), Some(words::FALLBACK_MODEL));
+        assert_eq!(route_line(false, true), Some(words::SMALLER_WINDOW));
+        assert_eq!(route_line(false, false), None);
+        assert_ne!(words::FALLBACK_MODEL, words::SMALLER_WINDOW);
     }
 
     #[test]

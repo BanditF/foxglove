@@ -175,8 +175,69 @@ pub enum Cut {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Saved {
     Cut(Cut),
-    /// No word came: the request failed.
-    Failed,
+    /// No word came: the request failed, for this reason.
+    Failed(Fail),
+}
+
+/// Why a request failed, as far as a reopened page needs to say it (the rest read as Offline).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fail {
+    Offline,
+    Overloaded,
+    Gaming,
+    Reserved(bool),
+    Busy,
+    Problem,
+}
+
+impl Fail {
+    pub fn of(f: &Failure) -> Fail {
+        match f {
+            Failure::Overloaded => Fail::Overloaded,
+            Failure::Gaming => Fail::Gaming,
+            Failure::GpuReserved { during_reply } => Fail::Reserved(*during_reply),
+            Failure::GpuBusy | Failure::OtherModelBusy { .. } => Fail::Busy,
+            Failure::StartProblem => Fail::Problem,
+            _ => Fail::Offline,
+        }
+    }
+
+    pub fn failure(self) -> Failure {
+        match self {
+            Fail::Offline => Failure::Offline,
+            Fail::Overloaded => Failure::Overloaded,
+            Fail::Gaming => Failure::Gaming,
+            Fail::Reserved(during_reply) => Failure::GpuReserved { during_reply },
+            Fail::Busy => Failure::GpuBusy,
+            Fail::Problem => Failure::StartProblem,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Fail::Offline => "offline",
+            Fail::Overloaded => "overloaded",
+            Fail::Gaming => "gaming",
+            Fail::Reserved(true) => "reserved-during",
+            Fail::Reserved(false) => "reserved",
+            Fail::Busy => "busy",
+            Fail::Problem => "problem",
+        }
+    }
+
+    fn parse(w: &str) -> Fail {
+        [
+            Fail::Overloaded,
+            Fail::Gaming,
+            Fail::Reserved(true),
+            Fail::Reserved(false),
+            Fail::Busy,
+            Fail::Problem,
+        ]
+        .into_iter()
+        .find(|f| f.word() == w)
+        .unwrap_or(Fail::Offline)
+    }
 }
 
 /// What a conversation keeps besides its messages, in the one text column the layer has for it
@@ -195,7 +256,7 @@ impl Pin {
     pub fn encode(&self) -> String {
         let end = self.end.map_or(String::new(), |(n, s)| {
             let what = match s {
-                Saved::Failed => "failed".to_string(),
+                Saved::Failed(f) => format!("failed:{}", f.word()),
                 Saved::Cut(Cut::Off) => "off".to_string(),
                 Saved::Cut(Cut::Silence(n)) => format!("silence:{n}"),
                 Saved::Cut(Cut::Stopped) => "stopped".to_string(),
@@ -222,7 +283,9 @@ impl Pin {
             let (n, what) = e.split_once(':')?;
             let n = n.parse::<NodeId>().ok()?;
             let saved = match what {
-                "failed" => Saved::Failed,
+                // A value from before the reason was kept is just "failed".
+                "failed" => Saved::Failed(Fail::Offline),
+                w if w.starts_with("failed:") => Saved::Failed(Fail::parse(&w[7..])),
                 "off" => Saved::Cut(Cut::Off),
                 "stopped" => Saved::Cut(Cut::Stopped),
                 w => Saved::Cut(Cut::Silence(w.strip_prefix("silence:")?.parse().ok()?)),
@@ -837,8 +900,8 @@ impl Layer {
             if let Some(user) = chat.open_turn() {
                 match chat.end {
                     Some((n, Saved::Cut(cut))) if n == user => chat.cut = Some(cut),
-                    Some((n, Saved::Failed)) if n == user => {
-                        chat.failed = Some(Failure::Offline);
+                    Some((n, Saved::Failed(f))) if n == user => {
+                        chat.failed = Some(f.failure());
                     }
                     _ => chat.cut = Some(Cut::Restart),
                 }
@@ -906,9 +969,10 @@ impl Layer {
     fn lost(&mut self, id: &str, e: &StoreError) {
         log::warn!("workbench: a chat-only conversation can't be saved: {e}");
         self.rec.set_capture(false);
-        self.drive = Some(Cant::of(e));
+        // The first real reason stays: later failures of the same loss say nothing new.
+        self.drive = self.drive.or(Some(Cant::of(e)));
         if let Some(c) = self.chats.get_mut(id) {
-            c.off = Some(Cant::of(e));
+            c.off = c.off.or(Some(Cant::of(e)));
         }
     }
 
@@ -1070,7 +1134,11 @@ impl Layer {
         let Some(convo) = c.convo.as_ref() else {
             return;
         };
-        if let Err(e) = self.rec.set_meta(convo, &title, Some(&folder), Some(&pin)) {
+        // Only a drive that failed is a loss; a refusal because capture is already off is not,
+        // and never replaces the reason the first failure gave.
+        if let Err(e @ (StoreError::Sqlite(_) | StoreError::Io(_))) =
+            self.rec.set_meta(convo, &title, Some(&folder), Some(&pin))
+        {
             self.lost(id, &e);
         }
     }
@@ -1199,7 +1267,11 @@ impl Layer {
         let run = c.run.take();
         let held = run.as_ref().is_some_and(|r| r.held);
         // A Stop pressed before the end was handled wins: that reply is stopped, not complete.
-        let pressed = run.as_ref().is_some_and(|r| r.stop.load(Ordering::SeqCst));
+        // (A hold sets the same flag: that is not the user, and a reply that finished stays
+        // finished.)
+        let pressed = run
+            .as_ref()
+            .is_some_and(|r| r.stop.load(Ordering::SeqCst) && !r.held);
         let e = match e {
             Ended::Complete { text, .. } if pressed => Ended::Stopped { partial: text },
             e => e,
@@ -1239,7 +1311,7 @@ impl Layer {
                     if held {
                         // A hold, not the user: the reply failed and Retry waits for the hold.
                         c.failed = Some(Failure::GpuReserved { during_reply: true });
-                        c.end = Some((user, Saved::Failed));
+                        c.end = Some((user, Saved::Failed(Fail::Reserved(true))));
                     } else {
                         c.cut = Some(Cut::Stopped);
                         c.end = Some((user, Saved::Cut(Cut::Stopped)));
@@ -1250,8 +1322,8 @@ impl Layer {
             }
             Ended::Failed(f) => {
                 if let Some(c) = self.chats.get_mut(id) {
+                    c.end = Some((user, Saved::Failed(Fail::of(&f))));
                     c.failed = Some(f);
-                    c.end = Some((user, Saved::Failed));
                 }
             }
         }
@@ -1806,5 +1878,85 @@ mod tests {
         assert!(l.owed().is_empty(), "resumed at open");
         assert!(marker_free(&d, "hello b2", true), "b2 is still there");
         assert!(marker_free(&d, "hello a1", false));
+    }
+
+    #[test]
+    fn a_failure_reopens_with_its_own_reason_and_old_values_still_read() {
+        let d = dir("failkinds");
+        let mut l = Layer::new(&d);
+        for (id, f) in [
+            ("g", Failure::Gaming),
+            (
+                "r",
+                Failure::GpuReserved {
+                    during_reply: false,
+                },
+            ),
+            ("b", Failure::GpuBusy),
+            ("o", Failure::Overloaded),
+            ("x", Failure::ServerDown { server: "s".into() }),
+        ] {
+            chat(&mut l, id, None, "m");
+            let (gen, _) = l.run_begins(id).unwrap();
+            l.said(id, gen, Say::Ended(Ended::Failed(f)));
+        }
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        for id in ["g", "r", "b", "o", "x"] {
+            l.open(id).unwrap();
+        }
+        let f = |id: &str| l.chat(id).unwrap().failed.clone();
+        assert_eq!(f("g"), Some(Failure::Gaming));
+        assert_eq!(
+            f("r"),
+            Some(Failure::GpuReserved {
+                during_reply: false
+            })
+        );
+        assert_eq!(f("b"), Some(Failure::GpuBusy));
+        assert_eq!(f("o"), Some(Failure::Overloaded));
+        assert_eq!(f("x"), Some(Failure::Offline));
+        // A value written before the reason was kept.
+        let old = Pin::parse("m\u{1f}\u{1f}3:failed");
+        assert_eq!(old.end, Some((3, Saved::Failed(Fail::Offline))));
+        assert_eq!(Pin::parse("m").end, None);
+    }
+
+    #[test]
+    fn a_hold_at_the_moment_a_reply_completes_doesnt_make_it_stopped() {
+        let d = dir("holdrace");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let (gen, _) = l.run_begins("a1").unwrap();
+        l.hold();
+        l.said(
+            "a1",
+            gen,
+            Say::Ended(Ended::Complete {
+                text: "whole".into(),
+                used: Some(5),
+            }),
+        );
+        let c = l.chat("a1").unwrap();
+        assert_eq!(c.cut, None);
+        assert!(c.open_turn().is_none(), "finished and confirmed");
+    }
+
+    #[test]
+    fn the_first_reason_a_drive_failed_stays() {
+        let d = dir("reason");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        l.lost(
+            "a1",
+            &StoreError::Io(std::io::Error::from_raw_os_error(112)),
+        );
+        assert_eq!(l.drive(), Some(Cant::Full));
+        // A later write is refused because capture is off: that is not a new loss.
+        l.save_meta("a1");
+        l.lost("a1", &StoreError::Corrupt("later".into()));
+        assert_eq!(l.drive(), Some(Cant::Full));
+        assert_eq!(l.chat("a1").unwrap().off, Some(Cant::Full));
     }
 }

@@ -307,9 +307,8 @@ impl Service {
                 self.layer_notes.remove(id);
                 // The route's own notes speak of another engine and of "memory": a chat-only
                 // page says it in its own words.
-                if note.is_some() || short.is_some() {
-                    self.layer_notes
-                        .insert(id.to_string(), lw::SMALLER_WINDOW.to_string());
+                if let Some(line) = page::route_line(note.is_some(), short.is_some()) {
+                    self.layer_notes.insert(id.to_string(), line.to_string());
                 }
                 self.layer_changed(id);
             }

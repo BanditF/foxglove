@@ -1027,3 +1027,29 @@ fn the_status_says_waiting_only_when_sending_is_possible() {
     let t = page(&mut a, &id);
     assert_eq!(value(&t), "");
 }
+
+#[test]
+fn a_stopped_reply_stays_on_the_page_while_a_new_message_streams() {
+    let w = world("keepstopped", Script::Stall(vec!["First ", "words"]), true);
+    let mut a = app(&w);
+    let id = new_draft(&mut a, &w);
+    send(&mut a, &id, "go on");
+    let words_in = |a: &Service| {
+        a.layer()
+            .chat(&id)
+            .and_then(|c| c.run.as_ref().map(|r| r.partial.clone()))
+            .is_some_and(|p| p.contains("words"))
+    };
+    until(&mut a, "some words", words_in);
+    let _ = hub(&mut a, event(&id, "wb-stop", "click", Value::Null));
+    until(&mut a, "the stop", |a| idle(a, &id));
+    // A new message streams: turn 0's kept reply is still there, and every id is used once.
+    w.server.release.store(false, Ordering::SeqCst);
+    send(&mut a, &id, "and more");
+    until(&mut a, "words again", words_in);
+    let t = page(&mut a, &id);
+    assert_unique_ids(&t);
+    assert_eq!(text_of(find(&t, "t0-0").unwrap()), "First words");
+    assert_eq!(text_of(find(&t, "t1-0").unwrap()), "First words");
+    w.server.release.store(true, Ordering::SeqCst);
+}
