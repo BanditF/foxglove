@@ -230,7 +230,7 @@ pub fn request_from_refs(
 /// first as one system message (said to the model, never a node of the graph), then the user's
 /// messages and the replies' text in order. Messages that follow each other with the same role
 /// (a copy has lost the steps between them) are joined with a blank line, so the roles alternate
-/// as every model's template expects. Text only: a tool node is refused, never sent.
+/// as every model's template expects; replies before the first user message are left out. Text only: a tool node is refused, never sent.
 pub fn request_joined(
     graph: &Graph,
     refs: &[NodeId],
@@ -253,6 +253,12 @@ pub fn request_joined(
             }
             _ => turns.push((n.role.as_str(), n.text.clone())),
         }
+    }
+    // A copy can begin with replies (the user's first message was an unreadable part of the
+    // original): they are left out, so the history starts with a user turn as templates expect.
+    // No text of the user is lost by it, and a request with no user turn at all keeps them.
+    if let Some(first_user) = turns.iter().position(|(r, _)| *r == "user") {
+        turns.drain(..first_user);
     }
     let mut messages = Vec::with_capacity(turns.len() + 1);
     if let Some(line) = intro {
@@ -1181,6 +1187,18 @@ mod tests {
                 ("user", "three\n\nfour"),
             ]
         );
+        // Replies before the first user message are left out (no user text is lost by it).
+        let mut g2 = Graph::new();
+        let r0 = g2.push(None, Role::Assistant, "orphan").unwrap();
+        let r1 = g2.push(Some(r0), Role::Assistant, "orphan two").unwrap();
+        let v1 = g2.push(Some(r1), Role::User, "first").unwrap();
+        let lead = request_joined(&g2, &[r0, r1, v1], &opts, Some("INTRO-LINE")).unwrap();
+        assert!(!lead.contains("orphan"));
+        let m: Value = serde_json::from_str(&lead).unwrap();
+        assert_eq!(m["messages"][1]["role"], "user");
+        // With no user turn at all they are kept.
+        let only = request_joined(&g2, &[r0, r1], &opts, None).unwrap();
+        assert!(only.contains("orphan"));
         // No intro, no system message; a tool node is refused, never sent.
         let plain = request_joined(&g, &[u1], &opts, None).unwrap();
         assert!(!plain.contains("system"));

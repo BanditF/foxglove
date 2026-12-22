@@ -241,7 +241,7 @@ impl Service {
     }
 
     /// (L3e e2) A copy was pinned to the model on this PC when it was made. When it is sent in,
-    /// the header and the replies made here name the model on this PC now (the copied replies
+    /// the replies made here (and the header from then on) name the model on this PC now (the copied replies
     /// keep the names they had).
     fn copy_model_now(&mut self, id: &str) {
         let Some(c) = self.layer.chat(id) else { return };
@@ -400,7 +400,6 @@ impl Service {
             return Err(gone());
         }
         self.visible.insert(id.to_string());
-        self.copy_model_now(id);
         let tree = self.layer_tree(id).ok_or_else(gone)?;
         self.sent_at.insert(id.to_string(), Instant::now());
         self.held.remove(id);

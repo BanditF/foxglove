@@ -95,6 +95,8 @@ enum Script {
     Error(u16, &'static str),
     /// Words, then nothing until `release`.
     Stall(Vec<&'static str>),
+    /// A 200 answer that begins to stream and then carries `data` as its (error) event.
+    InStream(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +215,12 @@ fn answer(
             let _ = conn.write_all(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":40000,\"completion_tokens\":2000,\"total_tokens\":42000}}\n\n");
             let _ = conn.write_all(b"data: [DONE]\n\n");
         }
+        Script::InStream(data) => {
+            let _ = conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            let _ = conn.write_all(data.as_bytes());
+        }
         Script::Stall(words) => {
             let _ = conn.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -267,7 +275,12 @@ fn world(name: &str, script: Script, on: bool) -> World {
 }
 
 fn limits() -> StreamLimits {
+    limits_with(StreamLimits::default().max_request)
+}
+
+fn limits_with(max_request: usize) -> StreamLimits {
     StreamLimits {
+        max_request,
         connect: Duration::from_secs(3),
         first_byte: Duration::from_secs(20),
         idle: Duration::from_secs(2),
@@ -279,6 +292,10 @@ fn limits() -> StreamLimits {
 /// The app on `w`'s data folder: the live side points at the fake server and machine. No helper
 /// program is installed.
 fn app(w: &World) -> Service {
+    app_limited(w, limits())
+}
+
+fn app_limited(w: &World, limits: StreamLimits) -> Service {
     let mut spec = LocalSpec::shipped();
     spec.address = w.server.address.clone();
     let setup = Setup {
@@ -301,7 +318,7 @@ fn app(w: &World) -> Service {
         setup,
     )
     .with_old_folder(Some(w.old.clone()));
-    a.set_stream_limits(limits());
+    a.set_stream_limits(limits);
     a
 }
 
@@ -926,6 +943,19 @@ fn a_copy_of_a_conversation_that_was_closed_during_sends_without_running_anythin
     let records = chat.guards().records().to_vec();
     assert!(chat.guards().is_open("t9"), "{records:?}");
 
+    assert_eq!(
+        w.machine.locks.load(Ordering::SeqCst),
+        0,
+        "copying and opening took no lock"
+    );
+    assert!(
+        w.machine.tools.lock().unwrap().is_empty(),
+        "copying and opening ran no tool"
+    );
+    assert!(
+        w.server.requests().is_empty(),
+        "copying and opening connected to nothing"
+    );
     let tools_before = w.machine.tools.lock().unwrap().len();
     for (i, text) in ["one", "two", "three"].iter().enumerate() {
         say_and_wait(&mut a, &cid, text);
@@ -959,6 +989,9 @@ fn a_copy_of_a_conversation_that_was_closed_during_sends_without_running_anythin
     }
     // Nothing but the model's own request: only its load went to the machine's tool, every
     // connection was the chat request, no folder of the engine was made, the folder is as it was.
+    // The route takes its GPU lock once, to load the model for the first reply (as for any
+    // chat); the copy, its page and the open step took none, and no later message took another.
+    assert_eq!(w.machine.locks.load(Ordering::SeqCst), 1);
     let tools = w.machine.tools.lock().unwrap().clone();
     assert!(
         tools[tools_before..].iter().all(|t| t == "load"),
@@ -1071,10 +1104,14 @@ fn a_conversation_too_long_for_the_model_says_so_with_no_retry_and_keeps_the_mes
         lw::too_long_for_model(&model, false)
     );
     assert!(!text_of(find(&t, &words[0]).unwrap()).contains("original"));
-    // A new message can still be sent (the model may have more room), and is answered or fails
-    // on its own.
+    // A new message can still be sent. The message that was too long stays in the conversation,
+    // so it is sent again with the new one (the words above say as much: start a new one to
+    // get away from it); this test only pins what is sent.
     w.server.set(Script::Complete(vec!["Ok."]));
     say_and_wait(&mut b, &cid, "Shorter");
+    let reqs = w.server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].body.contains(&format!("Long {mine}")) && reqs[1].body.contains("Shorter"));
     let t = page(&mut b, &cid);
     assert!(ids_with(&t, "-failed-words").is_empty());
     let _ = std::fs::remove_dir_all(&w.root);
@@ -1348,5 +1385,128 @@ fn every_state_of_a_copy_page_has_unique_ids_and_none_of_the_banned_words() {
     for id in [&cid, &cid2] {
         check(&page(&mut a, id));
     }
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+const IN_STREAM_ERROR: &str = include_str!("fixtures/stream_context_error.sse");
+const IN_STREAM_CUT: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Half\"}}]}\n\ndata: {\"error\":{\"message\":\"Model unloaded.\"}}\n\n";
+
+#[test]
+fn an_error_inside_a_stream_that_began_is_too_long_only_when_nothing_came_and_it_says_so() {
+    let w = world("instream", Script::InStream(IN_STREAM_ERROR), true);
+    let k = marks();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&finished_lines(&k)))]);
+    let mut a = app(&w);
+    let cid = copy_it(&mut a, &e.id);
+    let _ = page(&mut a, &cid);
+    say_and_wait(&mut a, &cid, "Long");
+    let t = page(&mut a, &cid);
+    check(&t);
+    let model = header_model(&t);
+    let words = ids_with(&t, "-failed-words");
+    assert_eq!(words.len(), 1);
+    assert_eq!(
+        text_of(find(&t, &words[0]).unwrap()),
+        lw::too_long_for_model(&model, true)
+    );
+    assert!(ids_with(&t, "-retry").is_empty());
+    // An error after words came is a cut reply with Retry, as before.
+    w.server.set(Script::InStream(IN_STREAM_CUT));
+    say_and_wait(&mut a, &cid, "Again");
+    let t = page(&mut a, &cid);
+    check(&t);
+    assert!(ids_with(&t, "-failed-words").is_empty());
+    assert!(!ids_with(&t, "-retry").is_empty());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_history_over_the_size_of_a_request_is_too_long_and_nothing_is_sent() {
+    let w = world("toolarge", Script::Complete(vec!["Never."]), true);
+    let k = marks();
+    let e = entry(&w, 1, "Big", "Qwen 27B");
+    let mut lines = finished_lines(&k);
+    lines.push(tr::prompt_line(&"x".repeat(6000)));
+    lines.push(say("ok"));
+    lines.push(end());
+    legacy(&w, &[(e.clone(), jsonl(&lines))]);
+    // The size a request may have is scaled down to 4 KiB for the test.
+    let mut a = app_limited(&w, limits_with(4096));
+    let cid = copy_it(&mut a, &e.id);
+    let _ = page(&mut a, &cid);
+    say_and_wait(&mut a, &cid, "Go");
+    assert!(w.server.requests().is_empty(), "nothing went to the model");
+    let t = page(&mut a, &cid);
+    check(&t);
+    let words = ids_with(&t, "-failed-words");
+    assert_eq!(words.len(), 1);
+    assert_eq!(
+        text_of(find(&t, &words[0]).unwrap()),
+        lw::too_long_for_model(&header_model(&t), true)
+    );
+    assert!(ids_with(&t, "-retry").is_empty());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_links_read_that_fails_after_a_send_holds_the_conversations_and_keeps_the_count() {
+    use hideout_converse::convo::Recorder;
+    use hideout_workbench::layer::{Health, Pin};
+    let w = world("links", Script::Complete(vec!["Fine."]), true);
+    let k = marks();
+    let e = entry(&w, 1, "Open", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&open_step_lines(&k)))]);
+    let mut a = app(&w);
+    let cid = copy_it(&mut a, &e.id);
+    let layer_dir = a.layer().dir().to_path_buf();
+    let _ = page(&mut a, &cid);
+    let count = a.layer().chat(&cid).unwrap().graph().len() as u64;
+    say_and_wait(&mut a, &cid, "One");
+    hideout_converse::import::break_links_for_tests(&layer_dir).unwrap();
+    say_and_wait(&mut a, &cid, "Two");
+    // Held, as an unreadable list is: nothing is drawn as a normal conversation.
+    assert_eq!(a.layer().health(), Health::Broken);
+    // The count that tells copied nodes from new ones is still in the pin.
+    let metas = Recorder::new(&layer_dir, true).list_kept().unwrap();
+    let meta = metas.iter().find(|m| m.id == cid).expect("kept");
+    assert_eq!(
+        Pin::parse(meta.model.as_deref().unwrap()).imported,
+        Some(count)
+    );
+    drop(a);
+    let b = app(&w);
+    assert_eq!(b.layer().health(), Health::Broken);
+    assert!(b.layer().chat(&cid).is_none());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_that_begins_with_replies_sends_from_its_first_message_and_loses_no_text_of_the_user() {
+    let w = world("lead", Script::Complete(vec!["Fine."]), true);
+    let k = marks();
+    let e = entry(&w, 1, "Lead", "Qwen 27B");
+    // The first message of the original can't be read: the copy begins with its reply.
+    let mut text = String::new();
+    for (i, l) in finished_lines(&k).iter().enumerate() {
+        if i == 0 {
+            text.push_str("{\"dir\":\"out\",\"kind\":\"prom\n");
+        } else {
+            text.push_str(&format!("{l}\n"));
+        }
+    }
+    legacy(&w, &[(e.clone(), text)]);
+    let mut a = app(&w);
+    let cid = copy_it(&mut a, &e.id);
+    let _ = page(&mut a, &cid);
+    say_and_wait(&mut a, &cid, "Next");
+    let req = &w.server.requests()[0];
+    let m = messages(req);
+    assert_eq!(m[0].0, "system");
+    // Decided: replies before the first user message are left out, so the history begins with a
+    // user turn (templates may refuse an assistant turn there). Nothing the user wrote is lost.
+    assert_eq!(m[1].0, "user", "{m:?}");
+    assert!(!req.body.contains(&k.reply1));
+    assert!(req.body.contains(&k.user2) && req.body.contains(&k.reply2));
     let _ = std::fs::remove_dir_all(&w.root);
 }

@@ -524,9 +524,9 @@ pub struct Chat {
     /// (L3e e2) A copy: how many of its first nodes were copied in. They are history: a copied
     /// reply is never "incomplete" and a copied message is never an open turn.
     imported: u64,
-    /// The count above is kept with the conversation (a copy made before e2 gets it at its
-    /// first message here).
-    imported_kept: bool,
+    /// The count the pin holds, as read and as written back: never replaced by None once known
+    /// (a copy made before e2 gets it at its first message here).
+    count_kept: Option<u64>,
     /// The failure happened in this run of Hideout (it is announced; one read back is not).
     pub failed_now: bool,
 }
@@ -774,20 +774,45 @@ fn used_of(u: &openai::Usage) -> Option<u64> {
     }
 }
 
-/// Whether a model server's error words say the request was over the model's window. Read from
-/// the words the servers of this PC use (LM Studio: "Context size has been exceeded"; llama.cpp:
-/// "exceeds the available context size"; the OpenAI shape: "maximum context length").
-pub fn says_too_long(message: &str) -> bool {
+/// Whether a model server's error says the request was over the model's window. `status` is the
+/// HTTP status of an error answer (only 400, 413 and 422 can say it) or None for an error object
+/// inside a stream that had begun. Read from the words the servers of this PC use (LM Studio:
+/// "Context size has been exceeded"; llama.cpp: "the request exceeds the available context
+/// size"; the OpenAI shape: "maximum context length"). A mention is not enough: an error about a
+/// context length that was asked for at load, or a plain bad request, is not "too long".
+pub fn says_too_long(status: Option<u16>, message: &str) -> bool {
+    if !matches!(status, None | Some(400 | 413 | 422)) {
+        return false;
+    }
     let m = message.to_lowercase();
-    [
-        "context size",
-        "context length",
-        "context window",
+    if m.contains("requested context length") || m.contains("failed to load") {
+        return false;
+    }
+    const SAYS: [&str; 7] = [
+        "exceeds the context",
+        "exceeds the available context",
+        "maximum context length",
+        "context length exceeded",
+        "context size has been exceeded",
         "exceed_context",
-        "n_ctx",
+        "too many tokens",
+    ];
+    if SAYS.iter().any(|k| m.contains(k)) {
+        return true;
+    }
+    let about = ["context window", "context size", "context length", "n_ctx"]
+        .iter()
+        .any(|k| m.contains(k));
+    let over = [
+        "exceed",
+        "greater than",
+        "too long",
+        "too large",
+        "overflow",
     ]
     .iter()
-    .any(|k| m.contains(k))
+    .any(|k| m.contains(k));
+    about && over
 }
 
 fn failure_of(e: &StreamError) -> Failure {
@@ -800,9 +825,12 @@ fn failure_of(e: &StreamError) -> Failure {
         // (L3e e2) The server says the conversation doesn't fit the model's window: asking
         // again can't help.
         StreamError::Server(A::Server {
-            status: Some(400 | 413 | 422),
+            status: Some(st @ (400 | 413 | 422)),
             message,
-        }) if says_too_long(message) => Failure::ContextFull,
+        }) if says_too_long(Some(*st), message) => Failure::ContextFull,
+        // (L3e e2) A request over the size the app sends is a conversation too long to send: a
+        // copy can hold more than a request may.
+        StreamError::Refused(A::TooLarge(_)) => Failure::ContextFull,
         _ => Failure::Offline,
     }
 }
@@ -941,7 +969,17 @@ fn run(job: &Job, tx: &Tx) {
             } else {
                 Cut::Off
             };
-            if p.is_empty() && partial.is_empty() {
+            let in_stream = match &why {
+                Incomplete::Failed(openai::AdapterError::Server { message, .. }) => {
+                    says_too_long(None, message)
+                }
+                _ => false,
+            };
+            if p.is_empty() && partial.is_empty() && in_stream {
+                // (L3e e2) The model's server began to answer and said, in the stream, that the
+                // conversation doesn't fit its window: nothing came, and asking again can't help.
+                end(Ended::Failed(Failure::ContextFull))
+            } else if p.is_empty() && partial.is_empty() {
                 // Nothing came at all: the request failed, as a refused connection does.
                 end(Ended::Failed(Failure::Offline))
             } else {
@@ -1253,7 +1291,6 @@ impl Layer {
                 (true, Some(n)) => n,
                 (true, None) => convo.graph().len() as u64,
             };
-            let imported_kept = link.is_none() || pin.imported.is_some();
             let mut chat = Chat {
                 id: id.to_string(),
                 folder: meta.folder.clone().unwrap_or_default(),
@@ -1281,7 +1318,7 @@ impl Layer {
                     gaps: l.gaps,
                 }),
                 imported,
-                imported_kept,
+                count_kept: pin.imported,
                 failed_now: false,
             };
             // What ended the last turn is what was kept; only a turn with no end kept was open
@@ -1350,7 +1387,7 @@ impl Layer {
             titled: false,
             copy: None,
             imported: 0,
-            imported_kept: true,
+            count_kept: None,
             failed_now: false,
         };
         self.chats.insert(id.to_string(), chat);
@@ -1470,10 +1507,10 @@ impl Layer {
         if self
             .chats
             .get(id)
-            .is_some_and(|c| c.copy.is_some() && !c.imported_kept)
+            .is_some_and(|c| c.copy.is_some() && c.count_kept.is_none())
         {
             if let Some(c) = self.chats.get_mut(id) {
-                c.imported_kept = true;
+                c.count_kept = Some(c.imported);
             }
             self.save_meta(id);
         }
@@ -1544,7 +1581,7 @@ impl Layer {
                 .filter(|(_, m)| **m != c.pinned)
                 .map(|(n, m)| (*n, m.clone()))
                 .collect(),
-            imported: (c.copy.is_some() && c.imported_kept).then_some(c.imported),
+            imported: c.count_kept,
         }
         .encode();
         let Some(convo) = c.convo.as_ref() else {
@@ -1565,8 +1602,20 @@ impl Layer {
         // answer that can't be read leaves the list as it was (never emptied by the failure).
         if self.db_exists() && self.health == Health::Ok {
             if let Ok(list) = self.rec.list_kept() {
-                self.metas = list;
-                self.links = self.rec.imports().unwrap_or_default();
+                match self.rec.imports() {
+                    Ok(links) => {
+                        self.metas = list;
+                        self.links = links;
+                    }
+                    Err(e) => {
+                        // As in read(): without the links a copy would be drawn and used as a
+                        // normal conversation, so nothing is shown until they can be read.
+                        log::warn!("workbench: the chat-only copies' links couldn't be read: {e}");
+                        self.metas.clear();
+                        self.links.clear();
+                        self.health = Health::Broken;
+                    }
+                }
             }
         }
         self.read = true;
@@ -2845,6 +2894,21 @@ mod tests {
             imported: Some(12),
         };
         let text = copy.encode();
+        // The parser of the build before this one: three fields, then the names of replies, and
+        // anything after is not read.
+        let old = |t: &str| {
+            let mut it = t.split('\u{1f}');
+            (
+                it.next().unwrap_or_default().to_string(),
+                it.next().unwrap_or_default().to_string(),
+                it.next().unwrap_or_default().to_string(),
+                it.next().unwrap_or_default().to_string(),
+            )
+        };
+        assert_eq!(
+            old(&text),
+            ("m".into(), String::new(), String::new(), String::new())
+        );
         assert_eq!(Pin::parse(&text), copy);
         assert_eq!(Pin::parse(&text).imported, Some(12));
         // The first fields read as they always did.
@@ -2876,9 +2940,31 @@ mod tests {
             let e = StreamError::Server(error_from_body(status, body.as_bytes()));
             assert_eq!(failure_of(&e), Failure::ContextFull, "{body}");
         }
-        // Other words, or another status, are what they were.
-        let other = StreamError::Server(error_from_body(400, br#"{"error":"bad request"}"#));
-        assert_eq!(failure_of(&other), Failure::Offline);
+        // Other words, or another status, are what they were: a mention is not enough.
+        for (status, body) in [
+            (400, r#"{"error":"bad request"}"#),
+            (400, r#"{"error":{"message":"invalid request"}}"#),
+            (
+                400,
+                r#"{"error":{"message":"The requested context length 999999 is not supported by this model"}}"#,
+            ),
+            (
+                400,
+                r#"{"error":"Failed to load model: context length too large"}"#,
+            ),
+            (500, r#"{"error":"Context size has been exceeded."}"#),
+        ] {
+            let e = StreamError::Server(error_from_body(status, body.as_bytes()));
+            assert_eq!(failure_of(&e), Failure::Offline, "{body}");
+        }
+        // A request over what the app sends is a conversation too long to send.
+        assert_eq!(
+            failure_of(&StreamError::Refused(AdapterError::TooLarge("x".into()))),
+            Failure::ContextFull
+        );
+        // In a stream that had begun there is no status: the words decide.
+        assert!(says_too_long(None, "Context size has been exceeded."));
+        assert!(!says_too_long(None, "Model unloaded."));
         let busy = StreamError::Server(AdapterError::Server {
             status: Some(503),
             message: "context size".into(),

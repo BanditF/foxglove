@@ -265,6 +265,13 @@ fn ids_of(n: &Value, out: &mut BTreeMap<String, usize>) {
     }
 }
 
+/// The ids of a page that hold `part`.
+fn ids_with(tree: &Value, part: &str) -> Vec<String> {
+    let mut ids = BTreeMap::new();
+    ids_of(tree, &mut ids);
+    ids.into_keys().filter(|i| i.contains(part)).collect()
+}
+
 fn assert_unique_ids(tree: &Value) {
     let mut ids = BTreeMap::new();
     ids_of(tree, &mut ids);
@@ -712,7 +719,7 @@ fn a_copy_is_made_once_and_the_original_is_never_changed() {
     let composer = find(&t, "wb-composer").unwrap();
     assert_eq!(composer["props"]["send"], "Send");
     assert_eq!(composer["props"]["hint"], lw::hint(&model));
-    assert!(find(&t, "t1-retry").is_none() && find(&t, "t0-retry").is_none());
+    assert!(ids_with(&t, "-retry").is_empty() && ids_with(&t, "-incomplete").is_empty());
     let mut all = Vec::new();
     texts(&t, &mut all);
     assert!(all
