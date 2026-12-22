@@ -550,10 +550,10 @@ pub const ROUTE_NOTE_QUIET: &str = "wb-route-quiet";
 
 /// The Workbench page's lines for the conversations still owed a purge: the line and its Try
 /// again.
-pub fn owed_rows(owed: &[Owed], retrying: Option<&str>) -> Vec<Value> {
+pub fn owed_rows(owed: &[Owed], retrying: &[&str]) -> Vec<Value> {
     let mut out = Vec::new();
     for o in owed {
-        let busy = retrying == Some(o.id.as_str());
+        let busy = retrying.contains(&o.id.as_str());
         let id = format!("wb-owed-{}", o.id);
         let text = if busy {
             words::removing(&o.title)
@@ -923,7 +923,7 @@ mod tests {
             why: Why::InUse,
             again: false,
         };
-        let rows = owed_rows(std::slice::from_ref(&o), None);
+        let rows = owed_rows(std::slice::from_ref(&o), &[]);
         let mut all = Vec::new();
         walk(&rows[0], &mut all);
         let line = all.iter().find(|n| n["id"] == "wb-owed-ab").unwrap();

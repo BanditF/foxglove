@@ -18,27 +18,32 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use foxglove_plugin::hideout::Session;
 use hideout_acp::Limits;
 use hideout_workbench::layer::{Cut, Pick};
+use hideout_workbench::live::Input;
 use hideout_workbench::live::Setup;
 use hideout_workbench::route_local::http::StreamLimits;
-use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran};
+use hideout_workbench::route_local::warm::{Alarm, Warm, Warmth};
+use hideout_workbench::route_local::{Held, LocalRoute, LocalSpec, Machine, Ran, RUNTIME_TOML};
 use hideout_workbench::service::{Engine, Service, PANEL};
 use hideout_workbench::store::Store;
 use serde_json::{json, Value};
 
 const WAIT: Duration = Duration::from_secs(30);
 const MODEL: &str = "qwen/qwen4-35b-a3b";
+const QUICK: &str = "acme/quick-mini";
 
 // ---------------------------------------------------------------------------------------------
 // The machine of the local route: one server with the route's model, a tool that loads it.
 
 struct Fake {
     models: Mutex<Vec<Value>>,
+    /// While true a load waits: a start that is still getting its model.
+    held: (Mutex<bool>, Condvar),
 }
 
 impl Fake {
@@ -46,7 +51,24 @@ impl Fake {
         Fake {
             models: Mutex::new(vec![json!({"key": MODEL, "size_bytes": 21u64 << 30,
                                           "loaded_instances": []})]),
+            held: (Mutex::new(false), Condvar::new()),
         }
+    }
+
+    /// The second model of the two-role data too.
+    fn both() -> Fake {
+        let f = Fake::new();
+        f.models
+            .lock()
+            .unwrap()
+            .push(json!({"key": QUICK, "size_bytes": 14u64 << 30, "loaded_instances": []}));
+        f
+    }
+
+    fn hold_loads(&self, on: bool) {
+        let (flag, cv) = &self.held;
+        *flag.lock().unwrap() = on;
+        cv.notify_all();
     }
 }
 
@@ -61,6 +83,8 @@ impl Machine for Fake {
         let mut models = self.models.lock().unwrap();
         match args.first().map(String::as_str) {
             Some("load") => {
+                let (flag, cv) = &self.held;
+                drop(cv.wait_while(flag.lock().unwrap(), |held| *held).unwrap());
                 let at = args.iter().position(|a| a == "--identifier").unwrap();
                 for m in models.iter_mut() {
                     if m["key"] == args[1].as_str() {
@@ -277,6 +301,14 @@ fn limits() -> StreamLimits {
 fn app(w: &World) -> Service {
     let mut spec = LocalSpec::shipped();
     spec.address = w.server.address.clone();
+    app_with(
+        w,
+        Arc::new(Mutex::new(LocalRoute::new(spec))),
+        Arc::new(Fake::new()),
+    )
+}
+
+fn app_with(w: &World, route: Arc<Mutex<LocalRoute>>, machine: Arc<Fake>) -> Service {
     let setup = Setup {
         spec: hideout_acp::claude_agent(),
         install: None,
@@ -285,8 +317,8 @@ fn app(w: &World) -> Service {
         extra_args: vec![],
         parent: Some(Arc::new(|_: &str| None)),
         limits: Limits::default(),
-        route: Arc::new(Mutex::new(LocalRoute::new(spec))),
-        machine: Arc::new(Fake::new()),
+        route,
+        machine,
         settings: Some(w.data.join("workbench.toml")),
         // Project search is wired and on, as it is on a PC that uses it: a chat-only conversation
         // must never reach it (no folder of it, no index, no tool is started for a reply).
@@ -634,6 +666,20 @@ fn layer_delete_restart_damaged_index_no_resurrection() {
     assert!(answer_of(&out).get("error").is_none(), "{out:?}");
     assert!(a.children().groups.iter().all(|g| g.rows.is_empty()));
     assert!(a.layer().owed().is_empty());
+    // The purge runs off the loop thread: the progress line is on the page now, and the clean-up
+    // ends on its own.
+    let title = format!("title {mark}");
+    let tree = a.page_tree();
+    assert_eq!(
+        text_of(find(&tree, "wb-delete-status").expect("the progress line")),
+        hideout_workbench::layer_page::words::deleting(&title)
+    );
+    until(&mut a, "the purge", |a| {
+        let t = a.page_tree();
+        find(&t, "wb-delete-status")
+            .is_some_and(|n| text_of(n) == hideout_workbench::service::words::deleted(&title))
+    });
+    assert!(a.layer().owed().is_empty());
     let hits = marker_in(&w.data.join("converse"), &mark);
     assert!(
         hits.is_empty(),
@@ -649,6 +695,314 @@ fn layer_delete_restart_damaged_index_no_resurrection() {
     assert!(!a.layer().has(&id));
     let hits = marker_in(&w.data.join("converse"), &mark);
     assert!(hits.is_empty(), "marker left: {hits:?}");
+}
+
+/// The route's data with two roles: the deep thinker is the first, the quick helper the second.
+fn two_roles() -> String {
+    format!(
+        r#"
+[[role]]
+id = "reasoner"
+words = "deep thinker"
+
+[[role]]
+id = "catcher"
+words = "quick helper"
+wake = true
+
+[[model]]
+roles = ["reasoner"]
+match = "*qwen4-35b-a3b*"
+name = "{MODEL}"
+everyday_context = 262144
+vram_mib = 28200
+
+[[model]]
+roles = ["catcher"]
+match = "*quick-mini*"
+name = "{QUICK}"
+everyday_context = 65536
+vram_mib = 20000
+"#
+    )
+}
+
+const QUICK_OPT: &str = "This PC, quick helper (acme/quick-mini)";
+
+/// The app on the two-role data, its first model loaded and both roles offered on the page.
+fn roles_app(w: &World) -> (Service, Arc<Fake>) {
+    let mut spec = LocalSpec::from_parts(RUNTIME_TOML, &two_roles()).unwrap();
+    spec.address = w.server.address.clone();
+    let fake = Arc::new(Fake::both());
+    let route = Arc::new(Mutex::new(LocalRoute::new(spec)));
+    let a = app_with(w, route.clone(), fake.clone());
+    // The local route's warm-up, as the app has it: it counts the holds of each role.
+    let tx = a.sender();
+    let warm = Warm::shared(
+        route,
+        fake.clone(),
+        Arc::new(move || {
+            let _ = tx.send(Input::Wake);
+        }),
+        Arc::new(Instant::now),
+    );
+    let mut a = a.with_local(warm.clone(), Alarm::default());
+    warm.begin_for(None);
+    until(&mut a, "the first model", |a| {
+        matches!(a.warm().unwrap().warmth(), Warmth::Ready { .. })
+    });
+    (a, fake)
+}
+
+/// [`until`], with what the app queued sent each time round, as the app's loop does.
+fn until_sent(app: &mut Service, what: &str, mut done: impl FnMut(&Service) -> bool) {
+    let mut s = Session::new(std::io::empty(), Vec::new());
+    let end = Instant::now() + WAIT;
+    while !done(app) {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        app.pump(Duration::from_millis(50));
+        app.flush(&mut s).unwrap();
+    }
+}
+
+/// Spins (the app's loop is not run, so nothing it was sent is heard) until `done`.
+fn spin(what: &str, mut done: impl FnMut() -> bool, state: impl Fn() -> String) {
+    let end = Instant::now() + WAIT;
+    while !done() {
+        assert!(
+            Instant::now() < end,
+            "timed out waiting for {what}: {}",
+            state()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_running_reply_holds_the_model_for_its_own_role_only() {
+    let w = world("holds", Script::Stall(vec!["Hi"]), true);
+    let (mut a, _fake) = roles_app(&w);
+    let warm = a.warm().unwrap().clone();
+    assert!(!warm.busy_other("reasoner") && !warm.busy_other("catcher"));
+    // A chat-only reply on the first role: the quick helper's page is the one that is refused.
+    let deep = new_draft(&mut a, &w);
+    send(&mut a, &deep, "think");
+    until(&mut a, "the reply to start", |a| {
+        a.layer().chat(&deep).is_some_and(|c| c.running()) && warm.busy_other("catcher")
+    });
+    assert!(
+        !warm.busy_other("reasoner"),
+        "the deep thinker's own reply doesn't hold the model against itself"
+    );
+    // It ends: no hold is left for either role.
+    w.server.release.store(true, Ordering::SeqCst);
+    until(&mut a, "the reply to end", |a| idle(a, &deep));
+    until_sent(&mut a, "the hold to go", |_| {
+        !warm.busy_other("catcher") && !warm.busy_other("reasoner")
+    });
+}
+
+#[test]
+fn a_start_on_the_second_role_holds_it_and_a_delete_mid_start_hands_the_turn_back_under_it() {
+    let w = world("midstart", Script::Complete(vec!["Hi"]), true);
+    let (mut a, fake) = roles_app(&w);
+    let warm = a.warm().unwrap().clone();
+    let quick = new_draft(&mut a, &w);
+    // Its model is not loaded yet, and its load waits (picking it already wakes it): the start
+    // is in progress.
+    fake.hold_loads(true);
+    let out = hub(
+        &mut a,
+        event(
+            &quick,
+            hideout_workbench::keyroute::CHOICE,
+            "change",
+            json!(QUICK_OPT),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    send(&mut a, &quick, "quick one");
+    assert_eq!(
+        a.layer().chat(&quick).unwrap().role.as_deref(),
+        Some("catcher")
+    );
+    assert!(
+        warm.busy_other("reasoner") && !warm.busy_other("catcher"),
+        "a start holds the model for the quick helper, not for the deep thinker"
+    );
+    // It is deleted while the start waits: the hold goes with it.
+    let out = hub(
+        &mut a,
+        call(
+            "ui.child.action",
+            json!({"panel": format!("{PANEL}.{quick}")}),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    until(&mut a, "the hold to go", |_| !warm.busy_other("reasoner"));
+    // The start's thread finishes anyway and counts its turn on the model. Nothing it sent is
+    // heard yet (the loop is not run).
+    fake.hold_loads(false);
+    spin(
+        "the turn to be counted",
+        || warm.busy_other("reasoner"),
+        || {
+            format!(
+                "{:?} other-than-reasoner {} other-than-catcher {} requests {}",
+                warm.warmth(),
+                warm.busy_other("reasoner"),
+                warm.busy_other("catcher"),
+                w.server.requests().len()
+            ) + &format!(" {:?}", w.server.requests())
+        },
+    );
+    // Heard now, it is handed back under the role the start began with, not the first role's.
+    until_sent(&mut a, "the turn to be handed back", |_| {
+        !warm.busy_other("reasoner")
+    });
+    assert!(!warm.busy_other("catcher"));
+}
+
+/// A purge hook in place of a failing or slow drive: every purge waits until its id is let go,
+/// and fails (permission denied) while `fail` is set.
+#[derive(Clone, Default)]
+struct Gate {
+    open: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    fail: Arc<AtomicBool>,
+    all: Arc<AtomicBool>,
+}
+
+impl Gate {
+    fn hook(&self) -> hideout_workbench::layer::PurgeHook {
+        let g = self.clone();
+        hideout_workbench::layer::PurgeHook(Arc::new(move |id: &str| {
+            let end = Instant::now() + WAIT;
+            while !g.all.load(Ordering::SeqCst)
+                && !g.open.lock().unwrap().contains(id)
+                && Instant::now() < end
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if g.fail.load(Ordering::SeqCst) {
+                return Err(hideout_converse::store::StoreError::Io(
+                    std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+                ));
+            }
+            Ok(())
+        }))
+    }
+
+    fn let_go(&self, id: &str) {
+        self.open.lock().unwrap().insert(id.to_string());
+    }
+}
+
+fn delete_press(a: &mut Service, id: &str) {
+    let out = hub(
+        a,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+}
+
+fn status(a: &Service) -> String {
+    find(&a.page_tree(), "wb-delete-status")
+        .map(text_of)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_purge_that_fails_is_owed_and_try_again_runs_off_the_loop_with_its_lines() {
+    let w = world("owed", Script::Complete(vec!["answer"]), true);
+    let (m1, m2) = (marker(), marker());
+    let mut a = app(&w);
+    let gate = Gate::default();
+    gate.all.store(true, Ordering::SeqCst);
+    gate.fail.store(true, Ordering::SeqCst);
+    a.set_purge_hook(Some(gate.hook()));
+    let id1 = chat(&mut a, &w, &format!("one {m1}"), None);
+    let id2 = chat(&mut a, &w, &format!("two {m2}"), None);
+    delete_press(&mut a, &id1);
+    delete_press(&mut a, &id2);
+    until(&mut a, "both purges to fail", |a| {
+        a.layer().owed().len() == 2
+    });
+    let owed = a.layer().owed().to_vec();
+    let tree = a.page_tree();
+    for o in &owed {
+        let line = format!("wb-owed-{}", o.id);
+        assert!(!o.again);
+        assert!(find(&tree, &line).is_some(), "the owed line is on the page");
+        assert!(
+            find(&tree, &format!("{line}-again")).is_some(),
+            "with Try again"
+        );
+    }
+    // Both Try agains run at once: each line says Removing and has no button.
+    gate.all.store(false, Ordering::SeqCst);
+    gate.fail.store(false, Ordering::SeqCst);
+    for o in &owed {
+        let out = hub(
+            &mut a,
+            event_on_page(&format!("wb-owed-{}-again", o.id), "click", json!(null)),
+        );
+        assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    }
+    let tree = a.page_tree();
+    for o in &owed {
+        let line = format!("wb-owed-{}", o.id);
+        assert_eq!(
+            text_of(find(&tree, &line).unwrap()),
+            hideout_workbench::layer_page::words::removing(&o.title)
+        );
+        assert!(find(&tree, &format!("{line}-again")).is_none());
+    }
+    for o in &owed {
+        gate.let_go(&o.id);
+    }
+    until(&mut a, "the purges", |a| a.layer().owed().is_empty());
+    assert!(marker_in(&w.data.join("converse"), &m1).is_empty());
+    assert!(marker_in(&w.data.join("converse"), &m2).is_empty());
+}
+
+#[test]
+fn one_delete_ending_never_replaces_the_progress_line_of_another() {
+    let w = world("twodel", Script::Complete(vec!["answer"]), true);
+    let (m1, m2) = (marker(), marker());
+    let mut a = app(&w);
+    let gate = Gate::default();
+    a.set_purge_hook(Some(gate.hook()));
+    let id1 = chat(&mut a, &w, &format!("one {m1}"), None);
+    let id2 = chat(&mut a, &w, &format!("two {m2}"), None);
+    delete_press(&mut a, &id1);
+    let (t1, t2) = (format!("one {m1}"), format!("two {m2}"));
+    assert_eq!(
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t1)
+    );
+    delete_press(&mut a, &id2);
+    assert_eq!(
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t2)
+    );
+    // A ends first: B's line stays.
+    gate.let_go(&id1);
+    until(&mut a, "A's purge", |_| {
+        marker_in(&w.data.join("converse"), &m1).is_empty()
+    });
+    until(&mut a, "A's end to be heard", |a| {
+        a.layer().purges_running() == 1
+    });
+    assert_eq!(
+        status(&a),
+        hideout_workbench::layer_page::words::deleting(&t2)
+    );
+    // B ends: its own end is said.
+    gate.let_go(&id2);
+    until(&mut a, "B's end", |a| {
+        status(a) == hideout_workbench::service::words::deleted(&t2)
+    });
+    assert!(marker_in(&w.data.join("converse"), &m2).is_empty());
 }
 
 #[test]

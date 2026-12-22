@@ -172,7 +172,7 @@ pub enum Cut {
 
 /// How the last unfinished turn ended, kept with the conversation so a reopened page tells a
 /// stop, a cut and a failure from a Hideout that closed in the middle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Saved {
     Cut(Cut),
     /// No word came: the request failed, for this reason.
@@ -180,7 +180,7 @@ pub enum Saved {
 }
 
 /// Why a request failed, as far as a reopened page needs to say it (the rest read as Offline).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fail {
     Offline,
     Overloaded,
@@ -188,6 +188,28 @@ pub enum Fail {
     Reserved(bool),
     Busy,
     Problem,
+    /// A kind whose words name something (a model, a server, the other conversation's model):
+    /// kept with those names, so the reopened line says the same as the one before the restart.
+    Named(Failure),
+}
+
+/// Separates the parts of a named failure inside one kept word. Never part of a kept name.
+const PART: char = '\u{1d}';
+/// Longest name kept in a failure or a reply label.
+const NAME_KEPT: usize = 120;
+
+/// A name as kept: no separator of ours inside it, and bounded.
+fn clean(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if matches!(c, '\u{1d}' | '\u{1e}' | '\u{1f}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .take(NAME_KEPT)
+        .collect()
 }
 
 impl Fail {
@@ -196,65 +218,133 @@ impl Fail {
             Failure::Overloaded => Fail::Overloaded,
             Failure::Gaming => Fail::Gaming,
             Failure::GpuReserved { during_reply } => Fail::Reserved(*during_reply),
-            Failure::GpuBusy | Failure::OtherModelBusy { .. } => Fail::Busy,
+            Failure::GpuBusy => Fail::Busy,
             Failure::StartProblem => Fail::Problem,
+            Failure::OtherModelBusy { .. }
+            | Failure::ServerMissing { .. }
+            | Failure::ServerDown { .. }
+            | Failure::ToolMissing { .. }
+            | Failure::ModelMissing { .. }
+            | Failure::LoadFailed { .. }
+            | Failure::LoadTimedOut { .. }
+            | Failure::ReadyCheck => Fail::Named(f.clone()),
             _ => Fail::Offline,
         }
     }
 
-    pub fn failure(self) -> Failure {
+    pub fn failure(&self) -> Failure {
         match self {
             Fail::Offline => Failure::Offline,
             Fail::Overloaded => Failure::Overloaded,
             Fail::Gaming => Failure::Gaming,
-            Fail::Reserved(during_reply) => Failure::GpuReserved { during_reply },
+            Fail::Reserved(during_reply) => Failure::GpuReserved {
+                during_reply: *during_reply,
+            },
             Fail::Busy => Failure::GpuBusy,
             Fail::Problem => Failure::StartProblem,
+            Fail::Named(f) => f.clone(),
         }
     }
 
-    fn word(self) -> &'static str {
-        match self {
-            Fail::Offline => "offline",
-            Fail::Overloaded => "overloaded",
-            Fail::Gaming => "gaming",
-            Fail::Reserved(true) => "reserved-during",
-            Fail::Reserved(false) => "reserved",
-            Fail::Busy => "busy",
-            Fail::Problem => "problem",
-        }
+    fn word(&self) -> String {
+        let parts: Vec<String> = match self {
+            Fail::Offline => vec!["offline".into()],
+            Fail::Overloaded => vec!["overloaded".into()],
+            Fail::Gaming => vec!["gaming".into()],
+            Fail::Reserved(true) => vec!["reserved-during".into()],
+            Fail::Reserved(false) => vec!["reserved".into()],
+            Fail::Busy => vec!["busy".into()],
+            Fail::Problem => vec!["problem".into()],
+            Fail::Named(f) => match f {
+                Failure::OtherModelBusy { busy, wanted } => {
+                    vec!["busy-with".into(), clean(busy), clean(wanted)]
+                }
+                Failure::ServerMissing { server } => vec!["no-server".into(), clean(server)],
+                Failure::ServerDown { server } => vec!["server-down".into(), clean(server)],
+                Failure::ToolMissing { server } => vec!["no-tool".into(), clean(server)],
+                Failure::ModelMissing { model, server } => {
+                    vec!["no-model".into(), clean(model), clean(server)]
+                }
+                Failure::LoadFailed { model, server } => {
+                    vec!["load-failed".into(), clean(model), clean(server)]
+                }
+                Failure::LoadTimedOut {
+                    model,
+                    server,
+                    limit_s,
+                } => vec![
+                    "load-slow".into(),
+                    clean(model),
+                    clean(server),
+                    limit_s.to_string(),
+                ],
+                Failure::ReadyCheck => vec!["ready-check".into()],
+                _ => vec!["offline".into()],
+            },
+        };
+        parts.join(&PART.to_string())
     }
 
     fn parse(w: &str) -> Fail {
-        [
-            Fail::Overloaded,
-            Fail::Gaming,
-            Fail::Reserved(true),
-            Fail::Reserved(false),
-            Fail::Busy,
-            Fail::Problem,
-        ]
-        .into_iter()
-        .find(|f| f.word() == w)
-        .unwrap_or(Fail::Offline)
+        let parts: Vec<&str> = w.split(PART).collect();
+        let s = |i: usize| parts[i].to_string();
+        match (parts[0], parts.len()) {
+            ("overloaded", 1) => Fail::Overloaded,
+            ("gaming", 1) => Fail::Gaming,
+            ("reserved-during", 1) => Fail::Reserved(true),
+            ("reserved", 1) => Fail::Reserved(false),
+            ("busy", 1) => Fail::Busy,
+            ("problem", 1) => Fail::Problem,
+            ("busy-with", 3) => Fail::Named(Failure::OtherModelBusy {
+                busy: s(1),
+                wanted: s(2),
+            }),
+            ("no-server", 2) => Fail::Named(Failure::ServerMissing { server: s(1) }),
+            ("server-down", 2) => Fail::Named(Failure::ServerDown { server: s(1) }),
+            ("no-tool", 2) => Fail::Named(Failure::ToolMissing { server: s(1) }),
+            ("no-model", 3) => Fail::Named(Failure::ModelMissing {
+                model: s(1),
+                server: s(2),
+            }),
+            ("load-failed", 3) => Fail::Named(Failure::LoadFailed {
+                model: s(1),
+                server: s(2),
+            }),
+            ("load-slow", 4) => match parts[3].parse() {
+                Ok(limit_s) => Fail::Named(Failure::LoadTimedOut {
+                    model: s(1),
+                    server: s(2),
+                    limit_s,
+                }),
+                Err(_) => Fail::Offline,
+            },
+            ("ready-check", 1) => Fail::Named(Failure::ReadyCheck),
+            // Anything else (offline, or a word a later build wrote) reads as Offline.
+            _ => Fail::Offline,
+        }
     }
 }
 
 /// What a conversation keeps besides its messages, in the one text column the layer has for it
 /// (the model pin): the model that answered first, the role it runs on, how its last unfinished
-/// turn ended. Fields are separated by U+001F; an older or odd value reads as far as it can.
+/// turn ended, and the model that gave each reply that differs from the first. Fields are
+/// separated by U+001F (the replies inside the last one by U+001E); an older or odd value reads
+/// as far as it can, and an older build ignores the field it doesn't know.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pin {
     pub model: String,
     pub role: Option<String>,
     pub end: Option<(NodeId, Saved)>,
+    /// Replies labelled with another model than `model`, by node.
+    pub replies: BTreeMap<NodeId, String>,
 }
 
 impl Pin {
     const SEP: char = '\u{1f}';
+    const REPLY_SEP: char = '\u{1e}';
 
     pub fn encode(&self) -> String {
-        let end = self.end.map_or(String::new(), |(n, s)| {
+        let end = self.end.as_ref().map_or(String::new(), |(n, s)| {
             let what = match s {
                 Saved::Failed(f) => format!("failed:{}", f.word()),
                 Saved::Cut(Cut::Off) => "off".to_string(),
@@ -265,14 +355,25 @@ impl Pin {
             };
             format!("{n}:{what}")
         });
-        format!(
+        let replies = self
+            .replies
+            .iter()
+            .map(|(n, m)| format!("{n}={}", clean(m)))
+            .collect::<Vec<_>>()
+            .join(&Self::REPLY_SEP.to_string());
+        let mut out = format!(
             "{}{}{}{}{}",
             self.model,
             Self::SEP,
             self.role.as_deref().unwrap_or_default(),
             Self::SEP,
             end
-        )
+        );
+        if !replies.is_empty() {
+            out.push(Self::SEP);
+            out.push_str(&replies);
+        }
+        out
     }
 
     pub fn parse(text: &str) -> Pin {
@@ -292,7 +393,21 @@ impl Pin {
             };
             Some((n, saved))
         });
-        Pin { model, role, end }
+        let replies = it
+            .next()
+            .unwrap_or_default()
+            .split(Self::REPLY_SEP)
+            .filter_map(|e| {
+                let (n, m) = e.split_once('=')?;
+                Some((n.parse::<NodeId>().ok()?, m.to_string()))
+            })
+            .collect();
+        Pin {
+            model,
+            role,
+            end,
+            replies,
+        }
     }
 }
 
@@ -710,6 +825,9 @@ pub struct Layer {
     health: Health,
     /// Deleted conversations whose purge failed: the title, why, and whether it was tried again.
     owed: Vec<Owed>,
+    /// Purges running now (off the loop thread): not owed, and not found owed by a re-read.
+    purging: std::collections::BTreeSet<String>,
+    hook: Option<PurgeHook>,
     read: bool,
     gen: u64,
     /// Why the drive couldn't be written, until a new conversation saves again.
@@ -723,6 +841,66 @@ pub struct Owed {
     pub title: String,
     pub why: crate::delete::Why,
     pub again: bool,
+}
+
+/// The purge step of a delete (or of a Try again), owned, so it can run on its own thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purge {
+    dir: PathBuf,
+    pub id: String,
+    pub title: String,
+    /// A Try again, not the delete's own purge.
+    pub retry: bool,
+    hook: Option<PurgeHook>,
+}
+
+/// A test seam for the purge: what runs first on the purge's thread. Never set in the app.
+#[derive(Clone)]
+pub struct PurgeHook(pub Arc<PurgeStep>);
+
+/// What a purge hook runs: the conversation's id in, the failure to give out.
+pub type PurgeStep = dyn Fn(&str) -> Result<(), StoreError> + Send + Sync;
+
+impl std::fmt::Debug for PurgeHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PurgeHook")
+    }
+}
+
+impl PartialEq for PurgeHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PurgeHook {}
+
+impl Purge {
+    /// Runs the purge on a connection of its own (the loop's stays idle): the rows go, the freed
+    /// pages are zeroed and the log is truncated. A purge that can't finish stays owed.
+    pub fn run(&self) -> Result<(), StoreError> {
+        if let Some(h) = &self.hook {
+            (h.0)(&self.id)?;
+        }
+        // Opening a store makes the folder and the file: a purge never does (as `settle`).
+        if !self.dir.join(DB_FILE).exists() {
+            return Err(StoreError::NotTombstoned(self.id.clone()));
+        }
+        hideout_converse::store::Store::open(&self.dir)?.purge(&self.id)
+    }
+}
+
+/// What the first step of a delete did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Begun {
+    /// Gone: nothing was stored, so nothing is left to purge.
+    Done(String),
+    /// Out of the list; the purge is next.
+    Purge(Purge),
+    /// Nothing changed: the press can be made again.
+    Failed,
+    /// Not one of the layer's.
+    Unknown,
 }
 
 /// What a delete did.
@@ -749,6 +927,8 @@ impl Layer {
             metas: Vec::new(),
             health: Health::Ok,
             owed: Vec::new(),
+            purging: Default::default(),
+            hook: None,
             read: false,
             gen: 0,
             drive: None,
@@ -787,7 +967,7 @@ impl Layer {
                 self.health = Health::Ok;
                 if let Ok(ids) = self.rec.owed() {
                     for id in ids {
-                        if !self.owed.iter().any(|o| o.id == id) {
+                        if !self.owed.iter().any(|o| o.id == id) && !self.purging.contains(&id) {
                             self.owed.push(Owed {
                                 id,
                                 title: crate::layer_page::words::OWED_TITLE.to_string(),
@@ -880,6 +1060,17 @@ impl Layer {
                 return Err(StoreError::Corrupt("no such conversation".into()));
             };
             let pin = Pin::parse(meta.model.as_deref().unwrap_or_default());
+            // Each reply keeps the model that gave it; one with no mark is the first model's.
+            let reply_models: BTreeMap<NodeId, String> = convo
+                .graph()
+                .nodes()
+                .iter()
+                .filter(|n| n.role == Role::Assistant)
+                .map(|n| {
+                    let m = pin.replies.get(&n.id).unwrap_or(&pin.model);
+                    (n.id, m.clone())
+                })
+                .collect();
             let mut chat = Chat {
                 id: id.to_string(),
                 folder: meta.folder.clone().unwrap_or_default(),
@@ -889,7 +1080,7 @@ impl Layer {
                 last_active: meta.updated_at.max(0) as u64 * 1000,
                 role: pin.role.clone(),
                 pinned: pin.model.clone(),
-                reply_models: BTreeMap::new(),
+                reply_models,
                 end: pin.end,
                 convo: Some(convo),
                 run: None,
@@ -905,7 +1096,7 @@ impl Layer {
             // What ended the last turn is what was kept; only a turn with no end kept was open
             // when Hideout closed.
             if let Some(user) = chat.open_turn() {
-                match chat.end {
+                match chat.end.clone() {
                     Some((n, Saved::Cut(cut))) if n == user => chat.cut = Some(cut),
                     Some((n, Saved::Failed(f))) if n == user => {
                         chat.failed = Some(f.failure());
@@ -1135,7 +1326,14 @@ impl Layer {
         let pin = Pin {
             model: c.pinned.clone(),
             role: c.role.clone(),
-            end: c.end,
+            end: c.end.clone(),
+            // Only what differs from the first model is kept; the rest is read back as it.
+            replies: c
+                .reply_models
+                .iter()
+                .filter(|(_, m)| **m != c.pinned)
+                .map(|(n, m)| (*n, m.clone()))
+                .collect(),
         }
         .encode();
         let Some(convo) = c.convo.as_ref() else {
@@ -1418,11 +1616,28 @@ impl Layer {
         }
     }
 
-    /// Delete forever: the tombstone, then the purge.
+    /// Delete forever, the whole of it on this thread: the tombstone, then the purge. The app's
+    /// loop uses [`Layer::delete_begin`] and runs the purge off the loop; this is the same two
+    /// steps in a row (the layer's own tests, and a purge that can't get a thread).
     pub fn delete(&mut self, id: &str) -> Deleted {
+        match self.delete_begin(id) {
+            Begun::Done(t) => Deleted::Done(t),
+            Begun::Failed => Deleted::Failed,
+            Begun::Unknown => Deleted::Unknown,
+            Begun::Purge(p) => {
+                let r = self.rec.settle(&p.id);
+                self.purged(&p, r)
+            }
+        }
+    }
+
+    /// The first step of a delete: the tombstone, so the conversation is out of the list at once
+    /// and a running reply is told to stop. What is left is the purge, which the caller runs
+    /// (off the loop thread) and hands back to [`Layer::purged`].
+    pub fn delete_begin(&mut self, id: &str) -> Begun {
         self.ensure_read();
         if !self.has(id) {
-            return Deleted::Unknown;
+            return Begun::Unknown;
         }
         let title = self
             .chats
@@ -1445,18 +1660,60 @@ impl Layer {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("workbench: a chat-only conversation couldn't be deleted: {e}");
-                return Deleted::Failed;
+                return Begun::Failed;
             }
         };
         self.chats.remove(id);
         self.metas.retain(|m| m.id != id);
         if !tombstoned {
-            return Deleted::Done(title);
+            return Begun::Done(title);
         }
-        match self.rec.settle(id) {
+        self.purging.insert(id.to_string());
+        Begun::Purge(Purge {
+            dir: self.dir.clone(),
+            id: id.to_string(),
+            title,
+            retry: false,
+            hook: self.hook.clone(),
+        })
+    }
+
+    /// The purge of a deleted conversation ended (`result`): gone, or kept and owed.
+    pub fn purged(&mut self, p: &Purge, result: Result<(), StoreError>) -> Deleted {
+        let d = self.purged_one(p, result);
+        // Opening the purge's connection resumed every purge owed, so another line may be stale:
+        // what the store no longer lists as owed is gone (only when it can be read).
+        if self.db_exists() {
+            if let Ok(ids) = self.rec.owed() {
+                self.owed.retain(|o| {
+                    o.id == p.id || self.purging.contains(&o.id) || ids.contains(&o.id)
+                });
+            }
+        }
+        d
+    }
+
+    fn purged_one(&mut self, p: &Purge, result: Result<(), StoreError>) -> Deleted {
+        self.purging.remove(&p.id);
+        let title = p.title.clone();
+        match result {
             Ok(()) | Err(StoreError::CheckpointBlocked) => {
                 // A blocked truncate is retried by the next settle and at open; the rows are gone.
+                self.owed.retain(|x| x.id != p.id);
                 Deleted::Done(title)
+            }
+            Err(e) if p.retry => {
+                log::warn!("workbench: a purge was tried again and failed: {e}");
+                let Some(at) = self.owed.iter().position(|o| o.id == p.id) else {
+                    return Deleted::Unknown;
+                };
+                let why = match &e {
+                    StoreError::Io(io) => crate::delete::plain_reason(io),
+                    _ => self.owed[at].why,
+                };
+                self.owed[at].why = why;
+                self.owed[at].again = true;
+                Deleted::Owed(self.owed[at].clone())
             }
             Err(e) => {
                 let why = match &e {
@@ -1471,40 +1728,63 @@ impl Layer {
                     _ => crate::delete::Why::Other,
                 };
                 let o = Owed {
-                    id: id.to_string(),
+                    id: p.id.clone(),
                     title,
                     why,
                     again: false,
                 };
-                self.owed.retain(|x| x.id != id);
+                self.owed.retain(|x| x.id != p.id);
                 self.owed.push(o.clone());
                 Deleted::Owed(o)
             }
         }
     }
 
-    /// Try again on a purge that failed.
+    /// Try again on a purge that failed, the whole of it on this thread.
     pub fn retry(&mut self, id: &str) -> Deleted {
-        let Some(at) = self.owed.iter().position(|o| o.id == id) else {
-            return Deleted::Unknown;
-        };
-        let title = self.owed[at].title.clone();
-        match self.rec.settle(id) {
-            Ok(()) | Err(StoreError::CheckpointBlocked) => {
-                self.owed.remove(at);
-                Deleted::Done(title)
+        match self.retry_begin(id) {
+            Some(p) => {
+                let r = self.rec.settle(&p.id);
+                self.purged(&p, r)
             }
-            Err(e) => {
-                log::warn!("workbench: a purge was tried again and failed: {e}");
-                let why = match &e {
-                    StoreError::Io(io) => crate::delete::plain_reason(io),
-                    _ => self.owed[at].why,
-                };
-                self.owed[at].why = why;
-                self.owed[at].again = true;
-                Deleted::Owed(self.owed[at].clone())
-            }
+            None => Deleted::Unknown,
         }
+    }
+
+    /// The purge a Try again runs (off the loop thread), handed back to [`Layer::purged`]. None:
+    /// nothing is owed under `id`, or its purge is already running.
+    pub fn retry_begin(&mut self, id: &str) -> Option<Purge> {
+        let o = self.owed.iter().find(|o| o.id == id)?;
+        if !self.purging.insert(id.to_string()) {
+            return None;
+        }
+        Some(Purge {
+            dir: self.dir.clone(),
+            id: id.to_string(),
+            title: o.title.clone(),
+            retry: true,
+            hook: self.hook.clone(),
+        })
+    }
+
+    /// The conversations whose Try again is running now, for the page's "Removing…" lines.
+    pub fn retrying(&self) -> Vec<&str> {
+        self.owed
+            .iter()
+            .filter(|o| self.purging.contains(&o.id))
+            .map(|o| o.id.as_str())
+            .collect()
+    }
+
+    /// How many purges run now (a delete's own or a Try again).
+    pub fn purges_running(&self) -> usize {
+        self.purging.len()
+    }
+
+    /// Tests: a step every purge takes first (it may wait, or fail), in place of a failing disk.
+    #[doc(hidden)]
+    pub fn set_purge_hook(&mut self, hook: Option<PurgeHook>) {
+        self.hook = hook;
     }
 
     /// A conversation, as the tests and the page read its record.
@@ -1901,7 +2181,7 @@ mod tests {
             ),
             ("b", Failure::GpuBusy),
             ("o", Failure::Overloaded),
-            ("x", Failure::ServerDown { server: "s".into() }),
+            ("x", Failure::EngineStopped),
         ] {
             chat(&mut l, id, None, "m");
             let (gen, _) = l.run_begins(id).unwrap();
@@ -1928,6 +2208,318 @@ mod tests {
         let old = Pin::parse("m\u{1f}\u{1f}3:failed");
         assert_eq!(old.end, Some((3, Saved::Failed(Fail::Offline))));
         assert_eq!(Pin::parse("m").end, None);
+    }
+
+    #[test]
+    fn a_named_failure_reopens_with_its_names_and_an_odd_word_reads_as_offline() {
+        let d = dir("named");
+        let mut l = Layer::new(&d);
+        let kinds = [
+            (
+                "a",
+                Failure::OtherModelBusy {
+                    busy: "deep thinker".into(),
+                    wanted: "quick helper".into(),
+                },
+            ),
+            (
+                "b",
+                Failure::ServerMissing {
+                    server: "LM Studio".into(),
+                },
+            ),
+            (
+                "c",
+                Failure::ServerDown {
+                    server: "LM Studio".into(),
+                },
+            ),
+            (
+                "d",
+                Failure::ToolMissing {
+                    server: "LM Studio".into(),
+                },
+            ),
+            (
+                "e",
+                Failure::ModelMissing {
+                    model: "qwen:8b".into(),
+                    server: "LM Studio".into(),
+                },
+            ),
+            (
+                "f",
+                Failure::LoadFailed {
+                    model: "qwen:8b".into(),
+                    server: "LM Studio".into(),
+                },
+            ),
+            (
+                "g",
+                Failure::LoadTimedOut {
+                    model: "qwen:8b".into(),
+                    server: "LM Studio".into(),
+                    limit_s: 90,
+                },
+            ),
+            ("h", Failure::ReadyCheck),
+        ];
+        for (id, f) in &kinds {
+            chat(&mut l, id, None, "m");
+            let (gen, _) = l.run_begins(id).unwrap();
+            l.said(id, gen, Say::Ended(Ended::Failed(f.clone())));
+        }
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        for (id, f) in &kinds {
+            l.open(id).unwrap();
+            assert_eq!(l.chat(id).unwrap().failed.as_ref(), Some(f), "{id}");
+        }
+        // Words a later build wrote, or a damaged count of parts, read as Offline.
+        for odd in [
+            "mystery",
+            "busy-with\u{1d}one",
+            "load-slow\u{1d}m\u{1d}s\u{1d}x",
+            "",
+        ] {
+            let at = Pin::parse(&format!("m\u{1f}\u{1f}3:failed:{odd}"));
+            assert_eq!(at.end, Some((3, Saved::Failed(Fail::Offline))), "{odd:?}");
+        }
+        // A separator inside a name can't split the kept word.
+        let w = Fail::Named(Failure::ServerDown {
+            server: "a\u{1d}b\u{1f}c".into(),
+        })
+        .word();
+        assert_eq!(w.split(PART).count(), 2);
+        let pin = Pin {
+            model: "m".into(),
+            role: None,
+            end: Some((3, Saved::Failed(Fail::parse(&w)))),
+            replies: BTreeMap::new(),
+        };
+        assert_eq!(Pin::parse(&pin.encode()), pin);
+    }
+
+    #[test]
+    fn each_reply_keeps_the_model_that_gave_it_across_a_restart() {
+        let d = dir("replynames");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", Some("deep"), "Draft name");
+        answer(&mut l, "a1", "First model", "one");
+        l.begin("a1", "again", 3).unwrap();
+        answer(&mut l, "a1", "Second model", "two");
+        // A reply that was cut keeps the name of the model that began it too.
+        l.begin("a1", "third", 4).unwrap();
+        let (gen, _) = l.run_begins("a1").unwrap();
+        l.said(
+            "a1",
+            gen,
+            Say::Prepared {
+                model: "Third model".into(),
+                window: None,
+                note: None,
+                short: None,
+            },
+        );
+        l.said(
+            "a1",
+            gen,
+            Say::Ended(Ended::Cut {
+                partial: "par".into(),
+                cut: Cut::Off,
+            }),
+        );
+        let want: Vec<String> = {
+            let c = l.chat("a1").unwrap();
+            c.graph()
+                .nodes()
+                .iter()
+                .filter(|n| n.role == Role::Assistant)
+                .map(|n| c.reply_model(n.id).to_string())
+                .collect()
+        };
+        assert_eq!(want, ["First model", "Second model", "Third model"]);
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        let c = l.open("a1").unwrap();
+        let got: Vec<String> = c
+            .graph()
+            .nodes()
+            .iter()
+            .filter(|n| n.role == Role::Assistant)
+            .map(|n| c.reply_model(n.id).to_string())
+            .collect();
+        assert_eq!(got, want, "not every reply shows the pin after a restart");
+        assert_eq!(c.pinned, "First model");
+        // Opened again, a later reply is still named for its own model.
+        l.begin("a1", "fourth", 5).unwrap();
+        answer(&mut l, "a1", "Fourth model", "four");
+        let c = l.chat("a1").unwrap();
+        let last = c
+            .graph()
+            .nodes()
+            .iter()
+            .rfind(|n| n.role == Role::Assistant)
+            .unwrap()
+            .id;
+        assert_eq!(c.reply_model(last), "Fourth model");
+        drop(l);
+        let mut l = Layer::new(&d);
+        l.read();
+        let c = l.open("a1").unwrap();
+        let got: Vec<String> = c
+            .graph()
+            .nodes()
+            .iter()
+            .filter(|n| n.role == Role::Assistant)
+            .map(|n| c.reply_model(n.id).to_string())
+            .collect();
+        assert_eq!(
+            got,
+            ["First model", "Second model", "Third model", "Fourth model"]
+        );
+    }
+
+    #[test]
+    fn the_pin_stays_readable_by_an_older_build_and_reads_an_older_value() {
+        // No reply differs: byte for byte what the build before this one wrote.
+        let plain = Pin {
+            model: "m".into(),
+            role: Some("deep".into()),
+            end: Some((3, Saved::Cut(Cut::Stopped))),
+            replies: BTreeMap::new(),
+        };
+        assert_eq!(plain.encode(), "m\u{1f}deep\u{1f}3:stopped");
+        assert_eq!(Pin::parse("m\u{1f}deep\u{1f}3:stopped"), plain);
+        // Names differ: the older build reads its three fields and ignores the fourth.
+        let named = Pin {
+            replies: BTreeMap::from([(1, "Other".to_string())]),
+            ..plain.clone()
+        };
+        let text = named.encode();
+        assert_eq!(
+            text.split('\u{1f}')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\u{1f}"),
+            plain.encode()
+        );
+        assert_eq!(Pin::parse(&text), named);
+        // Odd entries are dropped, the rest read.
+        let p = Pin::parse("m\u{1f}\u{1f}\u{1f}x=y\u{1e}2=Two\u{1e}nonsense");
+        assert_eq!(p.replies, BTreeMap::from([(2, "Two".to_string())]));
+    }
+
+    #[test]
+    fn a_purge_runs_on_its_own_connection_and_a_retry_cannot_start_twice() {
+        let d = dir("purgejob");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let Begun::Purge(p) = l.delete_begin("a1") else {
+            panic!("a stored conversation is purged")
+        };
+        // Out of the list at once; the rows are still there until the purge runs.
+        assert!(l.rows().is_empty());
+        assert!(marker_free(&d, "hello a1", true));
+        // A re-read while it runs doesn't call it owed.
+        l.read();
+        assert!(l.owed().is_empty());
+        p.run().unwrap();
+        assert_eq!(l.purged(&p, Ok(())), Deleted::Done("hello a1".into()));
+        assert!(marker_free(&d, "hello a1", false));
+        // A purge that failed is owed; one Try again at a time.
+        chat(&mut l, "b2", None, "m");
+        let Begun::Purge(p) = l.delete_begin("b2") else {
+            panic!()
+        };
+        let failed = l.purged(
+            &p,
+            Err(StoreError::Io(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied,
+            ))),
+        );
+        assert!(matches!(failed, Deleted::Owed(ref o) if !o.again));
+        let again = l.retry_begin("b2").expect("owed, so it can be tried again");
+        assert_eq!(l.retrying(), vec!["b2"]);
+        assert!(l.retry_begin("b2").is_none(), "already running");
+        again.run().unwrap();
+        assert_eq!(l.purged(&again, Ok(())), Deleted::Done("hello b2".into()));
+        assert!(l.owed().is_empty());
+        assert!(l.retrying().is_empty());
+        assert!(marker_free(&d, "hello b2", false));
+    }
+
+    #[test]
+    fn a_purge_never_makes_the_folder_or_the_file_and_says_so_as_an_owed_line() {
+        let d = dir("nopurgefile");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        let Begun::Purge(real) = l.delete_begin("a1") else {
+            panic!()
+        };
+        // The database is not where the purge looks: nothing is made there.
+        let at = d.join("elsewhere");
+        let p = Purge {
+            dir: at.clone(),
+            ..real.clone()
+        };
+        let r = p.run();
+        assert!(matches!(r, Err(StoreError::NotTombstoned(_))), "{r:?}");
+        assert!(!at.exists(), "no folder, no file, no -wal or -shm");
+        assert!(matches!(l.purged(&p, r), Deleted::Owed(o) if o.id == "a1"));
+        assert_eq!(l.owed().len(), 1, "a line the page can say");
+    }
+
+    #[test]
+    fn a_purge_that_resumed_another_clears_that_line() {
+        let d = dir("stale");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        chat(&mut l, "b2", None, "m");
+        let Begun::Purge(pa) = l.delete_begin("a1") else {
+            panic!()
+        };
+        let Begun::Purge(pb) = l.delete_begin("b2") else {
+            panic!()
+        };
+        let denied = || StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        l.purged(&pa, Err(denied()));
+        l.purged(&pb, Err(denied()));
+        assert_eq!(l.owed().len(), 2);
+        // Opening a's purge connection resumed b's purge too.
+        let again = l.retry_begin("a1").unwrap();
+        again.run().unwrap();
+        assert_eq!(l.purged(&again, Ok(())), Deleted::Done("hello a1".into()));
+        assert!(
+            l.owed().is_empty(),
+            "b's line went with its purge: {:?}",
+            l.owed()
+        );
+        assert!(marker_free(&d, "hello b2", false));
+    }
+
+    #[test]
+    fn every_running_try_again_is_listed() {
+        let d = dir("two-retries");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        chat(&mut l, "b2", None, "m");
+        let Begun::Purge(pa) = l.delete_begin("a1") else {
+            panic!()
+        };
+        let Begun::Purge(pb) = l.delete_begin("b2") else {
+            panic!()
+        };
+        let denied = || StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        // The store can't be purged for either (a hook, as a read-only drive would).
+        l.purged(&pa, Err(denied()));
+        l.purged(&pb, Err(denied()));
+        let _a = l.retry_begin("a1").unwrap();
+        let _b = l.retry_begin("b2").unwrap();
+        assert_eq!(l.retrying(), vec!["a1", "b2"]);
+        assert_eq!(l.purges_running(), 2);
     }
 
     #[test]
