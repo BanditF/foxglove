@@ -88,7 +88,7 @@ impl Handler for Service {
         self.queue_pictures(&id);
         self.show_pictures(&id, false);
         // What a press said before is not said again to a page that opens.
-        self.copy_forget_said(&id);
+        self.copy_page_opened(&id);
         let rows = self.copy_rows_of(&id);
         if let Some(c) = self.convs.get_mut(&id) {
             c.copy_rows = rows;

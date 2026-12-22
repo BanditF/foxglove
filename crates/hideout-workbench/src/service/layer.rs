@@ -468,6 +468,12 @@ impl Service {
         Ok(json!({}))
     }
 
+    /// Tests: a step a copy's write takes first on its own thread (it may wait).
+    #[doc(hidden)]
+    pub fn set_copy_hook(&mut self, hook: Option<layer::PurgeHook>) {
+        self.layer.set_copy_hook(hook);
+    }
+
     /// Tests: a step every purge takes first, in place of a failing disk.
     #[doc(hidden)]
     pub fn set_purge_hook(&mut self, hook: Option<layer::PurgeHook>) {
@@ -508,7 +514,13 @@ impl Service {
             }
         };
         let done = self.layer.purged(&p, result);
+        let quiet = self.silent_purges.remove(&p.id) && matches!(done, Deleted::Done(_));
         self.purge_lines.retain(|(id, _)| id != &p.id);
+        if quiet {
+            self.list();
+            self.page_changed();
+            return;
+        }
         // Another delete is still going: its progress line stays; this one's end shows on the
         // page's own lines (the list, the owed line) and not over it.
         if let Some((_, line)) = self.purge_lines.last() {
@@ -569,6 +581,9 @@ impl Service {
 #[derive(Debug, Default)]
 pub(super) struct CopyState {
     pub ui: Option<page::CopyUi>,
+    /// Whether the page was in sight when the line was made: a line made while it was closed
+    /// is shown once, to the page that opens next.
+    pub seen: bool,
     /// The line the last press ended with, and its tone.
     pub said: Option<(String, &'static str)>,
     /// Set to end the read (a delete, a quit).
@@ -652,15 +667,29 @@ impl Service {
     }
 
     fn copy_said(&mut self, id: &str, said: Option<(String, &'static str)>) {
+        let seen = self.visible.contains(id);
         let st = self.copying.entry(id.to_string()).or_default();
         st.said = said;
+        st.seen = seen;
         if st.ui.is_none() && st.said.is_none() && st.cancel.is_none() {
             self.copying.remove(id);
         }
     }
 
-    /// A page opened, or a copy was deleted: what a press said is not said again. A copy that is
-    /// being made keeps its line.
+    /// A page opened: what a press said is not said again, unless it was made while the page was
+    /// closed and has not been shown yet (then it is shown this once).
+    pub(super) fn copy_page_opened(&mut self, id: &str) {
+        if let Some(s) = self.copying.get_mut(id) {
+            if s.said.is_some() && !s.seen {
+                s.seen = true;
+                return;
+            }
+        }
+        self.copy_forget_said(id);
+    }
+
+    /// A copy was deleted (or a page's line is done): what a press said is not said again. A copy
+    /// that is being made keeps its line.
     pub(super) fn copy_forget_said(&mut self, id: &str) {
         if self.copying_now(id) {
             return;
@@ -785,6 +814,13 @@ impl Service {
 
     /// A press is over: its line, and the page and list are drawn again.
     fn copy_ended(&mut self, id: &str, said: Option<(String, &'static str)>) {
+        // A deleted original has no page and no state: nothing is made for it again.
+        if self.store.get(id).is_none() {
+            self.copying.remove(id);
+            self.list();
+            self.page_changed();
+            return;
+        }
         if let Some(s) = self.copying.get_mut(id) {
             s.ui = None;
             s.cancel = None;
@@ -854,15 +890,26 @@ impl Service {
         let id = store::new_id(|i| self.store.get(i).is_some() || self.layer.has(i));
         let role = entry.role.clone();
         let model = self.role_model_name(&role);
-        let job = self.layer.import_job(layer::CopyIn {
-            legacy_id: legacy.to_string(),
-            id,
-            title: entry.title.clone(),
-            folder: entry.folder.clone(),
-            model,
-            role,
-            read,
+        // The last word, on the write's thread: a delete of the original or a quit (the flag), or
+        // the switch going off, stops the write before it opens anything and again right before
+        // the commit.
+        let cancel = self.copying.get(legacy).and_then(|s| s.cancel.clone());
+        let data = self.store.dir().to_path_buf();
+        let go: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            !cancel.as_ref().is_none_or(|c| c.load(Ordering::SeqCst)) && layer::switch_on(&data)
         });
+        let job = self.layer.import_job(
+            layer::CopyIn {
+                legacy_id: legacy.to_string(),
+                id,
+                title: entry.title.clone(),
+                folder: entry.folder.clone(),
+                model,
+                role,
+                read,
+            },
+            go,
+        );
         let (tx, l2, t2) = (self.tx.clone(), legacy.to_string(), title.to_string());
         let spare = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
         let thread_job = spare.clone();
@@ -907,13 +954,46 @@ impl Service {
             Ok(Copied::New(_, g)) => *g,
             _ => 0,
         };
+        // Written, but the original was deleted (or the switch turned off, or the app is
+        // closing) after the last check: the copy goes again, unseen, and nothing is said.
+        let stale = !self.store.get(legacy).is_some()
+            || !self.chat_only_on()
+            || self
+                .copying
+                .get(legacy)
+                .and_then(|s| s.cancel.as_ref())
+                .is_none_or(|c| c.load(Ordering::SeqCst));
+        let made = match &result {
+            Ok(Copied::New(id, _)) => Some(id.clone()),
+            _ => None,
+        };
         let said = match self.layer.imported(result) {
+            Ok(Copied::Cancelled) => {
+                self.copy_ended(legacy, None);
+                return;
+            }
+            Ok(Copied::New(..)) if stale => {
+                if let Some(id) = made {
+                    self.layer_forget_copy(&id);
+                }
+                self.copy_ended(legacy, None);
+                return;
+            }
             Ok(Copied::New(..)) if gaps == 0 => (lw::copied(title), OK),
             Ok(Copied::New(..)) => (lw::partial(title, gaps), ATTENTION),
             Ok(Copied::Already(_)) => (lw::already(title), NEUTRAL),
             Err(e) => (lw::copy_drive(title, layer::Cant::of(&e)), ATTENTION),
         };
         self.copy_ended(legacy, Some(said));
+    }
+
+    /// Deletes a copy nobody was told about (its original went, or the switch went off, while it
+    /// was written): its purge runs quietly, and it is never listed.
+    fn layer_forget_copy(&mut self, id: &str) {
+        if let layer::Begun::Purge(p) = self.layer.delete_begin(id) {
+            self.silent_purges.insert(id.to_string());
+            self.launch_purge(p);
+        }
     }
 
     /// A quit or a delete ends every read.

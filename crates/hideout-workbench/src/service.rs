@@ -561,6 +561,8 @@ pub struct Service {
     delete_status: Option<(String, &'static str)>,
     /// The "Deleting…" line of each chat-only delete whose purge still runs, oldest first.
     purge_lines: Vec<(String, String)>,
+    /// Copies deleted unseen: their purge says nothing when it ends.
+    silent_purges: std::collections::BTreeSet<String>,
     /// (A3 S4) Every conversation's undo journal, under `<data>\undo`.
     undo: Undo,
     /// (A3 S4) The last Undo or Redo press that was refused, per conversation and step.
@@ -976,6 +978,7 @@ impl Service {
             leftovers: Vec::new(),
             delete_status: None,
             purge_lines: Vec::new(),
+            silent_purges: Default::default(),
             earlier,
             sent,
             in_sight: HashSet::new(),

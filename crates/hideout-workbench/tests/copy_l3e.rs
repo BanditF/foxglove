@@ -1459,3 +1459,211 @@ fn opening_and_copying_a_conversation_with_an_unfinished_step_runs_nothing() {
     assert!(a.layer().chat(&cid).is_some_and(|c| !c.running()));
     let _ = std::fs::remove_dir_all(&w.root);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Second review round: a write that outlives its original or its switch.
+
+/// A copy hook that waits where the write takes its first step (`stage` is what it waits at: the
+/// original's id, or `written:<id>`), says it is there, and goes on once `go` is set.
+fn gate(
+    stage: String,
+) -> (
+    hideout_workbench::layer::PurgeHook,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let (here, go) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (h2, g2) = (here.clone(), go.clone());
+    let hook = hideout_workbench::layer::PurgeHook(Arc::new(move |at: &str| {
+        if at == stage {
+            h2.store(true, Ordering::SeqCst);
+            let end = Instant::now() + WAIT;
+            while !g2.load(Ordering::SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }));
+    (hook, here, go)
+}
+
+fn delete_page(a: &mut Service, id: &str) {
+    ok(&hub(
+        a,
+        call("ui.child.action", json!({"panel": format!("{PANEL}.{id}")})),
+    ));
+}
+
+fn settle(a: &mut Service) {
+    for _ in 0..40 {
+        a.pump(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn deleting_the_original_between_the_read_and_the_write_makes_no_copy() {
+    use std::sync::atomic::Ordering;
+    let w = world("between", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(e.id.clone());
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the write's thread", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    delete_page(&mut a, &e.id);
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    assert!(a.layer().copy_of(&e.id).is_none());
+    assert!(
+        files(&w.data).keys().all(|p| !is_db(p)),
+        "a database for a copy nobody asked to keep"
+    );
+    assert!(
+        marker_in(&w.data, &m).is_empty(),
+        "{:?}",
+        marker_in(&w.data, &m)
+    );
+    // Nothing is said, drawn or recreated for the deleted original.
+    let _ = flushed(&mut a);
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_copy_written_just_as_its_original_is_deleted_is_removed_unseen_and_scrubbed() {
+    use std::sync::atomic::Ordering;
+    let w = world("justas", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(format!("written:{}", e.id));
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the committed write", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    delete_page(&mut a, &e.id);
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    assert!(a.layer().copy_of(&e.id).is_none());
+    assert!(
+        marker_in(&w.data.join("converse"), &m).is_empty(),
+        "{:?}",
+        marker_in(&w.data.join("converse"), &m)
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn the_switch_turned_off_during_the_write_makes_no_copy_and_no_database() {
+    use std::sync::atomic::Ordering;
+    let w = world("switchmid", true);
+    let m = marker();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines(&m)))]);
+    let mut a = app(&w);
+    let (hook, here, go) = gate(e.id.clone());
+    a.set_copy_hook(Some(hook));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the write's thread", |_| {
+        here.load(Ordering::SeqCst)
+    });
+    std::fs::write(w.data.join("workbench.toml"), "chat_only = false\n").unwrap();
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    assert!(a.layer().rows().is_empty(), "a copy was listed");
+    assert!(
+        files(&w.data).keys().all(|p| !is_db(p)),
+        "the switch was off, and a database was made"
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_failure_said_while_the_page_was_closed_is_shown_once_when_it_opens() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let w = world("unseen", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    // The write waits, then fails (a disk that can't be written).
+    let (here, go) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (h2, g2) = (here.clone(), go.clone());
+    a.set_copy_hook(Some(hideout_workbench::layer::PurgeHook(Arc::new(
+        move |_: &str| {
+            h2.store(true, Ordering::SeqCst);
+            while !g2.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(hideout_converse::store::StoreError::Corrupt(
+                "no disk".into(),
+            ))
+        },
+    ))));
+    let _ = page(&mut a, &e.id);
+    ok(&press(&mut a, &e.id, "wb-copy"));
+    ok(&press(&mut a, &e.id, "wb-copy-yes"));
+    pump_until(&mut a, "the write", |_| here.load(Ordering::SeqCst));
+    // The page closes while it is written (a notification: no answer).
+    let _ = hub(
+        &mut a,
+        json!({"jsonrpc": "2.0", "method": "ui.visibility",
+               "params": {"panel": format!("{PANEL}.{}", e.id), "state": "closed"}}),
+    );
+    go.store(true, Ordering::SeqCst);
+    settle(&mut a);
+    let t = page(&mut a, &e.id);
+    let said = find(&t, "wb-copy-said").map(text_of).unwrap_or_default();
+    assert!(said.starts_with("Couldn't copy"), "{said:?}");
+    assert_eq!(tone_of(&t, "wb-copy-said"), "attention");
+    // Shown once.
+    let t = page(&mut a, &e.id);
+    assert!(find(&t, "wb-copy-said").is_none());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_file_of_exactly_the_line_cap_is_read_and_one_more_line_is_too_long() {
+    let w = world("capedge", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    let path = w.data.join("transcripts").join(format!("{}.jsonl", e.id));
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let caps = copy::Caps {
+        file: 1 << 20,
+        line: 4_096,
+        lines: 50,
+    };
+    let lines = |n: usize| -> String { (0..n).map(|_| "{}\n").collect() };
+    legacy(&w, &[(e.clone(), lines(50))]);
+    assert_ne!(
+        copy::read_with(&path, &e.folder, "m", None, caps, &flag).err(),
+        Some(copy::Failed::TooLong)
+    );
+    std::fs::write(&path, lines(51)).unwrap();
+    assert_eq!(
+        copy::read_with(&path, &e.folder, "m", None, caps, &flag).unwrap_err(),
+        copy::Failed::TooLong
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}

@@ -124,6 +124,9 @@ pub enum Imported {
     New(Box<Conversation>, GuardCounts),
     /// The original was copied before: that copy's id. Nothing was written.
     Already(String),
+    /// The caller's `go` said no right before the commit: the transaction was rolled back and
+    /// nothing was written.
+    Cancelled,
 }
 
 /// The link from an original to its copy.
@@ -141,6 +144,20 @@ impl Recorder {
     /// capture switch is off, the scope is not a kept one, the id was deleted, or a node, sent
     /// record or guard fact points at a node that is not in the import.
     pub fn import_conversation(&mut self, req: Import) -> Result<Imported, StoreError> {
+        self.import_conversation_if(req, &|| true)
+    }
+
+    /// As [`Recorder::import_conversation`], with a last word: `go` is asked inside the
+    /// transaction, right before the commit, and on `false` the transaction is rolled back
+    /// (`Imported::Cancelled`, nothing written). It is also asked before the database is opened.
+    pub fn import_conversation_if(
+        &mut self,
+        req: Import,
+        go: &dyn Fn() -> bool,
+    ) -> Result<Imported, StoreError> {
+        if !go() {
+            return Ok(Imported::Cancelled);
+        }
         if !self.capture_enabled() {
             return Err(StoreError::ScopeBlocked("capture is off".into()));
         }
@@ -241,6 +258,10 @@ impl Recorder {
              VALUES (?1, ?2, CAST(strftime('%s', 'now') AS INTEGER), ?3)",
             params![req.legacy_id, req.id, req.gaps],
         )?;
+        if !go() {
+            // Dropped, not committed: rolled back.
+            return Ok(Imported::Cancelled);
+        }
         tx.commit()?;
         let conv = Conversation {
             id: req.id,

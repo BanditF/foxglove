@@ -368,7 +368,7 @@ fn a_delete_whose_main_write_fails_stays_failed_after_a_damaged_index() {
 /// the entry (the marker's fingerprint of it follows), and only when this folder was migrated.
 #[test]
 fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edited() {
-    use hideout_workbench::delete::Kept;
+    use hideout_workbench::delete::{Kept, ListFile, ListNamed, NamesWhy};
     let dir = scratch("listcopies");
     let m = marker("lc");
     let e = entry(1, &format!("C:\\dev\\{m}"), &m);
@@ -386,13 +386,7 @@ fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edit
     let live = std::fs::read(dir.join(INDEX)).unwrap();
     // The older folder's list names both; its fingerprint is in the marker.
     std::fs::write(old.join(INDEX), &live).unwrap();
-    std::fs::write(
-        dir.join("migrated.json"),
-        serde_json::to_vec(&serde_json::json!({"old_index": {
-            "len": live.len(), "modified_ms": 1, "sha256": "0".repeat(64)}}))
-        .unwrap(),
-    )
-    .unwrap();
+    write_marker(&dir, &old, Some(&live));
     // A set-aside copy that no longer reads as a list but holds the marker.
     let damaged = format!("{{\"version\":1,\"conv {} {m}", e.id).into_bytes();
     std::fs::write(dir.join(format!("{INDEX}.broken-9")), &damaged).unwrap();
@@ -406,6 +400,16 @@ fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edit
     assert!(kept
         .words("Claude", "T")
         .contains("damaged copy of the conversation list"));
+    assert!(matches!(
+        kept,
+        Kept::ListCopy {
+            what: ListNamed {
+                file: ListFile::SetAside,
+                why: NamesWhy::Damaged
+            },
+            ..
+        }
+    ));
     // Never deleted, never rewritten.
     assert_eq!(
         std::fs::read(dir.join(format!("{INDEX}.broken-9"))).unwrap(),
@@ -427,6 +431,10 @@ fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edit
         marker_now["old_index"]["len"].as_u64().unwrap(),
         std::fs::metadata(old.join(INDEX)).unwrap().len()
     );
+    assert!(
+        hideout_workbench::migrate::old_unchanged(&dir, &old),
+        "our own edit reads as a newer older folder"
+    );
     // Without the marker, the older folder is not this folder's to clean.
     std::fs::write(old.join(INDEX), &live).unwrap();
     std::fs::remove_file(dir.join("migrated.json")).unwrap();
@@ -435,4 +443,238 @@ fn a_damaged_list_copy_that_names_it_is_kept_and_said_and_the_older_list_is_edit
     assert_eq!(std::fs::read(old.join(INDEX)).unwrap(), live);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&old);
+}
+
+/// `migrated.json` in `dir` as the migration writes it: the older list's fingerprint when `list`
+/// is given (its bytes, and the file's real date), none otherwise.
+fn write_marker(dir: &Path, old: &Path, list: Option<&[u8]>) {
+    use sha2::{Digest, Sha256};
+    let mut m = serde_json::json!({"from": null});
+    if let Some(bytes) = list {
+        let ms = std::fs::metadata(old.join(INDEX))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let sha: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        m["old_index"] = serde_json::json!({"len": bytes.len(), "modified_ms": ms, "sha256": sha});
+    }
+    std::fs::write(dir.join("migrated.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+}
+
+/// A data folder and an older one, both listing the conversation `e` (and `keep`), the older one
+/// with its transcript too; the marker records the older list.
+fn two_folders(name: &str) -> (PathBuf, PathBuf, Entry, String, Vec<u8>) {
+    let dir = scratch(name);
+    let m = marker(name);
+    let e = entry(1, &format!("C:\\dev\\{m}"), &m);
+    let (mut s, _) = Store::open(&dir);
+    s.put(e.clone()).unwrap();
+    s.put(entry(2, "C:\\dev\\keep", "Keep")).unwrap();
+    write_transcript(&dir, &e, &m);
+    let old = dir.parent().unwrap().join(format!(
+        "{}-old",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(&old).unwrap();
+    let live = std::fs::read(dir.join(INDEX)).unwrap();
+    std::fs::write(old.join(INDEX), &live).unwrap();
+    s.remove(&e.id, pending_of(&e)).unwrap();
+    drop(s);
+    (dir, old, e, m, live)
+}
+
+fn held(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn an_entry_an_older_workbench_added_keeps_the_older_folder_note() {
+    let (dir, old, e, _m, live) = two_folders("newer-entry");
+    write_marker(&dir, &old, Some(&live));
+    // An older Workbench ran on the older folder after the copy and added conversation X.
+    let mut v: serde_json::Value = serde_json::from_slice(&live).unwrap();
+    let mut x = v["conversations"][0].clone();
+    x["id"] = serde_json::json!(id(9));
+    v["conversations"].as_array_mut().unwrap().push(x);
+    std::fs::write(old.join(INDEX), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    assert!(!hideout_workbench::migrate::old_unchanged(&dir, &old));
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    cleanup(&j).unwrap();
+    // Our entry is out of it, X is still there, and the note stays true.
+    let now = std::fs::read_to_string(old.join(INDEX)).unwrap();
+    assert!(!now.contains(&e.id) && now.contains(&id(9)));
+    assert!(
+        !hideout_workbench::migrate::old_unchanged(&dir, &old),
+        "the note about a newer older folder was hidden"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
+}
+
+#[test]
+fn a_marker_without_a_fingerprint_gets_one_with_our_edit_and_a_locked_backup_stays_owed() {
+    let (dir, old, e, m, live) = two_folders("locked-bak");
+    std::fs::write(old.join(format!("{INDEX}.bak")), &live).unwrap();
+    // Dates compare as before: the list is older than the marker.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    write_marker(&dir, &old, None);
+    assert!(hideout_workbench::migrate::old_unchanged(&dir, &old));
+    let lock = held(&old.join(format!("{INDEX}.bak")));
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    let kept = cleanup(&j).unwrap_err();
+    assert!(
+        matches!(kept, hideout_workbench::delete::Kept::Busy { .. }),
+        "{kept:?}"
+    );
+    // The list was rewritten and recorded before the backup was tried: no newer-folder note.
+    assert!(!std::fs::read_to_string(old.join(INDEX))
+        .unwrap()
+        .contains(&e.id));
+    let marker_now: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("migrated.json")).unwrap()).unwrap();
+    assert!(
+        marker_now["old_index"]["len"].as_u64().is_some(),
+        "{marker_now}"
+    );
+    assert!(hideout_workbench::migrate::old_unchanged(&dir, &old));
+    // Try again once it is free: clean, and still no note.
+    drop(lock);
+    cleanup(&j).unwrap();
+    assert!(scan(&old, &m).is_empty());
+    assert!(hideout_workbench::migrate::old_unchanged(&dir, &old));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
+}
+
+#[test]
+fn an_older_folder_held_by_another_workbench_is_not_written_and_stays_owed() {
+    let (dir, old, e, _m, live) = two_folders("old-lock");
+    write_marker(&dir, &old, Some(&live));
+    let lock = held(&{
+        let p = old.join("conversations.lock");
+        std::fs::write(&p, b"").unwrap();
+        p
+    });
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    let kept = cleanup(&j).unwrap_err();
+    assert!(
+        matches!(kept, hideout_workbench::delete::Kept::Busy { .. }),
+        "{kept:?}"
+    );
+    assert_eq!(std::fs::read(old.join(INDEX)).unwrap(), live);
+    drop(lock);
+    cleanup(&j).unwrap();
+    assert!(!std::fs::read_to_string(old.join(INDEX))
+        .unwrap()
+        .contains(&e.id));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
+}
+
+#[test]
+fn a_leftover_temp_of_a_set_aside_copy_is_not_a_list_copy() {
+    let (dir, _old, e, m, _live) = two_folders("tmpname");
+    std::fs::write(dir.join(format!("{INDEX}.broken-1.tmp")), m.as_bytes()).unwrap();
+    std::fs::write(dir.join(format!("{INDEX}.broken-x")), m.as_bytes()).unwrap();
+    cleanup(&job(&dir, &e)).unwrap();
+    assert!(dir.join(format!("{INDEX}.broken-1.tmp")).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_list_file_that_still_names_it_is_said_in_its_own_words() {
+    use hideout_workbench::delete::{Kept, ListFile, NamesWhy};
+    let (dir, old, e, m, live) = two_folders("kinds");
+    write_marker(&dir, &old, Some(&live));
+    // The id is in the backup, but not as an entry's own: not for Hideout to guess at.
+    std::fs::write(
+        old.join(format!("{INDEX}.bak")),
+        format!(
+            "{{\"version\":1,\"conversations\":[],\"note\":\"{}\"}}",
+            e.id
+        ),
+    )
+    .unwrap();
+    let mut j = job(&dir, &e);
+    j.old = Some(old.clone());
+    let kept = cleanup(&j).unwrap_err();
+    let Kept::ListCopy { what, path, .. } = &kept else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(
+        (what.file, what.why),
+        (ListFile::Backup, NamesWhy::Elsewhere)
+    );
+    assert_eq!(path, &old.join(format!("{INDEX}.bak")));
+    let words = kept.words("Claude", "T");
+    assert!(
+        words.contains("backup") && words.contains("somewhere"),
+        "{words}"
+    );
+    assert!(!words.contains("Claude") && !words.to_lowercase().contains("memory"));
+    assert!(!words.contains("set aside"), "{words}");
+    let _ = (m,);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&old);
+}
+
+#[test]
+fn a_kept_engine_copy_is_not_hidden_by_a_list_copy_that_names_it() {
+    use hideout_acp::forget::{project_key, real_path};
+    use hideout_workbench::delete::{EngineCopy, Kept, KeptAction};
+    let (dir, _old, mut e, m, _live) = two_folders("engine-busy");
+    e.session = Some("sess-1".into());
+    let work = dir.join("fox den");
+    let config = dir.join("engine");
+    std::fs::create_dir_all(&work).unwrap();
+    let proj = config
+        .join("projects")
+        .join(project_key(&real_path(&work).to_string_lossy()));
+    std::fs::create_dir_all(&proj).unwrap();
+    let file = proj.join("sess-1.jsonl");
+    std::fs::write(&file, "{}").unwrap();
+    // A set-aside copy that names it and can't be edited.
+    std::fs::write(
+        dir.join(format!("{INDEX}.broken-5")),
+        format!("{{\"torn {} {m}", e.id),
+    )
+    .unwrap();
+    let mut j = job(&dir, &e);
+    j.engine = Some(EngineCopy {
+        config_dir: config.clone(),
+        folder: work.clone(),
+        session: "sess-1".into(),
+        in_use: Default::default(),
+        parent: None,
+    });
+    let lock = held(&file);
+    let kept = cleanup(&j).unwrap_err();
+    // The part that can be tried again wins: Try again, not Show folder.
+    assert!(matches!(kept, Kept::Busy { .. }), "{kept:?}");
+    assert_eq!(kept.action(), KeptAction::TryAgain);
+    drop(lock);
+    // Free: the engine's copy goes, and the list copy is what is left, said on its own.
+    let kept = cleanup(&j).unwrap_err();
+    assert!(
+        matches!(kept, Kept::ListCopy { other: None, .. }),
+        "{kept:?}"
+    );
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

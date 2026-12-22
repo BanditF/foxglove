@@ -840,6 +840,8 @@ pub struct Layer {
     /// Purges running now (off the loop thread): not owed, and not found owed by a re-read.
     purging: std::collections::BTreeSet<String>,
     hook: Option<PurgeHook>,
+    /// Tests: what a copy's write runs first, on its thread.
+    copy_hook: Option<PurgeHook>,
     read: bool,
     gen: u64,
     /// Why the drive couldn't be written, until a new conversation saves again.
@@ -943,6 +945,7 @@ impl Layer {
             owed: Vec::new(),
             purging: Default::default(),
             hook: None,
+            copy_hook: None,
             read: false,
             gen: 0,
             drive: None,
@@ -1838,13 +1841,29 @@ impl Layer {
     /// (L3e) The write of a copy, to run off the loop thread on a connection of its own (the
     /// loop's stays idle): one transaction, once per original, starting as Saved. The caller has
     /// checked that the original is still there.
-    pub fn import_job(&mut self, req: CopyIn) -> ImportJob {
+    ///
+    /// `go` is asked on the write's thread before anything is opened and again inside the
+    /// transaction right before the commit: on `false` nothing is written (and a database the
+    /// write itself made is removed).
+    pub fn import_job(
+        &mut self,
+        req: CopyIn,
+        go: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> ImportJob {
         // A copy tries the drive again, as a new conversation does.
         self.drive = None;
         ImportJob {
             dir: self.dir.clone(),
             req,
+            go,
+            hook: self.copy_hook.clone(),
         }
+    }
+
+    /// Tests: a step a copy's write takes first (it may wait), on its own thread.
+    #[doc(hidden)]
+    pub fn set_copy_hook(&mut self, hook: Option<PurgeHook>) {
+        self.copy_hook = hook;
     }
 
     /// (L3e) A copy's write ended. `Err`: nothing was made (a drive that can't be written).
@@ -1893,13 +1912,20 @@ pub struct CopyIn {
 pub struct ImportJob {
     dir: PathBuf,
     req: CopyIn,
+    go: Arc<dyn Fn() -> bool + Send + Sync>,
+    hook: Option<PurgeHook>,
 }
 
 impl ImportJob {
     /// Writes the copy in one transaction, on a connection of its own.
     pub fn run(self) -> Result<Copied, StoreError> {
         use hideout_converse::import::{Import, Imported};
-        let ImportJob { dir, req } = self;
+        let ImportJob { dir, req, go, hook } = self;
+        if let Some(h) = &hook {
+            (h.0)(&req.legacy_id)?;
+        }
+        let legacy = req.legacy_id.clone();
+        let existed = dir.join(DB_FILE).exists();
         let mut rec = Recorder::new(&dir, true);
         let mut pin = Pin {
             model: req.model.clone(),
@@ -1912,20 +1938,42 @@ impl ImportJob {
             .retain(|n, _| *n < req.read.nodes.len() as NodeId);
         let id = req.id.clone();
         let gaps = req.read.gaps;
-        match rec.import_conversation(Import {
-            legacy_id: req.legacy_id,
-            id: id.clone(),
-            scope: Pick::Saved.scope(),
-            title: req.title,
-            folder: Some(req.folder),
-            model: Some(pin.encode()),
-            nodes: req.read.nodes,
-            sent: req.read.sent,
-            guards: req.read.guards,
-            gaps,
-        })? {
+        let done = rec.import_conversation_if(
+            Import {
+                legacy_id: req.legacy_id,
+                id: id.clone(),
+                scope: Pick::Saved.scope(),
+                title: req.title,
+                folder: Some(req.folder),
+                model: Some(pin.encode()),
+                nodes: req.read.nodes,
+                sent: req.read.sent,
+                guards: req.read.guards,
+                gaps,
+            },
+            &*go,
+        );
+        let done = done?;
+        if let (Some(h), Imported::New(..)) = (&hook, &done) {
+            // Tests: after the commit, before the loop is told.
+            let _ = (h.0)(&format!("written:{}", legacy));
+        }
+        match done {
             Imported::New(..) => Ok(Copied::New(id, gaps)),
             Imported::Already(other) => Ok(Copied::Already(other)),
+            Imported::Cancelled => {
+                drop(rec);
+                if !existed {
+                    // The write made the database for nothing: it goes again (best effort).
+                    let base = dir.join(DB_FILE);
+                    for ext in ["", "-wal", "-shm"] {
+                        let mut f = base.clone().into_os_string();
+                        f.push(ext);
+                        let _ = std::fs::remove_file(f);
+                    }
+                }
+                Ok(Copied::Cancelled)
+            }
         }
     }
 }
@@ -1937,6 +1985,8 @@ pub enum Copied {
     New(String, u32),
     /// The original was copied before: that copy's id. Nothing was written.
     Already(String),
+    /// A delete or the switch said no while it was written: nothing was made.
+    Cancelled,
 }
 
 /// One list row.

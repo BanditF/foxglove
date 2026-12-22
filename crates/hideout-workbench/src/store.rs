@@ -521,6 +521,23 @@ pub(crate) fn lock(dir: &Path) -> Option<File> {
     o.open(dir.join("conversations.lock")).ok()
 }
 
+/// `conversations.lock` in `dir` taken as the store takes it, when the file is there (never
+/// made): `Ok(None)` when there is none, an error while another Workbench holds it.
+pub(crate) fn lock_if_present(dir: &Path) -> std::io::Result<Option<File>> {
+    let path = dir.join("conversations.lock");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut o = OpenOptions::new();
+    o.write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(path).map(Some)
+}
+
 impl Store {
     /// Opens the store in `dir` (made if missing). See [`Opened`].
     pub fn open(dir: &Path) -> (Store, Opened) {

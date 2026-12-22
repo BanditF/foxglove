@@ -188,15 +188,18 @@ fn read_lines(
     let mut n = 0usize;
     loop {
         n += 1;
-        if n > caps.lines {
-            return Err(Failed::TooLong);
-        }
         if n.is_multiple_of(512) && cancel.load(Ordering::SeqCst) {
             return Err(Failed::Cancelled);
         }
         let over = match next_line(&mut reader, &mut raw, caps.line) {
             Ok(None) => return Ok(out),
-            Ok(Some(over)) => over,
+            Ok(Some(over)) => {
+                // Only a line that was read counts: a file of exactly the cap is fine.
+                if n > caps.lines {
+                    return Err(Failed::TooLong);
+                }
+                over
+            }
             Err(e) => {
                 // Read as far as it went: what comes after is one part that couldn't be read.
                 if out.lines.is_empty() {
