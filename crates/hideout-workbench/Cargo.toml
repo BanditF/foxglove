@@ -24,6 +24,10 @@ foxglove-plugin = { path = "../plugin-sdk" }
 hideout-acp = { path = "../hideout-acp" }
 # The contract's limits (the confirm question's bytes), already built for the SDK.
 hideout-contract = { path = "../hideout-contract" }
+# (#2123 L3c) The streamed answer's parser and error mapping; this crate only moves the bytes.
+# Linking it adds rusqlite 0.41.1 (bundled, approved #2116 Q38) and its small dependencies to the
+# ACP workspace's lock: no new crate beyond those, nothing downloaded.
+hideout-converse = { path = "../hideout-converse" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
