@@ -291,7 +291,7 @@
               "type": "label",
               "id": "wb-engine-memory-note",
               "props": {
-                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page.",
                 "tone": "off"
               }
             }
@@ -502,7 +502,7 @@
               "type": "label",
               "id": "wb-engine-memory-note",
               "props": {
-                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page.",
                 "tone": "off"
               }
             }
@@ -722,7 +722,7 @@
               "type": "label",
               "id": "wb-engine-memory-note",
               "props": {
-                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page.",
                 "tone": "off"
               }
             }
@@ -1140,7 +1140,7 @@
               "type": "label",
               "id": "wb-engine-memory-note",
               "props": {
-                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.",
+                "text": "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page.",
                 "tone": "off"
               }
             }
@@ -1355,7 +1355,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1434,7 +1434,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1522,7 +1522,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1610,7 +1610,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1689,7 +1689,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1777,7 +1777,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1865,7 +1865,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -1953,7 +1953,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -2041,7 +2041,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -2135,7 +2135,7 @@
           "type": "choice",
           "id": "wb-memory",
           "props": {
-            "label": "Memory",
+            "label": "Context size",
             "options": [
               "Everyday (262K)",
               "Long (1M)"
@@ -2192,7 +2192,7 @@
   },
   "refusals": {
     "save_locked": "Couldn't save the setting, because the settings file is read-only or open in another program. Close that program, or clear Read-only in the file's Properties, then try again. The file is C:\\Users\\you\\AppData\\Local\\Hideout\\workbench\\workbench.toml.",
-    "running": "Wait for Claude to finish, or press Stop, then change Memory.",
+    "running": "Wait for Claude to finish, or press Stop, then change Context size.",
     "too_long": "This conversation is too long for Everyday. Turn on Summarize automatically under Long conversations on the Workbench page, or keep Long."
   }
 }

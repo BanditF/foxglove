@@ -50,13 +50,14 @@ pub const TABLE: &str = "memory";
 /// The Engines label.
 pub const LABEL: &str = "Memory for new conversations";
 /// The header's label.
-pub const HEADER_LABEL: &str = "Memory";
+pub const HEADER_LABEL: &str = "Context size";
 
 /// The note under the Engines choice.
-pub const NOTE_WORDS: &str = "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page.";
+pub const NOTE_WORDS: &str = "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page.";
 
 /// A press on the header while a reply runs in the conversation.
-pub const REFUSE_RUNNING: &str = "Wait for Claude to finish, or press Stop, then change Memory.";
+pub const REFUSE_RUNNING: &str =
+    "Wait for Claude to finish, or press Stop, then change Context size.";
 /// A press to Everyday on a conversation already above Everyday, with Summarize off.
 pub const REFUSE_TOO_LONG: &str = "This conversation is too long for Everyday. Turn on Summarize automatically under Long conversations on the Workbench page, or keep Long.";
 
@@ -462,7 +463,7 @@ impl Header {
         self.offer().pick(said)
     }
 
-    /// The header's `choice`, named "Memory, Long (1M)".
+    /// The header's `choice`, named "Context size, Long (1M)".
     pub fn node(&self) -> Value {
         node(
             "choice",

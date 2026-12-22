@@ -22,7 +22,7 @@ const REVIEW: (u32, u32) = (1100, 1300);
 const NARROW: (u32, u32) = (730, 1700);
 
 const ENGINES_BOX: &str = "Memory for new conversations";
-const HEADER_BOX: &str = "Memory";
+const HEADER_BOX: &str = "Context size";
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!(

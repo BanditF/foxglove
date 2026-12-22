@@ -1,4 +1,4 @@
-//! Sending in a chat-only copy of a legacy conversation (#2123 L3e, slice e2), driven whole
+﻿//! Sending in a chat-only copy of a legacy conversation (#2123 L3e, slice e2), driven whole
 //! through the app: window-free and mock-only. The model's server is a fake that answers on a
 //! loopback port of this test (never LM Studio, never a real model); the local route's machine is
 //! a recorder (no server, no tool, no GPU); no helper program is installed. Scratch folders are
@@ -296,6 +296,14 @@ fn app(w: &World) -> Service {
 }
 
 fn app_limited(w: &World, limits: StreamLimits) -> Service {
+    app_made(w, limits, MODEL)
+}
+
+fn app_with_model(w: &World, model: &str) -> Service {
+    app_made(w, limits(), model)
+}
+
+fn app_made(w: &World, limits: StreamLimits, model: &str) -> Service {
     let mut spec = LocalSpec::shipped();
     spec.address = w.server.address.clone();
     let setup = Setup {
@@ -313,7 +321,7 @@ fn app_limited(w: &World, limits: StreamLimits) -> Service {
     };
     let mut a = Service::live(
         Store::open(&w.data).0,
-        Engine::claude_local(MODEL),
+        Engine::claude_local(model),
         "i1",
         setup,
     )
@@ -1482,6 +1490,39 @@ fn a_links_read_that_fails_after_a_send_holds_the_conversations_and_keeps_the_co
 }
 
 #[test]
+fn a_copy_whose_links_cant_be_read_but_reopens_never_loses_the_count_when_sent_in() {
+    use hideout_converse::convo::Recorder;
+    use hideout_workbench::layer::{Health, Pin};
+    let w = world("links2", Script::Complete(vec!["Fine.", "Again."]), true);
+    let k = marks();
+    let e = entry(&w, 1, "Open", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&open_step_lines(&k)))]);
+    let mut a = app(&w);
+    let cid = copy_it(&mut a, &e.id);
+    let layer_dir = a.layer().dir().to_path_buf();
+    let _ = page(&mut a, &cid);
+    let count = a.layer().chat(&cid).unwrap().graph().len() as u64;
+    say_and_wait(&mut a, &cid, "One");
+    drop(a);
+    // The links are gone; a fresh start reads none and opens the conversation with no link
+    // (copy: None): the count must be kept as it was, not written as none.
+    hideout_converse::import::clear_links_for_tests(&layer_dir).unwrap();
+    let mut b = app(&w);
+    let _ = page(&mut b, &cid);
+    assert_eq!(b.layer().health(), Health::Ok);
+    assert!(b.layer().chat(&cid).unwrap().copy.is_none());
+    say_and_wait(&mut b, &cid, "Two");
+    drop(b);
+    let metas = Recorder::new(&layer_dir, true).list_kept().unwrap();
+    let meta = metas.iter().find(|m| m.id == cid).expect("kept");
+    assert_eq!(
+        Pin::parse(meta.model.as_deref().unwrap()).imported,
+        Some(count)
+    );
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
 fn a_copy_that_begins_with_replies_sends_from_its_first_message_and_loses_no_text_of_the_user() {
     let w = world("lead", Script::Complete(vec!["Fine."]), true);
     let k = marks();
@@ -1508,5 +1549,46 @@ fn a_copy_that_begins_with_replies_sends_from_its_first_message_and_loses_no_tex
     assert_eq!(m[1].0, "user", "{m:?}");
     assert!(!req.body.contains(&k.reply1));
     assert!(req.body.contains(&k.user2) && req.body.contains(&k.reply2));
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[test]
+fn a_refused_send_in_a_copy_does_not_change_the_header_model() {
+    let w = world("refused", Script::Complete(vec!["Fine."]), true);
+    let k = marks();
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&finished_lines(&k)))]);
+    let mut a = app(&w);
+    let cid = copy_it(&mut a, &e.id);
+    let layer_dir = a.layer().dir().to_path_buf();
+    let t = page(&mut a, &cid);
+    let pinned = header_model(&t);
+    drop(a);
+    // How the copy is saved becomes unreadable: a send is refused (Saving unknown).
+    {
+        let db = layer_dir.join(hideout_converse::store::DB_FILE);
+        let mut bytes = std::fs::read(&db).unwrap();
+        let needle = b"standard";
+        let at = bytes
+            .windows(needle.len())
+            .rposition(|x| x == needle)
+            .expect("the scope is stored as text");
+        bytes[at..at + needle.len()].copy_from_slice(b"mystery!");
+        std::fs::write(&db, bytes).unwrap();
+    }
+    // This PC now answers with another model than the one the copy was made with.
+    let mut b = app_with_model(&w, "Another model");
+    let t = page(&mut b, &cid);
+    assert_eq!(header_model(&t), pinned);
+    let out = try_send(&mut b, &cid, "Hi");
+    assert!(
+        serde_json::to_string(&out)
+            .unwrap()
+            .contains(lw::UNKNOWN_HINT),
+        "{out:?}"
+    );
+    assert_eq!(w.server.requests().len(), 0);
+    let t = page(&mut b, &cid);
+    assert_eq!(header_model(&t), pinned, "a refused send changes nothing");
     let _ = std::fs::remove_dir_all(&w.root);
 }

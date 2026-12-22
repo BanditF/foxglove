@@ -192,7 +192,6 @@ impl Service {
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
         }
-        self.copy_model_now(id);
         let (unknown, running) = self
             .layer
             .chat(id)
@@ -210,6 +209,8 @@ impl Service {
                 return Err(refused(words::NOT_SAVED));
             }
         };
+        // Only a send that goes changes the header's model.
+        self.copy_model_now(id);
         self.layer_go(id, plan);
         self.list();
         Ok(json!({}))
@@ -230,11 +231,11 @@ impl Service {
         if self.layer.chat(id).is_some_and(layer::Chat::running) {
             return Err(refused(lw::BUSY));
         }
-        self.copy_model_now(id);
         let plan = self
             .layer
             .again(id)
             .map_err(|_| refused(words::NOT_RUNNING))?;
+        self.copy_model_now(id);
         self.layer_go(id, plan);
         self.list();
         Ok(json!({}))
