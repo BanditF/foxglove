@@ -287,6 +287,9 @@ fn tripwire_scenario() -> Scenario {
         resume: true,
         load: true,
         close: Some("ok".into()),
+        // Any session the helper is given leaves its transcript in the engine's config folder
+        // (`<root>\\engine-config`): a second tripwire for a launch, whatever it is asked.
+        keep_sessions: true,
         turns: vec![vec![Step::WriteFile {
             path: "tripwire.txt".into(),
             text: "the helper ran".into(),
@@ -575,6 +578,10 @@ fn replay_runs_nothing() {
         );
         assert_eq!(user_files(&w), files_before, "a replay wrote a file");
         assert!(!w.den.join("tripwire.txt").exists(), "the helper ran");
+        assert!(
+            !w.root.join("engine-config").exists(),
+            "an engine launch makes its config folder"
+        );
         assert!(!w.den.join(".claude").exists());
         // The guard is still open, still stopped once, cleared only where it was.
         assert_guards(&stored_guards(&w, &id));
@@ -622,6 +629,10 @@ fn a_guard_open_at_a_crash_comes_back_open_never_cleared_never_run() {
         drop(a);
         assert_eq!(user_files(&w), before);
         assert!(!w.den.join("tripwire.txt").exists());
+        assert!(
+            !w.root.join("engine-config").exists(),
+            "an engine launch makes its config folder"
+        );
     }
     // The attempt again (the helper starting the same step without a card) would stop the reply,
     // once: the verdict is data only.

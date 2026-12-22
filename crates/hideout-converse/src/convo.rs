@@ -57,6 +57,9 @@ pub struct Conversation {
     sent: Vec<SentRecord>,
     /// The unknown-outcome guard's facts (#2117, L4): inert data, never run.
     guards: GuardLog,
+    /// Stored guard rows this build could not read (an unknown kind or reason, no key). They are
+    /// left in the file; a clear it can't read does not clear.
+    guards_skipped: usize,
     /// True while every node and sent record so far is in the store.
     durable: bool,
 }
@@ -78,6 +81,11 @@ impl Conversation {
     /// anything.
     pub fn guards(&self) -> &GuardLog {
         &self.guards
+    }
+    /// Some saved guard rows were not understood (and were left as they are). The chat's text is
+    /// unaffected, and a clear that was not understood leaves its guard open.
+    pub fn guards_unread(&self) -> bool {
+        self.guards_skipped > 0
     }
     /// Whether this conversation's content is being kept in the store.
     pub fn is_durable(&self) -> bool {
@@ -133,6 +141,7 @@ impl Recorder {
             graph: Graph::new(),
             sent: Vec::new(),
             guards: GuardLog::new(),
+            guards_skipped: 0,
             durable: false,
         };
         if self.capture && self.dir.join(DB_FILE).exists() && self.store()?.is_tombstoned(id)? {
@@ -309,6 +318,37 @@ impl Recorder {
         )
     }
 
+    /// Import guard records in order (L3e): `Open`s first, then `Clear`s, then `Unasked` and the
+    /// stops they name. Idempotent (a second import changes nothing), and tolerant: a record that
+    /// can't apply (a stop or clear for a guard never opened) is skipped and counted, and the
+    /// rest still goes in. One transaction. Nothing is run; follows the scope like every write.
+    pub fn import_guard_records(
+        &mut self,
+        c: &mut Conversation,
+        records: Vec<Record>,
+    ) -> Result<crate::guard::Imported, StoreError> {
+        if self.capture && self.dir.join(DB_FILE).exists() && self.store()?.is_tombstoned(&c.id)? {
+            return Err(StoreError::Tombstoned(c.id.clone()));
+        }
+        let mut next = c.guards.clone();
+        let (fresh, counts) = next.import(records);
+        if fresh.is_empty() {
+            return Ok(counts);
+        }
+        if self.may_write(c) {
+            let store = self.store()?;
+            let tx = store.connection().unchecked_transaction()?;
+            for r in &fresh {
+                Self::insert_guard(&tx, &c.id, r)?;
+            }
+            tx.commit()?;
+        } else {
+            c.durable = false;
+        }
+        c.guards = next;
+        Ok(counts)
+    }
+
     fn record_guards(
         &mut self,
         c: &mut Conversation,
@@ -458,7 +498,7 @@ impl Recorder {
         };
         if c.graph.len() != count("events")?
             || c.sent.len() != count("sent_turns")?
-            || c.guards.len() != count("guard_events")?
+            || c.guards.len() + c.guards_skipped != count("guard_events")?
         {
             return blocked("unsaved turns");
         }
@@ -638,6 +678,7 @@ impl Recorder {
             });
         }
         let mut guards = Vec::new();
+        let mut guards_skipped = 0usize;
         let mut gstmt = conn.prepare(
             "SELECT kind, key, turn, class, target, detail, why, back, name FROM guard_events
              WHERE conversation_id = ?1 ORDER BY seq",
@@ -657,33 +698,30 @@ impl Recorder {
         })?;
         for row in grows {
             let (kind, key, turn, class, target, detail, why, back, name) = row?;
-            let need = |v: Option<String>| {
-                v.ok_or_else(|| StoreError::Corrupt(format!("guard record {kind:?} has no key")))
-            };
-            guards.push(match kind.as_str() {
-                "open" => Record::Open {
-                    key: need(key)?,
+            // A row this build can't read is skipped and counted, never an error: it must not
+            // make the chat unopenable. A clear with an unknown reason is skipped too, so the
+            // guard stays open (fail closed).
+            let rec = match (kind.as_str(), key) {
+                ("open", Some(key)) => Some(Record::Open {
+                    key,
                     turn: turn.map(|t| t as u64),
                     class: class.unwrap_or_default(),
                     target: target.unwrap_or_default(),
                     detail: detail.unwrap_or_default(),
-                },
-                "clear" => Record::Clear {
-                    key: need(key)?,
-                    why: why
-                        .as_deref()
-                        .and_then(ClearWhy::parse)
-                        .ok_or_else(|| StoreError::Corrupt("unknown guard clear reason".into()))?,
-                },
-                "unasked" => Record::Unasked { tool: need(key)? },
-                "stopped_guard" => Record::StoppedGuard { key: need(key)? },
-                "mode_back" => Record::ModeBack { back, name },
-                other => {
-                    return Err(StoreError::Corrupt(format!(
-                        "unknown guard record {other:?}"
-                    )))
-                }
-            });
+                }),
+                ("clear", Some(key)) => why
+                    .as_deref()
+                    .and_then(ClearWhy::parse)
+                    .map(|why| Record::Clear { key, why }),
+                ("unasked", Some(tool)) => Some(Record::Unasked { tool }),
+                ("stopped_guard", Some(key)) => Some(Record::StoppedGuard { key }),
+                ("mode_back", _) => Some(Record::ModeBack { back, name }),
+                _ => None,
+            };
+            match rec {
+                Some(r) => guards.push(r),
+                None => guards_skipped += 1,
+            }
         }
         let guards = GuardLog::from_stored(guards);
         let durable = scope.captures();
@@ -693,6 +731,7 @@ impl Recorder {
             graph,
             sent,
             guards,
+            guards_skipped,
             durable,
         }))
     }
@@ -1521,6 +1560,119 @@ mod tests {
             r.resolve_scope(&mut c, Scope::HistoryOnly),
             Err(StoreError::ScopeBlocked(_))
         ));
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The legacy file's shape: t1 opened, answered (`guard_clear`), and a later `unasked` still
+    /// names it; t2 is stopped but its step was never a guard; the one `guard` line left standing is its single ModeBack (a later `mode` line would have
+    /// cancelled it, and then none is sent).
+    fn legacy_shaped() -> Vec<Record> {
+        vec![
+            open_rec("t1", Some(0)),
+            open_rec("t3", Some(0)),
+            Record::Clear {
+                key: "t1".into(),
+                why: ClearWhy::Answered,
+            },
+            Record::ModeBack {
+                back: Some("acceptEdits".into()),
+                name: None,
+            },
+            Record::Unasked { tool: "t7".into() },
+            Record::StoppedGuard { key: "t1".into() },
+            Record::StoppedGuard { key: "t2".into() },
+        ]
+    }
+
+    #[test]
+    fn import_is_idempotent_tolerant_and_keeps_the_rest() {
+        let dir = scratch("guard-import");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = marked(&mut r, "g1");
+        let n = r.import_guard_records(&mut c, legacy_shaped()).unwrap();
+        // Only the stop for t2 (never opened) is skipped; the stop naming the cleared t1 is kept.
+        assert_eq!((n.added, n.repeats, n.skipped), (6, 0, 1));
+        let g = c.guards();
+        assert!(!g.is_open("t1") && g.is_stopped("t1"));
+        assert!(g.is_open("t3"));
+        assert_eq!(
+            g.mode_back().map(|(b, _)| b.as_deref()),
+            Some(Some("acceptEdits"))
+        );
+        // Re-import: nothing changes, in memory or in the file.
+        let rows = |r: &mut Recorder| -> i64 {
+            r.store()
+                .unwrap()
+                .connection()
+                .query_row("SELECT count(*) FROM guard_events", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = rows(&mut r);
+        let again = r.import_guard_records(&mut c, legacy_shaped()).unwrap();
+        assert_eq!((again.added, again.skipped), (0, 1));
+        assert_eq!(rows(&mut r), before);
+        assert_eq!(r.load("g1").unwrap().unwrap().guards(), c.guards());
+        // The strict API still refuses the orphan stop.
+        assert!(r
+            .record_guard(&mut c, Record::StoppedGuard { key: "t2".into() })
+            .is_err());
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_guard_row_never_makes_the_chat_unopenable() {
+        let dir = scratch("guard-bad-rows");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = marked(&mut r, "g1");
+        r.record_guard(&mut c, open_rec("t1", Some(0))).unwrap();
+        r.record_guard(&mut c, open_rec("t2", None)).unwrap();
+        r.clear_guard(&mut c, "t2", ClearWhy::Done).unwrap();
+        {
+            let conn = r.store().unwrap().connection();
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+                .unwrap();
+            for sql in [
+                // A clear whose reason this build does not know: it must not clear.
+                "INSERT INTO guard_events (conversation_id, kind, key, why) VALUES ('g1', 'clear', 't1', 'later')",
+                // A kind from some later build, and a row with no key.
+                "INSERT INTO guard_events (conversation_id, kind, key) VALUES ('g1', 'rerun', 't1')",
+                "INSERT INTO guard_events (conversation_id, kind) VALUES ('g1', 'stopped_guard')",
+            ] {
+                conn.execute(sql, []).unwrap();
+            }
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF")
+                .unwrap();
+        }
+        let l = r.load("g1").unwrap().unwrap();
+        assert!(l.guards_unread());
+        assert!(
+            l.guards().is_open("t1"),
+            "an unreadable clear leaves it open"
+        );
+        assert!(!l.guards().is_open("t2"));
+        assert_eq!(l.graph().len(), 2, "the text is all there");
+        // A saved chat with unread rows can still be rescoped (they are in the file, not unsaved).
+        let mut l = l;
+        r.resolve_scope(&mut l, Scope::HistoryOnly).unwrap();
+        assert!(!c.guards_unread());
+        drop(r);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mode_back_is_idempotent_in_the_store() {
+        let dir = scratch("guard-modeback");
+        let mut r = Recorder::new(&dir, true);
+        let mut c = marked(&mut r, "g1");
+        let m = Record::ModeBack {
+            back: Some("a".into()),
+            name: Some("A".into()),
+        };
+        assert!(r.record_guard(&mut c, m.clone()).unwrap());
+        assert!(!r.record_guard(&mut c, m).unwrap());
+        assert_eq!(c.guards().len(), 1);
         drop(r);
         std::fs::remove_dir_all(&dir).unwrap();
     }

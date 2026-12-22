@@ -144,6 +144,14 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// What an import did: records added, repeats that changed nothing, records that could not apply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Imported {
+    pub added: usize,
+    pub repeats: usize,
+    pub skipped: usize,
+}
+
 /// The records of one conversation, in the order they were appended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GuardLog {
@@ -167,16 +175,20 @@ impl GuardLog {
         self.records.is_empty()
     }
 
-    fn opened(&self, key: &str) -> bool {
+    /// Position of the first `Open` for `key`. The fold is by position (the store's `seq`
+    /// order): a record only counts for a guard when it comes after that guard's `Open`.
+    fn first_open(&self, key: &str) -> Option<usize> {
         self.records
             .iter()
-            .any(|r| matches!(r, Record::Open { key: k, .. } if k == key))
+            .position(|r| matches!(r, Record::Open { key: k, .. } if k == key))
+    }
+
+    fn opened(&self, key: &str) -> bool {
+        self.first_open(key).is_some()
     }
 
     fn cleared(&self, key: &str) -> bool {
-        self.records
-            .iter()
-            .any(|r| matches!(r, Record::Clear { key: k, .. } if k == key))
+        self.cleared_why(key).is_some()
     }
 
     /// Whether `r` would change anything: a repeat of what is already recorded does not
@@ -214,7 +226,8 @@ impl GuardLog {
                 }
                 Ok(!self.unasked_tools().any(|t| t == tool))
             }
-            Record::ModeBack { .. } => Ok(true),
+            // The same payload as the latest one changes nothing (so a re-import is a no-op).
+            Record::ModeBack { back, name } => Ok(self.mode_back() != Some((back, name))),
         }
     }
 
@@ -227,6 +240,23 @@ impl GuardLog {
         Ok(true)
     }
 
+    /// Add `records` in order, the way an importer sends them: a repeat changes nothing, and a
+    /// record that can't apply (a clear or stop for a guard never opened, no key) is skipped and
+    /// counted, never aborting the rest. Returns what was added and the counts.
+    pub fn import(&mut self, records: Vec<Record>) -> (Vec<Record>, Imported) {
+        let mut added = Vec::new();
+        let mut n = Imported::default();
+        for r in records {
+            match self.push(r.clone()) {
+                Ok(true) => added.push(r),
+                Ok(false) => n.repeats += 1,
+                Err(_) => n.skipped += 1,
+            }
+        }
+        n.added = added.len();
+        (added, n)
+    }
+
     /// Rebuild from stored rows, as written: they are facts already, so nothing is dropped or
     /// reordered. (A clear for a key never opened closes nothing: `is_open` needs both.)
     pub fn from_stored(records: Vec<Record>) -> GuardLog {
@@ -236,15 +266,16 @@ impl GuardLog {
     /// The guards that are open now, oldest first.
     pub fn open(&self) -> Vec<OpenGuard> {
         let mut out: Vec<OpenGuard> = Vec::new();
-        for r in &self.records {
-            match r {
-                Record::Open {
-                    key,
-                    turn,
-                    class,
-                    target,
-                    detail,
-                } if !out.iter().any(|g| &g.key == key) && !self.cleared(key) => {
+        for (at, r) in self.records.iter().enumerate() {
+            if let Record::Open {
+                key,
+                turn,
+                class,
+                target,
+                detail,
+            } = r
+            {
+                if self.first_open(key) == Some(at) && !self.cleared(key) {
                     out.push(OpenGuard {
                         key: key.clone(),
                         turn: *turn,
@@ -253,7 +284,6 @@ impl GuardLog {
                         detail: detail.clone(),
                     });
                 }
-                _ => {}
             }
         }
         out
@@ -263,19 +293,22 @@ impl GuardLog {
         self.opened(key) && !self.cleared(key)
     }
 
-    /// Why guard `key` was cleared, when it was.
+    /// Why guard `key` was cleared, when it was: by a `Clear` that comes after its `Open`.
     pub fn cleared_why(&self, key: &str) -> Option<ClearWhy> {
-        self.records.iter().find_map(|r| match r {
+        let from = self.first_open(key)?;
+        self.records[from..].iter().find_map(|r| match r {
             Record::Clear { key: k, why } if k == key => Some(*why),
             _ => None,
         })
     }
 
-    /// Whether guard `key` has used its one stop.
+    /// Whether guard `key` has used its one stop (a `StoppedGuard` after its `Open`).
     pub fn is_stopped(&self, key: &str) -> bool {
-        self.records
-            .iter()
-            .any(|r| matches!(r, Record::StoppedGuard { key: k } if k == key))
+        self.first_open(key).is_some_and(|from| {
+            self.records[from..]
+                .iter()
+                .any(|r| matches!(r, Record::StoppedGuard { key: k } if k == key))
+        })
     }
 
     /// The steps Hideout stopped a reply for.
@@ -424,22 +457,77 @@ mod tests {
         assert_eq!(ClearWhy::parse("later"), None);
     }
 
-    /// The module that holds the guard state starts nothing, opens no connection and writes no
-    /// file: it has no way to run a step, so reading it back cannot repeat one.
+    /// The module that holds the guard state has no way to run a step: its `use` lines are an
+    /// allowlist (one crate-local type), and the only `std::` path it names is `std::fmt`.
     #[test]
     fn this_module_has_no_way_to_run_anything() {
         let src = include_str!("guard.rs");
         let body = src.split("#[cfg(test)]").next().unwrap();
-        for banned in [
-            "std::process",
-            "Command",
-            "std::net",
-            "TcpStream",
-            "std::fs",
-            "std::thread",
-            "File::",
-        ] {
-            assert!(!body.contains(banned), "guard.rs uses {banned}");
+        let allowed = ["use crate::graph::NodeId;"];
+        for line in body.lines().map(str::trim) {
+            if line.starts_with("//") {
+                continue;
+            }
+            if line.starts_with("use ") || line.starts_with("pub use ") || line.contains(" use ") {
+                assert!(allowed.contains(&line), "unlisted import: {line}");
+            }
         }
+        for at in body.match_indices("std::").map(|(i, _)| i) {
+            let rest = &body[at..];
+            let line_start = body[..at].rfind('\n').map_or(0, |n| n + 1);
+            if body[line_start..at].trim_start().starts_with("//") {
+                continue;
+            }
+            assert!(rest.starts_with("std::fmt::"), "std path: {}", &rest[..20]);
+        }
+        for banned in [
+            "unsafe",
+            "extern ",
+            "include",
+            "macro_rules",
+            "rusqlite",
+            "crate::store",
+            "core::",
+            "#[path",
+        ] {
+            let code: String = body
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!code.contains(banned), "guard.rs uses {banned}");
+        }
+    }
+
+    #[test]
+    fn the_fold_is_by_position_a_clear_before_its_open_closes_nothing() {
+        let g = GuardLog::from_stored(vec![
+            Record::Clear {
+                key: "t1".into(),
+                why: ClearWhy::Done,
+            },
+            Record::StoppedGuard { key: "t1".into() },
+            open("t1"),
+        ]);
+        assert!(g.is_open("t1"));
+        assert!(!g.is_stopped("t1"));
+        assert_eq!(g.cleared_why("t1"), None);
+        assert_eq!(g.open().len(), 1);
+    }
+
+    #[test]
+    fn mode_back_with_the_latest_payload_is_a_no_op() {
+        let mut g = GuardLog::new();
+        let m = |b: Option<&str>| Record::ModeBack {
+            back: b.map(Into::into),
+            name: None,
+        };
+        assert!(g.push(m(Some("a"))).unwrap());
+        assert!(!g.push(m(Some("a"))).unwrap());
+        // A later `mode` line in the legacy file cancels the back: an importer sends None.
+        assert!(g.push(m(None)).unwrap());
+        assert!(!g.push(m(None)).unwrap());
+        assert!(g.push(m(Some("a"))).unwrap());
+        assert_eq!(g.len(), 3);
     }
 }
