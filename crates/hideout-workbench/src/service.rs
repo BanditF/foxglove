@@ -3754,6 +3754,7 @@ impl Service {
             }
             Input::HubLog(line) => self.out.push(Out::Log(line)),
             Input::Forgot { id, result } => self.forgot(&id, result),
+            Input::Purged { purge, result } => self.layer_purged(purge, result),
             Input::Closed {
                 id,
                 session,

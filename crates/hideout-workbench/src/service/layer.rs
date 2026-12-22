@@ -408,19 +408,21 @@ impl Service {
     }
 
     /// Delete forever on a chat-only conversation (the hub's confirm was pressed): the
-    /// tombstone first, so it leaves the list at once, then the purge.
+    /// tombstone first, so it leaves the list at once, then the purge, off this thread, with the
+    /// plan's progress line until it ends.
     pub(super) fn layer_delete(&mut self, id: &str) -> Result<Value, RpcError> {
         let title = self.layer_title_any(id);
         self.layer.ensure_read();
-        match self.layer.delete(id) {
-            Deleted::Done(t) => {
+        match self.layer.delete_begin(id) {
+            layer::Begun::Done(t) => {
                 self.delete_status = Some((words::deleted(&shown(&t, TITLE_CHARS)), "neutral"));
             }
-            Deleted::Owed(_) => {
-                self.delete_status = None;
+            layer::Begun::Purge(p) => {
+                self.delete_status = Some((lw::deleting(&title), "neutral"));
+                self.launch_purge(p);
             }
-            Deleted::Failed => return Err(refused(lw::DELETE_FAILED)),
-            Deleted::Unknown => {
+            layer::Begun::Failed => return Err(refused(lw::DELETE_FAILED)),
+            layer::Begun::Unknown => {
                 self.delete_status = Some((words::deleted(&title), "neutral"));
             }
         }
@@ -432,11 +434,59 @@ impl Service {
         if let (false, Some(role)) = (counted, started) {
             self.start_roles.insert(id.to_string(), role);
         }
+        // Its start or reply no longer holds the model: a swap waiting on it reads that now.
+        self.sync_holds();
         self.forget_page(id);
         self.layer_notes.remove(id);
         self.gone(id);
         self.page_changed();
         Ok(json!({}))
+    }
+
+    /// Runs a purge on its own thread (its own connection, the loop's stays idle); the end comes
+    /// back as [`Input::Purged`]. With no thread to run it, it runs here.
+    fn launch_purge(&mut self, p: layer::Purge) {
+        let (tx, job) = (self.tx.clone(), p.clone());
+        let started = live::background("workbench-purge", move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                .unwrap_or_else(|_| {
+                    Err(hideout_converse::store::StoreError::Corrupt(
+                        "the purge stopped".into(),
+                    ))
+                });
+            let _ = tx.send(Input::Purged { purge: job, result });
+        });
+        if !started {
+            let result = p.run();
+            self.layer_purged(p, result);
+        }
+    }
+
+    /// A purge ended: gone, or kept and owed (its line and Try again are on the page).
+    pub(super) fn layer_purged(
+        &mut self,
+        p: layer::Purge,
+        result: Result<(), hideout_converse::store::StoreError>,
+    ) {
+        let title = |t: &str| {
+            let t = shown(t.lines().next().unwrap_or_default(), TITLE_CHARS);
+            if t.is_empty() {
+                words::NEW.to_string()
+            } else {
+                t
+            }
+        };
+        match self.layer.purged(&p, result) {
+            Deleted::Done(t) if p.retry => {
+                self.delete_status = Some((lw::removed(&title(&t)), "neutral"));
+            }
+            Deleted::Done(t) => {
+                self.delete_status = Some((words::deleted(&title(&t)), "neutral"));
+            }
+            Deleted::Owed(_) => self.delete_status = None,
+            _ => {}
+        }
+        self.page_changed();
     }
 
     fn layer_title_any(&self, id: &str) -> String {
@@ -451,17 +501,14 @@ impl Service {
         }
     }
 
-    /// Try again, on a conversation deleted whose saved messages are still on this PC.
+    /// Try again, on a conversation deleted whose saved messages are still on this PC: the purge
+    /// runs off this thread and the line says "Removing…" until it ends.
     pub(super) fn layer_try_again(&mut self, node: &str) -> Result<Value, RpcError> {
         let Some(id) = page::owed_of(node).map(str::to_string) else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         };
-        match self.layer.retry(&id) {
-            Deleted::Done(t) => {
-                self.delete_status = Some((lw::removed(&shown(&t, TITLE_CHARS)), "neutral"));
-            }
-            Deleted::Owed(_) => self.delete_status = None,
-            _ => {}
+        if let Some(p) = self.layer.retry_begin(&id) {
+            self.launch_purge(p);
         }
         self.page_changed();
         Ok(json!({}))
@@ -469,7 +516,7 @@ impl Service {
 
     /// The Workbench page's lines for saved messages still owed a purge.
     pub(super) fn layer_lines(&self) -> Vec<Value> {
-        page::owed_rows(self.layer.owed(), None)
+        page::owed_rows(self.layer.owed(), self.layer.retrying())
     }
 
     /// Gaming mode or the reservation began: the replies that run end, and Retry waits for it.

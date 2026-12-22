@@ -114,6 +114,12 @@ pub enum Input {
         id: String,
         result: Result<(), crate::delete::Kept>,
     },
+    /// (#2151) A chat-only conversation's purge (a delete's second step, or a Try again) ended,
+    /// off the loop thread.
+    Purged {
+        purge: crate::layer::Purge,
+        result: Result<(), hideout_converse::store::StoreError>,
+    },
     /// (A3 S5) One of `id`'s engines ended, off the loop (`released`: every process of it).
     Closed {
         id: String,
