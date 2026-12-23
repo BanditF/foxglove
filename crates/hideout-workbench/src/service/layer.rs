@@ -426,12 +426,17 @@ impl Service {
                 self.layer.newer_facts(),
                 self.layer.health(),
             );
+            let seen = before.0.iter().find(|r| r.id == id).cloned();
             let dropped = self.layer.refresh_read_only();
             // Pages open for conversations the file no longer lists close (the one being opened
-            // is answered below).
-            for g in dropped.iter().filter(|g| g.as_str() != id) {
+            // is answered below), and nothing about them is kept.
+            for g in &dropped {
                 self.visible.remove(g);
-                self.gone(g);
+                self.sent_at.remove(g);
+                self.held.remove(g);
+                if g != id {
+                    self.gone(g);
+                }
             }
             let after = (
                 self.layer.rows(),
@@ -441,6 +446,33 @@ impl Service {
             if before != after {
                 self.list();
                 self.page_changed();
+            }
+            // The file is refused or broken now: it is no longer read here, so the conversation
+            // being opened isn't "gone", it can't be shown. Say why instead of "It's gone".
+            if !self.layer.is_read_only()
+                && matches!(
+                    self.layer.health(),
+                    layer::Health::Newer | layer::Health::Broken
+                )
+            {
+                let why = if self.layer.health() == layer::Health::Newer {
+                    layer::PageWhy::Parts
+                } else {
+                    layer::PageWhy::Busy
+                };
+                let folder = seen.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
+                let title = seen.as_ref().map_or(String::new(), |r| {
+                    shown(r.title.lines().next().unwrap_or_default(), TITLE_CHARS)
+                });
+                return Ok(ChildOpened {
+                    child: None,
+                    title: if title.is_empty() {
+                        words::NEW.into()
+                    } else {
+                        title
+                    },
+                    tree: page::refused_tree(&folder, why),
+                });
             }
         }
         self.layer.reload(id);

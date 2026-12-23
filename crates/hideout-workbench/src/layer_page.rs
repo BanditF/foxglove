@@ -73,6 +73,9 @@ pub mod words {
     /// older versions don't show chat-only conversations, which this one does or says it can't).
     pub const SWITCH_NOTE_NEWER: &str =
         "The switch takes effect once Hideout is updated. The originals are never changed.";
+    /// Engines' note while the file couldn't be read: new conversations don't use it then, so no
+    /// "next new conversation" promise.
+    pub const SWITCH_NOTE_BROKEN: &str = "The originals are never changed.";
     /// A copy whose link to its original can't be read is shown as an ordinary conversation.
     pub const LEFT_OUT_LINKS: &str = "Some chat-only copies can't be matched to their originals by this version of Hideout, so they show as ordinary conversations. Update Hideout to see them as copies.";
     /// The last message is the user's and the newer file keeps no reply and no cut for it (the
@@ -635,6 +638,8 @@ pub fn switch_rows_with(on: bool, health: Health, facts: NewerFacts) -> Vec<Valu
         Health::Newer | Health::ReadOnly | Health::NewerUnreadable
     ) {
         words::SWITCH_NOTE_NEWER
+    } else if health == Health::Broken {
+        words::SWITCH_NOTE_BROKEN
     } else {
         words::SWITCH_NOTE
     };
@@ -1318,6 +1323,7 @@ mod tests {
             LEFT_OUT,
             CUT_OFF_RO,
             SWITCH_NOTE_NEWER,
+            SWITCH_NOTE_BROKEN,
             LEFT_OUT_LINKS,
             NO_REPLY_RO,
             RESTART_RO,
@@ -1699,16 +1705,14 @@ mod tests {
                 let newer = !matches!(health, Health::Broken);
                 // New conversations don't use the layer in these states (it needs a readable,
                 // current file), so "applies to the next new conversation" would be false.
-                assert_eq!(
-                    note.contains("next new conversation"),
-                    !newer,
+                assert!(
+                    !note.contains("next new conversation"),
                     "{health:?}: {note}"
                 );
-                assert_eq!(
-                    note.contains("Older versions"),
-                    !newer,
-                    "{health:?}: {note}"
-                );
+                assert!(!note.contains("Older versions"), "{health:?}: {note}");
+                if !newer {
+                    assert_eq!(note, words::SWITCH_NOTE_BROKEN);
+                }
             }
         }
         assert!(!words::NEWER.contains("read them here"));

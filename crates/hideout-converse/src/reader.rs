@@ -215,17 +215,43 @@ impl From<StoreError> for ReadError {
     }
 }
 
+/// A code that says "not now, later may work": a lock, a held file, a log that can't be opened,
+/// and what SQLite answers while another writer starts or recovers the log (protocol, a read-only
+/// recovery or a log that can't be initialised yet). Corruption and "not a database" are not.
+fn transient(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode as C;
+    let Some(code) = e.sqlite_error_code() else {
+        return false;
+    };
+    match code {
+        C::DatabaseBusy | C::DatabaseLocked | C::CannotOpen | C::SystemIoFailure => true,
+        C::FileLockingProtocolFailed => true,
+        // SQLITE_READONLY_RECOVERY (264) and SQLITE_READONLY_CANTINIT (1288).
+        C::ReadOnly => matches!(e.sqlite_error().map(|x| x.extended_code), Some(264 | 1288)),
+        _ => false,
+    }
+}
+
+/// Whether a failure to read through the store is the "not now" class (see [`transient`], or an
+/// I/O wait), as opposed to a file that reads and is wrong.
+pub fn lock_class(e: &StoreError) -> bool {
+    match e {
+        StoreError::Sqlite(e) => transient(e),
+        StoreError::Io(e) => matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+        _ => false,
+    }
+}
+
 impl From<rusqlite::Error> for ReadError {
     fn from(e: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode as C;
-        match e.sqlite_error_code() {
-            // A lock, a held file, a log that can't be opened: later may work. Only the class is
-            // kept: the message names the file.
-            Some(
-                code @ (C::DatabaseBusy | C::DatabaseLocked | C::CannotOpen | C::SystemIoFailure),
-            ) => ReadError::Unreadable(format!("{code:?}")),
-            _ => ReadError::Sqlite(scrub(&e.to_string())),
+        if transient(&e) {
+            // Only the class is kept: the message names the file.
+            return ReadError::Unreadable(format!("{:?}", e.sqlite_error_code()));
         }
+        ReadError::Sqlite(scrub(&e.to_string()))
     }
 }
 
@@ -1090,6 +1116,47 @@ mod tests {
     /// What the main file alone says when the usual read failed: a newer row is "newer"; a log
     /// with data beside a main file that doesn't say so is "log held" (the bump may be only in the
     /// log, which `immutable=1` doesn't read); anything else is plain. No byte changes, no file.
+    /// Codes SQLite answers while a newer writer starts or recovers its log are "not now" (the
+    /// old list stays, the page says it can't be read now); corruption is not.
+    #[test]
+    fn transient_codes_are_unreadable_now_and_corruption_is_not() {
+        let err = |code, ext| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code: ext,
+                },
+                None,
+            )
+        };
+        use rusqlite::ErrorCode as C;
+        for (c, x) in [
+            (C::DatabaseBusy, 5),
+            (C::DatabaseLocked, 6),
+            (C::CannotOpen, 14),
+            (C::SystemIoFailure, 10),
+            (C::FileLockingProtocolFailed, 15),
+            (C::ReadOnly, 264),
+            (C::ReadOnly, 1288),
+        ] {
+            let e: ReadError = err(c, x).into();
+            assert!(matches!(e, ReadError::Unreadable(_)), "{c:?}/{x}: {e:?}");
+            assert!(lock_class(&StoreError::Sqlite(err(c, x))));
+        }
+        for (c, x) in [
+            (C::DatabaseCorrupt, 11),
+            (C::NotADatabase, 26),
+            (C::ReadOnly, 8),
+        ] {
+            let e: ReadError = err(c, x).into();
+            assert!(matches!(e, ReadError::Sqlite(_)), "{c:?}/{x}: {e:?}");
+            assert!(!lock_class(&StoreError::Sqlite(err(c, x))));
+        }
+        assert!(lock_class(&StoreError::Io(io::ErrorKind::TimedOut.into())));
+        assert!(!lock_class(&StoreError::Io(io::ErrorKind::NotFound.into())));
+        assert!(!lock_class(&StoreError::ForeignDatabase));
+    }
+
     #[test]
     fn main_file_state_tells_newer_from_log_held_from_plain() {
         // Newer in the main file itself.

@@ -1159,7 +1159,14 @@ fn a_floor_raised_after_the_first_read_is_adopted_not_kept_as_read_only() {
             json!({"panel": format!("{PANEL}.{}", cid(1))}),
         ),
     );
-    assert!(answer_of(&out).get("error").is_some(), "{out:?}");
+    // The conversation being opened exists: it can't be shown now, which is not "It's gone".
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    let tree = &answer_of(&out)["result"]["tree"];
+    assert_eq!(text_of(find(tree, "wb-newer-cant").unwrap()), lw::PAGE_CANT);
+    assert!(!out
+        .iter()
+        .any(|m| m["method"] == "ui.child.gone"
+            && m["params"]["panel"] == format!("{PANEL}.{}", cid(1))));
     assert_eq!(a.layer().health(), Health::Newer);
     assert!(
         a.layer().rows().is_empty(),

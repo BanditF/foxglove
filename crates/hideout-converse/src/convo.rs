@@ -135,6 +135,12 @@ impl Recorder {
         self.store.as_ref().expect("opened first")
     }
 
+    /// Whether the store is open: it was opened by `Store::open`, which refused a newer file, so
+    /// the file is one this build wrote (or an older build's).
+    pub fn store_open(&self) -> bool {
+        self.store.is_some()
+    }
+
     fn store(&mut self) -> Result<&Store, StoreError> {
         if self.store.is_none() {
             self.store = Some(Store::open(&self.dir)?);

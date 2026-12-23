@@ -1334,24 +1334,27 @@ impl Layer {
             Err(StoreError::NewerSchema { .. }) => self.read_newer(),
             Err(e) => {
                 log::warn!("workbench: the chat-only conversations couldn't be read: {e}");
-                // The version peek can fail on a held log before it can say "newer". The main
-                // file's own version row may still say so (versions only go up): then it is a
-                // newer Hideout's file that can't be read right now, not a broken one.
-                match Reader::new(&self.dir).main_file_state() {
-                    MainFile::Newer => {
-                        self.read_newer();
-                        return;
+                // An open store means `Store::open` already read the version and it was ours
+                // (or older): then this is only a failure, never "a newer Hideout's file".
+                if !self.rec.store_open() {
+                    // The version peek can fail on a held log before it can say "newer". The main
+                    // file's own version row may still say so (versions only go up).
+                    match Reader::new(&self.dir).main_file_state() {
+                        MainFile::Newer => {
+                            self.read_newer();
+                            return;
+                        }
+                        // A lock-class failure, a log with data, and a main file that doesn't
+                        // say "newer": the bump may be only in the log, so this is not known to
+                        // be broken.
+                        MainFile::LogHeld if hideout_converse::reader::lock_class(&e) => {
+                            self.metas.clear();
+                            self.links.clear();
+                            self.health = Health::NewerUnreadable;
+                            return;
+                        }
+                        _ => {}
                     }
-                    // A log is held and the main file's own version row doesn't say "newer": the
-                    // newer part may be only in the log. A file we can't read to the end behind
-                    // a held log is not a broken one.
-                    MainFile::LogHeld => {
-                        self.metas.clear();
-                        self.links.clear();
-                        self.health = Health::NewerUnreadable;
-                        return;
-                    }
-                    MainFile::Plain => {}
                 }
                 self.metas.clear();
                 self.links.clear();
@@ -2820,6 +2823,25 @@ mod tests {
                 used: Some(10),
             }),
         );
+    }
+
+    /// Our own file with a log that has data (our store holds it open), and a read that fails
+    /// for a reason that is not a lock: it is broken, never "saved by a newer Hideout".
+    #[test]
+    fn a_failure_on_our_own_file_with_a_live_log_is_broken_not_newer() {
+        let d = dir("own-log-fail");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        answer(&mut l, "a1", "m", "hi");
+        // The store stays open (it verified the version as ours), whatever the log holds.
+        assert!(l.rec.store_open());
+        hideout_converse::import::edit_file_for_tests(
+            &d.join("converse"),
+            "ALTER TABLE conv_meta RENAME TO conv_meta_gone;",
+        )
+        .unwrap();
+        l.read();
+        assert_eq!(l.health(), Health::Broken);
     }
 
     #[test]
