@@ -810,3 +810,83 @@ fn an_edit_outside_the_folder_gets_no_copy_and_is_never_written() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed\n");
     a.shutdown();
 }
+
+/// Every `value` and `text` the page's tree says, by node id.
+fn says(n: &Value, out: &mut Vec<(String, String)>) {
+    for k in ["value", "text"] {
+        if let Some(s) = n["props"][k].as_str() {
+            out.push((
+                n["id"].as_str().unwrap_or_default().to_string(),
+                s.to_string(),
+            ));
+        }
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        says(c, out);
+    }
+}
+
+/// The step's line in the last tree the hub was sent for the page (not the app's own copy).
+fn sent_line(out: &[Value]) -> Option<String> {
+    let set = out.iter().rev().find(|m| m["method"] == "ui.child.set")?;
+    let mut all = Vec::new();
+    says(&set["params"]["tree"], &mut all);
+    all.into_iter()
+        .find(|(id, _)| id.ends_with("-u-line"))
+        .map(|(_, t)| t)
+}
+
+/// (#1854) What the hub is sent after Undo and Redo, not only what the app holds: the step's
+/// line and its buttons change at once, or, when the page was sent a moment ago, at the wake
+/// the app asked for (`next_wake`), and the status line never says anything but the engine's
+/// own state meanwhile.
+#[test]
+fn the_page_the_hub_is_sent_follows_undo_even_when_held_by_the_patch_rate() {
+    let w = world("sentpage");
+    let f = w.den.join("hello.txt");
+    std::fs::write(&f, "hello\nworld\n").unwrap();
+    let sc = scenario(vec![vec![
+        ask("t-edit", &f, Some("world"), "there"),
+        write("hello.txt", "hello\nthere\n"),
+        done("t-edit"),
+    ]]);
+    let mut a = app(&w, "sc", &sc, None);
+    let id = send_new(&mut a, &w, "Change world to there");
+    until(&mut a, "the card", |a| waiting(a, &id));
+    hub(&mut a, event(&id, "t0-0-o0", "click", Value::Null));
+    until(&mut a, "the reply", |a| turn_ended(a, &id, 0));
+    a.flush_pages();
+
+    for (suffix, line) in [
+        (
+            "-u-undo",
+            "Undone. hello.txt is back to how it was before Claude's edit.",
+        ),
+        ("-u-redo", "Claude's edit to hello.txt is back."),
+    ] {
+        let node = id_ending(&tree(&a, &id), suffix).unwrap();
+        let mut out = hub(&mut a, event(&id, &node, "click", Value::Null));
+        if sent_line(&out).is_none() {
+            // The page went a moment ago: it is held for the app's next wake, never left.
+            let at = a.next_wake().expect("a held page asks for a wake");
+            std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+            a.wake(std::time::Instant::now());
+            let mut s = Session::new(io::empty(), Vec::new());
+            a.flush(&mut s).unwrap();
+            out = sent(s.writer_mut());
+        }
+        assert_eq!(sent_line(&out).as_deref(), Some(line), "{suffix}");
+        let set = out
+            .iter()
+            .rev()
+            .find(|m| m["method"] == "ui.child.set")
+            .unwrap();
+        let mut all = Vec::new();
+        says(&set["params"]["tree"], &mut all);
+        assert!(
+            all.iter().any(|(i, t)| i == "wb-state" && t == "Ready"),
+            "{all:?}"
+        );
+    }
+    a.shutdown();
+}
