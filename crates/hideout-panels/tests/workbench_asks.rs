@@ -27,11 +27,41 @@ fn manifest() -> Module {
     Module::parse(MANIFEST, &Context::default()).unwrap()
 }
 
-/// The same file as a module written for hub 1.18 would declare it.
-fn manifest_1_18() -> Module {
-    let old = MANIFEST.replace("\nhub = \"1.19\"", "\nhub = \"1.18\"");
-    assert_ne!(old, MANIFEST);
+/// The copy of module.toml an installed PC may still hold: the hub reads `hub` from the copy it
+/// installed, which an update of a shipped app does not refresh while its version and program
+/// stay the same (the real PC's says 1.16). It keeps the layout rule for cards.
+fn stale_manifest() -> Module {
+    // The real file's own words, with the hub the old copy declared and without what 1.16 had not
+    // got (`stop = "end"` needs 1.17).
+    assert!(MANIFEST.contains("\nhub = \"1.19\""));
+    let old = format!(
+        "id = \"{M}\"\nname = \"Workbench\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
+         family = \"hideout\"\nhub = \"1.16\"\nrun = [\"hideout-workbench.exe\"]\n"
+    );
     Module::parse(&old, &Context::default()).unwrap()
+}
+
+/// Which manifest the hub holds for the Workbench.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// The shipped file (hub 1.19): only `asks` makes a card.
+    Shipped,
+    /// An older installed copy (hub 1.16): the layout rule.
+    Stale,
+    /// None known: the layout rule.
+    None,
+}
+
+const HELD: [Held; 3] = [Held::Shipped, Held::Stale, Held::None];
+
+impl Held {
+    fn module(self) -> Option<Module> {
+        match self {
+            Held::Shipped => Some(manifest()),
+            Held::Stale => Some(stale_manifest()),
+            Held::None => None,
+        }
+    }
 }
 
 fn key() -> PanelKey {
@@ -78,14 +108,16 @@ struct Window {
 }
 
 impl Window {
-    fn new(tree: Value, high: f32, manifest: Module) -> Option<Window> {
+    fn new(tree: Value, high: f32, held: Held) -> Option<Window> {
         let fonts = hideout_panels::render::test_fonts()?;
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts);
         let mut host = PanelHost::default();
-        host.set_manifest(manifest);
-        // A module the hub holds a manifest for draws live controls only while it runs.
-        host.set_fact(&format!("module.{M}.state"), json!("running"));
+        if let Some(m) = held.module() {
+            host.set_manifest(m);
+            // A module the hub holds a manifest for draws live controls only while it runs.
+            host.set_fact(&format!("module.{M}.state"), json!("running"));
+        }
         let mut w = Window {
             high,
             ctx,
@@ -234,11 +266,8 @@ fn words(shape: &Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
 }
 
 macro_rules! window {
-    ($tree:expr, $high:expr) => {
-        window!($tree, $high, manifest())
-    };
-    ($tree:expr, $high:expr, $manifest:expr) => {
-        match Window::new($tree, $high, $manifest) {
+    ($tree:expr, $high:expr, $held:expr) => {
+        match Window::new($tree, $high, $held) {
             Some(w) => w,
             None => {
                 eprintln!("no system font; render test skipped");
@@ -274,9 +303,17 @@ fn the_workbench_declares_the_hub_that_reads_asks() {
     assert_eq!(manifest().hub, "1.19");
 }
 
+/// The picture's buttons sit in a column of their own, so a picture is no card by either rule:
+/// whichever manifest the hub holds.
 #[test]
 fn a_pictures_buttons_do_not_stop_the_page_following_its_end() {
-    let mut w = window!(long_page(), SHORT);
+    for held in HELD {
+        picture_buttons_keep_following(held);
+    }
+}
+
+fn picture_buttons_keep_following(held: Held) {
+    let mut w = window!(long_page(), SHORT, held);
     assert!(w.shows("Save a copy") && w.at_end(), "{:?}", w.seen);
     // Save a copy, by the keyboard; then the line that says where it went arrives.
     w.tab_to("Save a copy");
@@ -292,19 +329,17 @@ fn a_pictures_buttons_do_not_stop_the_page_following_its_end() {
     );
 }
 
-#[test]
-fn the_same_picture_page_is_a_card_for_a_module_that_declares_hub_1_18() {
-    // Why the Workbench's nesting workaround stood until it declared 1.19: for a hub 1.18 module
-    // the picture's own row of buttons makes its column a card, and the page leaves its end.
-    let mut w = window!(long_page(), SHORT, manifest_1_18());
-    assert!(!w.shows("Save a copy") || !w.at_end(), "{:?}", w.seen);
-    w.wheel(-5000.0);
-    assert!(w.shows("Save a copy"));
-}
-
+/// The approval is a card by its `asks` (shipped manifest) and by its layout (a stale or no
+/// manifest): it is brought into view once either way.
 #[test]
 fn a_real_card_right_after_a_picture_is_shown_once_and_stays_in_tab_order() {
-    let mut w = window!(long_page(), SHORT);
+    for held in HELD {
+        card_after_a_picture(held);
+    }
+}
+
+fn card_after_a_picture(held: Held) {
+    let mut w = window!(long_page(), SHORT, held);
     assert!(w.shows("Save a copy") && w.at_end());
     let at = before_state(&picture_page()) + 40;
     w.add_at(at, approval_card());
@@ -323,9 +358,15 @@ fn a_real_card_right_after_a_picture_is_shown_once_and_stays_in_tab_order() {
 
 #[test]
 fn tab_goes_from_the_pictures_button_to_the_real_cards_first_button() {
+    for held in HELD {
+        tab_to_the_card(held);
+    }
+}
+
+fn tab_to_the_card(held: Held) {
     let page = picture_page();
     let at = before_state(&page);
-    let mut w = window!(page, TALL);
+    let mut w = window!(page, TALL, held);
     w.add_at(at, approval_card());
     assert!(w.shows("Save a copy") && w.shows("Allow"), "{:?}", w.seen);
     // Tab order is tree order: the picture's button, then the card's first button.

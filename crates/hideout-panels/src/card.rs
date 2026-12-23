@@ -464,14 +464,16 @@ mod tests {
             }
         }
         let count = |b: Block| seen.get(&b).map_or((0, 0), |(l, a)| (l.len(), a.len()));
-        // Expected diff: the approvals stay cards; the failed lines, the notice and the pictures
-        // (which the nesting workaround kept out of the layout rule before) are plain.
+        // Expected diff: the approvals stay cards; the failed lines and the notice are plain.
         let (l, a) = count(Block::Approval);
         assert!(l > 0 && l == a, "approvals: {l} {a}");
-        for b in [Block::Failed, Block::Notice, Block::Picture] {
+        for b in [Block::Failed, Block::Notice] {
             let (l, a) = count(b);
             assert!(l > 0 && a == 0, "{b:?}: {l} {a}");
         }
+        // The pictures keep the row of buttons in a column of their own (`-acts`): not a card by
+        // either rule, whatever the hub's copy of the manifest says.
+        assert_eq!(count(Block::Picture), (0, 0));
         assert_eq!(count(Block::Other), (0, 0), "{:?}", seen.get(&Block::Other));
     }
 }

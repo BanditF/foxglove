@@ -937,12 +937,17 @@ fn said(id: String, words: String, tone: &str) -> Value {
     node("value", id, props)
 }
 
-/// A picture's row of buttons, directly in its column. The picture's column has no `asks`, so
-/// for this app (hub 1.19, contract 1.55) it is not a card that asks and the page keeps following
-/// its end when the buttons are pressed (#2076); before 1.19 a column with a row of buttons of its
-/// own was taken for one, and the row sat in a column of its own (`{id}-acts`) to stop that.
+/// A picture's row of buttons, in a column of its own: under the layout rule a picture's column
+/// with a row of buttons directly in it is drawn as a card that asks, which takes the page off its
+/// end. The wrapper stays (#2076) although this app declares hub 1.19 (where only `asks` makes a
+/// card): the hub reads `hub` from the copy of module.toml it installed, which a shipped app's
+/// update does not refresh while its version and program stay the same, so a PC may still hold an
+/// older one and keep the layout rule. Harmless under both rules. Drop it once the hub takes
+/// `hub` from the shipped file (follow-up, slice 3).
 fn button_row(id: &str, buttons: Vec<Value>) -> Value {
-    with_children(node("row", format!("{id}-buttons"), json!({})), buttons)
+    let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
+    let acts = node("column", format!("{id}-acts"), json!({}));
+    with_children(acts, vec![row])
 }
 
 /// The node of the picture `key` (a step's when `step`) whose id is `id`: the picture with its

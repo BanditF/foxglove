@@ -44,7 +44,7 @@ fn names() -> Vec<String> {
 
 /// The manifest the hub holds for the Workbench's page here: the hub the real `module.toml`
 /// declares (1.19, #2076), under this test's module id. A page with no manifest known keeps the
-/// layout rule for its cards, which would take a picture's row of buttons for a card.
+/// layout rule for its cards.
 fn manifest() -> hideout_contract::module::Module {
     let real = hideout_contract::module::Module::parse(
         include_str!("../../hideout-workbench/module.toml"),
@@ -62,16 +62,23 @@ fn manifest() -> hideout_contract::module::Module {
 /// A hub of `size` with page `name` as the Workbench's page, its pictures' assets put, on
 /// screen.
 fn shown(name: &str, size: (u32, u32)) -> Bench {
+    shown_held(name, size, true)
+}
+
+/// [`shown`], with the Workbench's manifest known to the hub or not.
+fn shown_held(name: &str, size: (u32, u32), held: bool) -> Bench {
     let mut v = vectors();
     v["reply"] = json!({"panel": "none", "text": ""});
     v["own_page"] = v["pages"][name]["tree"].clone();
     let mut b = Bench::with(temp_dir(&format!("wbrp-{name}")), v);
     b.size = size;
     b.register("own_page");
-    b.hub.panels.set_manifest(manifest());
-    b.hub
-        .panels
-        .set_fact(&format!("module.{M}.state"), json!("running"));
+    if held {
+        b.hub.panels.set_manifest(manifest());
+        b.hub
+            .panels
+            .set_fact(&format!("module.{M}.state"), json!("running"));
+    }
     let assets = b.v["assets"].as_object().unwrap().clone();
     for (n, (hash, a)) in assets.into_iter().enumerate() {
         b.router.push(Inbound::AssetPut {
@@ -308,13 +315,9 @@ fn stacked_captions_sit_by_their_own_picture() {
                 "caption {k} to its button: {under} ({ppp})"
             );
             if let Some(next) = pictures.get(k + 1) {
-                // (#2076, Q1 default) 16 points before the Workbench's picture buttons stood in a
-                // column of their own: the pictures' columns now have a row of buttons directly in
-                // them, so the hub draws its line between two adjacent blocks with buttons (a
-                // drawing aid of the layout, not a card): 30 points with that line between.
                 let apart = next.top() - buttons[k].bottom();
                 assert!(
-                    (apart - 30.0).abs() <= 1.0,
+                    (apart - 16.0).abs() <= 1.0,
                     "after button {k}: {apart} ({ppp})"
                 );
             }
@@ -326,9 +329,17 @@ fn stacked_captions_sit_by_their_own_picture() {
 #[test]
 fn pictures_with_buttons_leave_the_page_at_its_end() {
     // "linked" has a refused picture's line with Show file under it.
-    for page in ["more", "saved", "step", "reply", "linked"] {
-        let b = shown(page, REVIEW);
-        assert!(!b.says("Jump to latest"), "{page}: {:?}", b.said());
+    // With the hub's copy of the manifest (hub 1.19) and with none known (the layout rule, as for
+    // an older installed copy): the picture's buttons stand in a column of their own.
+    for held in [true, false] {
+        for page in ["more", "saved", "step", "reply", "linked"] {
+            let b = shown_held(page, REVIEW, held);
+            assert!(
+                !b.says("Jump to latest"),
+                "{page} held {held}: {:?}",
+                b.said()
+            );
+        }
     }
 }
 
