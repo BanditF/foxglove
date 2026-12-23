@@ -426,7 +426,13 @@ impl Service {
                 self.layer.newer_facts(),
                 self.layer.health(),
             );
-            self.layer.refresh_read_only();
+            let dropped = self.layer.refresh_read_only();
+            // Pages open for conversations the file no longer lists close (the one being opened
+            // is answered below).
+            for g in dropped.iter().filter(|g| g.as_str() != id) {
+                self.visible.remove(g);
+                self.gone(g);
+            }
             let after = (
                 self.layer.rows(),
                 self.layer.newer_facts(),

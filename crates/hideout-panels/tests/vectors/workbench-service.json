@@ -1248,7 +1248,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. The originals are never changed.",
+                "text": "The switch takes effect once Hideout is updated. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -1472,7 +1472,7 @@
               "type": "label",
               "id": "wb-engine-chatonly-note",
               "props": {
-                "text": "Changes apply to the next new conversation. The originals are never changed.",
+                "text": "The switch takes effect once Hideout is updated. The originals are never changed.",
                 "tone": "off"
               }
             },
@@ -2215,7 +2215,7 @@
                 "type": "label",
                 "id": "t0-incomplete",
                 "props": {
-                  "text": "This message has no reply here. Update Hideout to ask again.",
+                  "text": "This message has no reply here yet. If it stays that way, update Hideout to ask again.",
                   "tone": "attention"
                 }
               }

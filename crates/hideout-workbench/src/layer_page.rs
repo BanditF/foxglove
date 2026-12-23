@@ -72,11 +72,13 @@ pub mod words {
     /// Engines' note under the switch while the file is a newer Hideout's (the usual note says
     /// older versions don't show chat-only conversations, which this one does or says it can't).
     pub const SWITCH_NOTE_NEWER: &str =
-        "Changes apply to the next new conversation. The originals are never changed.";
+        "The switch takes effect once Hideout is updated. The originals are never changed.";
     /// A copy whose link to its original can't be read is shown as an ordinary conversation.
     pub const LEFT_OUT_LINKS: &str = "Some chat-only copies can't be matched to their originals by this version of Hideout, so they show as ordinary conversations. Update Hideout to see them as copies.";
-    /// The last message is the user's and the newer file keeps no reply and no cut for it.
-    pub const NO_REPLY_RO: &str = "This message has no reply here. Update Hideout to ask again.";
+    /// The last message is the user's and the newer file keeps no reply and no cut for it (the
+    /// newer Hideout may still be answering, or it may have failed).
+    pub const NO_REPLY_RO: &str =
+        "This message has no reply here yet. If it stays that way, update Hideout to ask again.";
     pub const RESTART_RO: &str = "Hideout closed before this reply finished. The part above is kept and nothing was sent again.";
     pub const RESTART_EMPTY_RO: &str =
         "Hideout closed before this reply finished. Nothing was sent again.";
@@ -1695,6 +1697,13 @@ mod tests {
                 // newer Hideout's, which the help line above it contradicts.
                 let note = rows[2]["props"]["text"].as_str().unwrap();
                 let newer = !matches!(health, Health::Broken);
+                // New conversations don't use the layer in these states (it needs a readable,
+                // current file), so "applies to the next new conversation" would be false.
+                assert_eq!(
+                    note.contains("next new conversation"),
+                    !newer,
+                    "{health:?}: {note}"
+                );
                 assert_eq!(
                     note.contains("Older versions"),
                     !newer,
@@ -1705,6 +1714,11 @@ mod tests {
         assert!(!words::NEWER.contains("read them here"));
         assert!(words::NEWER.ends_with("Update Hideout to use them."));
         assert!(words::BROKEN.ends_with("Restart Hideout to try again."));
+        assert_eq!(
+            words::SWITCH_NOTE_NEWER,
+            "The switch takes effect once Hideout is updated. The originals are never changed."
+        );
+        assert!(words::SWITCH_NOTE_NEWER.len() <= 100);
         assert!(words::UNREADABLE_NOW.ends_with("If this stays, update Hideout."));
         assert!(words::READ_ONLY_HELP.ends_with("Update Hideout to use them again."));
     }
@@ -1720,8 +1734,9 @@ mod tests {
         }
         assert_eq!(
             words::NO_REPLY_RO,
-            "This message has no reply here. Update Hideout to ask again."
+            "This message has no reply here yet. If it stays that way, update Hideout to ask again."
         );
+        assert!(words::NO_REPLY_RO.len() <= 100);
         assert_eq!(words::REFUSE_COPY.len(), 52);
         assert!(!words::REFUSE_COPY.contains("Saved by"));
         // A copy press that is refused with words for a conversation page says "newer Hideout".

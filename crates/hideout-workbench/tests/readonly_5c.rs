@@ -1079,3 +1079,188 @@ fn the_copy_refusal_on_an_original_names_the_copies() {
     );
     drop(a);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Second-round review.
+
+fn edit(w: &World, sql: &str) {
+    hideout_converse::import::edit_file_for_tests(&w.layer_dir(), sql).unwrap();
+}
+
+/// A page that was opened, then the newer Hideout deletes that conversation, then ANOTHER page is
+/// opened: the deleted one is not brought back by the open pages (rows), is not counted as both
+/// listed and owed, and its tabs are told.
+#[test]
+fn a_deleted_conversation_whose_page_was_open_is_gone_from_rows_when_another_page_opens() {
+    let w = world("deleted-open", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build(&w, &orig.id, "");
+    let mut a = app(&w);
+    let _ = page(&mut a, &cid(2));
+    assert!(row_of(&a, &cid(2)).is_some() && a.layer().has(&cid(2)));
+    edit(
+        &w,
+        &format!(
+            "INSERT INTO tombstones (conversation_id, at) VALUES ('{}', 9);",
+            cid(2)
+        ),
+    );
+    let before = snap(&w.layer_dir());
+    // Open B (cid 1).
+    let out = hub(
+        &mut a,
+        call(
+            "ui.child.open",
+            json!({"panel": format!("{PANEL}.{}", cid(1))}),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_none(), "{out:?}");
+    assert!(
+        out.iter().any(|m| m["method"] == "ui.child.gone"
+            && m["params"]["panel"] == format!("{PANEL}.{}", cid(2))),
+        "A's tabs are told: {out:?}"
+    );
+    assert!(!a.layer().has(&cid(2)), "not listed, not open");
+    assert!(row_of(&a, &cid(2)).is_none(), "not brought back by rows()");
+    assert!(
+        a.layer().rows().iter().all(|r| r.id != cid(2)),
+        "{:?}",
+        a.layer().rows()
+    );
+    assert_eq!(a.layer().newer_facts().owed, 2, "owed: x and A");
+    drop(a);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+/// The newer file's floor goes above ours after the first read: the refresh adopts that (the
+/// refused words), shows nothing, and closes the open pages; a mere lock would have kept the list.
+#[test]
+fn a_floor_raised_after_the_first_read_is_adopted_not_kept_as_read_only() {
+    let w = world("floor-later", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build(&w, &orig.id, "");
+    let mut a = app(&w);
+    assert_eq!(a.layer().health(), Health::ReadOnly);
+    let _ = page(&mut a, &cid(2));
+    edit(
+        &w,
+        &format!(
+            "UPDATE schema_version SET read_floor = {};",
+            SCHEMA_VERSION + 1
+        ),
+    );
+    let before = snap(&w.layer_dir());
+    let out = hub(
+        &mut a,
+        call(
+            "ui.child.open",
+            json!({"panel": format!("{PANEL}.{}", cid(1))}),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_some(), "{out:?}");
+    assert_eq!(a.layer().health(), Health::Newer);
+    assert!(
+        a.layer().rows().is_empty(),
+        "nothing is shown: {:?}",
+        a.layer().rows()
+    );
+    assert!(
+        out.iter().any(|m| m["method"] == "ui.child.gone"
+            && m["params"]["panel"] == format!("{PANEL}.{}", cid(2))),
+        "the open page closes: {out:?}"
+    );
+    let (help, tone) = engines_line(&a, "wb-engine-chatonly-help");
+    assert_eq!(help, lw::NEWER);
+    assert_eq!(tone, "attention");
+    drop(a);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+/// A version bump that lives only in a held log: the main file reads as ours, the log can't be
+/// opened. That is "can't be read right now", not "broken". A file that fails to read with no
+/// log held is still broken.
+#[cfg(windows)]
+#[test]
+fn a_held_log_with_the_bump_only_in_the_log_is_unreadable_now_not_broken() {
+    let w = world("log-bump", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    let src = w.root.join("src-converse");
+    hideout_converse::import::hot_log_copy_for_tests(
+        &src,
+        &w.layer_dir(),
+        &base_sql(&w, &orig.id, SCHEMA_VERSION, &SCHEMA_VERSION.to_string()),
+        &format!(
+            "UPDATE schema_version SET version = {};",
+            SCHEMA_VERSION + 1
+        ),
+    )
+    .unwrap();
+    let _ = hideout_converse::store::wipe_files(&src);
+    let before = snap(&w.layer_dir());
+    let held = hold_log(&w);
+    let a = app(&w);
+    assert_eq!(a.layer().health(), Health::NewerUnreadable);
+    let (help, tone) = engines_line(&a, "wb-engine-chatonly-help");
+    assert_eq!(help, lw::UNREADABLE_NOW);
+    assert_eq!(tone, "attention");
+    drop(a);
+    drop(held);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+#[test]
+fn a_file_that_cant_be_read_with_no_log_held_is_still_broken() {
+    let w = world("no-log-broken", true);
+    std::fs::create_dir_all(w.layer_dir()).unwrap();
+    std::fs::write(
+        w.layer_dir().join(DB_FILE),
+        b"this is not a database, and no log is beside it",
+    )
+    .unwrap();
+    let a = app(&w);
+    assert_eq!(a.layer().health(), Health::Broken);
+    let (help, _) = engines_line(&a, "wb-engine-chatonly-help");
+    assert_eq!(help, lw::BROKEN);
+}
+
+/// A page whose own rows are corrupt is "parts this version can't show" (an update can answer
+/// it), not "can't be read right now" (closing a program can't). The long message's tail lives in
+/// overflow pages that only a page read touches (the list never reads it).
+#[test]
+fn a_corrupt_page_says_parts_this_version_cant_show_not_close_it_and_restart() {
+    const TAIL: &str = "zq-5c-overflow-tail-52d0b7e3";
+    let w = world("corrupt-page", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build(
+        &w,
+        &orig.id,
+        &format!(
+            "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('{}', 'node', 2, 1, 'user', '{}{TAIL}');",
+            cid(1),
+            "word ".repeat(3000)
+        ),
+    );
+    let mut a = app(&w);
+    assert_eq!(a.layer().health(), Health::ReadOnly);
+    let path = w.layer_dir().join(DB_FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes
+        .windows(TAIL.len())
+        .position(|b| b == TAIL.as_bytes())
+        .expect("the marker is in the file");
+    let start = at / 4096 * 4096;
+    for b in &mut bytes[start..start + 4096] {
+        *b = 0xA5;
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let t = page(&mut a, &cid(1));
+    assert_unique_ids(&t);
+    assert_eq!(a.layer().health(), Health::ReadOnly, "the list still reads");
+    assert_eq!(text_of(find(&t, "wb-newer-cant").unwrap()), lw::PAGE_CANT);
+    assert_ne!(lw::PAGE_CANT, lw::UNREADABLE_NOW);
+}
