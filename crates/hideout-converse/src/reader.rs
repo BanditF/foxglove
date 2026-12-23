@@ -33,6 +33,9 @@
 //!   [`crate::convo::Recorder`] (no append, no scope change), and what was not read (sent records,
 //!   guard facts) is `None`, not "empty". The one exception is which sent turns were never
 //!   confirmed (`unconfirmed_turns`): it tells a reply the file marks as ended from one it does not.
+//!   It reads the sent records only as far as this build knows them: a delivery value this build
+//!   doesn't parse, or a `record_version` above [`SENT_RECORD_VERSION`], makes it `None` (unknown).
+//!   A newer build that changes what "confirmed" means must raise the read floor or one of these.
 //!
 //! A reader works on a file that is not newer too (so the layer above can use it for any state it
 //! only holds for reading), but it must never be used to write: it has no way to.
@@ -40,7 +43,7 @@
 //! Errors carry no file path and no raw file text: the strings in them are a short class name, or
 //! cut to [`TAME_CHARS`] printable characters.
 
-use crate::convo::SentRecord;
+use crate::convo::{Delivery, SentRecord, SENT_RECORD_VERSION};
 use crate::graph::{Graph, Role};
 use crate::guard::GuardLog;
 use crate::import::Link;
@@ -939,10 +942,34 @@ fn open_page(conn: &Connection, id: &str) -> Result<Option<ReadOnlyConversation>
 /// A missing table or column, or any read error, is `None`: unknown, never a guess.
 fn unconfirmed_in(conn: &Connection, id: &str) -> Option<Vec<u64>> {
     for (table, cols) in [
-        ("sent_turns", &["seq", "conversation_id", "turn_node"][..]),
+        (
+            "sent_turns",
+            &["seq", "conversation_id", "turn_node", "record_version"][..],
+        ),
         ("sent_delivery", &["sent_seq", "delivery"][..]),
     ] {
         if lacking(conn, table, cols).ok()?.is_some() {
+            return None;
+        }
+    }
+    // A layout or a delivery value this build doesn't know: nothing is known (the writer's own
+    // load refuses such a row as corrupt), never "unconfirmed".
+    let mut rows = conn
+        .prepare(
+            "SELECT t.record_version, d.delivery FROM sent_turns t
+             LEFT JOIN sent_delivery d ON d.sent_seq = t.seq
+             WHERE t.conversation_id = ?1",
+        )
+        .ok()?;
+    let seen = rows
+        .query_map([id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .ok()?;
+    for row in seen {
+        let (version, delivery) = row.ok()?;
+        if version > SENT_RECORD_VERSION || delivery.is_some_and(|d| Delivery::parse(&d).is_none())
+        {
             return None;
         }
     }
@@ -1332,6 +1359,31 @@ mod tests {
         assert!(r.open("a").unwrap().unwrap().sent().is_none());
         assert_eq!(before, snap(&dir), "no byte, no time, no file");
         clean(&dir);
+    }
+
+    #[test]
+    fn unconfirmed_turns_are_unknown_for_a_delivery_or_record_version_this_build_does_not_know() {
+        for (name, sql) in [
+            (
+                "unconfirmed-delivery",
+                "INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version)
+                     VALUES (1, 'a', 0, 1);
+                 INSERT INTO sent_delivery (sent_seq, delivery) VALUES (1, 'finished');",
+            ),
+            (
+                "unconfirmed-version",
+                "INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version)
+                     VALUES (1, 'a', 0, 2);
+                 INSERT INTO sent_delivery (sent_seq, delivery) VALUES (1, 'hub_sent');",
+            ),
+        ] {
+            let mut fx = Fixture::newer(name);
+            fx.main_sql = sql;
+            let dir = fx.build();
+            let page = Reader::new(&dir).open("a").unwrap().unwrap();
+            assert_eq!(page.unconfirmed_turns(), None, "{name}");
+            clean(&dir);
+        }
     }
 
     #[test]

@@ -1277,19 +1277,26 @@ fn a_corrupt_page_says_parts_this_version_cant_show_not_close_it_and_restart() {
 
 /// Conversations for the unended-reply line: f (reply, sent, never confirmed), g (reply, sent and
 /// confirmed), h (user message sent, no reply), i (like f, with a kept cut), k (reply, no sent
-/// record at all), m (two turns: the first confirmed, the second not).
+/// record at all), m (two turns: the first confirmed, the second not), n (a failed turn: a partial
+/// reply kept, the end saved as failed), o (a cut reply whose retry then failed). The base
+/// conversations a, b get a confirmed sent record, and the copy c a hub_sent-only one (what an
+/// interrupted turn of the original leaves in a copy).
 fn unended_sql() -> String {
     let (f, g, h, i, k, m) = (cid(6), cid(7), cid(8), cid(10), cid(11), cid(12));
+    let (n, o, a, b, c) = (cid(13), cid(14), cid(1), cid(2), cid(3));
     format!(
         "INSERT INTO conversations VALUES ('{f}', 'standard'), ('{g}', 'standard'),
-             ('{h}', 'standard'), ('{i}', 'standard'), ('{k}', 'standard'), ('{m}', 'standard');
+             ('{h}', 'standard'), ('{i}', 'standard'), ('{k}', 'standard'), ('{m}', 'standard'),
+             ('{n}', 'standard'), ('{o}', 'standard');
          INSERT INTO conv_meta (conversation_id, title, folder, model, created_at, updated_at) VALUES
              ('{f}', 'Unended', NULL, 'Qwen 27B', 60, 80),
              ('{g}', 'Finished', NULL, 'Qwen 27B', 61, 79),
              ('{h}', 'Asked', NULL, 'Qwen 27B', 62, 78),
              ('{i}', 'Cut and unended', NULL, 'Qwen 27B' || char(31) || char(31) || '0:off', 63, 77),
              ('{k}', 'No record', NULL, 'Qwen 27B', 64, 76),
-             ('{m}', 'Two turns', NULL, 'Qwen 27B', 65, 75);
+             ('{m}', 'Two turns', NULL, 'Qwen 27B', 65, 75),
+             ('{n}', 'Failed', NULL, 'Qwen 27B' || char(31) || char(31) || '0:failed:reserved', 66, 74),
+             ('{o}', 'Cut then failed', NULL, 'Qwen 27B' || char(31) || char(31) || '0:failed', 67, 73);
          INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body) VALUES
              ('{f}', 'node', 0, NULL, 'user', 'q f'), ('{f}', 'node', 1, 0, 'assistant', 'part f'),
              ('{g}', 'node', 0, NULL, 'user', 'q g'), ('{g}', 'node', 1, 0, 'assistant', 'whole g'),
@@ -1297,14 +1304,19 @@ fn unended_sql() -> String {
              ('{i}', 'node', 0, NULL, 'user', 'q i'), ('{i}', 'node', 1, 0, 'assistant', 'part i'),
              ('{k}', 'node', 0, NULL, 'user', 'q k'), ('{k}', 'node', 1, 0, 'assistant', 'part k'),
              ('{m}', 'node', 0, NULL, 'user', 'q m0'), ('{m}', 'node', 1, 0, 'assistant', 'a m0'),
-             ('{m}', 'node', 2, 1, 'user', 'q m1'), ('{m}', 'node', 3, 2, 'assistant', 'part m1');
+             ('{m}', 'node', 2, 1, 'user', 'q m1'), ('{m}', 'node', 3, 2, 'assistant', 'part m1'),
+             ('{n}', 'node', 0, NULL, 'user', 'q n'), ('{n}', 'node', 1, 0, 'assistant', 'part n'),
+             ('{o}', 'node', 0, NULL, 'user', 'q o'), ('{o}', 'node', 1, 0, 'assistant', 'part o');
          INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version) VALUES
              (101, '{f}', 0, 1), (102, '{g}', 0, 1), (103, '{h}', 0, 1), (104, '{i}', 0, 1),
-             (105, '{m}', 0, 1), (106, '{m}', 2, 1);
+             (105, '{m}', 0, 1), (106, '{m}', 2, 1), (107, '{n}', 0, 1), (108, '{o}', 0, 1),
+             (109, '{a}', 0, 1), (110, '{b}', 0, 1), (111, '{c}', 0, 1);
          INSERT INTO sent_delivery (sent_seq, delivery) VALUES
              (101, 'hub_sent'), (102, 'hub_sent'), (102, 'provider_confirmed'),
              (103, 'hub_sent'), (104, 'hub_sent'),
-             (105, 'hub_sent'), (105, 'provider_confirmed'), (106, 'hub_sent');"
+             (105, 'hub_sent'), (105, 'provider_confirmed'), (106, 'hub_sent'),
+             (107, 'hub_sent'), (108, 'hub_sent'), (109, 'hub_sent'), (109, 'provider_confirmed'),
+             (110, 'hub_sent'), (110, 'provider_confirmed'), (111, 'hub_sent');"
     )
 }
 
@@ -1338,6 +1350,30 @@ fn a_reply_the_newer_file_never_ended_says_a_newer_hideout_may_still_be_writing_
         .get("send")
         .is_none());
 
+    // Positive controls: the sent rows exist where the cases below claim them.
+    let unconfirmed = |n: u8| {
+        hideout_converse::reader::Reader::new(&w.layer_dir())
+            .open(&cid(n))
+            .unwrap()
+            .unwrap()
+            .unconfirmed_turns()
+            .map(<[u64]>::to_vec)
+    };
+    assert_eq!(unconfirmed(1), Some(vec![]), "a is confirmed");
+    assert_eq!(unconfirmed(2), Some(vec![]), "b is confirmed");
+    assert_eq!(
+        unconfirmed(3),
+        Some(vec![0]),
+        "the copy has a hub_sent-only row"
+    );
+    assert_eq!(unconfirmed(13), Some(vec![0]), "n is unconfirmed too");
+    assert_eq!(unconfirmed(14), Some(vec![0]), "o is unconfirmed too");
+    // A failed turn, and a cut reply whose retry failed: their end is kept, so nothing is
+    // still being written. A copied (history) reply with a hub_sent-only row: no line either.
+    for n in [13u8, 14, 3] {
+        let t = page(&mut a, &cid(n));
+        assert!(ids_with(&t, "unended").is_empty(), "{n}");
+    }
     // A finished conversation, in the file and in the base fixture: no line.
     for n in [7u8, 1, 2] {
         let t = page(&mut a, &cid(n));
