@@ -385,7 +385,9 @@ fn refuse_newer(state: (Option<i64>, Option<i64>)) -> Result<(), StoreError> {
 
 /// `file:` URI for a path with the characters SQLite reads as URI syntax escaped.
 fn sqlite_uri(path: &Path, query: &str) -> String {
-    let mut p = path.to_string_lossy().replace('\\', "/");
+    // A relative path would otherwise become a root-relative URI.
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut p = abs.to_string_lossy().replace('\\', "/");
     if !p.starts_with('/') {
         p.insert(0, '/');
     }
@@ -416,41 +418,60 @@ fn sidecar(base: &Path, suffix: &str) -> PathBuf {
 
 /// Look at the file's version and floor without ever opening it read-write (so no recovery, no
 /// checkpoint, no deleted `-wal`, no migration can happen). `Ok((None, None))` for a missing or
-/// empty file. A clean file (no `-wal` data, no `-journal`) is read `immutable=1`: SQLite takes no
-/// lock and creates no sidecar. A file with an unfinished `-wal` is read `mode=ro`, so the log's
-/// commits are seen; SQLite may rebuild its `-shm` index, but the main file and the log are not
-/// written (a read-only connection never checkpoints or removes the log).
+/// empty file.
+/// - No `-wal` data: read `immutable=1` (no lock, no sidecar created), checked afterwards that
+///   nothing moved, tried a second time if something did. A hot `-journal` is not rolled back by
+///   this (a read-only reader cannot), so the main file's version row is read as it lies: a file
+///   that reads newer is refused and never reaches the read-write open; one that reads ours or
+///   older is returned as such, and the read-write open that follows rolls the journal back like
+///   it always did. A file that cannot be read this way is an error (nothing is assumed).
+/// - `-wal` with data: `mode=ro`, so the log's commits are seen; SQLite may rebuild its `-shm`
+///   index, but the main file and the log are not written (a read-only connection never
+///   checkpoints or removes the log).
+/// - Still moving with no log to read: `WouldBlock` ("can't be read right now"). `mode=ro` is not
+///   tried then, because without a `-wal` it could create an empty `-wal` and `-shm`.
 fn peek_state(file: &Path) -> Result<(Option<i64>, Option<i64>), StoreError> {
     if file_len(file).unwrap_or(0) == 0 {
         return Ok((None, None));
     }
     let wal = sidecar(file, "-wal");
     let journal = sidecar(file, "-journal");
+    let has = |p: &Path| file_len(p).unwrap_or(0) > 0;
+    let stamp = || {
+        fs::metadata(file)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()))
+    };
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
         | rusqlite::OpenFlags::SQLITE_OPEN_URI
         | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let clean = file_len(&wal).unwrap_or(0) == 0 && file_len(&journal).unwrap_or(0) == 0;
-    if clean {
-        let stamp = fs::metadata(file)
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()));
-        let conn = Connection::open_with_flags(sqlite_uri(file, "immutable=1"), flags)?;
-        let state = read_state(&conn);
-        drop(conn);
-        // A writer may have started meanwhile: only trust the immutable read if nothing moved.
-        let still_clean = file_len(&wal).unwrap_or(0) == 0
-            && file_len(&journal).unwrap_or(0) == 0
-            && fs::metadata(file)
-                .ok()
-                .map(|m| (m.len(), m.modified().ok()))
-                == stamp;
-        if still_clean {
-            return state;
+    if !has(&wal) {
+        for _ in 0..2 {
+            let (before, journal_before) = (stamp(), has(&journal));
+            let conn = Connection::open_with_flags(sqlite_uri(file, "immutable=1"), flags)?;
+            let state = read_state(&conn);
+            drop(conn);
+            // A writer may have started meanwhile: only trust the read if nothing moved.
+            if !has(&wal) && has(&journal) == journal_before && stamp() == before {
+                return state;
+            }
+        }
+        if !has(&wal) {
+            return Err(StoreError::Io(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "store file is changing and cannot be read right now",
+            )));
         }
     }
     let conn = Connection::open_with_flags(sqlite_uri(file, "mode=ro"), flags)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     read_state(&conn)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: read-write opens `Store::open` made on this thread.
+    static RW_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Store {
@@ -464,6 +485,8 @@ impl Store {
         // Never open a file read-write before its version is known: a newer file (or one left
         // with an unfinished log) must not be recovered, checkpointed or migrated by us.
         refuse_newer(peek_state(&file)?)?;
+        #[cfg(test)]
+        RW_OPENS.with(|c| c.set(c.get() + 1));
         let conn = Connection::open(&file)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         refuse_newer(read_state(&conn)?)?;
@@ -1084,7 +1107,14 @@ mod tests {
         assert!(bytes_of(&before, "-wal").len() > 4096);
         assert!(contains(bytes_of(&before, "-wal"), b"zq-hot-wal-marker"));
         assert!(!contains(bytes_of(&before, ""), b"zq-hot-wal-marker"));
-        match Store::open(&dir) {
+        let opens = rw_opens();
+        let result = Store::open(&dir);
+        assert_eq!(
+            rw_opens(),
+            opens,
+            "a read-write open came before the refusal"
+        );
+        match result {
             Err(StoreError::NewerSchema {
                 found: 99,
                 supported,
@@ -1126,10 +1156,19 @@ mod tests {
         // The last connection removed the sidecars; keep only the main file.
         assert_eq!(names(&dir), vec![DB_FILE.to_string()]);
         let before = snapshot(&dir);
+        let opens = rw_opens();
         assert!(matches!(
             Store::open(&dir),
             Err(StoreError::NewerSchema { found: 99, .. })
         ));
+        // Bites on the old order: a read-write open of a WAL file creates `-wal`/`-shm` while it
+        // is open (and removes them on close), so the file set alone proves nothing. The refusal
+        // must come before any read-write open.
+        assert_eq!(
+            rw_opens(),
+            opens,
+            "a read-write open came before the refusal"
+        );
         assert!(before == snapshot(&dir));
         wipe_files(&dir).unwrap();
         fs::remove_dir_all(&dir).unwrap();
@@ -1157,6 +1196,7 @@ mod tests {
     fn the_uri_escapes_what_sqlite_reads_as_syntax() {
         let u = sqlite_uri(Path::new("C:\\x y\\a#b%c?d\\f.db"), "mode=ro");
         assert_eq!(u, "file:///C:/x%20y/a%23b%25c%3fd/f.db?mode=ro");
+        #[cfg(not(windows))]
         assert_eq!(
             sqlite_uri(Path::new("/tmp/a b"), "immutable=1"),
             "file:///tmp/a%20b?immutable=1"
@@ -1278,17 +1318,120 @@ mod tests {
     }
 
     #[test]
-    fn a_floor_at_or_below_this_build_does_not_refuse() {
-        let dir = scratch("floor-ok");
-        let s = Store::open(&dir).unwrap();
-        s.connection()
-            .execute(
-                "UPDATE schema_version SET read_floor = ?1",
-                [SCHEMA_VERSION],
+    fn a_floor_at_or_below_this_build_or_none_does_not_refuse() {
+        for (name, set) in [
+            ("floor-same", "UPDATE schema_version SET read_floor = 6"),
+            ("floor-lower", "UPDATE schema_version SET read_floor = 1"),
+            ("floor-null", "UPDATE schema_version SET read_floor = NULL"),
+        ] {
+            let dir = scratch(name);
+            let s = Store::open(&dir).unwrap();
+            s.connection().execute(set, []).unwrap();
+            drop(s);
+            let s = Store::open(&dir).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+            s.wipe().unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_relative_path_becomes_an_absolute_uri() {
+        let rel = Path::new("some-rel-dir").join(DB_FILE);
+        let abs = std::path::absolute(&rel).unwrap();
+        let u = sqlite_uri(&rel, "immutable=1");
+        assert_eq!(u, sqlite_uri(&abs, "immutable=1"));
+        assert!(!u.starts_with("file:///some-rel-dir"), "{u}");
+    }
+
+    /// A rollback-journal database (version row `version`) with a transaction in flight: the main
+    /// file holds half-written pages and the `-journal` the originals, copied while the writer
+    /// still has the transaction open, so the copy has a hot journal.
+    fn hot_journal_file(name: &str, version: i64) -> PathBuf {
+        let src = scratch(&format!("{name}-src"));
+        let dir = scratch(name);
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join(DB_FILE);
+        let c = Connection::open(&file).unwrap();
+        c.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+             CREATE TABLE t (v TEXT);
+             INSERT INTO t VALUES ('zq-original-row');",
+        )
+        .unwrap();
+        c.execute("INSERT INTO schema_version VALUES (1, ?1)", [version])
+            .unwrap();
+        c.execute_batch("PRAGMA synchronous = OFF; PRAGMA cache_size = 1; BEGIN;")
+            .unwrap();
+        for _ in 0..200 {
+            c.execute("INSERT INTO t VALUES (?1)", ["zq-partial-row".repeat(150)])
+                .unwrap();
+        }
+        c.execute(
+            "UPDATE t SET v = 'zq-changed-row' WHERE v = 'zq-original-row'",
+            [],
+        )
+        .unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        for suffix in ["", "-journal"] {
+            fs::copy(
+                src.join(format!("{DB_FILE}{suffix}")),
+                dir.join(format!("{DB_FILE}{suffix}")),
             )
             .unwrap();
-        drop(s);
-        Store::open(&dir).unwrap().wipe().unwrap();
+        }
+        drop(c);
+        let _ = wipe_files(&src);
+        let _ = fs::remove_dir_all(&src);
+        dir
+    }
+
+    #[test]
+    fn a_hot_journal_on_an_older_file_still_opens_and_rolls_back() {
+        let dir = hot_journal_file("journal-older", 1);
+        // Positive controls: a hot journal, and the half-written pages are in the main file.
+        assert!(file_len(&sidecar(&dir.join(DB_FILE), "-journal")).unwrap_or(0) > 0);
+        assert!(contains(
+            &fs::read(dir.join(DB_FILE)).unwrap(),
+            b"zq-partial-row"
+        ));
+        let s = Store::open(&dir).unwrap();
+        let rows: Vec<String> = {
+            let mut stmt = s.connection().prepare("SELECT v FROM t").unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(
+            rows,
+            ["zq-original-row"],
+            "the unfinished transaction rolled back"
+        );
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hot_journal_on_a_newer_looking_file_is_never_written() {
+        let dir = hot_journal_file("journal-newer", 99);
+        let before = snapshot(&dir);
+        assert!(bytes_of(&before, "-journal").len() > 512);
+        let opens = rw_opens();
+        assert!(matches!(
+            Store::open(&dir),
+            Err(StoreError::NewerSchema { found: 99, .. })
+        ));
+        assert_eq!(
+            rw_opens(),
+            opens,
+            "a read-write open came before the refusal"
+        );
+        assert!(
+            before == snapshot(&dir),
+            "the refusal wrote or removed a file"
+        );
+        wipe_files(&dir).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1296,15 +1439,26 @@ mod tests {
     fn a_hot_wal_with_a_floor_above_ours_is_refused_and_left_alone() {
         let dir = newer_file_with_hot_wal("floor-hot", SCHEMA_VERSION, Some(SCHEMA_VERSION + 3));
         let before = snapshot(&dir);
+        let opens = rw_opens();
         assert!(matches!(
             Store::open(&dir),
             Err(StoreError::NewerSchema { .. })
         ));
+        assert_eq!(
+            rw_opens(),
+            opens,
+            "a read-write open came before the refusal"
+        );
         let after = snapshot(&dir);
         assert!(bytes_of(&before, "") == bytes_of(&after, ""));
         assert!(bytes_of(&before, "-wal") == bytes_of(&after, "-wal"));
         wipe_files(&dir).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Read-write opens `Store::open` made on this thread so far.
+    fn rw_opens() -> u32 {
+        RW_OPENS.with(|c| c.get())
     }
 
     fn scratch(name: &str) -> PathBuf {
