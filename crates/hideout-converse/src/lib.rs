@@ -8,6 +8,7 @@ pub mod graph;
 pub mod guard;
 pub mod import;
 pub mod openai;
+pub mod reader;
 pub mod scope;
 pub mod store;
 
