@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! A card that asks, in a `follow_end` area (v1.33): a `column` there with a row of buttons of
-//! its own, such as an approval. Following the end would open a long one at its buttons with its
+//! its own, such as an approval. (v1.55) For a module that declares `hub` 1.19 or later it is the
+//! `column` with `asks: true` instead, its buttons at any depth; the layout rule stays for an
+//! older module or one with no manifest known, and `asks` is ignored there. Following the end would open a long one at its buttons with its
 //! start scrolled off, so a newly shown card that the end would cut shows its start first. When
 //! it is answered the area follows the end again, unless the user has scrolled back past it.
 //! The move waits while the keyboard is in a field of the area that holds unsent text, or on a
 //! control there that it would take off screen. Away from its end the area offers "Jump to
 //! latest".
 
+use hideout_contract::module::HUB_1_19;
 use hideout_contract::panel::Node;
+use hideout_contract::Version;
 use std::collections::HashSet;
 
 /// What the hub remembers about the cards of a panel's following area.
@@ -64,11 +68,25 @@ pub(crate) fn has_buttons(n: &Node) -> bool {
             .any(|row| row.kind == "row" && row.children.iter().any(|b| b.kind == "button"))
 }
 
-/// The cards among the children of a following area's node, by id.
-pub(crate) fn cards(area: &Node) -> Vec<String> {
+/// Whether a module that declares `hub` marks its own cards (v1.55, #2076): `hub` 1.19 or later
+/// does, with `asks: true` on a `column`. No manifest known, an older `hub` or one that does not
+/// parse keeps the layout rule ([`has_buttons`]), and `asks` is ignored.
+pub(crate) fn marks_cards(hub: Option<&str>) -> bool {
+    hub.and_then(Version::parse).is_some_and(|v| v >= HUB_1_19)
+}
+
+/// Whether a node is a `column` with `asks: true` (v1.55).
+pub(crate) fn asks(n: &Node) -> bool {
+    n.kind == "column" && n.props.get("asks") == Some(&serde_json::Value::Bool(true))
+}
+
+/// The cards among the children of a following area's node, by id. `marked` is
+/// [`marks_cards`] for the module that drew it: a card is the `column` that says it asks, with
+/// its buttons at any depth; else the `column` with a `row` of `button`s of its own.
+pub(crate) fn cards(area: &Node, marked: bool) -> Vec<String> {
     area.children
         .iter()
-        .filter(|c| has_buttons(c))
+        .filter(|c| if marked { asks(c) } else { has_buttons(c) })
         .map(|c| c.id.clone())
         .collect()
 }
@@ -264,5 +282,42 @@ fn pick(
         cards.show = Some(id);
         cards.reading = None;
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn node(v: serde_json::Value) -> Node {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_module_declaring_hub_1_19_or_later_marks_its_cards() {
+        for hub in ["1.19", "1.20", "2.0"] {
+            assert!(marks_cards(Some(hub)), "{hub}");
+        }
+        for hub in ["1.18", "1.0", "0.9", "1.19.1", "", "x"] {
+            assert!(!marks_cards(Some(hub)), "{hub}");
+        }
+        assert!(!marks_cards(None), "no manifest known");
+    }
+
+    #[test]
+    fn a_card_is_the_marked_column_or_the_one_with_its_own_row() {
+        let button = json!({"type": "button", "id": "b", "props": {"label": "Go"}});
+        let area = node(json!({"type": "column", "id": "talk", "children": [
+            {"type": "column", "id": "row-card", "children": [
+                {"type": "row", "id": "r1", "children": [button.clone()]}]},
+            {"type": "column", "id": "marked", "props": {"asks": true}, "children": [
+                {"type": "column", "id": "deep", "children": [
+                    {"type": "row", "id": "r2", "children": [button.clone()]}]}]},
+            {"type": "column", "id": "off", "props": {"asks": false}, "children": [
+                {"type": "row", "id": "r3", "children": [button.clone()]}]},
+            {"type": "row", "id": "not-a-column", "props": {"asks": true}, "children": [button]}]}));
+        assert_eq!(cards(&area, false), ["row-card", "off"]);
+        assert_eq!(cards(&area, true), ["marked"]);
     }
 }

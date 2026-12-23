@@ -147,11 +147,12 @@ fn pane(
         .max_height(ui.available_height());
     let mut area = render::placed(area, kept, follow);
     if follow {
+        let marked = crate::card::marks_cards(host.manifest(&key.module).map(|m| m.hub.as_str()));
         let pending = host
             .panel(key)
             .and_then(|p| page_split(&p.tree))
             .and_then(|s| s.children.get(i))
-            .map(crate::card::cards)
+            .map(|a| crate::card::cards(a, marked))
             .unwrap_or_default();
         area = render::before_cards(host.view_mut(key), pending, area);
     }

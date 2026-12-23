@@ -56,6 +56,14 @@ pub fn follow_end(mut root: Value) -> Value {
     root
 }
 
+/// Marks a `column` as a card that asks (§5.2, v1.55, `hub` 1.19): put it directly in a
+/// `follow_end` area. A module that declares `hub = "1.19"` or later gets a card only from this
+/// mark; its buttons may sit at any depth. `asks` grants and answers nothing.
+pub fn asks(mut column: Value) -> Value {
+    column["props"]["asks"] = Value::Bool(true);
+    column
+}
+
 /// A `split` (§5.2, v1.34, `hub` 1.11): a page in two panes that scroll on their own. It is
 /// the root of a `page` tree or the root's only child. `hide` is the words of the hub's button
 /// that hides the second pane ("side panes").
