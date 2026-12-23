@@ -14,6 +14,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -888,6 +889,14 @@ pub fn program_runs(path: &std::path::Path) -> bool {
     found
 }
 
+/// How many times ending a process that was still running failed in this run.
+static FAILED_KILLS: AtomicU64 = AtomicU64::new(0);
+
+/// The count of [`Process::kill`] calls that failed on a process still running.
+pub fn failed_kills() -> u64 {
+    FAILED_KILLS.load(Ordering::Relaxed)
+}
+
 /// A process the hub didn't start in this run (taken back, §7.9), or any pid to inspect.
 pub struct Process(Handle);
 
@@ -961,7 +970,9 @@ impl Process {
         unsafe { WaitForSingleObject(self.0 .0, 0) == WAIT_TIMEOUT }
     }
 
-    /// Ends this one process (never by name).
+    /// Ends this one process (never by name). One that is still running after Windows refused
+    /// is counted ([`failed_kills`]) and its line says how many so far, so a program that was
+    /// meant to end and did not (a refused start's suspended child) is never silent.
     pub fn kill(&self, code: u32) {
         // SAFETY: a process handle with PROCESS_TERMINATE.
         if unsafe { TerminateProcess(self.0 .0, code) } == 0 {
@@ -969,7 +980,8 @@ impl Process {
             // Ending a process that has already ended fails too: only one still running is
             // worth a line.
             if self.running() {
-                log::warn!("supervisor: ending a process failed: {e}");
+                let n = FAILED_KILLS.fetch_add(1, Ordering::Relaxed) + 1;
+                log::warn!("supervisor: ending a process failed ({n} so far): {e}");
             }
         }
     }
@@ -1204,6 +1216,24 @@ mod tests {
         cmd.args(["/c", "exit 3"]);
         let mut child = j.spawn(cmd).unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    /// N5: a process that stays running after the hub asked Windows to end it is counted (a
+    /// handle without the end right, as a refused child that could not be ended would be).
+    #[test]
+    fn a_failed_end_of_a_running_process_is_counted_and_one_that_works_is_not() {
+        let mut child = long_ping().spawn().unwrap();
+        let before = failed_kills();
+        let weak = Process::open_to_check(child.id()).unwrap();
+        weak.kill(1);
+        assert!(weak.running(), "no end right: still running");
+        assert_eq!(failed_kills(), before + 1);
+        // A process that ends is not a failure, and neither is ending one already ended.
+        let strong = Process::open_to_end(child.id()).unwrap();
+        strong.kill(1);
+        child.wait().unwrap();
+        strong.kill(1);
+        assert_eq!(failed_kills(), before + 1);
     }
 
     #[test]
