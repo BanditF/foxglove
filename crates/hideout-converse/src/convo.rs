@@ -31,7 +31,7 @@ impl Delivery {
             Delivery::ProviderConfirmed => "provider_confirmed",
         }
     }
-    fn parse(s: &str) -> Option<Delivery> {
+    pub(crate) fn parse(s: &str) -> Option<Delivery> {
         match s {
             "hub_sent" => Some(Delivery::HubSent),
             "provider_confirmed" => Some(Delivery::ProviderConfirmed),

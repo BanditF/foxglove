@@ -31,7 +31,11 @@
 //!   event kind or a role this build doesn't know is refused whole, never shown in part.
 //! - A page comes back as a [`ReadOnlyConversation`], a type of its own: it cannot be handed to the
 //!   [`crate::convo::Recorder`] (no append, no scope change), and what was not read (sent records,
-//!   guard facts) is `None`, not "empty".
+//!   guard facts) is `None`, not "empty". The one exception is which sent turns were never
+//!   confirmed (`unconfirmed_turns`): it tells a reply the file marks as ended from one it does not.
+//!   It reads the sent records only as far as this build knows them: a delivery value this build
+//!   doesn't parse, or a `record_version` above [`SENT_RECORD_VERSION`], makes it `None` (unknown).
+//!   A newer build that changes what "confirmed" means must raise the read floor or one of these.
 //!
 //! A reader works on a file that is not newer too (so the layer above can use it for any state it
 //! only holds for reading), but it must never be used to write: it has no way to.
@@ -39,7 +43,7 @@
 //! Errors carry no file path and no raw file text: the strings in them are a short class name, or
 //! cut to [`TAME_CHARS`] printable characters.
 
-use crate::convo::SentRecord;
+use crate::convo::{Delivery, SentRecord, SENT_RECORD_VERSION};
 use crate::graph::{Graph, Role};
 use crate::guard::GuardLog;
 use crate::import::Link;
@@ -328,6 +332,7 @@ pub struct ReadOnlyConversation {
     graph: Graph,
     meta: Option<ConvMeta>,
     copy_of: Option<String>,
+    unconfirmed: Option<Vec<u64>>,
 }
 
 impl ReadOnlyConversation {
@@ -348,6 +353,14 @@ impl ReadOnlyConversation {
     /// The original this is a chat-only copy of.
     pub fn copy_of(&self) -> Option<&str> {
         self.copy_of.as_deref()
+    }
+    /// The user's messages that were sent but whose reply the file never marks as ended (no
+    /// `provider_confirmed` delivery), sorted. This is the one fact read from the sent records,
+    /// and only this: a message with no sent record at all is not in it (copied history, or a
+    /// build that kept none). `None`: the sent tables or their columns are not there or can't be
+    /// read, so nothing is known (never "all ended").
+    pub fn unconfirmed_turns(&self) -> Option<&[u64]> {
+        self.unconfirmed.as_deref()
     }
     /// Sent records are not read: always `None` ("not read", never "none were sent").
     pub fn sent(&self) -> Option<&[SentRecord]> {
@@ -914,13 +927,67 @@ fn open_page(conn: &Connection, id: &str) -> Result<Option<ReadOnlyConversation>
         .optional()
         .ok()
         .flatten();
+    let unconfirmed = unconfirmed_in(conn, id);
     Ok(Some(ReadOnlyConversation {
         id: id.to_string(),
         scope: ResolvedScope::from_stored(&raw),
         graph,
         meta,
         copy_of,
+        unconfirmed,
     }))
+}
+
+/// The turns that were sent and never confirmed (see [`ReadOnlyConversation::unconfirmed_turns`]).
+/// A missing table or column, or any read error, is `None`: unknown, never a guess.
+fn unconfirmed_in(conn: &Connection, id: &str) -> Option<Vec<u64>> {
+    for (table, cols) in [
+        (
+            "sent_turns",
+            &["seq", "conversation_id", "turn_node", "record_version"][..],
+        ),
+        ("sent_delivery", &["sent_seq", "delivery"][..]),
+    ] {
+        if lacking(conn, table, cols).ok()?.is_some() {
+            return None;
+        }
+    }
+    // A layout or a delivery value this build doesn't know: nothing is known (the writer's own
+    // load refuses such a row as corrupt), never "unconfirmed".
+    let mut rows = conn
+        .prepare(
+            "SELECT t.record_version, d.delivery FROM sent_turns t
+             LEFT JOIN sent_delivery d ON d.sent_seq = t.seq
+             WHERE t.conversation_id = ?1",
+        )
+        .ok()?;
+    let seen = rows
+        .query_map([id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+        .ok()?;
+    for row in seen {
+        let (version, delivery) = row.ok()?;
+        if version > SENT_RECORD_VERSION || delivery.is_some_and(|d| Delivery::parse(&d).is_none())
+        {
+            return None;
+        }
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.turn_node FROM sent_turns t
+             WHERE t.conversation_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM sent_delivery d
+                               WHERE d.sent_seq = t.seq AND d.delivery = 'provider_confirmed')
+             ORDER BY t.turn_node",
+        )
+        .ok()?;
+    let rows = stmt.query_map([id], |r| r.get::<_, i64>(0)).ok()?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(u64::try_from(r.ok()?).ok()?);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1262,6 +1329,70 @@ mod tests {
             }]
         );
         assert!(r.open("nope").unwrap().is_none());
+        clean(&dir);
+    }
+
+    #[test]
+    fn unconfirmed_turns_are_read_and_nothing_is_written() {
+        let mut fx = Fixture::newer("unconfirmed");
+        fx.main_sql = "INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version)
+                 VALUES (1, 'a', 0, 1), (2, 'b', 0, 1);
+             INSERT INTO sent_delivery (sent_seq, delivery) VALUES
+                 (1, 'hub_sent'), (2, 'hub_sent'), (2, 'provider_confirmed');";
+        let dir = fx.build();
+        let before = snap(&dir);
+        let r = Reader::new(&dir);
+        // a: sent, never confirmed; b: confirmed; c: no sent record at all (not listed).
+        assert_eq!(
+            r.open("a").unwrap().unwrap().unconfirmed_turns(),
+            Some(&[0][..])
+        );
+        assert_eq!(
+            r.open("b").unwrap().unwrap().unconfirmed_turns(),
+            Some(&[][..])
+        );
+        assert_eq!(
+            r.open("c").unwrap().unwrap().unconfirmed_turns(),
+            Some(&[][..])
+        );
+        // Still nothing else of the sent records is read.
+        assert!(r.open("a").unwrap().unwrap().sent().is_none());
+        assert_eq!(before, snap(&dir), "no byte, no time, no file");
+        clean(&dir);
+    }
+
+    #[test]
+    fn unconfirmed_turns_are_unknown_for_a_delivery_or_record_version_this_build_does_not_know() {
+        for (name, sql) in [
+            (
+                "unconfirmed-delivery",
+                "INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version)
+                     VALUES (1, 'a', 0, 1);
+                 INSERT INTO sent_delivery (sent_seq, delivery) VALUES (1, 'finished');",
+            ),
+            (
+                "unconfirmed-version",
+                "INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version)
+                     VALUES (1, 'a', 0, 2);
+                 INSERT INTO sent_delivery (sent_seq, delivery) VALUES (1, 'hub_sent');",
+            ),
+        ] {
+            let mut fx = Fixture::newer(name);
+            fx.main_sql = sql;
+            let dir = fx.build();
+            let page = Reader::new(&dir).open("a").unwrap().unwrap();
+            assert_eq!(page.unconfirmed_turns(), None, "{name}");
+            clean(&dir);
+        }
+    }
+
+    #[test]
+    fn unconfirmed_turns_are_unknown_when_the_sent_tables_are_not_readable() {
+        let mut fx = Fixture::newer("unconfirmed-missing");
+        fx.main_sql = "DROP TABLE sent_delivery;";
+        let dir = fx.build();
+        let page = Reader::new(&dir).open("a").unwrap().unwrap();
+        assert_eq!(page.unconfirmed_turns(), None, "unknown, never all ended");
         clean(&dir);
     }
 
