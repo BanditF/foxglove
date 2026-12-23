@@ -1805,7 +1805,7 @@ fn a_shell_that_cannot_open_says_where_the_file_is() {
         find(&r.last_tree(&id), "wb-job-said").unwrap()["props"]["value"],
         format!(
             "Couldn't open File Explorer. The file is at {}.",
-            file.display()
+            files::shown_path(&file)
         )
     );
     r.job_event(14, &id, "wb-job-play");
@@ -1813,7 +1813,7 @@ fn a_shell_that_cannot_open_says_where_the_file_is() {
         find(&r.last_tree(&id), "wb-job-said").unwrap()["props"]["value"],
         format!(
             "Couldn't open a video player. The video is at {}. Press Show file to find it.",
-            file.display()
+            files::shown_path(&file)
         )
     );
     let _ = std::fs::remove_dir_all(&r.w.root);
