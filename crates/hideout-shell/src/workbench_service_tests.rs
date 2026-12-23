@@ -130,19 +130,15 @@ fn the_app_page_and_its_list_are_taken() {
             assert!(b.says(words(group, "title")), "{list}: {:?}", b.said());
             assert!(b.says(words(group, "note")), "{list}: {:?}", b.said());
             for row in group["rows"].as_array().unwrap() {
-                // TODO(follow-up hub PR): the hub draws a row's note only for marked rows
-                // (shell_column.rs `row_name` and `row_ui`), so an unmarked row's note is not on
-                // screen yet. Until that PR draws it ("title, note"), the note is checked in the
-                // data the app sends, and the row by its title.
-                if row["mark"] == "none" {
-                    assert!(b.says(words(row, "title")), "{row}: {:?}", b.said());
-                    if list == "list_read_only" {
-                        assert!(
-                            matches!(row["said"].as_str(), Some(n) if n.ends_with("read only")),
-                            "a read-only row carries its note: {row}"
-                        );
-                    }
-                    continue;
+                // A row's note is drawn marked or not, and the row is named "title, note".
+                if row["mark"] == "none" && list == "list_read_only" {
+                    assert!(
+                        matches!(row["said"].as_str(), Some(n) if n.ends_with("read only")),
+                        "a read-only row carries its note: {row}"
+                    );
+                }
+                if let Some(said) = row["said"].as_str() {
+                    assert!(b.says(said), "{row}: the note is drawn: {:?}", b.said());
                 }
                 let name = match row["said"].as_str() {
                     Some(said) => format!("{}, {said}", words(row, "title")),

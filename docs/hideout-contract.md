@@ -2472,7 +2472,7 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   40; the hub cleans control, format and bidi characters (as for tray items, §5.1) and cuts what is
   longer. A title with nothing left is `ui.prop`. `mark` is `none` (the default), `running`,
   `attention` or `ok`; a mark other than `none` without `said`, the words that say it, is
-  `ui.prop`, so that a mark never stands on its colour alone. `new` is the words of a button for a
+  `ui.prop`, so that a mark never stands on its colour alone. The hub draws `said` under the title of every row that has one, marked or not (a row with no mark may carry a note of its own), and the row's accessible name is `title, said`. `new` is the words of a button for a
   new child, `more` the words of a last row that asks for more; absent: no button, no row. A list
   over a count is `ui.limits`. A list that fails a check, or names a panel that is not one of the
   app's registered pages, is dropped whole and logged; the list before it stays. A module

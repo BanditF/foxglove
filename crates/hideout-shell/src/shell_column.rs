@@ -28,9 +28,9 @@ const CLOSE_GLYPH: &str = "\u{00D7}";
 /// A palette entry's target for a row of a list (opaque to the palette).
 const CHILD_TARGET: &str = "hub.child:";
 
-/// A row's height, and a marked row's with its second line.
+/// A row's height, and a row's with its second line (its note, marked or not).
 const ROW_H: f32 = 32.0;
-const MARKED_H: f32 = 46.0;
+const NOTED_H: f32 = 46.0;
 /// The height of a group header's New button.
 const GROUP_NEW_H: f32 = 24.0;
 /// The room left of a row's title for its mark, and right of it for its close button.
@@ -174,11 +174,11 @@ impl Summary {
     }
 }
 
-/// A row's accessible name: what it shows.
+/// A row's accessible name: what it shows, its title and its note (marked or not).
 pub(super) fn row_name(row: &ChildRow) -> String {
-    match (row.mark, row.said.as_deref()) {
-        (RowMark::None, _) | (_, None) => row.title.clone(),
-        (_, Some(said)) => format!("{}, {said}", row.title),
+    match row.said.as_deref() {
+        None => row.title.clone(),
+        Some(said) => format!("{}, {said}", row.title),
     }
 }
 
@@ -1041,9 +1041,9 @@ struct RowPress {
     act: bool,
 }
 
-/// One row: its mark, its title and, when marked, the app's words for the mark. On hover or
-/// keyboard focus it shows its action button (v1.38) and, when its page is open elsewhere, its
-/// close button.
+/// One row: its mark, its title and the app's note under it (the words for its mark, or a note of
+/// its own on a row with no mark). On hover or keyboard focus it shows its action button (v1.38)
+/// and, when its page is open elsewhere, its close button.
 fn row_ui(
     ui: &mut egui::Ui,
     t: &Tokens,
@@ -1052,8 +1052,8 @@ fn row_ui(
     selected: bool,
     closable: bool,
 ) -> RowPress {
-    let said = row.said.as_deref().filter(|_| row.mark != RowMark::None);
-    let height = if said.is_some() { MARKED_H } else { ROW_H };
+    let said = row.said.as_deref();
+    let height = if said.is_some() { NOTED_H } else { ROW_H };
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     let (close_id, act_id) = (id.with("close"), id.with("act"));
     // Read before the widgets: a Tab press moves the focus while they are made.
