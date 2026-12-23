@@ -248,6 +248,131 @@ fn a_list_shows_its_groups_and_rows_named_as_they_read() {
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 
+/// A list of rows with notes: marked and unmarked (a note says its own words without a mark).
+fn noted() -> Value {
+    json!({"panel": "chat", "new": "New conversation", "groups": [
+        {"id": "g", "title": "Folder", "rows": [
+            {"id": "m1", "title": "Marked one", "mark": "attention", "said": "New reply"},
+            {"id": "n1", "title": "Plain note", "said": "Chat only"},
+            {"id": "n2", "title": "Private note", "said": "Private \u{b7} gone when Hideout closes"},
+            {"id": "p1", "title": "No note"}]}]})
+}
+
+impl Win {
+    fn noted(name: &str, rows: Value) -> Self {
+        let mut w = Self::bare(name);
+        w.router.push(list(rows));
+        w.hub.open(TabId::panel(M, "chat"));
+        w.frames(vec![]);
+        w.router.take();
+        w
+    }
+
+    /// The drawn text `text`: its rect and whether it was cut short with an ellipsis.
+    fn text_of(&self, text: &str) -> Option<(egui::Rect, bool)> {
+        fn walk(s: &egui::epaint::Shape, text: &str) -> Option<(egui::Rect, bool)> {
+            match s {
+                egui::epaint::Shape::Text(t) if t.galley.text() == text => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), t.galley.elided))
+                }
+                egui::epaint::Shape::Vec(all) => all.iter().find_map(|s| walk(s, text)),
+                _ => None,
+            }
+        }
+        self.out.shapes.iter().find_map(|c| walk(&c.shape, text))
+    }
+
+    fn text_top(&self, text: &str) -> Option<f32> {
+        self.text_of(text).map(|(r, _)| r.top())
+    }
+}
+
+#[test]
+fn a_row_with_a_note_and_no_mark_draws_the_note_and_is_named_by_both() {
+    let w = Win::noted("column-notes", noted());
+    let texts = drawn(&w.out);
+    for line in [
+        "Marked one",
+        "New reply",
+        "Plain note",
+        "Chat only",
+        "Private note",
+        "Private \u{b7} gone when Hideout closes",
+        "No note",
+    ] {
+        assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
+    }
+    // The visible text is the name: title, note.
+    for name in [
+        "Marked one, New reply",
+        "Plain note, Chat only",
+        "Private note, Private \u{b7} gone when Hideout closes",
+        "No note",
+    ] {
+        assert!(
+            w.has(Role::ListItem, name),
+            "{name}: {:?}",
+            w.names(Role::ListItem)
+        );
+    }
+    // No row is named by its title alone when it shows a note.
+    assert!(!w.has(Role::ListItem, "Plain note"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_noted_row_without_a_mark_is_as_tall_as_a_marked_one() {
+    let w = Win::noted("column-note-height", noted());
+    let top = |text: &str| {
+        w.text_top(text)
+            .unwrap_or_else(|| panic!("{text} not drawn"))
+    };
+    let (marked, plain, none, last) = (
+        top("Marked one"),
+        top("Plain note"),
+        top("Private note"),
+        top("No note"),
+    );
+    let two_lines = plain - marked;
+    assert!(
+        (none - plain - two_lines).abs() < 0.5,
+        "{marked} {plain} {none}"
+    );
+    assert!((last - none - two_lines).abs() < 0.5, "{none} {last}");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_long_note_is_cut_to_the_row_and_the_hover_says_it_whole() {
+    // The app's note is cut at 40 characters; wide ones still overrun a narrow column.
+    let long = "W".repeat(40);
+    let rows = json!({"panel": "chat", "groups": [{"id": "g", "title": "Folder", "rows": [
+        {"id": "n1", "title": "Plain note", "said": long}]}]});
+    let w = Win::noted("column-long-note", rows);
+    let (rect, cut) = w.text_of(&long).expect("the note is drawn");
+    assert!(cut, "a note wider than the row is cut with an ellipsis");
+    assert!(rect.width() < 400.0, "it stays inside the column: {rect:?}");
+    // Its name still says it whole, as the title and a marked row's note do.
+    assert!(w.has(Role::ListItem, &format!("Plain note, {}", long)));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_narrow_window_draws_the_notes_in_the_column_over_the_page() {
+    let mut w = Win::noted("column-notes-narrow", noted());
+    w.width = NARROW;
+    w.frames(vec![]);
+    assert!(!w.column_shown());
+    w.press(Role::Button, column::SHOW_LIST);
+    assert!(w.column_shown());
+    let texts = drawn(&w.out);
+    for line in ["Chat only", "New reply"] {
+        assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
+    }
+    assert!(w.has(Role::ListItem, "Plain note, Chat only"));
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
 #[test]
 fn the_rail_icon_counts_each_row_once() {
     let w = Win::listed("column-summary");
