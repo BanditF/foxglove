@@ -1,4 +1,4 @@
-﻿//! Sending in a chat-only copy of a legacy conversation (#2123 L3e, slice e2), driven whole
+//! Sending in a chat-only copy of a legacy conversation (#2123 L3e, slice e2), driven whole
 //! through the app: window-free and mock-only. The model's server is a fake that answers on a
 //! loopback port of this test (never LM Studio, never a real model); the local route's machine is
 //! a recorder (no server, no tool, no GPU); no helper program is installed. Scratch folders are
