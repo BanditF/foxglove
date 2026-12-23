@@ -708,6 +708,11 @@ chosen: an app that runs as an ordinary program is marked this way. Where it isn
 turning it off doesn't take back what a running app has already read: it keeps that until it
 stops.
 
+A network connection the app asks for, that you have never answered, shows as plain information when
+the app runs as an ordinary program: "Uses the network. Hideout doesn't limit a program's own network
+use." It has no switch, and Allow records it as allowed. If you turned one off before, it keeps its
+switch, so you can turn it on again.
+
 If an update puts the app in a new folder, or
 Hideout otherwise can't be sure it is the same app, it won't use the secrets saved before. To
 enter them again:

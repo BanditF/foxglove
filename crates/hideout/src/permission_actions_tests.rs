@@ -967,7 +967,8 @@ fn a_network_item_reads_the_same_in_every_place() {
             assert!(s.row_said(i).contains(&format!(": {line}, ")), "{raw}");
             let r = rows.iter().find(|r| r.raw == raw).unwrap();
             assert_eq!(r.line, line);
-            assert!(r.sensitive, "{raw}");
+            // Waiting and never answered, it is information (#2062): not counted as sensitive.
+            assert_eq!(r.sensitive, word == ItemWord::Allowed, "{raw}");
             let said = r.said(hideout_shell::access_view::thing_of(raw));
             assert!(said.contains(&format!(", {line}, ")), "{said}");
         }
@@ -987,6 +988,8 @@ fn a_network_item_reads_the_same_in_every_place() {
         );
         assert!(i.confirm_line("Vulpes").starts_with(&format!("{line}. ")));
     }
+    // Information rows have no box; Allow records them as allowed (#2062).
+    assert!(d.items.iter().all(|i| i.info && !i.switchable()));
     for raw in &raws {
         d.set_checked(raw, true);
         d.items
@@ -2256,6 +2259,7 @@ fn the_gpu_manager_words_avoid_the_banned_ones() {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     assert!(item.sensitive);
     let said = item.said();
@@ -4190,4 +4194,139 @@ fn turn_all_off_leaves_saved_answers_where_there_is_no_switch() {
     assert_eq!(granted_of(&f, ID), [SCHEME, "ui.window"]);
     assert_eq!(live(&f), [SCHEME, "ui.window"]);
     assert_eq!(note(&f), None);
+}
+
+const NET: &str = "net.connect:api.example.com:443";
+
+/// #2062: a network item nobody answered, for an app that runs as an ordinary program, is
+/// information on every surface, and Allow records it as allowed.
+#[test]
+fn a_network_item_never_answered_is_information_and_allow_records_allowed() {
+    use hideout_shell::permission_dialog::NETWORK_INFO;
+    let mut f = fx("net-info", &[NET]);
+    let s = section_for(ID, &view(&f), false).unwrap();
+    let r = row(&s, NET);
+    assert_eq!(r.word, ItemWord::Waits);
+    assert!(s.info(r));
+    assert_eq!(s.word(r), ItemWord::NoSwitch);
+    assert!(!s.can_change, "this row alone never offers Change");
+    assert_eq!(s.counts_text(), "1 with no switch");
+    assert!(s
+        .row_said(r)
+        .ends_with(&format!("No switch. {NETWORK_INFO}")));
+    // The page draws it with no button.
+    let drawn = drawn_top(&mut f);
+    assert!(
+        drawn
+            .iter()
+            .any(|l| l == "Vulpes \u{b7} Permissions, 1 with no switch"),
+        "{drawn:?}"
+    );
+    assert!(
+        !drawn
+            .iter()
+            .any(|l| l == "Change\u{2026}" || l.starts_with("Turn off")),
+        "{drawn:?}"
+    );
+
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    let i = item(&d, NET);
+    assert!(i.info && !i.switchable() && !i.counts());
+    assert_eq!(d.sensitive_count(), 0);
+    assert_eq!(d.allow_label(), "Allow");
+    assert_eq!(d.allowed().chosen, [NET]);
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(granted_of(&f, ID), [NET]);
+    assert!(view(&f).declined.is_empty());
+    // Once allowed it is an answered item: the row has its switch and its word.
+    let s = section_for(ID, &view(&f), false).unwrap();
+    assert_eq!(row(&s, NET).word, ItemWord::Allowed);
+    assert!(!s.info(row(&s, NET)));
+}
+
+/// #2062: a saved decline keeps its switch (the hub's own network calls still obey it), is
+/// never shown as information, and is left exactly as it was on disk.
+#[test]
+fn a_saved_decline_of_a_network_item_keeps_its_switch_and_stays_on_disk() {
+    let mut f = fx("net-declined", &[NET, "hub.notify"]);
+    saved_answer(&mut f, &["hub.notify"]);
+    assert_eq!(view(&f).declined, [NET]);
+    let file = f.home.join("inventory.json");
+    let before = std::fs::read(&file).unwrap();
+
+    let s = section_for(ID, &view(&f), false).unwrap();
+    let r = row(&s, NET);
+    assert_eq!(r.word, ItemWord::Off);
+    assert!(!s.info(r) && s.word(r) == ItemWord::Off);
+    assert!(s.can_change, "an enforced decline can always be changed");
+    assert_eq!(s.counts_text(), "1 allowed");
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    let i = item(&d, NET);
+    assert!(
+        !i.info && i.switchable() && !i.checked,
+        "still a box, still off"
+    );
+    assert_eq!(d.sensitive_count(), 1);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "looking changes nothing"
+    );
+
+    // Allow with the box left off keeps the decline.
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(view(&f).declined, [NET]);
+    assert_eq!(granted_of(&f, ID), ["hub.notify"]);
+    // The user can undo it.
+    f.ui.open(ID, Opener::Change);
+    let mut d = f.ui.dialog.clone().unwrap();
+    d.set_checked(NET, true);
+    d.items
+        .iter_mut()
+        .filter(|i| i.raw == NET)
+        .for_each(|i| i.confirmed = true);
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(granted_of(&f, ID), ["hub.notify", NET]);
+}
+
+/// #2062: a saved allow keeps its switch; "Use any network" and an app that is contained or
+/// couldn't be checked keep theirs.
+#[test]
+fn the_other_network_rows_keep_their_switch() {
+    let mut f = fx("net-granted", &[NET]);
+    saved_answer(&mut f, &[NET]);
+    for contains in [false, true] {
+        let s = section_for(ID, &view(&f), contains).unwrap();
+        assert_eq!(row(&s, NET).word, ItemWord::Allowed);
+        assert!(!s.info(row(&s, NET)));
+        assert_eq!(s.counts_text(), "1 allowed");
+    }
+
+    let mut f = fx("net-bare", &["net"]);
+    let s = section_for(ID, &view(&f), false).unwrap();
+    assert!(!s.info(row(&s, "net")) && s.can_change);
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    assert!(item(&d, "net").switchable() && !item(&d, "net").info);
+
+    // Not known to run as an ordinary program: the switch stays and nothing is claimed.
+    let f = fx("net-contained", &[NET]);
+    let mut s = section_for(ID, &view(&f), true).unwrap();
+    for held in [
+        Held::Contained,
+        Held::ContainedDevices,
+        Held::Unchecked,
+        Held::UncheckedEarlier,
+        Held::Unsaid,
+    ] {
+        s.held = held;
+        s.settle();
+        assert!(!s.info(row(&s, NET)), "{held:?}");
+        assert!(s.can_change, "{held:?}");
+    }
+    s.run_as(hideout_supervisor::instances::RunMode::Ordinary);
+    assert!(s.info(row(&s, NET)), "running as an ordinary program");
+    assert!(!s.can_change);
 }

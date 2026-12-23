@@ -14,8 +14,8 @@
 //! instead and never reads as limited (#1534).
 
 use crate::permission_dialog::{
-    lines_under, row_mark, ChannelClass, Group, ItemWord, Section, Stream, CHANGE, NO_SWITCH_ROW,
-    TURN_OFF,
+    lines_under, row_mark, ChannelClass, Group, ItemWord, Section, Stream, CHANGE, NETWORK_INFO,
+    NO_SWITCH_ROW, TURN_OFF,
 };
 use crate::theme::{Rgb, Tokens};
 use eframe::egui::{self, RichText};
@@ -197,6 +197,8 @@ pub struct AccessRow {
     pub open: Option<Open>,
     /// For a live stream: what it carries.
     pub stream: Option<Stream>,
+    /// A network item shown as information (#2062): "No switch", no button.
+    pub info: bool,
 }
 
 impl AccessRow {
@@ -204,10 +206,13 @@ impl AccessRow {
     /// switch isn't said to limit it, and for a row with no switch and no such reason, that
     /// Hideout does nothing with it (#1534).
     pub fn row_line(&self) -> Option<String> {
-        let mark = self
-            .open
-            .map(|why| row_mark(why, &self.name))
-            .or_else(|| (self.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()));
+        let mark = if self.info {
+            Some(NETWORK_INFO.to_string())
+        } else {
+            self.open
+                .map(|why| row_mark(why, &self.name))
+                .or_else(|| (self.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
+        };
         lines_under(self.stream.as_ref(), mark)
     }
 
@@ -321,15 +326,17 @@ pub fn group(sections: &[Section]) -> Vec<ThingGroup> {
                 Some(s) if s.class == ChannelClass::Keys => Thing::Keys,
                 _ => thing_of(&i.raw),
             };
+            let info = s.info(i);
             let row = AccessRow {
                 app: s.id.clone(),
                 name: s.name.clone(),
                 raw: i.raw.clone(),
                 line: i.line.clone(),
-                word: i.word,
-                sensitive: i.group == Group::Sensitive,
-                open: s.held.open(&i.raw),
+                word: s.word(i),
+                sensitive: i.group == Group::Sensitive && !info,
+                open: if info { None } else { s.held.open(&i.raw) },
                 stream: i.stream.clone(),
+                info,
             };
             match out.iter_mut().find(|g| g.thing == thing) {
                 Some(g) => g.rows.push(row),
@@ -564,6 +571,7 @@ mod tests {
                     line: format!("line {raw}"),
                     group: *group,
                     word: *word,
+                    answered: false,
                 })
                 .collect(),
             allowed_on: None,
@@ -573,6 +581,7 @@ mod tests {
             can_change: true,
             note: None,
             held: Held::Contained,
+            change_apart: false,
         }
     }
 
@@ -935,6 +944,48 @@ mod tests {
         ] {
             assert_eq!(of(held, &items), summary, "{held:?} {items:?}");
         }
+    }
+
+    /// #2062: a network item nobody answered reads "No switch" with the ruled sentence and no
+    /// button, and is left out of the Sensitive and "not limited" counts; one with a saved answer,
+    /// "Use any network" and an app that is not an ordinary program keep their switch.
+    #[test]
+    fn a_network_item_never_answered_is_a_row_with_no_switch() {
+        use ItemWord::{Off, Waits};
+        const NET: &str = "net.connect:api.example.com:443";
+        let net = |w| (NET, Group::Sensitive, w);
+        let of = |held: Held, items: &[(&str, Group, ItemWord)]| {
+            let mut s = section("m.a", "Alpha", items);
+            s.held = held;
+            group(&[s])
+        };
+        let g = of(Held::Off, &[net(Waits)]);
+        let r = &g[0].rows[0];
+        assert!(r.info && r.word == ItemWord::NoSwitch && !r.sensitive && r.open.is_none());
+        assert_eq!(r.row_line().as_deref(), Some(NETWORK_INFO));
+        assert!(r
+            .said(g[0].thing)
+            .ends_with(&format!("No switch. {NETWORK_INFO}")));
+        assert!(!g[0].sensitive());
+        assert_eq!(g[0].summary(), "1 app, 1 with no switch");
+        // The same row with nothing to answer yet, in the other states of the app.
+        for held in [Held::Contained, Held::Unchecked, Held::Unsaid] {
+            let g = of(held, &[net(Waits)]);
+            assert!(!g[0].rows[0].info, "{held:?}");
+            assert_eq!(g[0].rows[0].word, ItemWord::Waits, "{held:?}");
+        }
+        // A saved decline keeps Off and its mark; so does an earlier choice.
+        let g = of(Held::Off, &[net(Off)]);
+        let r = &g[0].rows[0];
+        assert!(!r.info && r.word == Off && r.sensitive);
+        assert!(r.row_line().unwrap().starts_with("Not limited:"));
+        let mut s = section("m.a", "Alpha", &[net(Waits)]);
+        s.held = Held::Off;
+        s.items[0].answered = true;
+        assert!(!group(&[s])[0].rows[0].info);
+        // "Use any network" keeps its switch.
+        let g = of(Held::Off, &[("net", Group::Sensitive, Waits)]);
+        assert!(!g[0].rows[0].info);
     }
 
     /// #1534: the card's first line in its three forms. Wherever rows can be turned off, it

@@ -3261,6 +3261,7 @@ fn renders_the_access_page_for_review() {
                 line: (*line).into(),
                 group: *group,
                 word: *word,
+                answered: false,
             })
             .collect(),
         allowed_on: None,
@@ -3270,6 +3271,7 @@ fn renders_the_access_page_for_review() {
         can_change: true,
         note: None,
         held: Held::Off,
+        change_apart: false,
     };
     let sections = [
         section(
@@ -3471,6 +3473,7 @@ fn renders_the_not_limited_states_for_review() {
                     before: false,
                     asked: false,
                     kept: false,
+                    info: false,
                 }
             })
             .collect();
@@ -3498,6 +3501,7 @@ fn renders_the_not_limited_states_for_review() {
                 } else {
                     ItemWord::Allowed
                 },
+                answered: false,
             })
             .collect();
         Section {
@@ -3511,6 +3515,7 @@ fn renders_the_not_limited_states_for_review() {
             can_change: true,
             note: None,
             held,
+            change_apart: false,
         }
     };
     for (dark, tag) in [(true, "dark"), (false, "light")] {
@@ -3962,6 +3967,7 @@ fn renders_the_permission_dialog_for_review() {
                 before: false,
                 asked: false,
                 kept: false,
+                info: false,
             })
             .collect();
         if extra {
@@ -3979,6 +3985,7 @@ fn renders_the_permission_dialog_for_review() {
                 before: false,
                 asked: false,
                 kept: false,
+                info: false,
             });
             items.push(ListItem {
                 stream: None,
@@ -3994,6 +4001,7 @@ fn renders_the_permission_dialog_for_review() {
                 before: false,
                 asked: false,
                 kept: false,
+                info: false,
             });
         }
         items.sort_by_key(|i| (i.group, i.raw.clone()));
@@ -4037,6 +4045,7 @@ fn renders_the_permission_dialog_for_review() {
                 } else {
                     ItemWord::Allowed
                 },
+                answered: false,
             })
             .chain([
                 SectionItem {
@@ -4045,6 +4054,7 @@ fn renders_the_permission_dialog_for_review() {
                     line: "See every key you press".into(),
                     group: Group::Sensitive,
                     word: ItemWord::Off,
+                    answered: false,
                 },
                 SectionItem {
                     stream: None,
@@ -4052,6 +4062,7 @@ fn renders_the_permission_dialog_for_review() {
                     line: "Turn other modules on and off".into(),
                     group: Group::CantBeAllowed,
                     word: ItemWord::CantBeAllowed,
+                    answered: false,
                 },
             ])
             .collect();
@@ -4069,6 +4080,7 @@ fn renders_the_permission_dialog_for_review() {
         keep: None,
         note: crate::permission_dialog::status_note("Foxglove", &section_items()),
         held: hideout_supervisor::contain::Held::Off,
+        change_apart: false,
     };
     for (dark, name) in [(true, "dark"), (false, "light")] {
         let t = crate::theme::tokens(dark);
@@ -4113,6 +4125,7 @@ fn renders_the_permission_dialog_for_review() {
                         before: false,
                         asked: false,
                         kept: false,
+                        info: false,
                     });
                     d.items.sort_by_key(|i| (i.group, i.raw.clone()));
                     d.code = "c41e07ab92d3f6a8".into();
@@ -4276,6 +4289,7 @@ fn renders_the_grants_more_header_for_review() {
                 line: (*line).into(),
                 group: *g,
                 word: ItemWord::Allowed,
+                answered: false,
             })
             .chain(new.iter().take(n_new).map(|(raw, line, g)| SectionItem {
                 stream: None,
@@ -4283,6 +4297,7 @@ fn renders_the_grants_more_header_for_review() {
                 line: (*line).into(),
                 group: *g,
                 word: ItemWord::Waits,
+                answered: false,
             }))
             .collect();
         items.sort_by_key(|i| (i.group, i.raw.clone()));
@@ -4302,6 +4317,7 @@ fn renders_the_grants_more_header_for_review() {
             keep: None,
             note: None,
             held: hideout_supervisor::contain::Held::Off,
+            change_apart: false,
         }
     };
     let page =
@@ -4379,6 +4395,7 @@ fn renders_the_grants_more_header_for_review() {
                 before: false,
                 asked: false,
                 kept: false,
+                info: false,
             })
             .collect();
         items.sort_by_key(|i| (i.group, i.raw.clone()));
@@ -4447,6 +4464,7 @@ fn renders_the_reask_with_allowed_before_for_review() {
         before,
         asked: false,
         kept: false,
+        info: false,
     };
     for (dark, tag) in [(true, "dark"), (false, "light")] {
         let t = crate::theme::tokens(dark);
@@ -5024,6 +5042,7 @@ fn renders_the_gpu_manager_dialog_for_review() {
             before: false,
             asked: false,
             kept: false,
+            info: false,
         };
         let mut d = PermDialog {
             id: "example.gpu-helper".into(),
@@ -5093,6 +5112,7 @@ fn keep_test_dialog(
             before: false,
             asked: false,
             kept: false,
+            info: false,
         })
         .collect();
     PermDialog {
@@ -5409,6 +5429,7 @@ fn first_run_test_dialog() -> crate::permission_dialog::FirstRun {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     let sec = |id: &str, name: &str, code: &str, items| PermDialog {
         id: id.into(),
@@ -5489,6 +5510,7 @@ fn first_run_realistic_dialog() -> crate::permission_dialog::FirstRun {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     let fox = &mut d.sections[0];
     fox.items = vec![
@@ -5677,6 +5699,7 @@ fn fr2_test_dialog() -> crate::permission_dialog::PermDialog {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     let mut items = vec![
         mk(
@@ -6004,6 +6027,7 @@ fn the_group_form_keeps_the_risk_sentence_of_items_the_note_does_not_say() {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     for raw in SENSITIVE_RAWS {
         assert_eq!(mk(raw).group_risk_line("Gizmo Keys"), None, "{raw}");
@@ -6124,6 +6148,7 @@ fn renders_the_consent_copy_for_review() {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     let dialog = || {
         let mut items: Vec<ListItem> = [
@@ -7498,6 +7523,7 @@ fn alpha_section(
                 line: (*line).into(),
                 group: *group,
                 word: *word,
+                answered: false,
             })
             .collect(),
         allowed_on: None,
@@ -7507,6 +7533,7 @@ fn alpha_section(
         can_change: true,
         note: None,
         held,
+        change_apart: false,
     }
 }
 
@@ -7674,6 +7701,7 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     let dialog = |with: bool| -> PermDialog {
         let mut d = keep_test_dialog(0, None);
@@ -7786,6 +7814,322 @@ fn the_dialog_lists_items_with_no_switch_as_plain_text() {
         let drawn = n.value().or_else(|| n.label()).unwrap_or_default();
         if [NO_SWITCH_LINE, "Open a window", "A secret kept elsewhere"].contains(&drawn) {
             assert!(!n.supports_action(Action::Focus), "{drawn}");
+        }
+    }
+}
+
+/// #2062: a network item nobody answered is a plain row in the dialog (no box, no "I
+/// understand", not a Tab stop); one with a saved answer keeps its box.
+#[test]
+fn a_network_item_never_answered_is_information_in_the_dialog() {
+    use crate::permission_dialog::{Group, ListItem, PermDialog, NETWORK_INFO, NOT_LIMITED_ITEM};
+    use crate::permission_dialog_ui::perm_dialog_ids;
+    use egui::accesskit::{Action, Role};
+    use hideout_supervisor::contain::Held;
+    const NET: &str = "net.connect:api.example.com:443";
+    const NET2: &str = "net.connect:127.0.0.1:4455";
+    let t = crate::theme::tokens(true);
+    let item = |raw: &str, line: &str| ListItem {
+        stream: None,
+        raw: raw.into(),
+        line: line.into(),
+        group: Group::Sensitive,
+        allowable: true,
+        sensitive: true,
+        reason: None,
+        checked: false,
+        confirmed: false,
+        new: raw == NET,
+        before: false,
+        asked: false,
+        kept: false,
+        info: false,
+    };
+    // `saved`: the other network item has a saved decline, so it keeps its box.
+    let dialog = |with: bool| -> PermDialog {
+        let mut d = keep_test_dialog(0, None);
+        d.reach.held = Held::Off;
+        d.items = vec![item("net", "Use any network")];
+        if with {
+            let mut a = item(NET, "Connect to api.example.com on port 443");
+            a.info = Held::Off.network_info(NET, false);
+            let mut b = item(NET2, "Connect to 127.0.0.1 on port 4455");
+            b.info = Held::Off.network_info(NET2, true);
+            d.items.push(a);
+            d.items.push(b);
+        }
+        d
+    };
+    let draw = |d: &mut PermDialog| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut ids = Vec::new();
+        let mut last = None;
+        for i in 0..3 {
+            last = Some(ctx.run(input(800.0, 1200.0, vec![]), |c| {
+                ids = perm_dialog_ids(c, &t, d, i == 0).1;
+            }));
+        }
+        let tab = key(Key::Tab, Modifiers::NONE);
+        for _ in 0..(ids.len() + 3) {
+            let _ = ctx.run(input(800.0, 1200.0, vec![tab.clone()]), |c| {
+                ids = perm_dialog_ids(c, &t, d, false).1;
+            });
+            let f = ctx.memory(|m| m.focused());
+            assert!(f.is_some_and(|f| ids.contains(&f)), "focus left: {f:?}");
+        }
+        (last.unwrap(), ids.len())
+    };
+    // The saved-decline row alone adds one Tab stop; the information row adds none.
+    let (_, base) = draw(&mut dialog(false));
+    let mut d = dialog(true);
+    assert!(d.items.iter().any(|i| i.raw == NET && i.info));
+    assert!(d.items.iter().any(|i| i.raw == NET2 && !i.info));
+    let (out, with) = draw(&mut d);
+    assert_eq!(with, base + 1, "only the answered row is a new Tab stop");
+
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    for line in [
+        "No switch, 1 item",
+        "Connect to api.example.com on port 443",
+        "New",
+        NETWORK_INFO,
+    ] {
+        assert!(has(line), "{line} in {texts:?}");
+    }
+    // The row that keeps its box is marked as before, not as information.
+    assert!(has(NOT_LIMITED_ITEM), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|x| x.contains("api.example.com") && x.contains("I understand")),
+        "{texts:?}"
+    );
+    let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+    let boxes: Vec<&str> = nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::CheckBox)
+        .map(|(_, n)| n.label().unwrap_or_default())
+        .collect();
+    assert!(
+        !boxes.iter().any(|b| b.contains("api.example.com")),
+        "{boxes:?}"
+    );
+    assert!(
+        boxes.iter().any(|b| b.contains("127.0.0.1")),
+        "the answered row keeps its box: {boxes:?}"
+    );
+    for (_, n) in nodes {
+        let drawn = n.value().or_else(|| n.label()).unwrap_or_default();
+        if [NETWORK_INFO, "Connect to api.example.com on port 443"].contains(&drawn) {
+            assert!(!n.supports_action(Action::Focus), "{drawn}");
+        }
+    }
+}
+
+/// #2062: on the app's page and the Access page the information row reads "No switch" with
+/// nothing to press; a saved decline (Off) keeps its word and its button; counts leave it out.
+#[test]
+fn a_network_item_never_answered_reads_no_switch_with_no_button_on_both_pages() {
+    use crate::access_view::{access_ui, group};
+    use crate::permission_dialog::{Group, ItemWord, CHANGE, NETWORK_INFO, TURN_ALL_OFF};
+    use crate::permission_dialog_ui::section_ui;
+    use hideout_supervisor::contain::Held;
+    let t = crate::theme::tokens(true);
+    let rows = [
+        ("net", "Use any network", Group::Sensitive, ItemWord::Off),
+        (
+            "net.connect:api.example.com:443",
+            "Connect to api.example.com on port 443",
+            Group::Sensitive,
+            ItemWord::Waits,
+        ),
+        (
+            "net.connect:127.0.0.1:4455",
+            "Connect to 127.0.0.1 on port 4455",
+            Group::Sensitive,
+            ItemWord::Off,
+        ),
+    ];
+    let mut s = alpha_section(&rows, Held::Off);
+    // A row that is Off can be turned on again: the rows that don't wait say so.
+    s.change_apart = true;
+    s.settle();
+    assert!(s.can_change, "the declined rows can still be changed");
+    let info = &s.items[1];
+    assert!(s.info(info) && !s.info(&s.items[2]) && !s.info(&s.items[0]));
+    assert_eq!(s.word(info), ItemWord::NoSwitch);
+    assert_eq!(s.counts_text(), "0 allowed, 1 with no switch");
+    assert_eq!(
+        s.row_said(info),
+        format!("Sensitive: Connect to api.example.com on port 443, No switch. {NETWORK_INFO}")
+    );
+    // The page: no button for the information row, a Change for the rest.
+    let out = read_panel(|ui| {
+        section_ui(ui, &t, &s, true);
+    });
+    let texts = drawn_texts(&out);
+    let has = |l: &str| texts.iter().any(|x| x == l);
+    assert!(has(&s.row_said(info)), "{texts:?}");
+    assert!(has(NETWORK_INFO), "{texts:?}");
+    assert!(
+        has("Alpha \u{b7} Permissions, 0 allowed, 1 with no switch"),
+        "{texts:?}"
+    );
+    assert_eq!(
+        focusable_names(&out),
+        vec![CHANGE.to_string(), "Show each permission".to_string()]
+    );
+    // Nothing else to change: the information row alone gives no Change.
+    let mut alone = alpha_section(&rows[1..2], Held::Off);
+    alone.settle();
+    assert!(!alone.can_change);
+    let out = read_panel(|ui| {
+        section_ui(ui, &t, &alone, true);
+    });
+    assert_eq!(focusable_names(&out), ["Show each permission"]);
+    assert!(!focusable_names(&out).iter().any(|n| n == TURN_ALL_OFF));
+    // An app that is contained, or couldn't be checked: the row keeps its word.
+    for held in [Held::Contained, Held::Unchecked, Held::Unsaid] {
+        let mut s = alpha_section(&rows[1..2], held);
+        s.settle();
+        assert!(!s.info(&s.items[0]), "{held:?}");
+        assert_eq!(s.word(&s.items[0]), ItemWord::Waits, "{held:?}");
+        assert!(s.can_change, "{held:?}");
+    }
+
+    // The Access page.
+    let groups = group(&[alpha_section(&rows, Held::Off)]);
+    let rows_drawn: Vec<_> = groups.iter().flat_map(|g| g.rows.iter()).collect();
+    let row = rows_drawn.iter().find(|r| r.info).unwrap();
+    assert_eq!(row.word, ItemWord::NoSwitch);
+    assert!(!row.sensitive && row.open.is_none());
+    assert!(row.said(groups[0].thing).ends_with(NETWORK_INFO));
+    let out = read_panel(|ui| {
+        access_ui(ui, &t, &groups, None, None, false);
+    });
+    let texts = drawn_texts(&out);
+    for g in &groups {
+        for r in &g.rows {
+            assert!(
+                texts.iter().any(|x| *x == r.said(g.thing)),
+                "{} in {texts:?}",
+                r.raw
+            );
+        }
+    }
+    let names = focusable_names(&out);
+    assert!(
+        names.iter().any(|n| n.contains("127.0.0.1")),
+        "the saved decline keeps its button: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.contains("api.example.com")),
+        "no button for the information row: {names:?}"
+    );
+}
+
+/// #2062, for review (`HIDEOUT_REVIEW_DIR`, files `ux-2062-now-*.png` and
+/// `ux-2062-proposed-*.png`): the permission dialog, an app's Permissions section and the Access
+/// page, both themes. "now" is how a waiting network item reads today (a box, "I understand",
+/// "Not limited"); "proposed" is the information row, with a saved-decline row that keeps its
+/// switch next to it. Drawn off-screen: no window.
+#[test]
+fn renders_the_network_information_surfaces_for_review() {
+    use crate::access_view::{access_ui, group};
+    use crate::permission_dialog::{Group, ItemWord, ListItem};
+    use crate::permission_dialog_ui::section_ui;
+    use hideout_supervisor::contain::Held;
+    const NEW: &str = "net.connect:api.anthropic.com:443";
+    const SAVED: &str = "net.connect:127.0.0.1:4455";
+    for proposed in [false, true] {
+        let tag = if proposed { "proposed" } else { "now" };
+        for (dark, theme, mode) in [
+            (true, ThemeChoice::Dark, "dark"),
+            (false, ThemeChoice::Light, "light"),
+        ] {
+            let t = crate::theme::tokens(dark);
+            // The dialog.
+            let it = |raw: &str, line: &str| ListItem {
+                stream: None,
+                raw: raw.into(),
+                line: line.into(),
+                group: Group::Sensitive,
+                allowable: true,
+                sensitive: true,
+                reason: None,
+                checked: false,
+                confirmed: false,
+                new: raw == NEW,
+                before: false,
+                asked: false,
+                kept: false,
+                info: false,
+            };
+            let mut d = keep_test_dialog(0, None);
+            d.name = "Workbench".into();
+            d.reach.held = Held::Off;
+            let mut a = it(NEW, "Connect to api.anthropic.com on port 443");
+            a.info = proposed && Held::Off.network_info(NEW, false);
+            d.items = vec![
+                a,
+                it(SAVED, "Connect to 127.0.0.1 on port 4455"),
+                it("files", "Read and write your files"),
+            ];
+            let Some(run) = short_run(&mut d, dark, 1.0, (760, 1000), vec![Vec::new(); 6]) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(
+                &format!("ux-2062-{tag}-dialog-{mode}.png"),
+                run.size.0,
+                run.size.1,
+                run.rgba,
+            );
+
+            // The app's Permissions section and the Access page.
+            let rows = [
+                (
+                    NEW,
+                    "Connect to api.anthropic.com on port 443",
+                    Group::Sensitive,
+                    ItemWord::Waits,
+                ),
+                (
+                    SAVED,
+                    "Connect to 127.0.0.1 on port 4455",
+                    Group::Sensitive,
+                    ItemWord::Off,
+                ),
+                (
+                    "files",
+                    "Read and write your files",
+                    Group::MakeChanges,
+                    ItemWord::Allowed,
+                ),
+            ];
+            let mut s = alpha_section(&rows, Held::Off);
+            s.name = "Workbench".into();
+            s.items[0].answered = !proposed;
+            s.settle();
+            let Some(rgba) = rasterise_in(theme, 900, 620, Vec::new(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    section_ui(ui, &t, &s, true);
+                });
+            }) else {
+                eprintln!("no system font; render test skipped");
+                return;
+            };
+            save_png(&format!("ux-2062-{tag}-section-{mode}.png"), 900, 620, rgba);
+            let groups = group(&[s]);
+            if let Some(rgba) = rasterise_in(theme, 900, 700, Vec::new(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    access_ui(ui, &t, &groups, Some(false), None, false);
+                });
+            }) {
+                save_png(&format!("ux-2062-{tag}-access-{mode}.png"), 900, 700, rgba);
+            }
         }
     }
 }
@@ -8354,6 +8698,7 @@ fn renders_the_change_dialog_with_earlier_rows_for_review() {
         before: false,
         asked: false,
         kept,
+        info: false,
     };
     let cur = || {
         vec![
@@ -8510,6 +8855,7 @@ fn mixed_change_dialog() -> crate::permission_dialog::PermDialog {
         before: false,
         asked: false,
         kept,
+        info: false,
     };
     let mut items = vec![
         it(

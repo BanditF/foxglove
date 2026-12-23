@@ -13,8 +13,8 @@ use crate::permission_dialog::{
     earlier_label, item_mark, keyboard_line, needs_ok_heading, All, FirstRun, Group, ItemWord,
     KeepAnswer, KeepConfirm, PermAnswer, PermDialog, PermHeader, Section, ARGS_NOTE,
     ARGS_OPEN_LINES, CANCEL, CHANGE, FIRST_RUN_INTRO, HIDE, HISTORY_SHOWN, KEEP_CONFIRM_CARE,
-    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NOT_NOW, NO_SWITCH, NO_SWITCH_LINE, SHOW,
-    TURN_ALL_OFF, TURN_OFF, UNDERSTAND,
+    KEEP_CONFIRM_OK, KEEP_CONFIRM_TITLE, KEEP_LABEL, NETWORK_INFO, NOT_NOW, NO_SWITCH,
+    NO_SWITCH_LINE, SHOW, TURN_ALL_OFF, TURN_OFF, UNDERSTAND,
 };
 use crate::theme::Tokens;
 
@@ -864,7 +864,10 @@ fn no_switch_ui(ui: &mut egui::Ui, t: &Tokens, d: &PermDialog) {
                     );
                 }
             });
-            if let Some(why) = held.open(&item.raw) {
+            if item.info {
+                // Information, not a warning: muted, no icon (#2062).
+                ui.add(egui::Label::new(fine(ui, NETWORK_INFO).color(c(t.text_muted))).wrap());
+            } else if let Some(why) = held.open(&item.raw) {
                 ui.label(fine(ui, item_mark(why)).color(c(t.text_muted)));
             }
         }
@@ -1205,9 +1208,9 @@ pub fn section_ui(
                                 let l = line_cell(ui, t, line_w, &i.line, mark.as_deref());
                                 cell(ui, STATE_W, |ui| {
                                     ui.label(
-                                        egui::RichText::new(i.word.word())
+                                        egui::RichText::new(s.word(i).word())
                                             .strong()
-                                            .color(word_colour(t, i.word)),
+                                            .color(word_colour(t, s.word(i))),
                                     )
                                 });
                                 let said = s.row_said(i);

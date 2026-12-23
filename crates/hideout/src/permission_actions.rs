@@ -414,6 +414,7 @@ fn dialog_from(
                 asked: false,
                 kept: i.kept,
                 stream: stream(i),
+                info: false,
             }
         })
         .collect();
@@ -448,6 +449,16 @@ fn dialog_from(
     // #1529: what the dialog may promise, from the setting, what is allowed now and how the
     // app runs now.
     let reach = reach_of(reg.hub.appcontainer(), running_as(home, id), v);
+    // #2062: a network item nobody ever answered is information for a program that runs as an
+    // ordinary program. A saved decline, allow or earlier choice (or an item kept from an
+    // earlier version) keeps its box, so what the hub still enforces can be undone.
+    for i in items.iter_mut() {
+        let answered = i.kept
+            || v.declined.contains(&i.raw)
+            || v.last_choice.contains(&i.raw)
+            || v.granted.iter().any(|g| g.raw == i.raw);
+        i.info = i.allowable && reach.held.network_info(&i.raw, answered);
+    }
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -574,15 +585,18 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                 ItemWord::NoSwitch
             },
             stream: stream(i),
+            answered: true,
         })
         .collect();
-    let mut can_change = v.void.is_some();
+    let mut change_apart = v.void.is_some();
 
     for i in &v.listing.items {
         let allowable = i.state == ItemState::Asked;
         let waits = v.pending.contains(&i.raw);
         // Nothing for the dialog to do with a saved answer where nothing is switched (#1534).
-        can_change |= allowable && (waits || has_switch(&i.raw));
+        // What waits is added by `Section::settle`: a network item that is information has no
+        // button (#2062).
+        change_apart |= allowable && !waits && has_switch(&i.raw);
         items.push(SectionItem {
             raw: i.raw.clone(),
             line: i.line.clone(),
@@ -601,6 +615,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                 ItemWord::NoSwitch
             },
             stream: stream(i),
+            answered: !waits || v.last_choice.contains(&i.raw) || v.declined.contains(&i.raw),
         });
     }
     if items.is_empty() {
@@ -670,7 +685,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         .filter(|b| (b.follow.is_some() || b.keyed.is_some()) && b.void)
         .and_then(|b| void_cause(v).map(|c| keep_void_line(c, &time_words(&b.at))));
     let keep = keep_row(&name, v);
-    Some(Section {
+    let mut section = Section {
         id: id.into(),
         name,
         items,
@@ -678,10 +693,13 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         history,
         kept_void,
         keep,
-        can_change,
+        can_change: false,
+        change_apart,
         note,
         held: Held::of(contains, &granted_raws(v)),
-    })
+    };
+    section.settle();
+    Some(section)
 }
 
 /// The app has an OK to keep: something is allowed, or it asks for nothing and was allowed.
@@ -749,15 +767,25 @@ fn asked_pending(v: &View) -> Vec<&hideout_registry::permission::Item> {
     items
 }
 
-/// The app's list can be allowed and has no box at all (#1534).
-fn nothing_to_switch(v: &View) -> bool {
+/// Whether the dialog shows the asked item `raw` as information, with no box (#2062): a network
+/// item nobody answered, for an app that runs as an ordinary program (`held`: as it runs now).
+fn shown_as_info(v: &View, held: Held, raw: &str) -> bool {
+    let answered = v.declined.iter().any(|d| d == raw)
+        || v.last_choice.iter().any(|d| d == raw)
+        || v.granted.iter().any(|g| g.raw == raw)
+        || v.listing.items.iter().any(|i| i.raw == raw && i.kept);
+    held.network_info(raw, answered)
+}
+
+/// The app's list can be allowed and has no box at all (#1534, #2062). `held`: how the app runs.
+fn nothing_to_switch(v: &View, held: Held) -> bool {
     let mut asked = v
         .listing
         .items
         .iter()
         .filter(|i| i.state == ItemState::Asked)
         .peekable();
-    asked.peek().is_some() && asked.all(|i| !has_switch(&i.raw))
+    asked.peek().is_some() && asked.all(|i| !has_switch(&i.raw) || shown_as_info(v, held, &i.raw))
 }
 
 /// Whether the newest program change the grant kept was a dev-folder rebuild (rebuild R6): the
@@ -865,6 +893,13 @@ struct Entry {
     contains: bool,
     /// How the app ran when the view was read (#1534).
     runs: RunMode,
+}
+
+impl Entry {
+    /// How the app runs as the page read it (#1529).
+    fn held(&self) -> Held {
+        Held::of(self.contains, &granted_raws(&self.view)).as_run(self.runs)
+    }
 }
 
 /// The dialog, header lines and Permissions sections of the Modules page.
@@ -1924,7 +1959,7 @@ impl PermUi {
                 &e.view.listing.name,
                 Some((q.items.len(), "")),
             );
-            if nothing_to_switch(&e.view) {
+            if nothing_to_switch(&e.view, e.held()) {
                 h.body = QUEUED_NO_SWITCH_BODY.into();
             }
             match perm_header_ui(ui, t, &h) {
@@ -1998,7 +2033,8 @@ impl PermUi {
                 let cli = if matches!(k, HeaderKind::More | HeaderKind::MoreBuild) {
                     let all = asked_pending(&e.view);
                     let mut p = all.clone();
-                    p.retain(|i| has_switch(&i.raw));
+                    let held = e.held();
+                    p.retain(|i| has_switch(&i.raw) && !shown_as_info(&e.view, held, &i.raw));
                     if p.is_empty() {
                         let body = if k == HeaderKind::More {
                             update_no_switch_body
@@ -2047,7 +2083,7 @@ impl PermUi {
                 continue;
             };
             s.note = e.note.clone().or(s.note);
-            s.held = s.held.as_run(e.runs);
+            s.run_as(e.runs);
             match section_ui(ui, t, &s, false) {
                 Some((SectionAsk::TurnOff(raw), _)) => off = Some((e.id.clone(), Some(raw))),
                 Some((SectionAsk::TurnAllOff, _)) => off = Some((e.id.clone(), None)),

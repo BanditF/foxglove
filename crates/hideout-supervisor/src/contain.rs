@@ -238,6 +238,18 @@ impl Held {
         }
     }
 
+    /// Whether the network item `raw` (`net.connect:` or `net.listen:`) is information, not a
+    /// switch (#2062): the app runs as an ordinary program, which uses the network on its own
+    /// whatever is chosen, and nothing was ever answered for it. `answered`: the app has a saved
+    /// decline, allow or earlier choice for this item. An answered item keeps its switch, so a
+    /// saved decline (which the hub's own network calls still obey) can always be undone. Bare
+    /// `net` and rows that couldn't be checked keep theirs.
+    pub fn network_info(self, raw: &str, answered: bool) -> bool {
+        !answered
+            && (raw.starts_with("net.connect:") || raw.starts_with("net.listen:"))
+            && matches!(self.open(raw), Some(Open::Own))
+    }
+
     /// Whether `raw` carries any mark: its switch isn't said to limit it, whether because it
     /// doesn't or because that couldn't be checked ([`Open::unchecked`]).
     pub fn not_limited(self, raw: &str) -> bool {
@@ -352,6 +364,49 @@ mod tests {
             "not a permission",
         ] {
             assert!(!direct(raw), "{raw}");
+        }
+    }
+
+    /// #2062: a network item is information only for an app known to run as an ordinary
+    /// program, and only while nothing was answered for it.
+    #[test]
+    fn a_network_item_never_answered_is_information_for_an_ordinary_program() {
+        let nets = [
+            "net.connect:api.example.com:443",
+            "net.connect:127.0.0.1:4455",
+            "net.listen:tcp:127.0.0.1:4455",
+        ];
+        for h in [Held::Off, Held::Outside] {
+            for raw in nets {
+                assert!(h.network_info(raw, false), "{h:?} {raw}");
+                // A saved decline, allow or earlier choice keeps the switch.
+                assert!(!h.network_info(raw, true), "{h:?} {raw} answered");
+            }
+        }
+        for h in [
+            Held::Contained,
+            Held::ContainedDevices,
+            Held::Unchecked,
+            Held::UncheckedEarlier,
+            Held::Unsaid,
+        ] {
+            for raw in nets {
+                assert!(!h.network_info(raw, false), "{h:?} {raw}");
+            }
+        }
+        // Bare `net` and everything else keep their switch.
+        for raw in [
+            "net",
+            "files",
+            "ui.window",
+            "secrets.ref:vault/item",
+            "ai.ask:x",
+            "net.open",
+            "not a permission",
+        ] {
+            for h in [Held::Off, Held::Outside] {
+                assert!(!h.network_info(raw, false), "{raw}");
+            }
         }
     }
 

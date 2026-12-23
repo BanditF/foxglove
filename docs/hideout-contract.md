@@ -2610,6 +2610,7 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
 | `ai.ask:<agent>` | ask a Vulpes agent (`*` for any) |
 | `image.generate` | start an image job |
 | `secrets.ref:<scheme>` | pass secret references for Vulpes's vault; never values. Listed with no switch: the hub serves nothing for it. Allow records it as not allowed, whoever asks (#1586); an "allowed" saved before stays. A hub that starts serving it must ask again; an earlier answer does not count. |
+| `net.connect:*`, `net.listen:*` | shown as information with no switch (#2062) only while the app runs as an ordinary program and no answer was ever saved for the item: "Uses the network. Hideout doesn't limit a program's own network use." Allow records it as allowed. A saved decline or allow keeps its switch, and a saved decline is never deleted or migrated (the hub's own network calls still obey it). Bare `net` always has its switch. |
 | `hub.notify` | send a notification through the hub |
 | `ui.window` | open its own top-level window. Listed with no switch: the hub serves nothing for it. Allow still records an answer. A hub that starts serving it must ask again; an earlier answer does not count. |
 | `modules.manage` | install, enable, disable, reload modules (§6.6) |
