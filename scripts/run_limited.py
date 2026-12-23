@@ -14,7 +14,8 @@ import sys
 TIMED_OUT = 124
 
 
-CLEANUP_S = 10  # the whole cleanup after the limit is bounded: taskkill, then waiting for the exit
+CLEANUP_S = 10  # each cleanup step is bounded by this: up to two taskkills and the exit wait, so ~3 x this in all
+TREE_KILLED, ROOT_KILLED, NOT_CONFIRMED = 'tree', 'root', 'unconfirmed'
 
 
 def _taskkill(pid, timeout):
@@ -31,10 +32,13 @@ def _taskkill(pid, timeout):
 
 def kill_tree(proc, grace=CLEANUP_S):
     """Kill proc and what it started, never blocking longer than about 3 * grace. True when the
-    process is confirmed gone; False when it may still be running (the caller says so)."""
+    whole tree is confirmed gone (TREE_KILLED); ROOT_KILLED when taskkill failed and only the process
+    itself was killed (children may survive); NOT_CONFIRMED when it may still be running."""
+    state = TREE_KILLED
     if sys.platform == 'win32':
         # taskkill /T /F, retried once; if both fail kill the process itself (the tree may survive).
         if not (_taskkill(proc.pid, grace) or _taskkill(proc.pid, grace)):
+            state = ROOT_KILLED
             try:
                 proc.kill()
             except OSError:
@@ -45,12 +49,13 @@ def kill_tree(proc, grace=CLEANUP_S):
         except ProcessLookupError:
             pass
         except OSError:
+            state = ROOT_KILLED
             proc.kill()
     try:
         proc.wait(timeout=grace)
     except subprocess.TimeoutExpired:
-        return False
-    return True
+        return NOT_CONFIRMED
+    return state
 
 
 def run(seconds, command):
@@ -60,9 +65,15 @@ def run(seconds, command):
     try:
         return proc.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
-        if kill_tree(proc):
+        state = kill_tree(proc)
+        if state == TREE_KILLED:
             print(f'run_limited: still running after {seconds:g} s, process tree killed: {" ".join(command)}\n'
                   'run_limited: the test output above names the tests that "have been running for over 60 seconds"',
+                  file=sys.stderr, flush=True)
+        elif state == ROOT_KILLED:
+            print(f'run_limited: still running after {seconds:g} s; killed the process (pid {proc.pid}) but could '
+                  f'NOT confirm its children are gone (taskkill failed): {" ".join(command)}\n'
+                  'run_limited: inspect and kill the children before another job uses its resources',
                   file=sys.stderr, flush=True)
         else:
             print(f'run_limited: still running after {seconds:g} s and could NOT confirm the process tree is '
