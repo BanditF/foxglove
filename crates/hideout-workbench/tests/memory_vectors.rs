@@ -321,7 +321,7 @@ fn the_conversation_pages_say_the_header_the_next_step_and_the_shorter_memory() 
     for p in pages.keys().filter(|p| **p != "conv_no_long") {
         let h = find(&pages[p], memory::HEADER).unwrap_or_else(|| panic!("{p}"));
         assert_eq!(h["type"], "choice");
-        assert_eq!(h["props"]["label"], "Memory");
+        assert_eq!(h["props"]["label"], "Context size");
         let ids: Vec<&str> = pages[p]["children"]
             .as_array()
             .unwrap()

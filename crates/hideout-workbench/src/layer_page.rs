@@ -253,7 +253,7 @@ pub mod words {
         } else {
             ""
         };
-        format!("You can keep talking here. {model} reads your messages and the earlier replies, but not the steps, notes and answers between them. It's told it can't open, change or run anything, and nothing above runs again.{more}")
+        format!("You can keep talking here. {model} reads your messages and the replies after the first of them, but not the steps, notes and answers between them. It's told it can't open, change or run anything, and nothing above runs again.{more}")
     }
 
     /// A conversation too long for the model to read at once. `original_there`: a copy whose

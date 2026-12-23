@@ -381,6 +381,24 @@ pub fn break_links_for_tests(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Tests of other crates: removes every link in the database in `dir` (the table stays; the
+/// guard that keeps a link with its conversation is dropped first), so that a copy is read back
+/// as a conversation with no link.
+#[doc(hidden)]
+pub fn clear_links_for_tests(dir: &Path) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    let c = store.connection();
+    let names: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'imports'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for n in names {
+        c.execute_batch(&format!("DROP TRIGGER \"{n}\""))?;
+    }
+    c.execute_batch("DELETE FROM imports")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

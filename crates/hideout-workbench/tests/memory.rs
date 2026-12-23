@@ -681,7 +681,7 @@ fn the_engines_box_sits_after_the_sleep_note_and_before_long_conversations() {
     assert_eq!(prop(&tree, memory::NOTE, "text"), memory::NOTE_WORDS);
     assert_eq!(
         memory::NOTE_WORDS,
-        "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Memory at the top of its page."
+        "Long lets Claude keep more of a long conversation in mind before it summarizes. It takes more graphics memory, so Claude on this PC is slower to wake and leaves less for games while it's awake. If there isn't enough free graphics memory, Claude starts with a shorter memory and says so. Each conversation can change its own Context size at the top of its page."
     );
     let ids = engines_ids(&a);
     let at = |id: &str| {
@@ -906,7 +906,7 @@ fn the_header_shows_memory_after_model_where_long_is_offered_and_never_otherwise
     let t = conv(&a, &id);
     let c = find_node(&t, memory::HEADER).unwrap();
     assert_eq!(c["type"], "choice");
-    assert_eq!(c["props"]["label"], "Memory");
+    assert_eq!(c["props"]["label"], "Context size");
     assert_eq!(c["props"]["value"], "Everyday (262K)");
     assert_eq!(
         c["props"]["options"],
@@ -1070,7 +1070,7 @@ fn a_change_is_refused_while_a_reply_runs_and_a_stale_press_says_the_list_change
     let r = pick_here(&mut a, &id, "Long (1M)");
     assert_eq!(
         r["error"]["data"]["reason"],
-        "Wait for Claude to finish, or press Stop, then change Memory."
+        "Wait for Claude to finish, or press Stop, then change Context size."
     );
     assert_eq!(a.store().get(&id).unwrap().memory, Memory::Everyday);
     assert!(a.is_live(&id));

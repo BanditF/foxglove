@@ -2965,6 +2965,8 @@ mod tests {
         // In a stream that had begun there is no status: the words decide.
         assert!(says_too_long(None, "Context size has been exceeded."));
         assert!(!says_too_long(None, "Model unloaded."));
+        // A server error is not "too long", whatever it says.
+        assert!(!says_too_long(Some(500), "Context size has been exceeded."));
         let busy = StreamError::Server(AdapterError::Server {
             status: Some(503),
             message: "context size".into(),
