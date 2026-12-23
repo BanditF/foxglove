@@ -365,7 +365,29 @@ fn texts(n: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// (#2076) A picture's Save a copy and Show file sit in a row directly in the picture's own
+/// column, which says nothing of `asks`: a hub that reads the mark does not take it for a card
+/// (a hub 1.18 module needed a column of its own, `-acts`, around the row to stop that).
+fn buttons_stand_directly_in_the_picture_column(n: &Value, parent: Option<&Value>) {
+    let id = n["id"].as_str().unwrap_or_default();
+    assert!(n["props"].get("asks").is_none(), "{id} asks");
+    assert!(
+        !id.ends_with("-acts"),
+        "{id}: the workaround column is gone"
+    );
+    // The turns' own nodes are `t<turn>-...`; the page's Stop row is `wb-buttons`.
+    if n["type"] == "row" && id.ends_with("-buttons") && id.starts_with('t') {
+        let up = parent.expect("a row has a parent");
+        assert_eq!(up["type"], "column", "{id}");
+        assert_eq!(format!("{}-buttons", up["id"].as_str().unwrap()), id);
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        buttons_stand_directly_in_the_picture_column(c, Some(n));
+    }
+}
+
 fn check_tree(tree: &Value) {
+    buttons_stand_directly_in_the_picture_column(tree, None);
     let panel: hideout_contract::panel::Panel = serde_json::from_value(
         json!({"id": PANEL, "slot": "page", "title": "Workbench", "icon": "chat", "tree": tree}),
     )

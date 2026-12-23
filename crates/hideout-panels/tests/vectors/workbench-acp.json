@@ -1209,7 +1209,9 @@
         {
           "type": "column",
           "id": "t0-1",
-          "props": {},
+          "props": {
+            "asks": true
+          },
           "children": [
             {
               "type": "label",
@@ -1320,7 +1322,9 @@
         {
           "type": "column",
           "id": "t0-2",
-          "props": {},
+          "props": {
+            "asks": true
+          },
           "children": [
             {
               "type": "label",
@@ -1733,7 +1737,9 @@
         {
           "type": "column",
           "id": "t0-0",
-          "props": {},
+          "props": {
+            "asks": true
+          },
           "children": [
             {
               "type": "label",

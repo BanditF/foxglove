@@ -320,4 +320,158 @@ mod tests {
         assert_eq!(cards(&area, false), ["row-card", "off"]);
         assert_eq!(cards(&area, true), ["marked"]);
     }
+
+    // -----------------------------------------------------------------------------------------
+    // The Workbench's own pages (#2076, slice 2): the cards its kept page vectors have under the
+    // layout rule a module of hub 1.18 gets, and under the `asks` rule its manifest now declares.
+
+    /// What a block of the Workbench's conversation is, by what it holds.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Block {
+        /// A permission card waiting for Allow or Deny (also the card that asks again).
+        Approval,
+        /// A turn's failed line with Retry (or "Unload ... and try again").
+        Failed,
+        /// A read-only turn's cut-off line with Retry.
+        Incomplete,
+        /// The line that says sending is paused, with Retry.
+        Notice,
+        /// A picture or a linked file's line with Save a copy / Show file.
+        Picture,
+        Other,
+    }
+
+    fn block(n: &Node) -> Block {
+        let has = |suffix: &str| n.children.iter().any(|c| c.id.ends_with(suffix));
+        if n.id.ends_with("-failed") {
+            Block::Failed
+        } else if n.id.ends_with("-incomplete-box") {
+            Block::Incomplete
+        } else if n.id == "wb-notice-card" {
+            Block::Notice
+        } else if has("-wait") {
+            Block::Approval
+        } else if has("-cap") || has("-line") {
+            Block::Picture
+        } else {
+            Block::Other
+        }
+    }
+
+    /// Every `follow_end` area in a vector file, with the file's name.
+    fn areas(v: &serde_json::Value, out: &mut Vec<Node>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.contains_key("type") && o.contains_key("id") {
+                    if let Ok(n) = serde_json::from_value::<Node>(v.clone()) {
+                        walk(&n, out);
+                        return;
+                    }
+                }
+                o.values().for_each(|x| areas(x, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| areas(x, out)),
+            _ => {}
+        }
+    }
+
+    fn walk(n: &Node, out: &mut Vec<Node>) {
+        if n.props.get("follow_end") == Some(&serde_json::Value::Bool(true)) {
+            out.push(n.clone());
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+
+    #[test]
+    fn the_workbench_marks_exactly_the_cards_that_ask_a_decision() {
+        use std::collections::{BTreeMap, BTreeSet};
+        // The manifest the hub holds for the Workbench: the real file.
+        let manifest = hideout_contract::module::Module::parse(
+            include_str!("../../hideout-workbench/module.toml"),
+            &hideout_contract::module::Context::default(),
+        )
+        .unwrap();
+        assert!(marks_cards(Some(&manifest.hub)), "hub {}", manifest.hub);
+        // A fake module that declares the last hub before the mark is the "before" side.
+        assert!(!marks_cards(Some("1.18")));
+
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                // The Workbench crate's own vectors. `workbench-projects` and `workbench-terminal`
+                // are what Thicket (another module, hub 1.6) sends, with its own cards.
+                name.starts_with("workbench")
+                    && name.ends_with(".json")
+                    && !name.starts_with("workbench-projects")
+                    && !name.starts_with("workbench-terminal")
+            })
+            .collect();
+        files.sort();
+        assert!(files.len() > 10, "{files:?}");
+        // block -> (cards by layout, cards by `asks`)
+        let mut seen: BTreeMap<Block, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+        let mut areas_seen = 0;
+        for f in &files {
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap();
+            let mut all = Vec::new();
+            areas(&v, &mut all);
+            for area in all {
+                areas_seen += 1;
+                let name = f.file_name().unwrap().to_string_lossy().into_owned();
+                let before = cards(&area, false);
+                let after = cards(&area, true);
+                // Whatever asks is a card the layout rule found too (nothing new becomes one),
+                // and what the layout rule found and `asks` leaves out is a block the audit
+                // decided is plain.
+                for id in &after {
+                    assert!(before.contains(id), "{name}: {id} asks but has no buttons");
+                }
+                for c in &area.children {
+                    let b = block(c);
+                    let (l, a) = seen.entry(b).or_default();
+                    if before.contains(&c.id) {
+                        l.insert(format!("{name}:{}", c.id));
+                    }
+                    if after.contains(&c.id) {
+                        a.insert(format!("{name}:{}", c.id));
+                    }
+                    if b == Block::Approval {
+                        // A waiting approval is a card either way; an answered one is neither.
+                        assert_eq!(
+                            before.contains(&c.id),
+                            after.contains(&c.id),
+                            "{name}: {}",
+                            c.id
+                        );
+                    } else {
+                        assert!(!after.contains(&c.id), "{name}: {} is plain", c.id);
+                    }
+                }
+            }
+        }
+        assert!(areas_seen > 100, "{areas_seen} follow_end areas");
+        for (b, (layout, asks)) in &seen {
+            eprintln!("{b:?}: layout {} asks {}", layout.len(), asks.len());
+            for id in layout {
+                eprintln!(
+                    "    {id} {}",
+                    if asks.contains(id) { "asks" } else { "plain" }
+                );
+            }
+        }
+        let count = |b: Block| seen.get(&b).map_or((0, 0), |(l, a)| (l.len(), a.len()));
+        // Expected diff: the approvals stay cards; the failed lines, the notice and the pictures
+        // (which the nesting workaround kept out of the layout rule before) are plain.
+        let (l, a) = count(Block::Approval);
+        assert!(l > 0 && l == a, "approvals: {l} {a}");
+        for b in [Block::Failed, Block::Notice, Block::Picture] {
+            let (l, a) = count(b);
+            assert!(l > 0 && a == 0, "{b:?}: {l} {a}");
+        }
+        assert_eq!(count(Block::Other), (0, 0), "{:?}", seen.get(&Block::Other));
+    }
 }

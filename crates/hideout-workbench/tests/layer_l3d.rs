@@ -420,7 +420,19 @@ fn page(app: &mut Service, id: &str) -> Value {
         app,
         call("ui.child.open", json!({"panel": format!("{PANEL}.{id}")})),
     );
-    answer_of(&out)["result"]["tree"].clone()
+    let tree = answer_of(&out)["result"]["tree"].clone();
+    no_asks(&tree);
+    tree
+}
+
+/// (#2076) The chat-only page asks nothing of a decision: no block of it says `asks`, so its
+/// failed and cut-off lines with Retry (cards under the layout rule of a hub 1.18 module) are
+/// plain blocks on a hub that reads the mark, and the page keeps following its end.
+fn no_asks(n: &Value) {
+    assert!(n["props"].get("asks").is_none(), "{} asks", n["id"]);
+    for c in n["children"].as_array().into_iter().flatten() {
+        no_asks(c);
+    }
 }
 
 fn text_of(n: &Value) -> String {

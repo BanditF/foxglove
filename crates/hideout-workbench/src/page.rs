@@ -848,6 +848,10 @@ fn card(
             o.label()
         }
     };
+    // (#2076, contract 1.55) The card that waits for Allow or Deny says it asks, so the page
+    // brings it into view once. A card with no buttons to press (nothing to answer), and one
+    // already answered, is a plain block.
+    let mut asking = false;
     match answer {
         None => {
             // Allow and Deny only on a card that asks again: never an "always" option.
@@ -868,10 +872,11 @@ fn card(
                     "attention",
                 ));
             }
-            let buttons = shown
+            let buttons: Vec<Value> = shown
                 .into_iter()
                 .map(|i| button(format!("{id}-o{i}"), words(&a.options[i])))
                 .collect();
+            asking = !buttons.is_empty();
             kids.push(with_children(
                 node("row", format!("{id}-buttons"), json!({})),
                 buttons,
@@ -916,7 +921,12 @@ fn card(
             ));
         }
     }
-    with_children(node("column", id, json!({})), kids)
+    let props = if asking {
+        json!({"asks": true})
+    } else {
+        json!({})
+    };
+    with_children(node("column", id, props), kids)
 }
 
 /// The "Last time" block of a card that asks again: the step as it was asked, with its target

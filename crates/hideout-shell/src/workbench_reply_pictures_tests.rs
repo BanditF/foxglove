@@ -42,6 +42,23 @@ fn names() -> Vec<String> {
         .collect()
 }
 
+/// The manifest the hub holds for the Workbench's page here: the hub the real `module.toml`
+/// declares (1.19, #2076), under this test's module id. A page with no manifest known keeps the
+/// layout rule for its cards, which would take a picture's row of buttons for a card.
+fn manifest() -> hideout_contract::module::Module {
+    let real = hideout_contract::module::Module::parse(
+        include_str!("../../hideout-workbench/module.toml"),
+        &Default::default(),
+    )
+    .unwrap();
+    let text = format!(
+        "id = \"{M}\"\nname = \"Workbench\"\nversion = \"1.0.0\"\nkind = \"service\"\n\
+         family = \"vulpes\"\nhub = \"{}\"\nrun = [\"workbench.exe\"]\n",
+        real.hub
+    );
+    hideout_contract::module::Module::parse(&text, &Default::default()).unwrap()
+}
+
 /// A hub of `size` with page `name` as the Workbench's page, its pictures' assets put, on
 /// screen.
 fn shown(name: &str, size: (u32, u32)) -> Bench {
@@ -51,6 +68,10 @@ fn shown(name: &str, size: (u32, u32)) -> Bench {
     let mut b = Bench::with(temp_dir(&format!("wbrp-{name}")), v);
     b.size = size;
     b.register("own_page");
+    b.hub.panels.set_manifest(manifest());
+    b.hub
+        .panels
+        .set_fact(&format!("module.{M}.state"), json!("running"));
     let assets = b.v["assets"].as_object().unwrap().clone();
     for (n, (hash, a)) in assets.into_iter().enumerate() {
         b.router.push(Inbound::AssetPut {
@@ -287,9 +308,13 @@ fn stacked_captions_sit_by_their_own_picture() {
                 "caption {k} to its button: {under} ({ppp})"
             );
             if let Some(next) = pictures.get(k + 1) {
+                // (#2076, Q1 default) 16 points before the Workbench's picture buttons stood in a
+                // column of their own: the pictures' columns now have a row of buttons directly in
+                // them, so the hub draws its line between two adjacent blocks with buttons (a
+                // drawing aid of the layout, not a card): 30 points with that line between.
                 let apart = next.top() - buttons[k].bottom();
                 assert!(
-                    (apart - 16.0).abs() <= 1.0,
+                    (apart - 30.0).abs() <= 1.0,
                     "after button {k}: {apart} ({ppp})"
                 );
             }

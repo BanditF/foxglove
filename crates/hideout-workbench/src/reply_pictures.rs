@@ -937,12 +937,12 @@ fn said(id: String, words: String, tone: &str) -> Value {
     node("value", id, props)
 }
 
-/// A picture's row of buttons, in a column of its own: a picture's column with a row of buttons
-/// directly in it is drawn as a card that asks, which takes the page off its end.
+/// A picture's row of buttons, directly in its column. The picture's column has no `asks`, so
+/// for this app (hub 1.19, contract 1.55) it is not a card that asks and the page keeps following
+/// its end when the buttons are pressed (#2076); before 1.19 a column with a row of buttons of its
+/// own was taken for one, and the row sat in a column of its own (`{id}-acts`) to stop that.
 fn button_row(id: &str, buttons: Vec<Value>) -> Value {
-    let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
-    let acts = node("column", format!("{id}-acts"), json!({}));
-    with_children(acts, vec![row])
+    with_children(node("row", format!("{id}-buttons"), json!({})), buttons)
 }
 
 /// The node of the picture `key` (a step's when `step`) whose id is `id`: the picture with its
