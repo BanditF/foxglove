@@ -599,6 +599,7 @@ mod tests {
             conn.execute_batch(
                 "DROP TRIGGER imports_no_update; DROP TRIGGER imports_no_delete;
                  DROP TRIGGER imports_not_tombstoned; DROP TABLE imports;
+                 ALTER TABLE schema_version DROP COLUMN read_floor;
                  UPDATE schema_version SET version = 4;",
             )
             .unwrap();
