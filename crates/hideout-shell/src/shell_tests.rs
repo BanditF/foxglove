@@ -8044,8 +8044,8 @@ fn renders_the_network_information_surfaces_for_review() {
             "now",
             [
                 (NEW, ItemWord::Waits),
-                ("audio.inputs.mute", ItemWord::Allowed),
-                ("files", ItemWord::Allowed),
+                ("audio.inputs.mute", ItemWord::Waits),
+                ("files", ItemWord::Waits),
             ],
             false,
             false,
@@ -8054,8 +8054,8 @@ fn renders_the_network_information_surfaces_for_review() {
             "proposed",
             [
                 (NEW, ItemWord::Waits),
-                ("audio.inputs.mute", ItemWord::Allowed),
-                ("files", ItemWord::Allowed),
+                ("audio.inputs.mute", ItemWord::Waits),
+                ("files", ItemWord::Waits),
             ],
             true,
             false,
@@ -8065,7 +8065,7 @@ fn renders_the_network_information_surfaces_for_review() {
             [
                 (NEW, ItemWord::Off),
                 (SAVED, ItemWord::Off),
-                ("files", ItemWord::Allowed),
+                ("files", ItemWord::Waits),
             ],
             true,
             true,
@@ -8082,6 +8082,8 @@ fn renders_the_network_information_surfaces_for_review() {
             let mut d = keep_test_dialog(0, None);
             d.name = "Workbench".into();
             d.reach.held = Held::Off;
+            // The saved-decline app is asked again (its program changed).
+            d.reason = saved.then_some(crate::permission_dialog::Reason::Void);
             d.items = rows
                 .iter()
                 .map(|(raw, _)| ListItem {

@@ -4351,9 +4351,9 @@ mod tests {
     const NET: &str = "net.connect:api.example.com:443";
 
     /// #2062: never answered, running as an ordinary program: a plain row, no box, no "I
-    /// understand", not counted.
+    /// understand", not in the Sensitive count; Allow records it as allowed and counts it.
     #[test]
-    fn a_network_item_never_answered_has_no_switch_and_no_count() {
+    fn a_network_item_never_answered_has_no_box_and_counts_in_allow() {
         for held in [Held::Off, Held::Outside] {
             let d = info_dialog(held, &[NET, "key.events"], &[]);
             let raws = |it: Vec<&ListItem>| it.iter().map(|i| i.raw.clone()).collect::<Vec<_>>();
@@ -4366,7 +4366,7 @@ mod tests {
             assert!(!i.switchable() && i.no_switch() && !i.counts());
             assert_eq!(i.sub_line_with(held).as_deref(), Some(NETWORK_INFO));
             assert_ne!(i.sub_line_with(held).as_deref(), Some(NOT_LIMITED_ITEM));
-            // Ticking everything leaves it out of "Allow N".
+            // Ticking the boxes can't tick it; it has no box and is counted by Allow anyway.
             let mut d = d;
             d.set_checked("key.events", true);
             d.set_checked(NET, true);
@@ -4376,7 +4376,8 @@ mod tests {
         }
     }
 
-    /// #2062: Allow records the item as allowed (Hub: Q1), "Allow none" as declined.
+    /// #2062: Allow records the item as allowed (Hub: Q1). While such a row is
+    /// shown the button never reads "Allow none".
     #[test]
     fn allow_records_a_network_info_item_as_allowed() {
         let d = info_dialog(Held::Off, &[NET], &[]);
