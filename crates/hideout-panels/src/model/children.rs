@@ -205,7 +205,9 @@ impl Children {
         self.clock
     }
 
-    /// Cached rows are drawn without marks until the app sends a list again.
+    /// Cached rows are drawn without marks until the app sends a list again. A row's `said`
+    /// goes with its mark (it says what is going on, which may be stale); a row with no mark
+    /// keeps its note, a fixed string of the app, so the row keeps its height.
     fn unmark(&mut self, module: &str) {
         for list in self
             .lists
@@ -214,8 +216,10 @@ impl Children {
             .map(|(_, list)| list)
         {
             for row in list.groups.iter_mut().flat_map(|g| g.rows.iter_mut()) {
-                row.mark = Mark::None;
-                row.said = None;
+                if row.mark != Mark::None {
+                    row.mark = Mark::None;
+                    row.said = None;
+                }
             }
         }
     }

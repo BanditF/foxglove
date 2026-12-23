@@ -1063,7 +1063,8 @@ The hub MUST NOT contain:
 - A cold panel draws from the cache at once, with "Starting…" in its header and its controls
   disabled until `module.ready`. Then the live tree replaces it in place.
 - (v1.33) The list under a page and the trees of its open child pages (§5.10) belong to the
-  cache. A cached list is drawn without marks until the app sends a list again.
+  cache. A cached list is drawn without marks until the app sends a list again; a row's note
+  (its `said` when it has no mark) stays, and the words of a mark go with it.
 - **The cold page (v1.30):** an app whose manifest declares a `page` panel but which has not
   registered one (it is not running, or has not drawn yet) has that page drawn by the hub from
   the manifest: its title and icon, one line that says why nothing is drawn yet, and one button
@@ -2472,12 +2473,15 @@ row: it is a title, a mark and words from the app. Every word is untrusted plain
   40; the hub cleans control, format and bidi characters (as for tray items, §5.1) and cuts what is
   longer. A title with nothing left is `ui.prop`. `mark` is `none` (the default), `running`,
   `attention` or `ok`; a mark other than `none` without `said`, the words that say it, is
-  `ui.prop`, so that a mark never stands on its colour alone. The hub draws `said` under the title of every row that has one, marked or not (a row with no mark may carry a note of its own), and the row's accessible name is `title, said`. `new` is the words of a button for a
+  `ui.prop`, so that a mark never stands on its colour alone. The hub draws `said` under the title
+  of every row that has one, marked or not (a row with no mark may carry a note of its own), and
+  the row's accessible name is `title, said`. `new` is the words of a button for a
   new child, `more` the words of a last row that asks for more; absent: no button, no row. A list
   over a count is `ui.limits`. A list that fails a check, or names a panel that is not one of the
   app's registered pages, is dropped whole and logged; the list before it stays. A module
   SHOULD send no more than the patch rate (§5.3). While the app is away the hub draws the last
-  list without marks.
+  list without marks: a marked row loses its `said` with its mark (it says what is going on, and
+  may be stale), and a row with no mark keeps its note.
 - **A child page** is the page panel `<panel>.<child id>`. Item ids have no `.`, so it never
   collides with a declared panel. Everything per panel applies to it unchanged: `ui.patch`,
   `ui.event`, `ui.visibility`, `ui.badge`, streams, view state, pop-out and `[windows]` (§2.5).

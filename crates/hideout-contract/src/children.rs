@@ -19,7 +19,7 @@ pub const GROUPS: usize = 32;
 pub const ROWS: usize = 500;
 /// The most characters of a row's or a group's title.
 pub const TITLE_CHARS: usize = 60;
-/// The most characters of the words that say a row's mark.
+/// The most characters of a row's `said`, the words of its mark or its note.
 pub const SAID_CHARS: usize = 40;
 /// The most characters of a group's note.
 pub const NOTE_CHARS: usize = 120;

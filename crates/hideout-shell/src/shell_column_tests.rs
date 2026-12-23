@@ -348,12 +348,64 @@ fn a_long_note_is_cut_to_the_row_and_the_hover_says_it_whole() {
     let long = "W".repeat(40);
     let rows = json!({"panel": "chat", "groups": [{"id": "g", "title": "Folder", "rows": [
         {"id": "n1", "title": "Plain note", "said": long}]}]});
-    let w = Win::noted("column-long-note", rows);
+    let mut w = Win::noted("column-long-note", rows);
     let (rect, cut) = w.text_of(&long).expect("the note is drawn");
     assert!(cut, "a note wider than the row is cut with an ellipsis");
-    assert!(rect.width() < 400.0, "it stays inside the column: {rect:?}");
+    // The row is the column's list width less the scroll room, and the note stays inside it.
+    let column = crate::kit::COLUMN_LIST - 18.0;
+    assert!(
+        rect.width() < column,
+        "it stays inside the column ({column}): {rect:?}"
+    );
     // Its name still says it whole, as the title and a marked row's note do.
-    assert!(w.has(Role::ListItem, &format!("Plain note, {}", long)));
+    let name = format!("Plain note, {long}");
+    assert!(w.has(Role::ListItem, &name));
+    // The hover says the whole note: a second node, besides the row, carries the whole name.
+    let whole = |w: &Win| node_labels(&w.out).iter().filter(|l| **l == name).count();
+    let before = whole(&w);
+    w.hover(Role::ListItem, &name);
+    for _ in 0..60 {
+        w.frame(vec![]);
+    }
+    assert!(
+        whole(&w) > before,
+        "the hover shows {name:?}: {:?}",
+        node_labels(&w.out)
+    );
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn an_app_that_goes_away_keeps_the_notes_and_the_row_heights_and_loses_the_marks() {
+    let mut w = Win::noted("column-away-notes", noted());
+    let top = |w: &Win, t: &str| w.text_top(t).unwrap_or_else(|| panic!("{t} not drawn"));
+    let before = (
+        top(&w, "Plain note"),
+        top(&w, "Private note"),
+        top(&w, "No note"),
+    );
+    w.router.push(Inbound::ModuleGone {
+        module: M.into(),
+        state: "exited".into(),
+    });
+    w.frames(vec![]);
+    let texts = drawn(&w.out);
+    // The fixed notes stay; the words of a mark (a status that may be stale) go with it.
+    for line in ["Chat only", "Private \u{b7} gone when Hideout closes"] {
+        assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
+    }
+    assert!(!texts.iter().any(|t| t == "New reply"), "{texts:?}");
+    assert!(w.has(Role::ListItem, "Plain note, Chat only"));
+    assert!(w.has(Role::ListItem, "Marked one"));
+    // The noted rows after the marked one moved up by its second line only.
+    let two_lines = before.1 - before.0;
+    let after = (
+        top(&w, "Plain note"),
+        top(&w, "Private note"),
+        top(&w, "No note"),
+    );
+    assert!((after.1 - after.0 - two_lines).abs() < 0.5, "{after:?}");
+    assert!((after.2 - after.1 - two_lines).abs() < 0.5, "{after:?}");
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 

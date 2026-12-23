@@ -227,7 +227,8 @@ pub struct UiActivity {
 }
 
 /// The mark of a row in a page's child list (v1.33, §5.10). A mark other than `none` comes with
-/// the row's `said`, the words that say it.
+/// the row's `said`, the words that say it; a row with no mark may carry a `said` of its own, a
+/// note, and the hub draws it the same way.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
