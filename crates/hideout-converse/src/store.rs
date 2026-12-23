@@ -298,6 +298,8 @@ pub struct ConvMeta {
     pub updated_at: i64,
 }
 
+pub use crate::reader::{Access, PageRefused, ReadError, ReadList, ReadRow, Reader};
+
 pub struct Store {
     conn: Connection,
     dir: PathBuf,
@@ -305,7 +307,7 @@ pub struct Store {
 
 /// How long a connection waits for another one's lock before failing. Small and fixed: L1 adds
 /// more connections (writer plus readers), and a brief wait beats an instant `SQLITE_BUSY`.
-const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// Turn WAL on and fail when SQLite answers with anything else (in-memory databases, some
 /// filesystems), in release builds too.
@@ -365,7 +367,7 @@ fn read_floor(conn: &Connection) -> Result<Option<i64>, StoreError> {
 }
 
 /// The version and floor the file records (see [`read_version`], [`read_floor`]).
-fn read_state(conn: &Connection) -> Result<(Option<i64>, Option<i64>), StoreError> {
+pub(crate) fn read_state(conn: &Connection) -> Result<(Option<i64>, Option<i64>), StoreError> {
     let v = read_version(conn)?;
     let f = if v.is_some() { read_floor(conn)? } else { None };
     Ok((v, f))
@@ -384,7 +386,7 @@ fn refuse_newer(state: (Option<i64>, Option<i64>)) -> Result<(), StoreError> {
 }
 
 /// `file:` URI for a path with the characters SQLite reads as URI syntax escaped.
-fn sqlite_uri(path: &Path, query: &str) -> String {
+pub(crate) fn sqlite_uri(path: &Path, query: &str) -> String {
     // A relative path would otherwise become a root-relative URI.
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut p = abs.to_string_lossy().replace('\\', "/");
@@ -406,11 +408,11 @@ fn sqlite_uri(path: &Path, query: &str) -> String {
     out
 }
 
-fn file_len(p: &Path) -> Option<u64> {
+pub(crate) fn file_len(p: &Path) -> Option<u64> {
     fs::metadata(p).ok().map(|m| m.len())
 }
 
-fn sidecar(base: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar(base: &Path, suffix: &str) -> PathBuf {
     let mut p = base.as_os_str().to_owned();
     p.push(suffix);
     PathBuf::from(p)
