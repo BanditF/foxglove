@@ -5119,6 +5119,34 @@ fn slug(c: &Cause) -> String {
 
 /// `wbgen-<name>-<pid>` folder names become `wbgen-<name>`, so that the pages don't change.
 fn fix(text: &str) -> String {
+    // The list's note cuts a long outputs path in the middle (`words::saved_in`), and how long the
+    // path is depends on where cargo builds: put each world's whole path back first, so that the
+    // fixed folder below stands in for it however the note cut it.
+    let escaped = |s: &str| {
+        let q = serde_json::to_string(s).unwrap();
+        q[1..q.len() - 1].to_string()
+    };
+    let text = SCRATCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .fold(text.to_string(), |text, root| {
+            let outputs = root.join("outputs");
+            let cut = words::saved_in(&files::shown_path(&outputs));
+            let whole = format!("Saved in {}", outputs.display());
+            let text = text.replace(&escaped(&cut), &escaped(&whole));
+            // A result's own line cuts the end off a long path (`files::shown_path`).
+            std::fs::read_dir(&outputs)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .fold(text, |text, f| {
+                    let cut = words::file_line(&files::shown_path(&f.path()));
+                    let whole = words::file_line(&f.path().display().to_string());
+                    text.replace(&escaped(&cut), &escaped(&whole))
+                })
+        });
+    let text = text.as_str();
     // The folder the test binary sits in depends on where cargo builds: a fixed one stands in.
     let dir = std::env::current_exe().unwrap();
     let dir = dir

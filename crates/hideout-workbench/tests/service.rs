@@ -290,7 +290,11 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     let list = &of(&out, "ui.children")[0]["params"];
     check_list(list);
     assert_eq!(list["groups"][0]["title"], "fox den");
-    assert_eq!(list["groups"][0]["note"], den.display().to_string());
+    // The note cuts a long path (the scratch folder is as deep as the build's target folder).
+    assert_eq!(
+        list["groups"][0]["note"],
+        service::shown(&den.display().to_string(), service::NOTE_CHARS)
+    );
     assert_eq!(list["groups"][0]["new"], words::NEW_HERE);
     assert_eq!(list["groups"][0]["rows"][0]["title"], words::NEW);
 
