@@ -414,6 +414,7 @@ fn dialog_from(
                 asked: false,
                 kept: i.kept,
                 stream: stream(i),
+                info: false,
             }
         })
         .collect();
@@ -448,6 +449,14 @@ fn dialog_from(
     // #1529: what the dialog may promise, from the setting, what is allowed now and how the
     // app runs now.
     let reach = reach_of(reg.hub.appcontainer(), running_as(home, id), v);
+    // #2062: a network item nobody ever answered is information for a program that runs as an
+    // ordinary program. A saved decline, allow or earlier choice (or an item kept from an
+    // earlier version) keeps its box, so what the hub still enforces can be undone.
+    // Decided from the setting and the grants alone, never from how the app happens to run now.
+    let by_grants = Held::of(reg.hub.appcontainer(), &granted_raws(v));
+    for i in items.iter_mut() {
+        i.info = i.allowable && by_grants.network_info(&i.raw, answered(v, &i.raw, i.kept));
+    }
     Ok(PermDialog {
         id: id.into(),
         name: v.listing.name.clone(),
@@ -574,6 +583,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                 ItemWord::NoSwitch
             },
             stream: stream(i),
+            answered: true,
         })
         .collect();
     let mut can_change = v.void.is_some();
@@ -601,6 +611,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                 ItemWord::NoSwitch
             },
             stream: stream(i),
+            answered: !waits || answered(v, &i.raw, i.kept),
         });
     }
     if items.is_empty() {
@@ -670,7 +681,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         .filter(|b| (b.follow.is_some() || b.keyed.is_some()) && b.void)
         .and_then(|b| void_cause(v).map(|c| keep_void_line(c, &time_words(&b.at))));
     let keep = keep_row(&name, v);
-    Some(Section {
+    let section = Section {
         id: id.into(),
         name,
         items,
@@ -681,7 +692,9 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         can_change,
         note,
         held: Held::of(contains, &granted_raws(v)),
-    })
+        info_held: Held::of(contains, &granted_raws(v)),
+    };
+    Some(section)
 }
 
 /// The app has an OK to keep: something is allowed, or it asks for nothing and was allowed.
@@ -747,6 +760,17 @@ fn asked_pending(v: &View) -> Vec<&hideout_registry::permission::Item> {
         .collect();
     items.sort_by_key(|i| (group(i.group), i.raw.clone()));
     items
+}
+
+/// Whether the app has a saved answer that keeps the switch of the network item `raw` (#2062):
+/// one for the item itself, or any saved network answer at all (a decline survives an update
+/// that words the address another way, and the item may be the same one). `kept`: the item is
+/// off from an earlier version.
+fn answered(v: &View, raw: &str, kept: bool) -> bool {
+    let net = |r: &str| r == "net" || r.starts_with("net.connect:") || r.starts_with("net.listen:");
+    kept || v.declined.iter().any(|d| d == raw || net(d))
+        || v.last_choice.iter().any(|d| d == raw || net(d))
+        || v.granted.iter().any(|g| g.raw == raw || net(&g.raw))
 }
 
 /// The app's list can be allowed and has no box at all (#1534).
@@ -2047,7 +2071,7 @@ impl PermUi {
                 continue;
             };
             s.note = e.note.clone().or(s.note);
-            s.held = s.held.as_run(e.runs);
+            s.run_as(e.runs);
             match section_ui(ui, t, &s, false) {
                 Some((SectionAsk::TurnOff(raw), _)) => off = Some((e.id.clone(), Some(raw))),
                 Some((SectionAsk::TurnAllOff, _)) => off = Some((e.id.clone(), None)),

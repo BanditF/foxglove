@@ -708,6 +708,14 @@ chosen: an app that runs as an ordinary program is marked this way. Where it isn
 turning it off doesn't take back what a running app has already read: it keeps that until it
 stops.
 
+A connection to one named host and port that you have never answered shows, for an app that
+runs as an ordinary program, as plain information with no box: "Uses the network. Hideout doesn't
+limit a program's own network use. Allow also lets it connect here through Hideout; you can turn
+that off later in Apps." Allow records it as allowed (it counts in "Allow N", so the button never says "Allow none" while
+such a row is shown), and in Apps it has a switch. If you turned a
+network connection off or on before, every network item of that app keeps its box, and so does any
+wide ask (a host such as \*.example.com, or any port).
+
 If an update puts the app in a new folder, or
 Hideout otherwise can't be sure it is the same app, it won't use the secrets saved before. To
 enter them again:

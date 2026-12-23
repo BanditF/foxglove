@@ -118,7 +118,7 @@ fn sections(home: &std::path::Path) -> (Vec<Section>, Option<bool>) {
             let view = reg.permission_view(id).ok()?;
             let mut s = crate::permission_actions::section_for(id, &view, contains)?;
             // How the app runs now counts over how it would start next (#1529).
-            s.held = s.held.as_run(running_as(home, id));
+            s.run_as(running_as(home, id));
             Some(s)
         })
         .collect();

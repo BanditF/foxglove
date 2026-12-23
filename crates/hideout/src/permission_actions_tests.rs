@@ -967,7 +967,13 @@ fn a_network_item_reads_the_same_in_every_place() {
             assert!(s.row_said(i).contains(&format!(": {line}, ")), "{raw}");
             let r = rows.iter().find(|r| r.raw == raw).unwrap();
             assert_eq!(r.line, line);
-            assert!(r.sensitive, "{raw}");
+            // Waiting and never answered, it is information (#2062): not counted as sensitive.
+            // A wildcard host keeps its box and stays sensitive.
+            assert_eq!(
+                r.sensitive,
+                word == ItemWord::Allowed || raw.contains('*'),
+                "{raw}"
+            );
             let said = r.said(hideout_shell::access_view::thing_of(raw));
             assert!(said.contains(&format!(", {line}, ")), "{said}");
         }
@@ -986,6 +992,11 @@ fn a_network_item_reads_the_same_in_every_place() {
             i.said()
         );
         assert!(i.confirm_line("Vulpes").starts_with(&format!("{line}. ")));
+    }
+    // Information rows have no box; Allow records them as allowed (#2062).
+    for i in &d.items {
+        assert_eq!(i.info, !i.raw.contains('*'), "{}", i.raw);
+        assert_eq!(i.switchable(), i.raw.contains('*'), "{}", i.raw);
     }
     for raw in &raws {
         d.set_checked(raw, true);
@@ -2256,6 +2267,7 @@ fn the_gpu_manager_words_avoid_the_banned_ones() {
         before: false,
         asked: false,
         kept: false,
+        info: false,
     };
     assert!(item.sensitive);
     let said = item.said();
@@ -4190,4 +4202,197 @@ fn turn_all_off_leaves_saved_answers_where_there_is_no_switch() {
     assert_eq!(granted_of(&f, ID), [SCHEME, "ui.window"]);
     assert_eq!(live(&f), [SCHEME, "ui.window"]);
     assert_eq!(note(&f), None);
+}
+
+const NET: &str = "net.connect:api.example.com:443";
+
+/// #2062: a network item nobody answered, for an app that is an ordinary program by its setting
+/// and grants, has no box in the dialog and shows the information line on the page; Allow
+/// records it as allowed.
+#[test]
+fn a_network_item_never_answered_has_no_box_and_allow_records_allowed() {
+    use hideout_shell::permission_dialog::{turn_these_off, NETWORK_INFO};
+    let mut f = fx("net-info", &[NET]);
+    let s = section_for(ID, &view(&f), false).unwrap();
+    let r = row(&s, NET);
+    assert_eq!(r.word, ItemWord::Waits);
+    assert!(s.info(r));
+    assert!(
+        s.can_change,
+        "Change opens the dialog where Allow records it"
+    );
+    assert_eq!(s.counts_text(), "0 allowed");
+    assert!(s.row_said(r).ends_with(NETWORK_INFO));
+    assert!(!s.row_said(r).contains("No switch"));
+
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    let i = item(&d, NET);
+    assert!(i.info && !i.switchable() && !i.counts());
+    assert_eq!(d.sensitive_count(), 0);
+    assert_eq!(d.allow_label(), "Allow");
+    assert_eq!(d.allowed().chosen, [NET]);
+    assert!(d.binding_text().contains(&turn_these_off(&d.name)));
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(granted_of(&f, ID), [NET]);
+    assert!(view(&f).declined.is_empty());
+    // Once allowed it has its switch and its word.
+    let s = section_for(ID, &view(&f), false).unwrap();
+    assert_eq!(row(&s, NET).word, ItemWord::Allowed);
+    assert!(!s.info(row(&s, NET)));
+}
+
+/// #2062: a saved decline keeps its switch (the hub's own network calls still obey it), is
+/// never shown as information, and is left exactly as it was on disk.
+#[test]
+fn a_saved_decline_of_a_network_item_keeps_its_switch_and_stays_on_disk() {
+    let mut f = fx("net-declined", &[NET, "hub.notify"]);
+    saved_answer(&mut f, &["hub.notify"]);
+    assert_eq!(view(&f).declined, [NET]);
+    let file = f.home.join("inventory.json");
+    let before = std::fs::read(&file).unwrap();
+
+    let s = section_for(ID, &view(&f), false).unwrap();
+    let r = row(&s, NET);
+    assert_eq!(r.word, ItemWord::Off);
+    assert!(!s.info(r));
+    assert!(s.can_change, "an enforced decline can always be changed");
+    assert_eq!(s.counts_text(), "1 allowed");
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    let i = item(&d, NET);
+    assert!(
+        !i.info && i.switchable() && !i.checked,
+        "still a box, still off"
+    );
+    assert_eq!(d.sensitive_count(), 1);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "looking changes nothing"
+    );
+
+    // Allow with the box left off keeps the decline.
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(view(&f).declined, [NET]);
+    assert_eq!(granted_of(&f, ID), ["hub.notify"]);
+    // The user can undo it.
+    f.ui.open(ID, Opener::Change);
+    let mut d = f.ui.dialog.clone().unwrap();
+    d.set_checked(NET, true);
+    d.items
+        .iter_mut()
+        .filter(|i| i.raw == NET)
+        .for_each(|i| i.confirmed = true);
+    f.ui.answer(PermAnswer::Allow(d.allowed())).unwrap();
+    assert_eq!(granted_of(&f, ID), ["hub.notify", NET]);
+}
+
+/// #2062: any saved network answer makes every network item of the app answered, and an update
+/// that words the declined address another way keeps the decline (v1 declines localhost:4455,
+/// v2 asks 127.0.0.1:4455: still a box, still off).
+#[test]
+fn any_saved_network_decline_keeps_every_network_box() {
+    const OLD: &str = "net.connect:localhost:4455";
+    const NEW: &str = "net.connect:127.0.0.1:4455";
+    let mut f = fx("net-v2", &[OLD, "hub.notify"]);
+    saved_answer(&mut f, &["hub.notify"]);
+    assert_eq!(view(&f).declined, [OLD]);
+    // v2 asks for the other spelling and no longer for the old one.
+    let manifest_file = f.folder.join("module.toml");
+    std::fs::write(&manifest_file, manifest(&f.exe, &[NEW, "hub.notify"])).unwrap();
+    Registry::open(&f.home, false)
+        .unwrap()
+        .register_adopted(&f.folder, NOW, &|_, _| Ok(()))
+        .unwrap();
+    f.ui.refresh();
+    assert_eq!(view(&f).declined, [OLD], "the decline is kept, not dropped");
+    f.ui.open(ID, Opener::Change);
+    let d = f.ui.dialog.clone().unwrap();
+    let i = item(&d, NEW);
+    assert!(!i.info && i.switchable() && !i.checked, "a box, unticked");
+    let s = section_for(ID, &view(&f), false).unwrap();
+    assert!(!s.info(row(&s, NEW)));
+    // The old address is listed as off from an earlier version, with its box.
+    assert!(item(&d, OLD).kept && item(&d, OLD).switchable());
+}
+
+/// #2062: a saved allow keeps its switch; "Use any network", a wide host or port, and an app
+/// that is contained by its setting keep theirs; how the app runs now never decides it.
+#[test]
+fn the_other_network_rows_keep_their_switch() {
+    let mut f = fx("net-granted", &[NET]);
+    saved_answer(&mut f, &[NET]);
+    for contains in [false, true] {
+        let s = section_for(ID, &view(&f), contains).unwrap();
+        assert_eq!(row(&s, NET).word, ItemWord::Allowed);
+        assert!(!s.info(row(&s, NET)));
+    }
+
+    for (tag, raw) in [
+        ("net-bare", "net"),
+        ("net-wide-host", "net.connect:*.com:*"),
+        ("net-wide-port", "net.connect:example.com:*"),
+    ] {
+        let mut f = fx(tag, &[raw]);
+        let s = section_for(ID, &view(&f), false).unwrap();
+        assert!(!s.info(row(&s, raw)) && s.can_change, "{raw}");
+        f.ui.open(ID, Opener::Change);
+        let d = f.ui.dialog.clone().unwrap();
+        assert!(item(&d, raw).switchable() && !item(&d, raw).info, "{raw}");
+    }
+
+    // Contained by its setting: no information line, even if it runs as an ordinary program now.
+    let f = fx("net-contained", &[NET]);
+    let mut s = section_for(ID, &view(&f), true).unwrap();
+    assert!(!s.info(row(&s, NET)));
+    s.run_as(hideout_supervisor::instances::RunMode::Ordinary);
+    assert!(
+        !s.info(row(&s, NET)),
+        "running as an ordinary program now is not enough"
+    );
+    // Ordinary by its setting: running contained now does not take it back.
+    let f = fx("net-off", &[NET]);
+    let mut s = section_for(ID, &view(&f), false).unwrap();
+    s.run_as(hideout_supervisor::instances::RunMode::Contained);
+    assert!(s.info(row(&s, NET)));
+}
+
+/// #2062: an update (or a new build) that asks only for a network item nobody answered still
+/// gets the ordinary header: Allow records the item and it has a switch afterwards, so the
+/// header never says there is nothing to turn on or off for it.
+#[test]
+fn a_header_for_a_network_info_item_never_says_there_is_nothing_to_switch() {
+    for (tag, build) in [("net-hdr-update", false), ("net-hdr-build", true)] {
+        let mut f = updated_with_more(tag, &[NET]);
+        let e = &mut f.ui.entries[0];
+        e.enabled = true;
+        if build {
+            e.view
+                .bound
+                .as_mut()
+                .unwrap()
+                .attested
+                .last_mut()
+                .unwrap()
+                .by = hideout_registry::dev_folder::DEV_ATTESTED_BY.into();
+        }
+        let want = if build {
+            HeaderKind::MoreBuild
+        } else {
+            HeaderKind::More
+        };
+        assert_eq!(header_kind(&e.view, true, true), Some(want), "{tag}");
+        let drawn = drawn_top(&mut f);
+        assert!(
+            drawn.iter().any(|l| l.contains("Vulpes")),
+            "{tag}: header drawn: {drawn:?}"
+        );
+        assert!(
+            !drawn
+                .iter()
+                .any(|l| l.contains("nothing to turn on or off")),
+            "{tag}: {drawn:?}"
+        );
+    }
 }

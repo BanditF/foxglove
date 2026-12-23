@@ -249,6 +249,17 @@ pub const NOT_LIMITED_ITEM: &str = "Not limited: the app can do this even if you
 /// [`NOT_LIMITED_ITEM`] at the end of the item's accessible name.
 pub const NOT_LIMITED_ITEM_SAID: &str =
     ", not limited: the app can do this even if you don't allow it";
+/// The line under a network item that has no box (#2062): the app runs as an ordinary program,
+/// Hideout doesn't limit what such a program does on its own, and Allow also lets it connect
+/// through Hideout. The one place the words live.
+pub const NETWORK_INFO: &str = "Uses the network. Hideout doesn't limit a program's own network use. Allow also lets it connect here through Hideout; you can turn that off later in Apps.";
+
+/// The last line under a list that holds such an item (#2062): Allow records it as allowed, and
+/// it has a switch in Apps afterwards. The one place the words live.
+pub fn turn_these_off(name: &str) -> String {
+    format!("You can turn these off any time in Apps, {name}.")
+}
+
 /// Under a device item of a contained app that has, or asks for, any device.
 pub const DEVICES_ITEM: &str =
     "Not limited while any device permission is allowed: Windows treats them as one.";
@@ -644,17 +655,23 @@ pub struct ListItem {
     pub kept: bool,
     /// For a live stream: what it carries.
     pub stream: Option<Stream>,
+    /// A network item shown as information, with no box (#2062): the app runs as an ordinary
+    /// program and nothing was ever answered for the item ([`Held::network_info`], decided when
+    /// the dialog is built). Allow records it as allowed. Never set for an item with a saved
+    /// decline, allow or earlier choice: that keeps its box.
+    pub info: bool,
 }
 
 impl ListItem {
     /// Has a box: it can be allowed and there is something to turn on or off.
     pub fn switchable(&self) -> bool {
-        self.allowable && has_switch(&self.raw)
+        self.allowable && has_switch(&self.raw) && !self.info
     }
 
-    /// Listed with no box (#1534): it could be allowed, and Hideout serves nothing for it.
+    /// Listed with no box (#1534): it could be allowed, and Hideout serves nothing for it. A
+    /// network item that is information (#2062) is listed here too.
     pub fn no_switch(&self) -> bool {
-        self.allowable && !has_switch(&self.raw)
+        self.allowable && (!has_switch(&self.raw) || self.info)
     }
 
     /// Counts toward Allow: it has a box, is checked, and for a sensitive item also confirmed.
@@ -671,10 +688,13 @@ impl ListItem {
     /// else [`Self::sub_line`]. A live stream's carries line comes first. `held`:
     /// [`PermDialog::held`].
     pub fn sub_line_with(&self, held: Held) -> Option<Cow<'_, str>> {
-        let mark = held
-            .open(&self.raw)
-            .map(item_mark)
-            .or_else(|| self.sub_line());
+        let mark = if self.info {
+            Some(NETWORK_INFO)
+        } else {
+            held.open(&self.raw)
+                .map(item_mark)
+                .or_else(|| self.sub_line())
+        };
         match (&self.stream, mark) {
             (Some(s), None) => Some(Cow::Borrowed(s.carries.as_str())),
             (None, mark) => mark.map(Cow::Borrowed),
@@ -1213,6 +1233,9 @@ impl PermDialog {
             return None;
         }
         let name = &self.name;
+        if self.no_switches().all(|i| i.info) {
+            return Some(turn_these_off(name));
+        }
         Some(match self.switches().count() {
             0 => format!("You can turn {name} off any time in Apps."),
             1 => format!("You can turn the other item off any time in Apps, {name}."),
@@ -1342,15 +1365,19 @@ impl PermDialog {
         self.no_switches().next().is_some()
     }
 
-    /// There are boxes and nothing in them counts: the button says "Allow none", and nothing
-    /// at all is then recorded as allowed.
+    /// There are boxes and nothing counts, with no information row (which Allow records as
+    /// allowed): the button says "Allow none", and nothing at all is then recorded as allowed.
     pub fn allow_none(&self) -> bool {
         self.switches().next().is_some() && self.count() == 0
     }
 
-    /// How many Allow would grant.
+    /// How many Allow would record as allowed: the counted boxes, and the network items shown
+    /// as information, which Allow records as allowed (#2062).
     pub fn count(&self) -> usize {
-        self.items.iter().filter(|i| i.counts()).count()
+        self.items
+            .iter()
+            .filter(|i| i.counts() || (i.allowable && i.info))
+            .count()
     }
 
     /// "Allow 9", "Allow and start" when Allow also starts the app, or "Allow none" with
@@ -1444,15 +1471,18 @@ impl PermDialog {
             return None;
         }
         let mut phrases: Vec<String> = Vec::new();
-        let asks = |raw: &str| self.switches().any(|i| i.raw == raw);
+        // What Allow lets the app do: the items with a box and the network items it records as
+        // allowed without one (#2062).
+        let listed = || self.items.iter().filter(|i| i.switchable() || i.info);
+        let asks = |raw: &str| listed().any(|i| i.raw == raw);
         match (asks("device.hid:keyboard"), asks("device.hid:lighting")) {
             (true, true) => phrases.push("use your keyboard and PC lights".into()),
             (true, false) => phrases.push("use your keyboard".into()),
             (false, true) => phrases.push("use your PC lights".into()),
             _ => {}
         }
-        let any_net = self.switches().any(|i| i.sensitive && i.raw == "net");
-        for i in self.switches().filter(|i| i.sensitive) {
+        let any_net = listed().any(|i| i.sensitive && i.raw == "net");
+        for i in listed().filter(|i| i.sensitive) {
             if i.raw == "device.hid:keyboard" || i.raw == "device.hid:lighting" {
                 continue;
             }
@@ -1609,8 +1639,13 @@ impl PermDialog {
 
     /// [`Self::allowed`]; `none`: the button said "Allow none".
     fn allowed_when(&self, none: bool) -> Allowed {
-        let yes =
-            |i: &ListItem| !none && (i.counts() || (i.no_switch() && !i.sensitive && i.checked));
+        let yes = |i: &ListItem| {
+            // A network item that is information records as allowed (#2062).
+            !none
+                && (i.counts()
+                    || (i.no_switch() && i.info)
+                    || (i.no_switch() && !i.sensitive && i.checked))
+        };
         let chosen: Vec<String> = self
             .items
             .iter()
@@ -1758,6 +1793,10 @@ pub struct SectionItem {
     pub word: ItemWord,
     /// For a live stream: what it carries.
     pub stream: Option<Stream>,
+    /// The app has a saved answer for this item besides the one the word shows: an earlier
+    /// choice of an item that waits again. With `word`, this keeps a network item's switch
+    /// ([`Section::info`], #2062).
+    pub answered: bool,
 }
 
 /// The Permissions section of one module.
@@ -1780,9 +1819,34 @@ pub struct Section {
     pub note: Option<String>,
     /// How the app runs (#1529, #1534): which rows are marked not limited or not checked.
     pub held: Held,
+    /// How the app runs by the setting and what it is allowed alone, before how it runs now
+    /// ([`Held::of`]). A network item shows its information line only where this says an
+    /// ordinary program (#2062); how it happens to run now never decides it.
+    pub info_held: Held,
 }
 
 impl Section {
+    /// Whether the row is a network item that never was answered, for an app that is an
+    /// ordinary program by its setting and grants (#2062). It keeps its word (it waits for an
+    /// Allow, which records it as allowed) and shows [`NETWORK_INFO`] under it.
+    pub fn info(&self, i: &SectionItem) -> bool {
+        i.word == ItemWord::Waits && self.info_held.network_info(&i.raw, i.answered)
+    }
+
+    /// The group a row is listed under: an information row is not Sensitive (#2062).
+    pub fn group_of(&self, i: &SectionItem) -> Group {
+        if self.info(i) {
+            Group::MakeChanges
+        } else {
+            i.group
+        }
+    }
+
+    /// How the app runs now counts over how it would start next (#1529): `held` as it runs.
+    pub fn run_as(&mut self, now: hideout_supervisor::instances::RunMode) {
+        self.held = self.held.as_run(now);
+    }
+
     pub fn allowed(&self) -> usize {
         self.items
             .iter()
@@ -1829,17 +1893,25 @@ impl Section {
     /// limit it (#1529, #1534), and for a row with no switch and no such reason, that Hideout
     /// does nothing with it.
     pub fn row_line(&self, i: &SectionItem) -> Option<String> {
-        let mark = self
-            .held
-            .open(&i.raw)
-            .map(|why| row_mark(why, &self.name))
-            .or_else(|| (i.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()));
+        let mark = if self.info(i) {
+            Some(NETWORK_INFO.to_string())
+        } else {
+            self.held
+                .open(&i.raw)
+                .map(|why| row_mark(why, &self.name))
+                .or_else(|| (i.word == ItemWord::NoSwitch).then(|| NO_SWITCH_ROW.to_string()))
+        };
         lines_under(i.stream.as_ref(), mark)
     }
 
     /// A row's accessible name: its group, line and state, then the line under it.
     pub fn row_said(&self, i: &SectionItem) -> String {
-        let mut s = format!("{}: {}, {}", i.group.heading(), i.line, i.word.word());
+        let mut s = format!(
+            "{}: {}, {}",
+            self.group_of(i).heading(),
+            i.line,
+            i.word.word()
+        );
         if let Some(line) = self.row_line(i) {
             s.push_str(&format!(". {line}"));
         }
@@ -1848,7 +1920,7 @@ impl Section {
 
     /// The group's accessible name ("Make changes when an app asks, 4 items").
     pub fn group_said(&self, g: Group) -> String {
-        let n = self.items.iter().filter(|i| i.group == g).count();
+        let n = self.items.iter().filter(|i| self.group_of(i) == g).count();
         format!("{}, {n} item{}", g.heading(), if n == 1 { "" } else { "s" })
     }
 }
@@ -2085,6 +2157,7 @@ mod tests {
             before: false,
             asked: false,
             kept: false,
+            info: false,
         }
     }
 
@@ -2356,6 +2429,7 @@ mod tests {
                 line: "Use any network".into(),
                 group: Group::Sensitive,
                 word: ItemWord::Allowed,
+                answered: false,
             };
             let s = Section {
                 id: "x".into(),
@@ -2368,6 +2442,7 @@ mod tests {
                 can_change: false,
                 note: None,
                 held,
+                info_held: hideout_supervisor::contain::Held::Unsaid,
             };
             assert_eq!(s.row_line(&s.items[0]).as_deref(), Some(row));
             assert!(s
@@ -2783,6 +2858,7 @@ mod tests {
                 line: "Share status".into(),
                 group: Group::ShareStatus,
                 word,
+                answered: false,
             }]
         };
         assert!(status_note("Foxglove", &mk(ItemWord::Allowed)).is_none());
@@ -4258,5 +4334,202 @@ mod tests {
                 assert_eq!(d.limits_line(), plain.limits_line(), "{held:?} {boxes}");
             }
         }
+    }
+
+    /// A dialog the way the builder makes it: a network item nobody answered is information
+    /// where the app runs as an ordinary program (#2062). `answered`: raws with a saved answer.
+    fn info_dialog(held: Held, items: &[&str], answered: &[&str]) -> PermDialog {
+        let mut d = held_dialog(held, items);
+        d.items.drain(..d.items.len() - items.len());
+        d.keyboard = None;
+        for i in d.items.iter_mut() {
+            i.info = i.allowable && held.network_info(&i.raw, answered.contains(&i.raw.as_str()));
+        }
+        d
+    }
+
+    const NET: &str = "net.connect:api.example.com:443";
+
+    /// #2062: never answered, running as an ordinary program: a plain row, no box, no "I
+    /// understand", not in the Sensitive count; Allow records it as allowed and counts it.
+    #[test]
+    fn a_network_item_never_answered_has_no_box_and_counts_in_allow() {
+        for held in [Held::Off, Held::Outside] {
+            let d = info_dialog(held, &[NET, "key.events"], &[]);
+            let raws = |it: Vec<&ListItem>| it.iter().map(|i| i.raw.clone()).collect::<Vec<_>>();
+            assert_eq!(raws(d.no_switches().collect()), [NET], "{held:?}");
+            assert_eq!(raws(d.switches().collect()), ["key.events"], "{held:?}");
+            // The Sensitive count and the group see only the item with a box.
+            assert_eq!(d.sensitive_count(), 1);
+            assert_eq!(d.group(Group::Sensitive).count(), 1);
+            let i = d.items.iter().find(|i| i.raw == NET).unwrap();
+            assert!(!i.switchable() && i.no_switch() && !i.counts());
+            assert_eq!(i.sub_line_with(held).as_deref(), Some(NETWORK_INFO));
+            assert_ne!(i.sub_line_with(held).as_deref(), Some(NOT_LIMITED_ITEM));
+            // Ticking the boxes can't tick it; it has no box and is counted by Allow anyway.
+            let mut d = d;
+            d.set_checked("key.events", true);
+            d.set_checked(NET, true);
+            assert!(!d.items.iter().find(|i| i.raw == NET).unwrap().checked);
+            // Allow records the row as allowed, and counts it.
+            assert_eq!(d.count(), 1);
+        }
+    }
+
+    /// #2062: Allow records the item as allowed (Hub: Q1). While such a row is
+    /// shown the button never reads "Allow none".
+    #[test]
+    fn allow_records_a_network_info_item_as_allowed() {
+        let d = info_dialog(Held::Off, &[NET], &[]);
+        assert_eq!(d.allow_label(), ALLOW);
+        let a = d.allowed();
+        assert_eq!(a.chosen, [NET]);
+        assert!(a.declined.is_empty());
+        // With a box left empty the row is still recorded, so the button promises it: never
+        // "Allow none" while an information row is shown.
+        let mut d = info_dialog(Held::Off, &[NET, "key.events"], &[]);
+        assert!(!d.allow_none());
+        assert_eq!(d.allow_label(), "Allow 1");
+        let a = d.allowed();
+        assert_eq!(a.chosen, [NET]);
+        assert_eq!(a.declined, ["key.events"]);
+        // The mixed list: an information row and an unchecked AI-question box.
+        let d2 = info_dialog(Held::Off, &[NET, "ai.ask:x"], &[]);
+        assert_eq!(d2.allow_label(), "Allow 1");
+        let a = d2.allowed();
+        assert_eq!(
+            (a.chosen, a.declined),
+            (vec![NET.to_string()], vec!["ai.ask:x".to_string()])
+        );
+        // Without an information row the box left empty still reads "Allow none".
+        let d2 = info_dialog(Held::Off, &["key.events", "ai.ask:x"], &[]);
+        assert_eq!(d2.allow_label(), "Allow none");
+        let d2 = info_dialog(Held::Contained, &[NET], &[]);
+        assert_eq!(d2.allow_label(), "Allow none");
+        // A counted item next to it: both go through.
+        d.set_checked("key.events", true);
+        d.items.iter_mut().for_each(|i| i.confirmed = true);
+        let a = d.allowed();
+        assert_eq!(a.chosen, [NET, "key.events"]);
+        assert!(a.declined.is_empty());
+    }
+
+    /// #2062: a saved decline or grant keeps the box; the decline stays declined on Allow.
+    #[test]
+    fn an_answered_network_item_keeps_its_switch() {
+        let d = info_dialog(Held::Off, &[NET], &[NET]);
+        let i = &d.items[d.items.len() - 1];
+        assert!(!i.info && i.switchable() && !i.no_switch());
+        assert_eq!(d.sensitive_count(), 1);
+        assert_eq!(
+            i.sub_line_with(Held::Off).as_deref(),
+            Some(NOT_LIMITED_ITEM)
+        );
+        // Unchecked (a saved decline): it goes back as declined.
+        let a = d.allowed();
+        assert!(!a.chosen.contains(&NET.to_string()));
+        assert!(a.declined.contains(&NET.to_string()));
+    }
+
+    /// #2062: only an app that runs as an ordinary program; "Use any network", other items and
+    /// rows that couldn't be checked keep their box.
+    #[test]
+    fn only_a_network_item_of_an_ordinary_program_is_information() {
+        for held in [
+            Held::Contained,
+            Held::ContainedDevices,
+            Held::Unchecked,
+            Held::UncheckedEarlier,
+            Held::Unsaid,
+        ] {
+            let d = info_dialog(held, &[NET], &[]);
+            assert_eq!(d.no_switches().count(), 0, "{held:?}");
+            assert!(d.items.iter().all(|i| !i.info), "{held:?}");
+        }
+        // A wildcard host or any port is a wide ask: it keeps its box.
+        let wide = [
+            "net.connect:*.com:*",
+            "net.connect:*.example.com:*",
+            "net.connect:example.com:*",
+        ];
+        let d = info_dialog(Held::Off, &wide, &[]);
+        assert_eq!(d.no_switches().count(), 0);
+        assert_eq!(d.switches().count(), 3);
+        let d = info_dialog(
+            Held::Off,
+            &["net", "files", "net.listen:tcp:127.0.0.1:4455"],
+            &[],
+        );
+        let infos: Vec<_> = d
+            .items
+            .iter()
+            .filter(|i| i.info)
+            .map(|i| i.raw.as_str())
+            .collect();
+        assert_eq!(infos, ["net.listen:tcp:127.0.0.1:4455"]);
+        assert!(d.switches().any(|i| i.raw == "net") && d.switches().any(|i| i.raw == "files"));
+    }
+
+    /// #2062: the words of the information row and of the last line under the list, plain and in
+    /// one place each; the capability line still names the network.
+    #[test]
+    fn the_network_information_words_are_plain_and_the_last_line_follows() {
+        assert_eq!(
+            NETWORK_INFO,
+            "Uses the network. Hideout doesn't limit a program's own network use. Allow also lets it connect here through Hideout; you can turn that off later in Apps."
+        );
+        let line = turn_these_off("Gizmo");
+        assert_eq!(line, "You can turn these off any time in Apps, Gizmo.");
+        for text in [NETWORK_INFO.to_string(), line] {
+            let low = text.to_lowercase();
+            for word in [
+                "module",
+                "plugin",
+                "hash",
+                "grant",
+                "provider",
+                "runner",
+                "vendor",
+                "token",
+                "sdk",
+                "acp",
+                "hub",
+                "lm studio",
+                "vram",
+                "sandbox",
+                "contain",
+                "microsoft",
+            ] {
+                assert!(!low.contains(word), "{text:?} says {word:?}");
+            }
+        }
+        // The list with an information row ends with the line that is true for it.
+        let mut d = info_dialog(Held::Off, &[NET], &[]);
+        d.name = "Gizmo".into();
+        assert_eq!(
+            d.turn_off_line().as_deref(),
+            Some("You can turn these off any time in Apps, Gizmo.")
+        );
+        // Allow records the connection, so the capability line still says it.
+        assert!(d
+            .capability_line()
+            .unwrap()
+            .contains("connect to other computers"));
+        // With another item that has no switch, the old line stands.
+        let mut d = held_dialog(Held::Off, &[NET, "ui.window"]);
+        d.items.drain(..d.items.len() - 2);
+        d.items[0].info = true;
+        d.items[1].sensitive = false;
+        let line = d.turn_off_line().unwrap();
+        assert!(!line.contains("these"), "{line}");
+        // A list with only an item that has no switch keeps its own line.
+        let mut d = held_dialog(Held::Off, &["ui.window"]);
+        d.items.drain(..d.items.len() - 1);
+        d.items[0].sensitive = false;
+        let line = d.turn_off_line().unwrap();
+        assert!(
+            line.contains("any time in Apps") && !line.contains("these"),
+            "{line}"
+        );
     }
 }
