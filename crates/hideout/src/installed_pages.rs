@@ -419,8 +419,14 @@ mod tests {
         assert!(on_disk.contains("hub = \"1.16\""));
 
         // Another program in the shipped file (a rebuild elsewhere): the copy's hub stays.
-        d::sib_edit(&mut s, |t| t.replace("svc.exe", "other.exe"));
+        d::sib_write(&mut s, "0.1.0", "other.exe", b"other");
+        d::sib_edit(&mut s, |t| t.replace("hub = \"1.5\"", "hub = \"1.19\""));
         let found = discover::discover(&s.f, &s.home, &[]);
+        assert_eq!(found.len(), 1, "the rebuilt entry is still found");
+        assert!(found[0]
+            .program
+            .as_deref()
+            .is_some_and(|p| p.ends_with("other.exe")));
         let kept = with_installed(&s.f, held.clone(), &found);
         assert_eq!(kept.hub, "1.16");
     }
