@@ -1,5 +1,5 @@
 //! The hub's runner for local services (contract §8.13, v1.39): each command starts apart from
-//! the hub and every app's job through the supervisor's `spawn_apart` (no window, no inherited
+//! the hub and every app's job through the supervisor's `spawn_out_of_jobs` (no window, no inherited
 //! handle, no `HIDEOUT_` variable), and is waited on by its process handle, never polled. Health
 //! is one bounded loopback GET.
 

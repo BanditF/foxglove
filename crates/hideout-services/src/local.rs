@@ -8,7 +8,7 @@
 //!   itself, so nothing here reads a manifest and the app never names a program.
 //! - **Outside every job.** Each command starts apart from the hub and every app's job, hidden,
 //!   with no handle inherited ([`Runner::spawn`]; the hub's runner is the supervisor's
-//!   `spawn_apart`). The hub never waits on the program beyond the start's time limit.
+//!   `spawn_out_of_jobs`, which lets a start run unless a job would end it with the hub). The hub never waits on the program beyond the start's time limit.
 //! - **Running already means not ours.** A start first asks the `health` address once. When it
 //!   answers, nothing runs and the answer is `running`; `ours` is true only while the hub's
 //!   record says it started it.

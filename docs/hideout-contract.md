@@ -260,8 +260,8 @@ does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
   heuristic in §8.13 about the hub's own job: refused only when that job has kill-on-close and
   holds no process outside the hub's tree; a breakaway Windows refuses (error 5) is made again
   without. It does not read jobs above the hub's own, and it does not stop the owner of a job
-  from ending it. A `launch` button (§4.11) starts the same way, and may stay inside the hub's
-  job with that job's other limits (which the rule does not read). No message, manifest key,
+  from ending it. A `launch` button starts the same way (§4.11, which also notes the
+  job's other limits). No message, manifest key,
   permission, error id or version changes.
 - **1.46, clarification** (#1806, how much a `secret` field sends), hub-side only: a `submit` from
   a `secret` field is at most **4,096 bytes** (UTF-8). A longer paste is refused where it is typed:
@@ -1689,7 +1689,7 @@ button reads "Start" and the app's name. A `label` in a manifest that says a `hu
 - What starts is not supervised: it runs outside the hub's Job Objects (or in a job that can't
   end it with the hub, the rule of §8.13), inherits no handle
   and gets no variable whose name starts with `HIDEOUT_` (so none of `HIDEOUT_PIPE`,
-  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE`, `HIDEOUT_HUB_PID` or (v1.48) `HIDEOUT_DATA_ROOT`). The hub neither stops nor restarts it. A hub that can't start it that way refuses.
+  `HIDEOUT_TOKEN`, `HIDEOUT_INSTANCE`, `HIDEOUT_HUB_PID` or (v1.48) `HIDEOUT_DATA_ROOT`). The hub neither stops nor restarts it. A hub that can't start it that way refuses. Where it stays inside the hub's own job, it keeps that job's other limits (such as a memory or CPU cap), which the rule does not read.
 - The hub tells the app the outcome (§5.3). The app shows the refusal's words and finds out
   for itself whether its program is running.
 - Another press of the same entry while it is being started, or within 1 s of a start, is the

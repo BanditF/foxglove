@@ -9,6 +9,9 @@ license = "MIT"
 # Forwards the registry's `lab-switches` (the environment switches; see its Cargo.toml).
 default = ["lab-switches"]
 lab-switches = ["hideout-registry/lab-switches", "hideout-router/lab-switches"]
+# `launch_button::spawn_apart`, which only tests/launch_button.rs starts through (a `held`
+# of its own); the tests turn it on below, so the product build has no such function.
+test-support = []
 
 [dependencies]
 foxglove-plugin = { path = "../plugin-sdk" }
@@ -34,6 +37,8 @@ test = false
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
+# This crate again, with `test-support` on, for its integration tests.
+hideout-supervisor = { path = ".", features = ["test-support"] }
 foxglove-plugin-trust = { path = "../plugin-trust", features = ["sign"] }
 # Held-file tests wait for a queued lock, not for time (#1553).
 hideout-acl = { path = "../hideout-acl", features = ["test-probes"] }

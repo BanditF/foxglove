@@ -2253,6 +2253,7 @@ dependencies = [
  "hideout-diag",
  "hideout-registry",
  "hideout-router",
+ "hideout-supervisor",
  "log",
  "ring",
  "serde",

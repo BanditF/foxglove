@@ -51,7 +51,7 @@ use crate::win::Handle;
 /// The words of a refused start that would end with Hideout (they follow "<program> didn't
 /// start: " in the hub's reason, which the user sees: no "job" or "kill-on-close" in them; the
 /// limit found is named in the hub log's decision line).
-pub const ENDS_WITH_HUB: &str = "Windows would end it when Hideout ends: Hideout was started inside a group that closes all its programs together. Start Hideout from its Start menu shortcut, then try again.";
+pub const ENDS_WITH_HUB: &str = "Windows would close this program when Hideout closes, because of the group Hideout was started in. Start Hideout from its Start menu shortcut, then try again.";
 
 /// The words of a refused start when Windows would not say what limits the group has.
 pub const UNREADABLE_JOB: &str = "Windows would not say whether it would end when Hideout ends, because it would not say how Hideout was started. Start Hideout from its Start menu shortcut, then try again.";
@@ -482,8 +482,41 @@ mod tests {
                 assert!(!low.contains(word), "{w}: {word}");
             }
         }
-        assert!(ENDS_WITH_HUB.starts_with("Windows would end it when Hideout ends"));
+        assert!(ENDS_WITH_HUB.starts_with("Windows would close this program when Hideout closes"));
         assert!(UNREADABLE_JOB.starts_with("Windows would not say whether it would end"));
+    }
+
+    /// #1892: a refusal may be wrong (the rule is a heuristic about the hub's own job; an outer
+    /// job after a breakaway is judged only there). So the words may tell the user only what can
+    /// change the verdict: start Hideout another way. They must not tell the user to try the
+    /// same thing again, close other programs or start the program by hand, which would give
+    /// the same answer.
+    #[test]
+    fn a_refusal_only_asks_for_what_can_change_the_verdict() {
+        for w in [ENDS_WITH_HUB, UNREADABLE_JOB] {
+            // One sentence says why; the one instruction is the restart, then the retry.
+            let (why, ask) = w.split_once(". ").expect("two sentences");
+            assert!(!why.is_empty());
+            assert_eq!(
+                ask,
+                "Start Hideout from its Start menu shortcut, then try again."
+            );
+        }
+        // The shape of the false refusal: a start out of an outer job, made plain, lands in
+        // the hub's own kill-on-close job of only our tree and is refused.
+        let outer = judge(&Placement::OtherJob, &ours, true);
+        assert_eq!(outer.verdict, Verdict::RetryPlain);
+        let plain = judge(&job(KILL, &[10, 11, 12]), &ours, false);
+        assert_eq!(plain.verdict, Verdict::Refuse(ENDS_WITH_HUB));
+        // Trying again with Hideout as it is gives the same answer: the words put the restart
+        // first, and it is what changes it (a hub started from the shortcut has no such job,
+        // or a job that does not end its programs).
+        assert_eq!(judge(&job(KILL, &[10, 11, 12]), &ours, false), plain);
+        assert_eq!(judge(&Placement::Free, &ours, true).verdict, Verdict::Run);
+        assert_eq!(
+            judge(&job(0, &[10, 11, 12]), &ours, true).verdict,
+            Verdict::Run
+        );
     }
 
     #[test]

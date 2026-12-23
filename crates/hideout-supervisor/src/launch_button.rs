@@ -208,18 +208,19 @@ pub(crate) fn in_a_job(process: HANDLE) -> bool {
     asked == 0 || inside != 0
 }
 
-/// [`spawn_apart`] that lets the new process run unless a job it stays in would end it together
-/// with the hub (the rule of [`crate::job_rule`]; contract §8.13): a local service's start and a
+/// Starts `exe` apart from this process (no inherited handle, no window) and lets it run unless
+/// a job it stays in would end it together with the hub (the rule of [`crate::job_rule`]; contract §8.13): a local service's start and a
 /// `launch` button's.
 pub fn spawn_out_of_jobs(exe: &Path, args: &[String]) -> io::Result<Process> {
     spawn_judged(exe, args, &Seams::real(), &crate::job_rule::real_judge)
 }
 
 /// Starts `exe` apart from this process (product code starts through [`spawn_out_of_jobs`]; this
-/// one, with its own `held`, is what the integration tests use): no inherited handle, no
-/// window, the folder of `exe` as its working folder, and [`apart_env`] as its environment. It is made suspended, out of this
+/// one, with its own `held`, exists only for the tests, behind the `test-support` feature):
+/// no inherited handle, no window, the folder of `exe` as its working folder, and [`apart_env`] as its environment. It is made suspended, out of this
 /// process's job if that is allowed, and runs only if `held` (asked of the new process) says
 /// nothing still holds it; otherwise it is ended and the error is `PermissionDenied`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_apart(
     exe: &Path,
     args: &[String],
@@ -240,7 +241,8 @@ pub fn spawn_apart(
     })
 }
 
-/// The words of a start [`spawn_apart`]'s `held` refused.
+/// The words of a start `spawn_apart`'s `held` refused.
+#[cfg(any(test, feature = "test-support"))]
 const HELD_BY_A_JOB: &str = "Windows would keep it tied to another program. Start it yourself.";
 
 /// What a test replaces in [`spawn_judged`]: whether this process is in a job (so a breakaway is
@@ -265,7 +267,7 @@ impl Seams<'_> {
     }
 }
 
-/// [`spawn_apart`] with the decision (`judge`, given the new process and whether it was made
+/// The start with the decision (`judge`, given the new process and whether it was made
 /// with breakaway) and the two [`Seams`]. A breakaway that Windows refuses with error 5 is made
 /// again without it; a verdict of [`Verdict::RetryPlain`] does the same once. The decision is
 /// logged once, in plain words.
@@ -306,9 +308,7 @@ fn spawn_judged(
             Err(e) if breakaway && e.kind() == io::ErrorKind::PermissionDenied => {
                 // This process's job doesn't allow a breakaway: stay in it, and let the rule
                 // judge the job.
-                log::info!(
-                    "supervisor: start of {name}: the job doesn't allow breakaway, trying again                      without it"
-                );
+                log::info!("{}", no_breakaway_line(&name));
                 breakaway = false;
                 continue;
             }
@@ -352,6 +352,11 @@ fn spawn_judged(
             }
         }
     }
+}
+
+/// The log line of a breakaway the hub's job does not allow (the make is tried again without it).
+fn no_breakaway_line(name: &str) -> String {
+    format!("supervisor: start of {name}: the job doesn't allow breakaway, trying again without it")
 }
 
 /// One `CreateProcessW` of the program, suspended. `refuse_make` says a make with these flags
@@ -759,6 +764,14 @@ mod tests {
             pids.extend_from_slice(others);
             Placement::HubJob(JobFacts { flags, pids })
         }
+    }
+
+    /// N1: the line has single spaces only (a continued string literal once left a run of them).
+    #[test]
+    fn the_no_breakaway_line_has_no_run_of_spaces() {
+        let line = no_breakaway_line("tool.exe");
+        assert!(!line.contains("  "), "{line}");
+        assert!(line.ends_with("trying again without it"), "{line}");
     }
 
     #[test]
