@@ -62,6 +62,13 @@ fn world(name: &str, on: bool) -> World {
     }
 }
 
+/// The scratch folder goes when the test ends, also when it fails.
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl World {
     fn layer_dir(&self) -> PathBuf {
         self.data.join("converse")
@@ -120,16 +127,18 @@ fn legacy(w: &World, es: &[Entry]) {
 /// The rows of the newer file: a (Alpha, with the marker), b (Beta), c (a copy of the legacy
 /// original `orig`), d (a reply cut off), x (deleted in the newer Hideout, rows still there).
 fn base_sql(w: &World, orig: &str, version: i64, floor: &str) -> String {
-    let (a, b, c, d, x) = (cid(1), cid(2), cid(3), cid(4), cid(9));
+    let (a, b, c, d, x, e) = (cid(1), cid(2), cid(3), cid(4), cid(9), cid(5));
     let den = w.den.display().to_string().replace('\'', "''");
     format!(
         "INSERT INTO conversations VALUES ('{a}', 'standard'), ('{b}', 'history_only'),
-                                         ('{c}', 'standard'), ('{d}', 'standard'), ('{x}', 'standard');
+                                         ('{c}', 'standard'), ('{d}', 'standard'), ('{x}', 'standard'),
+                                         ('{e}', 'standard');
          INSERT INTO conv_meta VALUES
              ('{a}', 'Alpha', '{den}', 'Qwen 27B', 10, 300),
              ('{b}', 'Beta', '{den}', 'Qwen 27B', 20, 200),
              ('{c}', 'Copy of Hello', '{den}', 'Qwen 27B', 30, 250),
-             ('{d}', 'Cut one', '{den}', 'Qwen 27B' || char(31) || char(31) || '0:off', 40, 100);
+             ('{d}', 'Cut one', '{den}', 'Qwen 27B' || char(31) || char(31) || '0:off', 40, 100),
+             ('{e}', 'Unanswered', '{den}', 'Qwen 27B', 50, 90);
          INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body) VALUES
              ('{a}', 'node', 0, NULL, 'user', 'hello {MSG}'),
              ('{a}', 'node', 1, 0, 'assistant', 'hi there'),
@@ -139,6 +148,7 @@ fn base_sql(w: &World, orig: &str, version: i64, floor: &str) -> String {
              ('{c}', 'node', 1, 0, 'assistant', 'copied reply'),
              ('{d}', 'node', 0, NULL, 'user', 'ask something'),
              ('{d}', 'node', 1, 0, 'assistant', 'a part of the'),
+             ('{e}', 'node', 0, NULL, 'user', 'is anyone there'),
              ('{x}', 'node', 0, NULL, 'user', 'deleted text');
          INSERT INTO tombstones (conversation_id, at) VALUES ('{x}', 5);
          INSERT INTO imports VALUES ('{orig}', '{c}', 1700000000, 0);
@@ -395,7 +405,7 @@ fn same_but_shm(before: &Snap, after: &Snap) {
 fn the_whole_session(a: &mut Service, orig: &str, other: &str) {
     let _ = a.children();
     let _ = a.page_tree();
-    for n in [1u8, 2, 3, 4, 9] {
+    for n in [1u8, 2, 3, 4, 5, 9] {
         let c = cid(n);
         let _ = hub(
             a,
@@ -466,7 +476,7 @@ fn a_newer_file_is_listed_and_opened_to_read_and_every_other_control_is_held() {
 
     // The list: four conversations, the deleted one is not there, none has a trash can.
     let (ia, ib, ic, id_, ix) = (cid(1), cid(2), cid(3), cid(4), cid(9));
-    for n in [&ia, &ib, &ic, &id_] {
+    for n in [&ia, &ib, &ic, &id_, &cid(5)] {
         assert!(a.layer().has(n), "{n}");
         let row = row_of(&a, n).unwrap();
         assert!(row.action.is_none(), "{n} has a delete action");
@@ -537,6 +547,18 @@ fn a_newer_file_is_listed_and_opened_to_read_and_every_other_control_is_held() {
     assert_eq!(tone_of(&t, "t0-incomplete"), "attention");
     assert!(ids_with(&t, "retry").is_empty());
     assert!(!lw::CUT_OFF_RO.contains("Retry"));
+
+    // A message with no reply and no kept cut says so, once, with no Retry and not live.
+    let t = page(&mut a, &cid(5));
+    assert_unique_ids(&t);
+    assert_eq!(text_of(find(&t, "t0-incomplete").unwrap()), lw::NO_REPLY_RO);
+    assert_eq!(tone_of(&t, "t0-incomplete"), "attention");
+    assert!(find(&t, "t0-incomplete").unwrap()["props"]
+        .get("live")
+        .is_none());
+    assert!(ids_with(&t, "retry").is_empty());
+    // A page that ends on a reply says none of it.
+    assert!(ids_with(&page(&mut a, &ia), "incomplete").is_empty());
 
     // The original: it says it has a copy, opens it, and cannot make another.
     let t = page(&mut a, &orig.id);
@@ -870,4 +892,190 @@ fn deleting_the_original_never_touches_the_newer_file() {
     drop(b);
     assert_eq!(before, snap(&w.layer_dir()));
     let _ = std::fs::remove_dir_all(&w.root);
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the review asked for.
+
+#[cfg(windows)]
+fn hold_log(w: &World) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(w.layer_dir().join(format!("{DB_FILE}-wal")))
+        .unwrap()
+}
+
+/// A held log stops the version peek first; the file's own version row still says it is a newer
+/// Hideout's, so the page says it can't be read right now (not that it is broken).
+#[cfg(windows)]
+#[test]
+fn a_held_log_on_a_newer_file_says_it_cant_be_read_now() {
+    let w = world("held-log", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build_hot(
+        &w,
+        &orig.id,
+        &format!(
+            "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('{}', 'node', 2, 1, 'user', '{HOT}');",
+            cid(1)
+        ),
+    );
+    let before = snap(&w.layer_dir());
+    let held = hold_log(&w);
+    let a = app(&w);
+    assert_eq!(a.layer().health(), Health::NewerUnreadable);
+    let (help, tone) = engines_line(&a, "wb-engine-chatonly-help");
+    assert_eq!(help, lw::UNREADABLE_NOW);
+    assert_eq!(tone, "attention");
+    drop(a);
+    drop(held);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+/// A lock that comes and goes while the app runs: the page says it can't be read right now,
+/// keeps the list, and opens when the lock is gone.
+#[cfg(windows)]
+#[test]
+fn a_page_opened_while_the_log_is_held_says_so_and_opens_when_it_is_free() {
+    let w = world("busy-page", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build_hot(
+        &w,
+        &orig.id,
+        &format!(
+            "INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('{}', 'node', 2, 1, 'user', '{HOT}');",
+            cid(1)
+        ),
+    );
+    let before = snap(&w.layer_dir());
+    let mut a = app(&w);
+    assert_eq!(a.layer().health(), Health::ReadOnly);
+    let held = hold_log(&w);
+    let t = page(&mut a, &cid(1));
+    assert_unique_ids(&t);
+    assert_eq!(
+        text_of(find(&t, "wb-newer-cant").unwrap()),
+        lw::UNREADABLE_NOW
+    );
+    assert!(find(&t, "t0-you").is_none());
+    // The list was kept through the lock.
+    assert!(a.layer().is_read_only() && a.layer().has(&cid(2)));
+    drop(held);
+    let t = page(&mut a, &cid(1));
+    assert!(find(&t, "wb-newer-cant").is_none());
+    assert!(text_of(find(&t, "t1-you").unwrap()).contains(HOT));
+    drop(a);
+    same_but_shm(&before, &snap(&w.layer_dir()));
+}
+
+/// The newer Hideout deleted a conversation, and added another, after the list was read: the
+/// page that is opened for the deleted one is gone (its tabs close, the list is read again), and
+/// the new one is there without a restart.
+#[test]
+fn a_page_opened_after_the_newer_hideout_deleted_it_is_gone_and_the_list_is_read_again() {
+    let w = world("deleted-after", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build(&w, &orig.id, "");
+    let mut a = app(&w);
+    assert!(a.layer().has(&cid(2)) && !a.layer().has(&cid(6)));
+    hideout_converse::import::edit_file_for_tests(
+        &w.layer_dir(),
+        &format!(
+            "INSERT INTO tombstones (conversation_id, at) VALUES ('{}', 9);
+             INSERT INTO conversations VALUES ('{}', 'standard');
+             INSERT INTO conv_meta (conversation_id, title, folder, model, created_at, updated_at)
+                 VALUES ('{}', 'Brand new', '', 'Qwen 27B', 60, 400);
+             INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                 VALUES ('{}', 'node', 0, NULL, 'user', 'new one');",
+            cid(2),
+            cid(6),
+            cid(6),
+            cid(6)
+        ),
+    )
+    .unwrap();
+    let before = snap(&w.layer_dir());
+    let out = hub(
+        &mut a,
+        call(
+            "ui.child.open",
+            json!({"panel": format!("{PANEL}.{}", cid(2))}),
+        ),
+    );
+    assert!(answer_of(&out).get("error").is_some(), "{out:?}");
+    assert!(
+        out.iter().any(|m| m["method"] == "ui.child.gone"
+            && m["params"]["panel"] == format!("{PANEL}.{}", cid(2))),
+        "its tabs are told: {out:?}"
+    );
+    assert!(!a.layer().has(&cid(2)));
+    assert!(row_of(&a, &cid(2)).is_none());
+    assert!(row_of(&a, &cid(6)).is_some(), "the new one is listed");
+    assert_eq!(a.layer().newer_facts().owed, 2);
+    drop(a);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+/// A copy whose link can't be read is drawn as an ordinary conversation, so Engines says so and
+/// no original's question promises that it has no copy.
+#[test]
+fn a_link_that_cant_be_read_is_said_and_makes_the_questions_say_a_copy_may_stay() {
+    let w = world("links-left", true);
+    let (orig, other) = (entry(&w, 1, "Hello"), entry(&w, 2, "Second"));
+    legacy(&w, &[orig.clone(), other.clone()]);
+    build(
+        &w,
+        &orig.id,
+        &format!(
+            "INSERT INTO imports VALUES ('{}', '{}', 5, 'x');",
+            id(77),
+            cid(2)
+        ),
+    );
+    let before = snap(&w.layer_dir());
+    let mut a = app(&w);
+    assert_eq!(a.layer().health(), Health::ReadOnly);
+    assert!(a.layer().links_unread());
+    assert_eq!(a.layer().newer_facts().links_left_out, 1);
+    assert_eq!(a.layer().newer_facts().left_out, 0);
+    let (line, tone) = engines_line(&a, "wb-engine-chatonly-left-links");
+    assert_eq!(line, lw::LEFT_OUT_LINKS);
+    assert_eq!(tone, "off");
+    assert!(find(&a.page_tree(), "wb-engine-chatonly-left").is_none());
+    // The original whose copy is read names it; the other may have one nobody can see.
+    let ask = row_of(&a, &orig.id).unwrap().action.unwrap().ask;
+    assert!(ask.contains("Its chat-only copy and the files"), "{ask}");
+    let ask = row_of(&a, &other.id).unwrap().action.unwrap().ask;
+    assert!(
+        ask.ends_with("A chat-only copy, if it has one, stays."),
+        "{ask}"
+    );
+    let t = page(&mut a, &other.id);
+    assert!(find(&t, "wb-copy").is_none());
+    drop(a);
+    assert_eq!(before, snap(&w.layer_dir()));
+}
+
+/// The stale Copy press on an original names the copies, not the conversation.
+#[test]
+fn the_copy_refusal_on_an_original_names_the_copies() {
+    let w = world("copy-words", true);
+    let (orig, other) = (entry(&w, 1, "Hello"), entry(&w, 2, "Second"));
+    legacy(&w, &[orig.clone(), other.clone()]);
+    build(&w, &orig.id, "");
+    let mut a = app(&w);
+    let out = press(&mut a, &other.id, "wb-copy", "click", json!(null));
+    assert_eq!(
+        refusal(&out),
+        "A newer Hideout saved the copies. Update it to copy."
+    );
+    drop(a);
 }

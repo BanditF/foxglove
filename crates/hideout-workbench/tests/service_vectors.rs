@@ -112,7 +112,7 @@ fn some() -> Service {
 /// Beta, a reply that was cut, one deleted conversation still owed a clean-up, and (with
 /// `left_out`) a row this version can't read. With `journal` a rollback journal waits, so the file
 /// can't be read right now. Returns the app and the id of each conversation.
-fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [String; 3]) {
+fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [String; 4]) {
     let dir = scratch(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("workbench.toml"), "chat_only = true\n").unwrap();
@@ -120,6 +120,7 @@ fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [Stri
         "a0000000000000000000000000000001".to_string(),
         "a0000000000000000000000000000002".to_string(),
         "a0000000000000000000000000000004".to_string(),
+        "a0000000000000000000000000000005".to_string(),
     ];
     let den = DEN.replace('\'', "''");
     let extra = if left_out {
@@ -131,12 +132,14 @@ fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [Stri
     };
     let sql = format!(
         "INSERT INTO conversations VALUES ('{a}', 'standard'), ('{b}', 'history_only'),
-                                         ('{d}', 'standard'), ('x', 'standard');
+                                         ('{d}', 'standard'), ('x', 'standard'),
+                                         ('{u}', 'standard');
          INSERT INTO conv_meta VALUES
              ('{a}', 'Why does the left half stop typing?', '{den}', 'Qwen 27B', 10, 300),
              ('{b}', 'Sort the seed list', 'D:\\notes\\garden plan', 'Qwen 27B', 20, 200),
              ('{d}', 'Add a battery dimming step', '{den}',
-              'Qwen 27B' || char(31) || char(31) || '0:off', 40, 100);
+              'Qwen 27B' || char(31) || char(31) || '0:off', 40, 100),
+             ('{u}', 'Is anyone there', '{den}', 'Qwen 27B', 50, 90);
          INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body) VALUES
              ('{a}', 'node', 0, NULL, 'user', 'Why does the left half stop typing after a flash?'),
              ('{a}', 'node', 1, 0, 'assistant', 'The half lost its pairing. Press reset twice.'),
@@ -145,6 +148,7 @@ fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [Stri
              ('{d}', 'node', 0, NULL, 'user', 'Add a battery dimming step for the right half.'),
              ('{d}', 'node', 1, 0, 'assistant', 'A dimming step needs a'),
              ('{b}', 'redaction', 2, 1, 'user', 'x'),
+             ('{u}', 'node', 0, NULL, 'user', 'Is anyone there?'),
              ('x', 'node', 0, NULL, 'user', 'deleted');
          INSERT INTO tombstones (conversation_id, at) VALUES ('x', 5);
          ALTER TABLE conv_meta ADD COLUMN colour TEXT;
@@ -153,6 +157,7 @@ fn newer_chat_only(name: &str, left_out: bool, journal: bool) -> (Service, [Stri
         a = ids[0],
         b = ids[1],
         d = ids[2],
+        u = ids[3],
         v = hideout_converse::store::SCHEMA_VERSION + 1,
         f = hideout_converse::store::SCHEMA_VERSION,
     );
@@ -221,6 +226,8 @@ fn the_s1_states_pass_the_contract_and_are_kept() {
     pages["read_only_cut"] = opened(&mut ro, &ids[2]);
     // A page with a part this version can't show.
     pages["read_only_cant"] = opened(&mut ro, &ids[1]);
+    // A message with no reply and no kept cut.
+    pages["read_only_no_reply"] = opened(&mut ro, &ids[3]);
     let _ = std::fs::remove_dir_all(scratch("readonly"));
     let _ = std::fs::remove_dir_all(scratch("busy"));
     for tree in own.as_object().unwrap().values() {

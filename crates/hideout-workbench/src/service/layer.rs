@@ -418,7 +418,25 @@ impl Service {
 
     /// `ui.child.open` of a chat-only conversation.
     pub(super) fn layer_open(&mut self, id: &str) -> Result<ChildOpened, RpcError> {
-        // (#2151 item 5) A newer Hideout's conversation is read again each time its page opens.
+        // (#2151 item 5) A newer Hideout's file is read again each time a page opens, so what it
+        // added, deleted or finished since shows without a restart (an event, never a poll).
+        if self.layer.is_read_only() {
+            let before = (
+                self.layer.rows(),
+                self.layer.newer_facts(),
+                self.layer.health(),
+            );
+            self.layer.refresh_read_only();
+            let after = (
+                self.layer.rows(),
+                self.layer.newer_facts(),
+                self.layer.health(),
+            );
+            if before != after {
+                self.list();
+                self.page_changed();
+            }
+        }
         self.layer.reload(id);
         if self.layer.open(id).is_err() {
             if let Some(why) = self.layer.page_refused(id) {
@@ -446,6 +464,11 @@ impl Service {
                     },
                     tree: page::refused_tree(&folder, why),
                 });
+            }
+            if self.layer.is_read_only() && !self.layer.has(id) {
+                // Deleted in the newer Hideout since the list was read: its tabs close and the
+                // list is read again without it.
+                self.gone(id);
             }
             return Err(gone());
         }

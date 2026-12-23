@@ -411,6 +411,16 @@ pub fn run_sql_for_tests(dir: &Path, sql: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Tests of other crates: runs `sql` on the file in `dir` as another program would, with a plain
+/// connection and no version check (a newer build's file: `Store::open` refuses it). Never used
+/// by the app.
+#[doc(hidden)]
+pub fn edit_file_for_tests(dir: &Path, sql: &str) -> Result<(), StoreError> {
+    let conn = rusqlite::Connection::open(dir.join(DB_FILE))?;
+    conn.execute_batch(sql)?;
+    Ok(())
+}
+
 /// Tests of other crates: builds the database in `src` with `main_sql` (in the main file) and
 /// copies it to `dest` as a crash would leave it: `hot_sql` runs last and lives only in the
 /// unfinished `-wal` (the files are copied while the database is still open, so nothing folds the

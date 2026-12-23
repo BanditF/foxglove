@@ -1131,6 +1131,8 @@ pub struct Layer {
     /// and the conversations and copies the file holds that this build can't show.
     ro_owed: usize,
     ro_left_out: usize,
+    /// Copies' links in the file that couldn't be read: such a copy shows as an ordinary one.
+    ro_links_left_out: usize,
     /// (#2151 item 5) Read-only: the conversations whose page can't be shown, and why.
     ro_refused: BTreeMap<String, PageWhy>,
 }
@@ -1149,8 +1151,10 @@ pub enum PageWhy {
 pub struct NewerFacts {
     /// Conversations deleted in the newer Hideout whose saved messages are still in the file.
     pub owed: usize,
-    /// Conversations and copies in the file that this build can't show.
+    /// Conversations in the file that this build can't show.
     pub left_out: usize,
+    /// Copies whose link to their original can't be read: each is drawn as an ordinary one.
+    pub links_left_out: usize,
 }
 
 /// A deleted conversation whose saved messages are still on this PC.
@@ -1262,6 +1266,7 @@ impl Layer {
             unmarked: Default::default(),
             ro_owed: 0,
             ro_left_out: 0,
+            ro_links_left_out: 0,
             ro_refused: BTreeMap::new(),
         }
     }
@@ -1329,6 +1334,13 @@ impl Layer {
             Err(StoreError::NewerSchema { .. }) => self.read_newer(),
             Err(e) => {
                 log::warn!("workbench: the chat-only conversations couldn't be read: {e}");
+                // The version peek can fail on a held log before it can say "newer". The main
+                // file's own version row may still say so (versions only go up): then it is a
+                // newer Hideout's file that can't be read right now, not a broken one.
+                if Reader::new(&self.dir).main_file_newer() {
+                    self.read_newer();
+                    return;
+                }
                 self.metas.clear();
                 self.links.clear();
                 self.health = Health::Broken;
@@ -1343,6 +1355,7 @@ impl Layer {
         self.links.clear();
         self.ro_owed = 0;
         self.ro_left_out = 0;
+        self.ro_links_left_out = 0;
         let held = |e: &ReadError| {
             if e.saved_by_newer() {
                 Health::Newer
@@ -1375,34 +1388,25 @@ impl Layer {
             self.health = Health::Newer;
             return;
         }
-        let list = match reader.list() {
-            Ok(l) => l,
+        // One read transaction for all three: what is owed is never also listed, and a link never
+        // names a copy that isn't there.
+        let snap = match reader.snapshot() {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                self.health = Health::Broken;
+                return;
+            }
             Err(e) => {
                 log::warn!("workbench: a newer chat-only file couldn't be read: {e}");
                 self.health = held(&e);
                 return;
             }
         };
-        let links = match reader.links() {
-            Ok(l) => l,
-            Err(e) => {
-                log::warn!("workbench: a newer chat-only file's copies couldn't be read: {e}");
-                self.health = held(&e);
-                return;
-            }
-        };
-        let owed = match reader.owed() {
-            Ok(o) => o,
-            Err(e) => {
-                log::warn!("workbench: a newer chat-only file's clean-ups couldn't be read: {e}");
-                self.health = held(&e);
-                return;
-            }
-        };
-        self.ro_left_out = list.left_out + links.left_out;
-        self.ro_owed = owed.len();
-        self.metas = list.rows.into_iter().map(|r| r.meta).collect();
-        self.links = links.links;
+        self.ro_left_out = snap.list.left_out;
+        self.ro_links_left_out = snap.links.left_out;
+        self.ro_owed = snap.owed.len();
+        self.metas = snap.list.rows.into_iter().map(|r| r.meta).collect();
+        self.links = snap.links.links;
         self.health = Health::ReadOnly;
     }
 
@@ -1416,6 +1420,7 @@ impl Layer {
         NewerFacts {
             owed: self.ro_owed,
             left_out: self.ro_left_out,
+            links_left_out: self.ro_links_left_out,
         }
     }
 
@@ -1430,7 +1435,34 @@ impl Layer {
         matches!(
             self.health,
             Health::Newer | Health::NewerUnreadable | Health::Broken
-        )
+        ) || (self.health == Health::ReadOnly && self.ro_links_left_out > 0)
+    }
+
+    /// (#2151 item 5) Reads a newer Hideout's file again (a page was opened). An answer that is
+    /// not "readable" (the file is locked just now) leaves what was shown as it was: a lock that
+    /// passes never takes a list away.
+    pub fn refresh_read_only(&mut self) {
+        if !self.is_read_only() {
+            return;
+        }
+        let keep = (
+            self.metas.clone(),
+            self.links.clone(),
+            self.ro_owed,
+            self.ro_left_out,
+            self.ro_links_left_out,
+        );
+        self.read();
+        if self.health != Health::ReadOnly {
+            (
+                self.metas,
+                self.links,
+                self.ro_owed,
+                self.ro_left_out,
+                self.ro_links_left_out,
+            ) = keep;
+            self.health = Health::ReadOnly;
+        }
     }
 
     /// (#2151 item 5) A read-only page is read again when it is opened.
@@ -1603,10 +1635,15 @@ impl Layer {
                 }
                 Err(e) => {
                     log::warn!("workbench: a newer chat-only conversation can't be shown: {e}");
-                    let why = if matches!(e, ReadError::Unreadable(_)) {
-                        PageWhy::Busy
-                    } else {
-                        PageWhy::Parts
+                    // Only what is in the file itself (a part, a column, a floor) is "parts this
+                    // version can't show"; a lock, an I/O or a database error is "can't be read
+                    // right now".
+                    let why = match e {
+                        ReadError::Page(_)
+                        | ReadError::Shape { .. }
+                        | ReadError::Refused { .. }
+                        | ReadError::Foreign => PageWhy::Parts,
+                        _ => PageWhy::Busy,
                     };
                     self.ro_refused.insert(id.to_string(), why);
                     return Err(StoreError::Corrupt("can't be shown".into()));

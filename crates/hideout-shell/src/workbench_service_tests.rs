@@ -130,11 +130,18 @@ fn the_app_page_and_its_list_are_taken() {
             assert!(b.says(words(group, "title")), "{list}: {:?}", b.said());
             assert!(b.says(words(group, "note")), "{list}: {:?}", b.said());
             for row in group["rows"].as_array().unwrap() {
-                // The hub draws a row's note only when the row has a mark: a row with none is
-                // named by its title (a read-only chat-only row's "Chat only \u{b7} read only"
-                // stays in the list the app sends).
+                // TODO(follow-up hub PR): the hub draws a row's note only for marked rows
+                // (shell_column.rs `row_name` and `row_ui`), so an unmarked row's note is not on
+                // screen yet. Until that PR draws it ("title, note"), the note is checked in the
+                // data the app sends, and the row by its title.
                 if row["mark"] == "none" {
                     assert!(b.says(words(row, "title")), "{row}: {:?}", b.said());
+                    if list == "list_read_only" {
+                        assert!(
+                            matches!(row["said"].as_str(), Some(n) if n.ends_with("read only")),
+                            "a read-only row carries its note: {row}"
+                        );
+                    }
                     continue;
                 }
                 let name = match row["said"].as_str() {
@@ -158,6 +165,11 @@ fn the_new_conversation_pages_are_taken() {
         ("read_only_page", "page_chat_read_only", "list_read_only"),
         ("read_only_cut", "page_chat_read_only", "list_read_only"),
         ("read_only_cant", "page_chat_read_only", "list_read_only"),
+        (
+            "read_only_no_reply",
+            "page_chat_read_only",
+            "list_read_only",
+        ),
     ] {
         let mut b = shown(&format!("child-{name}"), own, list, TALL);
         open(&mut b, name);
