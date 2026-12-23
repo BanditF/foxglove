@@ -53,6 +53,16 @@ class ChildOpenFrom(unittest.TestCase):
         self.assertEqual(models.ChildFrom.from_json({"panel": "a", "node": "b"}).node, "b")
 
 
+class CardAsksVersion(unittest.TestCase):
+    """(v1.55, #2076) `asks` on a column is a panel prop: no message or field changes, but the hub
+    that reads it is 1.19."""
+
+    def test_the_sdk_names_spec_1_55_and_hub_1_19(self):
+        from hideout_module import models
+
+        self.assertEqual((models.SPEC, models.HUB), ("1.55", "1.19"))
+
+
 class Transcripts(unittest.TestCase):
     def test_module_side_of_every_transcript(self):
         replayed, failures = replay.replay_all()

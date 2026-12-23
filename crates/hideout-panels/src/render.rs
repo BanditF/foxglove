@@ -148,9 +148,10 @@ fn page_tree(host: &mut PanelHost, ui: &mut Ui, key: &PanelKey, quiet: bool) -> 
     let mut area = placed(area, kept, follow);
     let follow_cards = follow && !stopped(host);
     if follow_cards {
+        let marked = crate::card::marks_cards(host.manifest(&key.module).map(|m| m.hub.as_str()));
         let pending = host
             .panel(key)
-            .map(|p| crate::card::cards(&p.tree))
+            .map(|p| crate::card::cards(&p.tree, marked))
             .unwrap_or_default();
         area = before_cards(host.view_mut(key), pending, area);
     }

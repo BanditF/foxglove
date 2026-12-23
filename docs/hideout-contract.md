@@ -1,6 +1,6 @@
 # Hideout module contract, v1
 
-Status: spec, contract version **1.54** (v1.53 plus `focus_on_show` on a `live` value or a one-line `markdown` heading, announced and, when the keyboard is free, focused as it appears, hub stays 1.18, #2059; v1.53 was v1.52 plus `gap` on a `column`, an optional tighter spacing so a caption stays with its picture, hub stays 1.18; v1.52 was v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
+Status: spec, contract version **1.55** (v1.54 plus `asks` on a `column`, the mark of a card that asks in a `follow_end` area for a module that declares `hub` 1.19 or later, hub 1.19, #2076; v1.54 was v1.53 plus `focus_on_show` on a `live` value or a one-line `markdown` heading, announced and, when the keyboard is free, focused as it appears, hub stays 1.18, #2059; v1.53 was v1.52 plus `gap` on a `column`, an optional tighter spacing so a caption stays with its picture, hub stays 1.18; v1.52 was v1.51 plus `module.log`, a module's one line for the hub's own log, hub stays 1.18; v1.51 was v1.50 plus `from` on `ui.child.open`, the page and the button of a page `new` button press, hub 1.18, #1774; v1.50 was v1.49 plus the hub fact `hub.gaming.games`, the names of the running games and whether the hub can see them, the reason `not_gaming`, the user's "I'm not gaming" and `--gaming` exit 6, hub stays 1.17, #1987; v1.49 was v1.48 plus the `opens` prop of an `image`, `child:<id>`, so a gallery tile opens its child page, hub stays 1.17, #1879; v1.48 was v1.47 plus `HIDEOUT_DATA_ROOT`, a per-module-id data folder the hub makes and hands a started module, hub stays 1.17; v1.47 was v1.46 plus `stop = "end"` on a `[[local_service]]`, the hub ending the one process it started and recorded, hub 1.17; v1.46 was v1.45 plus the `activity` prop of a `text_input` and the notification `ui.activity`, so an app can start work as the user takes a field or types in it, hub stays 1.16; v1.45 was v1.44 plus the `repick` prop of a `choice`, so a pick of the option already shown is sent too, hub stays 1.16; v1.44 was v1.43 plus `stop_with_app` on a `[[local_service]]`, the hub stopping the service it started when Hideout quits, hub 1.16; v1.43 was v1.42 plus the `indent` prop of a `label`, an optional step in from the leading edge so a state line groups with the control above it, hub stays 1.15, #1788; v1.42 was v1.41 plus game detection for `hub.gaming` and the games list `games.toml`, hub stays 1.15; v1.41 was v1.40 plus the hub fact `hub.gaming`, the user's Gaming mode toggle and `hideout.exe --gaming`, hub stays 1.15; v1.40 was v1.39 plus the `new` and `group` props of a page `button`, which start a new child page as the list's New does, hub stays 1.15, #1760; v1.39 was v1.38 plus `[[local_service]]`, a program on this PC an app
 uses but does not own, which the hub starts for it apart from every job when the app asks
 (`local.service.start`) and stops only if the hub started it (`local.service.stop`), under the
 permission `local.service:<id>`, hub 1.15, #1762; v1.38 was v1.37 plus a row's one `action` in a child list, a
@@ -43,6 +43,10 @@ design, `review/hideout-modular-design.md` ("the design"); this spec links to it
 does not repeat it. Test vectors: `tests/hideout-vectors/` (#906).
 
 **Changelog.**
+- **1.55** (#2076, a card says it asks), hub **1.19**: the `column` prop `asks` (§5.2). For a
+  module that declares `hub = "1.19"` or later, only a `column` with `asks: true` directly in a
+  `follow_end` area is a card that asks; for older ones the layout rule stays. No message, call,
+  permission, manifest key or error id. `asks` grants and answers nothing.
 - **1.53, clarification** (#1875), hub-side drawing only: a tight `column` in a `row` is no wider
   than its picture, so its words wrap (§5.2). No message, prop or version.
 - **1.54, clarification** (#1875), a note in §5.2 that `focus_after` can't name a `button`, and
@@ -1884,7 +1888,9 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   as sent.
 - **Blocks with buttons (drawing only, nothing to send):** in a `column`, two children next to
   each other that are each a `column` with a `row` of `button`s of its own have a line between
-  them. A card that waits in a `follow_end` area (below) is drawn with an edge.
+  them. (This line follows the layout whatever a module declares; the `asks` mark of v1.55 only
+  says which column is a card.) A card that waits in a `follow_end` area (below) is drawn with an
+  edge.
 - **`bind`:** points a prop at a fact (`fact:keyboard.layer`). The hub fills it from its cache and
   redraws only on change.
 - `id` MUST be unique in the panel and stable across registrations (view state is keyed by it).
@@ -2142,8 +2148,7 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   clear).
 - **`follow_end` (v1.33)** on the root of a `page` panel's tree: `true` opens the page at its
   end and keeps it at the end while it grows, until the user scrolls up; scrolled back to the
-  end, it follows again. A card that asks (a `column` child of that node with a `row` of
-  `button`s of its own) that
+  end, it follows again. A card that asks (see **`asks` (v1.55)** below) that
   is new and would be cut at its start by the end is shown from its
   start instead, once; when it is gone the hub follows the end again, unless the user scrolled
   back past where the card was shown. While the keyboard is in a text field of that area that
@@ -2155,6 +2160,24 @@ Nodes are `{type, id, props, bind?, stream?, children}`.
   other node or slot, is `ui.prop`. So a module sends it on the root only to `hub` 1.10 or
   later (an older hub ignores it and opens the page at the top) and on a pane only to `hub`
   1.11.
+- **`asks` (v1.55, #2076)** on a `column` that is a direct child of a `follow_end` area (the
+  root of a `page` panel's tree, or the first pane of its `split`): the mark of a card that asks,
+  such as an approval. The hub reads it by the `hub` the module's manifest declares (§4.1; the
+  manifest the hub holds, not `initialize.hub`). For a module that declares `hub = "1.19"` or
+  later, a `column` there is a card only with `asks: true`; without it, or with `false`, it is not
+  a card whatever its layout, and the page keeps following its end past it. The card's buttons may
+  sit at any depth in it (no `row` of its own is needed). It gets the whole card rule above: shown
+  from its start once, at the edge, waiting for typing, focus or a pointer button, and the area
+  follows its end again when the card is gone. For a module that declares `hub` 1.18 or older, or
+  whose manifest the hub does not hold, the layout rule stays exactly as before (a `column` with a
+  `row` of `button`s of its own) and `asks` is ignored, so such a module behaves the same on a
+  1.18 and a 1.19 hub. A value that isn't a boolean on a `column` is `ui.prop`, for every module;
+  on any other node, or on a `column` anywhere but directly in a `follow_end` area, `asks` is
+  ignored. `asks` only changes where the page scrolls and the edge: it never moves the keyboard
+  focus, changes the Tab order (the tree's order) or adds an announcement (`focus_on_show` does
+  that, v1.54), and it grants, answers and routes nothing: a press is the same `ui.event` in a
+  card or not. A module that relies on it declares `hub = "1.19"`; that manifest on an older hub
+  lists as needing a newer one (§4.1, §7.8).
 - **`split` (v1.34)** lays a page out in two panes that fill it and scroll on their own, with a
   handle between them. It has exactly two children and is the root of a `page` panel's tree or the
   root's only child; anywhere else, or with another number of children, it is `ui.prop`. Props:
@@ -4346,7 +4369,10 @@ and a hub-owned `hideout.toml` table, no message or manifest key). The hub answe
   (v1.37) Spec 1.37 is `hub` 1.14 (`hosted` and `address` of a `[[launch]]` entry, §4.11,
   `[[launch]]` in a `service` app file, §3, two keys of `hideout.toml`, §7.3, and the facts
   `module.<id>.launch.<entry>`, §7.8). (v1.38) Spec 1.38 stays `hub` 1.14: a row's `action`
-  and `ui.child.action` (§5.10) are additive, so no app needs to ask for them.
+  and `ui.child.action` (§5.10) are additive, so no app needs to ask for them. (v1.55) Spec 1.55
+  is `hub` 1.19 (`asks` on a `column`, §5.2: a module that declares `hub = "1.19"` or later gets
+  a card that asks only from it; for an older `hub` the layout rule stays; no message, manifest
+  key or error id).
 - **Method-family APIs** (`api`): Foxglove's local API (1.13 today), Vulpes's (1.0 when built).
   A provider declares its API version in `module.register`.
 - A minor only adds (methods, optional fields, events, manifest keys, node types, permissions).
@@ -5201,7 +5227,7 @@ Rust, the exception's `id` in Python). Message text is free; the id is the contr
 | `permission.caller` | (#1178) a grant request over the control pipe from a process that may not grant (inside a module's Job Object, or not `hideout.exe`) |
 | `ui.undeclared` | `ui.register` with a panel id not in `[[ui.panels]]`; (v1.33) a patch to a child page that isn't open |
 | `ui.limits` | a panel tree over a cap (v1.4: and a tile over the tile caps; v1.5: a stream in a tile; v1.33: a `ui.children` list with too many groups or rows; v1.34: a `diff` with too many lines or too much text) |
-| `ui.prop` | (v1.46) an `activity` that isn't a boolean, or `true` on a `secret` field; (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.49) an `opens` on an `image` that isn't `child:<id>`, is off a `page` panel or is on a streamed image; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
+| `ui.prop` | (v1.46) an `activity` that isn't a boolean, or `true` on a `secret` field; (v1.35) a `rows` on a `text` or `markdown` that isn't a whole number from 6 to 60 or has no `stream`, a `keys` that isn't a boolean, a second `tabs` with `keys`, a `send` on a `secret` field; (v1.34) a `split` out of place, without two children or with a bad `ratio`, `name` or `hide`, a `diff` of another shape, a `pick` that isn't `folder` on a `page` panel or a bad `pick_title`, a `report` or `home` that isn't a boolean, a second `home` field, a button with two of `opens`, `action`, `launch` and `pick`; (v1.33) an `asks` on a `column` that isn't a boolean (v1.55); a `follow_end` that isn't a boolean or isn't on a page's root or (v1.34) its split's first pane, a `ui.children` id that isn't 1 to 64 of `a-z`, `0-9`, `-` or is used twice, a title with no words, a mark without `said`; (v1.49) an `opens` on an `image` that isn't `child:<id>`, is off a `page` panel or is on a streamed image; (v1.4) a `tone` that isn't a string, a button `opens` that isn't `page`, `page#<node id>`, `settings` or (v1.31) `apps` or `panel:<id>`, or (v1.32) `panel:<id>#<node id>`, (v1.31) a `slider` or `color` prop of the wrong shape, (v1.32) a `send` that isn't a non-blank string or (until v1.35) on a field that isn't multiline, an `action` that isn't an action id, a button with two of `opens`, `action` and `launch`, a `launch` outside a `page` panel or not id-shaped (v1.29); (v1.5) a canvas `width`/`height` or image `aspect`/`width` that isn't a number above 0, an image `scaling` that isn't a string, a text `mono` that isn't a boolean, a `stale_after_ms` that isn't a whole number above 0, or a streamed image without a `label` |
 | `ui.gone` | (v1.33) a module's answer to `ui.child.open` for a child that no longer exists (`data.id`) |
 | `ui.action` | (v1.4) a button `action` that names no `[[actions]]` entry of the module |
 | `ui.launch` | (v1.29) a button `launch` that names no `[[launch]]` entry of the module |

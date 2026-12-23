@@ -344,6 +344,17 @@ fn check_gap(node: &Node) -> Result<(), String> {
     }
 }
 
+/// Checks the v1.55 `asks` prop of a `column` (§5.2): a boolean. On any other node it is ignored.
+fn check_asks(node: &Node) -> Result<(), String> {
+    if node.kind != "column" {
+        return Ok(());
+    }
+    match node.props.get("asks") {
+        Some(v) if !v.is_boolean() => Err("asks is true or false (leave it out for false)".into()),
+        _ => Ok(()),
+    }
+}
+
 /// Checks the v1.45 `repick` prop of a `choice` (§5.2): a boolean.
 fn check_repick(node: &Node) -> Result<(), String> {
     if node.kind != "choice" {
@@ -663,6 +674,7 @@ fn check_props(
         .and_then(|()| check_control_props(node))
         .and_then(|()| check_indent(node))
         .and_then(|()| check_gap(node))
+        .and_then(|()| check_asks(node))
         .and_then(|()| check_image_opens(slot, node))
         .and_then(|()| check_repick(node))
         .and_then(|()| check_activity(node))

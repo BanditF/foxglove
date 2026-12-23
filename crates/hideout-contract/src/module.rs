@@ -35,6 +35,12 @@ const HUB_1_17: Version = Version {
     major: 1,
     minor: 17,
 };
+/// The `hub` minor from which a card that asks in a `follow_end` area is the `column` with
+/// `asks: true` (spec v1.55, §5.2); for an older `hub` the layout rule stays.
+pub const HUB_1_19: Version = Version {
+    major: 1,
+    minor: 19,
+};
 
 /// The longest `[[launch]]` `label`, in characters (§4.11, spec v1.30).
 pub const LAUNCH_LABEL_MAX_CHARS: usize = 32;
@@ -2337,7 +2343,7 @@ name = "Kiln"
 version = "2.0.0"
 kind = "service"
 family = "third-party"
-hub = "1.19"
+hub = "1.20"
 run = ["kiln.exe"]
 glaze = { colour = "blue" }
 
@@ -2359,17 +2365,17 @@ anything = true
             h.hub,
             Version {
                 major: 1,
-                minor: 19
+                minor: 20
             }
         );
         assert!(h.needs_newer_hub());
         // A newer major needs a newer hub too; an older major or a served hub doesn't.
-        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.19\"", hub)).unwrap();
+        let with = |hub: &str| Head::parse(&NEWER.replace("\"1.20\"", hub)).unwrap();
         assert!(with("\"2.0\"").needs_newer_hub());
         assert!(!with("\"0.9\"").needs_newer_hub());
         assert!(!with(&format!("\"{HUB_VERSION}\"")).needs_newer_hub());
         // An unknown key in a manifest this reader serves is still refused as one.
-        let served = NEWER.replace("\"1.19\"", &format!("\"{HUB_VERSION}\""));
+        let served = NEWER.replace("\"1.20\"", &format!("\"{HUB_VERSION}\""));
         assert_eq!(
             Module::parse(&served, &Context::default()).unwrap_err().id,
             ErrorId::ManifestUnknownKey
@@ -2386,7 +2392,7 @@ anything = true
             ErrorId::ManifestId
         );
         assert_eq!(bad("\"2.0.0\"", "\"2.0\""), ErrorId::ManifestVersion);
-        assert_eq!(bad("\"1.19\"", "\"1.15.1\""), ErrorId::ManifestHub);
+        assert_eq!(bad("\"1.20\"", "\"1.15.1\""), ErrorId::ManifestHub);
         assert_eq!(bad("name = \"Kiln\"", "name = 3"), ErrorId::ManifestSyntax);
         assert_eq!(bad("name = \"Kiln\"\n", ""), ErrorId::ManifestMissingKey);
         assert_eq!(
@@ -2455,7 +2461,7 @@ anything = true
         let newer = NEWER.replace("name = \"Kiln\"", &format!("name = \"{escaped}\""));
         assert_eq!(Head::parse(&newer).unwrap().name, "Kiln Glaze");
         let served = newer
-            .replace("\"1.19\"", &format!("\"{HUB_VERSION}\""))
+            .replace("\"1.20\"", &format!("\"{HUB_VERSION}\""))
             .replace("glaze = { colour = \"blue\" }\n", "")
             .replace("\n[future_table]\nanything = true\n", "");
         assert_eq!(

@@ -98,15 +98,17 @@ pub const PLANNED_EXIT_CODE: i32 = 75;
 /// logged as dropped), so a module that sends it needs nothing newer and keeps its own stderr
 /// line. Spec v1.53 stays 1.18: `gap` on a `column` is ignored by an older hub, which draws the
 /// usual gap. Spec v1.54 stays 1.18: an older hub ignores `focus_on_show`, and no app may rely
-/// on it.
+/// on it. Spec v1.55 is hub 1.19: `asks` on a `column` is the mark of a card that asks in a
+/// `follow_end` area for a module that declares `hub = "1.19"` or later; for an older `hub` the
+/// layout rule stays and `asks` is ignored, so the behaviour depends on the declared version.
 pub const HUB_VERSION: Version = Version {
     major: 1,
-    minor: 18,
+    minor: 19,
 };
 
 /// The spec version this crate implements (docs/hideout-contract.md's status line, the test
 /// vectors' `index.json` and README). A drift test keeps them equal.
-pub const SPEC_VERSION: &str = "1.54";
+pub const SPEC_VERSION: &str = "1.55";
 
 /// Crash-restart delays in seconds (§7.7, spec v1.1): the last step repeats.
 pub const BACKOFF_STEPS_S: &[u64] = &[1, 2, 4, 8, 16, 32, 60];
@@ -479,7 +481,8 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert_eq!(Version::parse("1.18"), Some(HUB_VERSION));
+        assert_eq!(Version::parse("1.19"), Some(HUB_VERSION));
+        assert!(Version::parse("1.18").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.17").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.16").unwrap().served_by(HUB_VERSION));
         assert!(Version::parse("1.15").unwrap().served_by(HUB_VERSION));
