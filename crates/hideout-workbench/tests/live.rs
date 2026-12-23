@@ -1396,10 +1396,30 @@ fn the_test_button_logs_which_check_failed_and_where() {
         "{line}"
     );
     assert!(line.contains("looked in"), "{line}");
-    assert!(
-        line.contains(&w.data.join("workbench.toml").display().to_string()),
-        "{line}"
+    // The line is cut at `diag::START_LINE` characters and the scratch folder's name is as long
+    // as the build's target folder, so the settings file's path is whole in it only when the
+    // whole line fits: what the test pins is that the line is the full one, cut where it is cut.
+    let (_, cause) = live::test_check(&s).unwrap();
+    let full = format!(
+        "{}the engine didn't start: {cause}; {}",
+        hideout_workbench::diag::PREFIX,
+        s.lookup.as_ref().unwrap().describe()
     );
+    let want = if full.chars().count() <= hideout_workbench::diag::START_LINE {
+        assert!(
+            line.contains(&w.data.join("workbench.toml").display().to_string()),
+            "{line}"
+        );
+        full
+    } else {
+        let mut cut: String = full
+            .chars()
+            .take(hideout_workbench::diag::START_LINE - 1)
+            .collect();
+        cut.push('\u{2026}');
+        cut
+    };
+    assert_eq!(line, want);
     s.install = None;
     assert!(live::test_line(&s).unwrap().contains("no folder"));
 }
