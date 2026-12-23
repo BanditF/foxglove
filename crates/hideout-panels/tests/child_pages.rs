@@ -147,6 +147,33 @@ fn transcript_children() {
     assert_eq!(checked, 3);
 }
 
+#[test]
+fn an_away_app_keeps_the_notes_of_its_rows_and_loses_their_marks() {
+    let mut host = host();
+    let list: UiChildren = serde_json::from_value(json!({"panel": "art", "groups": [
+        {"id": "g", "title": "G", "rows": [
+            {"id": "a", "title": "A", "mark": "running", "said": "rendering"},
+            {"id": "b", "title": "B", "said": "Chat only"},
+            {"id": "c", "title": "C"}]}]}))
+    .unwrap();
+    host.set_children(M, list);
+    host.module_gone(M, "restarting");
+    let list = host.children(&art()).unwrap();
+    let got: Vec<_> = list.groups[0]
+        .rows
+        .iter()
+        .map(|r| (r.mark, r.said.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Mark::None, None),
+            (Mark::None, Some("Chat only")),
+            (Mark::None, None)
+        ]
+    );
+}
+
 /// Replays a transcript's `ui.child.open` calls: each hub message must be the host's next call
 /// (made by `press`), and each module answer goes back to it.
 fn replay(host: &mut PanelHost, name: &str, mut press: impl FnMut(&mut PanelHost, &Value)) {
