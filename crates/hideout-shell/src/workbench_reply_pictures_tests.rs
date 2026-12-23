@@ -42,15 +42,43 @@ fn names() -> Vec<String> {
         .collect()
 }
 
+/// The manifest the hub holds for the Workbench's page here: the hub the real `module.toml`
+/// declares (1.19, #2076), under this test's module id. A page with no manifest known keeps the
+/// layout rule for its cards.
+fn manifest() -> hideout_contract::module::Module {
+    let real = hideout_contract::module::Module::parse(
+        include_str!("../../hideout-workbench/module.toml"),
+        &Default::default(),
+    )
+    .unwrap();
+    let text = format!(
+        "id = \"{M}\"\nname = \"Workbench\"\nversion = \"1.0.0\"\nkind = \"service\"\n\
+         family = \"vulpes\"\nhub = \"{}\"\nrun = [\"workbench.exe\"]\n",
+        real.hub
+    );
+    hideout_contract::module::Module::parse(&text, &Default::default()).unwrap()
+}
+
 /// A hub of `size` with page `name` as the Workbench's page, its pictures' assets put, on
 /// screen.
 fn shown(name: &str, size: (u32, u32)) -> Bench {
+    shown_held(name, size, true)
+}
+
+/// [`shown`], with the Workbench's manifest known to the hub or not.
+fn shown_held(name: &str, size: (u32, u32), held: bool) -> Bench {
     let mut v = vectors();
     v["reply"] = json!({"panel": "none", "text": ""});
     v["own_page"] = v["pages"][name]["tree"].clone();
     let mut b = Bench::with(temp_dir(&format!("wbrp-{name}")), v);
     b.size = size;
     b.register("own_page");
+    if held {
+        b.hub.panels.set_manifest(manifest());
+        b.hub
+            .panels
+            .set_fact(&format!("module.{M}.state"), json!("running"));
+    }
     let assets = b.v["assets"].as_object().unwrap().clone();
     for (n, (hash, a)) in assets.into_iter().enumerate() {
         b.router.push(Inbound::AssetPut {
@@ -301,9 +329,17 @@ fn stacked_captions_sit_by_their_own_picture() {
 #[test]
 fn pictures_with_buttons_leave_the_page_at_its_end() {
     // "linked" has a refused picture's line with Show file under it.
-    for page in ["more", "saved", "step", "reply", "linked"] {
-        let b = shown(page, REVIEW);
-        assert!(!b.says("Jump to latest"), "{page}: {:?}", b.said());
+    // With the hub's copy of the manifest (hub 1.19) and with none known (the layout rule, as for
+    // an older installed copy): the picture's buttons stand in a column of their own.
+    for held in [true, false] {
+        for page in ["more", "saved", "step", "reply", "linked"] {
+            let b = shown_held(page, REVIEW, held);
+            assert!(
+                !b.says("Jump to latest"),
+                "{page} held {held}: {:?}",
+                b.said()
+            );
+        }
     }
 }
 

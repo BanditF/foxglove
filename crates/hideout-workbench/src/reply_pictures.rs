@@ -937,8 +937,13 @@ fn said(id: String, words: String, tone: &str) -> Value {
     node("value", id, props)
 }
 
-/// A picture's row of buttons, in a column of its own: a picture's column with a row of buttons
-/// directly in it is drawn as a card that asks, which takes the page off its end.
+/// A picture's row of buttons, in a column of its own: under the layout rule a picture's column
+/// with a row of buttons directly in it is drawn as a card that asks, which takes the page off its
+/// end. The wrapper stays (#2076) although this app declares hub 1.19 (where only `asks` makes a
+/// card): the hub reads `hub` from the copy of module.toml it installed, which a shipped app's
+/// update does not refresh while its version and program stay the same, so a PC may still hold an
+/// older one and keep the layout rule. Harmless under both rules. Drop it once the hub takes
+/// `hub` from the shipped file (follow-up, slice 3).
 fn button_row(id: &str, buttons: Vec<Value>) -> Value {
     let row = with_children(node("row", format!("{id}-buttons"), json!({})), buttons);
     let acts = node("column", format!("{id}-acts"), json!({}));

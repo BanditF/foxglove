@@ -365,7 +365,35 @@ fn texts(n: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// (#2076) A picture's Save a copy and Show file sit in a row inside a column of their own
+/// (`-acts`) in the picture's column, which says nothing of `asks`: neither the layout rule (a
+/// hub holding an older copy of module.toml) nor the mark takes the picture for a card.
+fn buttons_stand_in_the_acts_column(n: &Value, parent: Option<&Value>) {
+    let id = n["id"].as_str().unwrap_or_default();
+    assert!(n["props"].get("asks").is_none(), "{id} asks");
+    // A picture's row (Save a copy / Show file) stands in the `-acts` column of its picture.
+    let picture_row = n["type"] == "row"
+        && n["children"].as_array().into_iter().flatten().any(|b| {
+            let b = b["id"].as_str().unwrap_or_default();
+            (b.ends_with("-save") || b.ends_with("-show"))
+                && !b.contains("-o-")
+                && !b.contains("-u-")
+        })
+        && id.starts_with('t');
+    if picture_row {
+        let up = parent.expect("a row has a parent");
+        assert_eq!(up["type"], "column", "{id}");
+        let pic = id.strip_suffix("-buttons").unwrap();
+        assert_eq!(up["id"], format!("{pic}-acts"), "{id}");
+        assert!(up["props"].get("asks").is_none());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        buttons_stand_in_the_acts_column(c, Some(n));
+    }
+}
+
 fn check_tree(tree: &Value) {
+    buttons_stand_in_the_acts_column(tree, None);
     let panel: hideout_contract::panel::Panel = serde_json::from_value(
         json!({"id": PANEL, "slot": "page", "title": "Workbench", "icon": "chat", "tree": tree}),
     )

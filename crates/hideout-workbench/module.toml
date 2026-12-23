@@ -16,9 +16,12 @@ version = "0.1.0"
 kind = "service"
 family = "hideout"
 # hub 1.18: a page's New button says where it was pressed (`from`, contract 1.51), so "New conversation
-# here" on an earlier conversation can start in that conversation's folder (#1774). An older hub
-# reads this file as needing a newer Hideout.
-hub = "1.18"
+# here" on an earlier conversation can start in that conversation's folder (#1774).
+# hub 1.19 (#2076, contract 1.55): the conversation page marks its own cards that ask with
+# `asks: true` (an approval waiting for Allow or Deny), so a picture's Save a copy and Show file, a
+# Retry line and the like are no longer taken for cards by their layout. An older hub reads this
+# file as needing a newer Hideout.
+hub = "1.19"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
 # (W3-4a, plan w34-ux-plan.md) `secrets` keeps the user's API key for Claude with your API key, in the

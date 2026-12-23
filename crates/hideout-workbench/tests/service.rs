@@ -179,7 +179,7 @@ fn the_app_lists_opens_new_picks_a_folder_and_records_a_send() {
     assert_eq!(out[10]["params"]["key"], "hub.gaming.games");
     assert_eq!(out[11]["params"]["name"], "anthropic-api-key");
     assert_eq!(out[0]["params"]["id"], "hideout.workbench");
-    assert_eq!(out[0]["params"]["hub"], "1.18");
+    assert_eq!(out[0]["params"]["hub"], "1.19");
     let page = &out[2]["params"]["panels"][0];
     assert_eq!(
         (page["id"].as_str(), page["title"].as_str()),
@@ -687,8 +687,8 @@ fn the_manifest_is_a_valid_hideout_app() {
     assert_eq!(m.id, "hideout.workbench");
     assert_eq!(m.name, "Workbench");
     assert_eq!(
-        m.hub, "1.18",
-        "New conversation here needs hub 1.18 (stop = \"end\" needed 1.17)"
+        m.hub, "1.19",
+        "asks on the approval card needs hub 1.19 (New conversation here needed 1.18, stop = \"end\" 1.17)"
     );
     assert_eq!(
         m.run.as_deref(),
