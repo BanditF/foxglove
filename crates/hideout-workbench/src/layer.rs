@@ -26,7 +26,7 @@ use hideout_acp::model::Failure;
 use hideout_converse::convo::{Conversation as Convo, Delivery, Recorder};
 use hideout_converse::graph::{Graph, NodeId, Role};
 use hideout_converse::openai::{self, Incomplete, StreamEvent, Turn};
-use hideout_converse::reader::{ReadError, ReadOnlyConversation, Reader};
+use hideout_converse::reader::{MainFile, ReadError, ReadOnlyConversation, Reader};
 use hideout_converse::scope::{ResolvedScope, Scope};
 use hideout_converse::store::{ConvMeta, StoreError, DB_FILE};
 
@@ -1334,12 +1334,27 @@ impl Layer {
             Err(StoreError::NewerSchema { .. }) => self.read_newer(),
             Err(e) => {
                 log::warn!("workbench: the chat-only conversations couldn't be read: {e}");
-                // The version peek can fail on a held log before it can say "newer". The main
-                // file's own version row may still say so (versions only go up): then it is a
-                // newer Hideout's file that can't be read right now, not a broken one.
-                if Reader::new(&self.dir).main_file_newer() {
-                    self.read_newer();
-                    return;
+                // An open store means `Store::open` already read the version and it was ours
+                // (or older): then this is only a failure, never "a newer Hideout's file".
+                if !self.rec.store_open() {
+                    // The version peek can fail on a held log before it can say "newer". The main
+                    // file's own version row may still say so (versions only go up).
+                    match Reader::new(&self.dir).main_file_state() {
+                        MainFile::Newer => {
+                            self.read_newer();
+                            return;
+                        }
+                        // A lock-class failure, a log with data, and a main file that doesn't
+                        // say "newer": the bump may be only in the log, so this is not known to
+                        // be broken.
+                        MainFile::LogHeld if hideout_converse::reader::lock_class(&e) => {
+                            self.metas.clear();
+                            self.links.clear();
+                            self.health = Health::NewerUnreadable;
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 self.metas.clear();
                 self.links.clear();
@@ -1438,12 +1453,14 @@ impl Layer {
         ) || (self.health == Health::ReadOnly && self.ro_links_left_out > 0)
     }
 
-    /// (#2151 item 5) Reads a newer Hideout's file again (a page was opened). An answer that is
-    /// not "readable" (the file is locked just now) leaves what was shown as it was: a lock that
-    /// passes never takes a list away.
-    pub fn refresh_read_only(&mut self) {
+    /// (#2151 item 5) Reads a newer Hideout's file again (a page was opened). Only the answer
+    /// "locked just now" leaves what was shown as it was: a lock that passes never takes a list
+    /// away. Any other answer (still readable, refused now, broken, ours again) is adopted, with
+    /// its health. Returns the ids of the open pages that are no longer listed (deleted, or the
+    /// file can't be shown now): the caller closes their tabs.
+    pub fn refresh_read_only(&mut self) -> Vec<String> {
         if !self.is_read_only() {
-            return;
+            return Vec::new();
         }
         let keep = (
             self.metas.clone(),
@@ -1453,7 +1470,7 @@ impl Layer {
             self.ro_links_left_out,
         );
         self.read();
-        if self.health != Health::ReadOnly {
+        if self.health == Health::NewerUnreadable {
             (
                 self.metas,
                 self.links,
@@ -1462,7 +1479,25 @@ impl Layer {
                 self.ro_links_left_out,
             ) = keep;
             self.health = Health::ReadOnly;
+            return Vec::new();
         }
+        // A page that was open for a conversation the file no longer lists is dropped, so a
+        // conversation is never both listed and owed (rows() adds every open chat back).
+        let listed: std::collections::BTreeSet<&str> =
+            self.metas.iter().map(|m| m.id.as_str()).collect();
+        let gone: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|(id, c)| {
+                c.ro.is_some() && (self.health != Health::ReadOnly || !listed.contains(id.as_str()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &gone {
+            self.chats.remove(id);
+            self.ro_refused.remove(id);
+        }
+        gone
     }
 
     /// (#2151 item 5) A read-only page is read again when it is opened.
@@ -1639,11 +1674,13 @@ impl Layer {
                     // version can't show"; a lock, an I/O or a database error is "can't be read
                     // right now".
                     let why = match e {
-                        ReadError::Page(_)
-                        | ReadError::Shape { .. }
-                        | ReadError::Refused { .. }
-                        | ReadError::Foreign => PageWhy::Parts,
-                        _ => PageWhy::Busy,
+                        ReadError::Unreadable(_) => PageWhy::Busy,
+                        ReadError::Io(
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut,
+                        ) => PageWhy::Busy,
+                        // A file that reads and is wrong (corrupt, a column, a floor, a part)
+                        // is something an update can answer; closing a program can't.
+                        _ => PageWhy::Parts,
                     };
                     self.ro_refused.insert(id.to_string(), why);
                     return Err(StoreError::Corrupt("can't be shown".into()));
@@ -2786,6 +2823,25 @@ mod tests {
                 used: Some(10),
             }),
         );
+    }
+
+    /// Our own file with a log that has data (our store holds it open), and a read that fails
+    /// for a reason that is not a lock: it is broken, never "saved by a newer Hideout".
+    #[test]
+    fn a_failure_on_our_own_file_with_a_live_log_is_broken_not_newer() {
+        let d = dir("own-log-fail");
+        let mut l = Layer::new(&d);
+        chat(&mut l, "a1", None, "m");
+        answer(&mut l, "a1", "m", "hi");
+        // The store stays open (it verified the version as ours), whatever the log holds.
+        assert!(l.rec.store_open());
+        hideout_converse::import::edit_file_for_tests(
+            &d.join("converse"),
+            "ALTER TABLE conv_meta RENAME TO conv_meta_gone;",
+        )
+        .unwrap();
+        l.read();
+        assert_eq!(l.health(), Health::Broken);
     }
 
     #[test]

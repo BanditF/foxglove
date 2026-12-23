@@ -108,6 +108,17 @@ impl ReadError {
     }
 }
 
+/// What the main file alone says when the usual read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainFile {
+    /// The main file's version row (or read floor) is above this build's.
+    Newer,
+    /// The main file doesn't say so, and a log with data exists: unknown (the log may hold it).
+    LogHeld,
+    /// The main file doesn't say so and there is no log with data.
+    Plain,
+}
+
 /// Why one conversation's page can't be shown. Text a file supplied is cut and printable only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageRefused {
@@ -204,17 +215,43 @@ impl From<StoreError> for ReadError {
     }
 }
 
+/// A code that says "not now, later may work": a lock, a held file, a log that can't be opened,
+/// and what SQLite answers while another writer starts or recovers the log (protocol, a read-only
+/// recovery or a log that can't be initialised yet). Corruption and "not a database" are not.
+fn transient(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode as C;
+    let Some(code) = e.sqlite_error_code() else {
+        return false;
+    };
+    match code {
+        C::DatabaseBusy | C::DatabaseLocked | C::CannotOpen | C::SystemIoFailure => true,
+        C::FileLockingProtocolFailed => true,
+        // SQLITE_READONLY_RECOVERY (264) and SQLITE_READONLY_CANTINIT (1288).
+        C::ReadOnly => matches!(e.sqlite_error().map(|x| x.extended_code), Some(264 | 1288)),
+        _ => false,
+    }
+}
+
+/// Whether a failure to read through the store is the "not now" class (see [`transient`], or an
+/// I/O wait), as opposed to a file that reads and is wrong.
+pub fn lock_class(e: &StoreError) -> bool {
+    match e {
+        StoreError::Sqlite(e) => transient(e),
+        StoreError::Io(e) => matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+        _ => false,
+    }
+}
+
 impl From<rusqlite::Error> for ReadError {
     fn from(e: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode as C;
-        match e.sqlite_error_code() {
-            // A lock, a held file, a log that can't be opened: later may work. Only the class is
-            // kept: the message names the file.
-            Some(
-                code @ (C::DatabaseBusy | C::DatabaseLocked | C::CannotOpen | C::SystemIoFailure),
-            ) => ReadError::Unreadable(format!("{code:?}")),
-            _ => ReadError::Sqlite(scrub(&e.to_string())),
+        if transient(&e) {
+            // Only the class is kept: the message names the file.
+            return ReadError::Unreadable(format!("{:?}", e.sqlite_error_code()));
         }
+        ReadError::Sqlite(scrub(&e.to_string()))
     }
 }
 
@@ -528,11 +565,24 @@ impl Reader {
         })
     }
 
-    /// Whether the main file's own version row says it was saved by a newer build, read as it
-    /// lies (`immutable=1`: no lock, no log, no file made). For a caller that could not read
-    /// the file the usual way (a held log) and wants to know whether it is a newer build's file.
-    /// Any trouble reading is `false`.
-    pub fn main_file_newer(&self) -> bool {
+    /// What the main file's own version row says, read as it lies (`immutable=1`: no lock, no log,
+    /// no file made; the log is NOT read). For a caller that could not read the file the usual
+    /// way (a held log). A log with data beside a main file that doesn't say "newer" is
+    /// [`MainFile::LogHeld`]: the version bump may be only in the log, so the file is not known
+    /// to be broken. Any trouble reading the main file is "doesn't say newer".
+    pub fn main_file_state(&self) -> MainFile {
+        if self.main_file_newer() {
+            MainFile::Newer
+        } else if crate::store::file_len(&crate::store::sidecar(&self.file, "-wal")).unwrap_or(0)
+            > 0
+        {
+            MainFile::LogHeld
+        } else {
+            MainFile::Plain
+        }
+    }
+
+    fn main_file_newer(&self) -> bool {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_URI
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -1061,6 +1111,88 @@ mod tests {
     fn clean(dir: &Path) {
         let _ = wipe_files(dir);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// What the main file alone says when the usual read failed: a newer row is "newer"; a log
+    /// with data beside a main file that doesn't say so is "log held" (the bump may be only in the
+    /// log, which `immutable=1` doesn't read); anything else is plain. No byte changes, no file.
+    /// Codes SQLite answers while a newer writer starts or recovers its log are "not now" (the
+    /// old list stays, the page says it can't be read now); corruption is not.
+    #[test]
+    fn transient_codes_are_unreadable_now_and_corruption_is_not() {
+        let err = |code, ext| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code: ext,
+                },
+                None,
+            )
+        };
+        use rusqlite::ErrorCode as C;
+        for (c, x) in [
+            (C::DatabaseBusy, 5),
+            (C::DatabaseLocked, 6),
+            (C::CannotOpen, 14),
+            (C::SystemIoFailure, 10),
+            (C::FileLockingProtocolFailed, 15),
+            (C::ReadOnly, 264),
+            (C::ReadOnly, 1288),
+        ] {
+            let e: ReadError = err(c, x).into();
+            assert!(matches!(e, ReadError::Unreadable(_)), "{c:?}/{x}: {e:?}");
+            assert!(lock_class(&StoreError::Sqlite(err(c, x))));
+        }
+        for (c, x) in [
+            (C::DatabaseCorrupt, 11),
+            (C::NotADatabase, 26),
+            (C::ReadOnly, 8),
+        ] {
+            let e: ReadError = err(c, x).into();
+            assert!(matches!(e, ReadError::Sqlite(_)), "{c:?}/{x}: {e:?}");
+            assert!(!lock_class(&StoreError::Sqlite(err(c, x))));
+        }
+        assert!(lock_class(&StoreError::Io(io::ErrorKind::TimedOut.into())));
+        assert!(!lock_class(&StoreError::Io(io::ErrorKind::NotFound.into())));
+        assert!(!lock_class(&StoreError::ForeignDatabase));
+    }
+
+    #[test]
+    fn main_file_state_tells_newer_from_log_held_from_plain() {
+        // Newer in the main file itself.
+        let dir = Fixture::newer("mfs-newer").build();
+        let before = snap(&dir);
+        assert_eq!(Reader::new(&dir).main_file_state(), MainFile::Newer);
+        assert!(before == snap(&dir));
+        clean(&dir);
+
+        // The bump lives only in the log: the main file reads as ours, the log has data.
+        let mut fx = Fixture::newer("mfs-log");
+        fx.version = SCHEMA_VERSION;
+        fx.floor = Some(SCHEMA_VERSION);
+        fx.hot_sql = "UPDATE schema_version SET version = version + 1";
+        let dir = fx.build();
+        assert!(file_len(&sidecar(&dir.join(DB_FILE), "-wal")).unwrap_or(0) > 0);
+        let before = snap(&dir);
+        assert_eq!(Reader::new(&dir).main_file_state(), MainFile::LogHeld);
+        assert!(before == snap(&dir), "nothing written, nothing made");
+        clean(&dir);
+
+        // Ours, no log: plain (a read that fails here is broken, not held).
+        let mut fx = Fixture::newer("mfs-plain");
+        fx.version = SCHEMA_VERSION;
+        let dir = fx.build();
+        let before = snap(&dir);
+        assert_eq!(Reader::new(&dir).main_file_state(), MainFile::Plain);
+        assert!(before == snap(&dir));
+        clean(&dir);
+
+        // Not a database at all, no log: plain.
+        let dir = scratch("mfs-junk");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(DB_FILE), b"this is not a database file at all").unwrap();
+        assert_eq!(Reader::new(&dir).main_file_state(), MainFile::Plain);
+        clean(&dir);
     }
 
     #[test]
