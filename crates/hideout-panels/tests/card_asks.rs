@@ -430,6 +430,11 @@ fn bringing_a_card_into_view_leaves_the_keyboard_where_it_is() {
         // The press still reaches the app, whatever the page is doing.
         w.key(egui::Key::Enter);
         assert_eq!(w.pressed(), ["pic-actions-1"], "{shape:?}");
+        // Once the keyboard leaves that control, the card comes into view from its start.
+        let id = had.unwrap();
+        w.ctx.memory_mut(|m| m.surrender_focus(id));
+        w.settle();
+        assert!(at_its_start(&w), "{shape:?}: {:?}", w.seen);
     }
 }
 

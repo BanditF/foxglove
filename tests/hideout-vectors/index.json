@@ -4595,7 +4595,7 @@
         "15"
       ],
       "result": "valid",
-      "note": "(v1.55) a column `asks: true` is a card that asks for a module that declares hub 1.19 or later, in a follow_end area."
+      "note": "(v1.55) a column `asks: true` is a valid panel; whether it is a card depends on the module's declared hub and its place in a follow_end area, which this vector does not set."
     },
     "panels/valid/label-asks-ignored.json": {
       "spec": [
