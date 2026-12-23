@@ -3265,7 +3265,8 @@ fn a_change_running_at_the_close_reads_may_not_have_finished_with_show_file() {
         line["props"]["value"],
         format!(
             "Couldn't open File Explorer. Open {} yourself to check it.",
-            w.den.join("hello.txt").display()
+            // The line cuts a long path in the middle; the scratch path's length varies.
+            hideout_workbench::outcome::shown_path(&w.den.join("hello.txt"))
         )
     );
     assert_eq!(line["props"]["live"], true);
