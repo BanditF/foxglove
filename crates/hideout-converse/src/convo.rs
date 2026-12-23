@@ -65,20 +65,6 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// A conversation as the read-only [`crate::reader::Reader`] returns it: its messages and
-    /// scope only. No sent records and no guard facts are read, and it is not durable, so nothing
-    /// built on it writes.
-    pub(crate) fn from_read_only(id: &str, scope: ResolvedScope, graph: Graph) -> Conversation {
-        Conversation {
-            id: id.to_string(),
-            scope,
-            graph,
-            sent: Vec::new(),
-            guards: GuardLog::new(),
-            guards_skipped: 0,
-            durable: false,
-        }
-    }
     pub fn id(&self) -> &str {
         &self.id
     }
