@@ -7,7 +7,7 @@
 use hideout_acp::visible;
 use serde_json::{json, Value};
 
-use crate::layer::{Cant, Chat, Context, Cut, Health, Owed, Pick};
+use crate::layer::{Cant, Chat, Context, Cut, Health, NewerFacts, Owed, PageWhy, Pick};
 use crate::page::{button, label, node, toned, with_children, COMPOSER, SHOWN_REPLY, STATUS};
 use hideout_converse::graph::Role;
 use hideout_converse::import::Kind;
@@ -16,6 +16,14 @@ use hideout_converse::import::Kind;
 pub const SWITCH: &str = "wb-engine-chatonly";
 pub const SWITCH_HELP: &str = "wb-engine-chatonly-help";
 pub const SWITCH_NOTE_ID: &str = "wb-engine-chatonly-note";
+/// (#2151 item 5) Engines: what a newer Hideout still owes, and what can't be shown.
+pub const SWITCH_OWED: &str = "wb-engine-chatonly-owed";
+pub const SWITCH_LEFT: &str = "wb-engine-chatonly-left";
+pub const SWITCH_LEFT_LINKS: &str = "wb-engine-chatonly-left-links";
+/// (#2151 item 5) A conversation saved by a newer Hideout: the line on its page, and the line on
+/// a page that can't be shown.
+pub const NEWER_LINE_ID: &str = "wb-newer-line";
+pub const NEWER_CANT_ID: &str = "wb-newer-cant";
 /// Saving, by the composer.
 pub const SAVING: &str = "wb-saving";
 pub const SAVING_HELP: &str = "wb-saving-help";
@@ -49,6 +57,53 @@ pub mod words {
     pub const SWITCH_NOTE: &str = "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.";
     pub const NEWER: &str = "Chat-only conversations on this PC were saved by a newer version of Hideout, so they don't show here, and new conversations work as before, with files and commands. Update Hideout to use them.";
     pub const BROKEN: &str = "Hideout couldn't read the chat-only conversations on this PC, so they don't show right now, and new conversations work as before, with files and commands. Restart Hideout to try again.";
+    /// (#2151 item 5) The plan's words, one for one (`plan-2151-item5.md` section 3).
+    pub const READ_ONLY_HELP: &str = "Chat-only conversations on this PC were saved by a newer version of Hideout. You can read them here, but not send in them, change them or delete them, and new conversations work as before, with files and commands. Update Hideout to use them again.";
+    pub const UNREADABLE_NOW: &str = "Chat-only conversations on this PC were saved by a newer version of Hideout, and they can't be read right now. If a newer Hideout is still open, close it, then restart this one. If this stays, update Hideout.";
+    pub const ROW_NOTE_RO: &str = "Chat only \u{b7} read only";
+    pub const ROW_COPY_RO: &str = "Chat-only copy \u{b7} read only";
+    pub const NEWER_LINE: &str = "This conversation was saved by a newer version of Hideout, so you can only read it here. Update Hideout to send in it or delete it.";
+    pub const NEWER_HINT: &str = "Update Hideout to send here.";
+    pub const PAGE_CANT: &str = "This conversation has parts this version of Hideout can't show, so it isn't opened here. Nothing was changed. Update Hideout to read it.";
+    pub const REFUSE_SEND: &str = "Saved by a newer Hideout. Update it to send.";
+    pub const REFUSE_DELETE: &str = "Saved by a newer Hideout. Update it to delete this.";
+    /// The one short refusal the plan has no words for (a stale press on Copy to chat only).
+    pub const REFUSE_COPY: &str = "A newer Hideout saved the copies. Update it to copy.";
+    /// Engines' note under the switch while the file is a newer Hideout's (the usual note says
+    /// older versions don't show chat-only conversations, which this one does or says it can't).
+    pub const SWITCH_NOTE_NEWER: &str =
+        "Changes apply to the next new conversation. The originals are never changed.";
+    /// A copy whose link to its original can't be read is shown as an ordinary conversation.
+    pub const LEFT_OUT_LINKS: &str = "Some chat-only copies can't be matched to their originals by this version of Hideout, so they show as ordinary conversations. Update Hideout to see them as copies.";
+    /// The last message is the user's and the newer file keeps no reply and no cut for it.
+    pub const NO_REPLY_RO: &str = "This message has no reply here. Update Hideout to ask again.";
+    pub const RESTART_RO: &str = "Hideout closed before this reply finished. The part above is kept and nothing was sent again.";
+    pub const RESTART_EMPTY_RO: &str =
+        "Hideout closed before this reply finished. Nothing was sent again.";
+    pub const LEFT_OUT: &str = "Some chat-only conversations can't be shown by this version of Hideout. Update Hideout to see them.";
+    /// The first sentences of the cut-reply lines, with "Press Retry" left out.
+    pub const CUT_OFF_RO: &str = "This reply stopped before it finished, because the model on this PC stopped answering. The part above is kept.";
+
+    pub fn owed_newer(n: usize) -> String {
+        if n == 1 {
+            "A chat-only conversation deleted in a newer version of Hideout still has saved messages on this PC. Update Hideout to finish removing them.".to_string()
+        } else {
+            format!("{n} chat-only conversations deleted in a newer version of Hideout still have saved messages on this PC. Update Hideout to finish removing them.")
+        }
+    }
+
+    pub fn silence_ro(n: u64) -> String {
+        format!("The model on this PC sent nothing for {n} seconds, so this reply was ended. The part above is kept.")
+    }
+
+    /// A press of Copy to chat only that arrives on a Hideout that can only read the copies.
+    pub fn copy_unavailable_ro(title: &str, busy: bool) -> String {
+        format!(
+            "Couldn't copy \"{title}\". {}",
+            if busy { UNREADABLE_NOW } else { READ_ONLY_HELP }
+        )
+    }
+
     pub const OWED_TITLE: &str = "A chat-only conversation";
     pub const UNKNOWN_PRIVATE_SHORT: &str = "Pick Saved or History only here.";
     pub const UNKNOWN_PRIVATE_LONG: &str = "Pick Saved or History only in Saving to go on. Private can't be picked for this conversation: to talk without saving, press New conversation, pick Private, then send.";
@@ -530,10 +585,17 @@ pub fn context_words(c: Context) -> String {
 
 /// The switch's rows in Engines: the toggle, its help (by state), and the second line.
 pub fn switch_rows(on: bool, health: Health) -> Vec<Value> {
+    switch_rows_with(on, health, NewerFacts::default())
+}
+
+/// [`switch_rows`], with what a newer Hideout's file says besides its conversations.
+pub fn switch_rows_with(on: bool, health: Health, facts: NewerFacts) -> Vec<Value> {
     // The help line tells the truth about the stored conversations: when they can't be read it
     // says so, and never the line that promises they can be read.
     let help = match health {
         Health::Newer => toned(SWITCH_HELP, words::NEWER, "attention"),
+        Health::ReadOnly => toned(SWITCH_HELP, words::READ_ONLY_HELP, "attention"),
+        Health::NewerUnreadable => toned(SWITCH_HELP, words::UNREADABLE_NOW, "attention"),
         Health::Broken => toned(SWITCH_HELP, words::BROKEN, "attention"),
         Health::Ok => toned(
             SWITCH_HELP,
@@ -545,15 +607,37 @@ pub fn switch_rows(on: bool, health: Health) -> Vec<Value> {
             "off",
         ),
     };
-    vec![
+    let mut out = vec![
         node(
             "toggle",
             SWITCH,
             json!({"label": words::SWITCH_LABEL, "value": on}),
         ),
         help,
-        toned(SWITCH_NOTE_ID, words::SWITCH_NOTE, "off"),
-    ]
+    ];
+    if health == Health::ReadOnly {
+        if facts.owed > 0 {
+            out.push(toned(SWITCH_OWED, words::owed_newer(facts.owed), "off"));
+        }
+        if facts.left_out > 0 {
+            out.push(toned(SWITCH_LEFT, words::LEFT_OUT, "off"));
+        }
+        if facts.links_left_out > 0 {
+            out.push(toned(SWITCH_LEFT_LINKS, words::LEFT_OUT_LINKS, "off"));
+        }
+    }
+    // The usual note says older versions don't show these conversations: not true while the file
+    // is a newer Hideout's (read here, or not).
+    let note = if matches!(
+        health,
+        Health::Newer | Health::ReadOnly | Health::NewerUnreadable
+    ) {
+        words::SWITCH_NOTE_NEWER
+    } else {
+        words::SWITCH_NOTE
+    };
+    out.push(toned(SWITCH_NOTE_ID, note, "off"));
+    out
 }
 
 /// A button that opens another conversation's page (`child:<id>`): no event is sent.
@@ -751,7 +835,13 @@ pub fn tree(v: &View) -> Value {
         label("wb-title", words::title(&folder)),
         label("wb-model", format!("Model: {model}")),
     ];
-    kids.push(toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"));
+    let ro = c.read_only();
+    if ro {
+        // The page line replaces the route's note: nothing here sends, saves or deletes.
+        kids.push(toned(NEWER_LINE_ID, words::NEWER_LINE, "attention"));
+    } else {
+        kids.push(toned(ROUTE_NOTE, words::route_note(&model, &folder), "off"));
+    }
     if let Some(of) = &c.copy {
         kids.push(toned(
             COPY_OF,
@@ -762,10 +852,11 @@ pub fn tree(v: &View) -> Value {
             kids.push(opens(OPEN_ORIGINAL, words::OPEN_ORIGINAL, &of.legacy_id));
         }
     }
-    if !v.on {
+    // (Its line says you can still delete it: a read-only one has its own line.)
+    if !v.on && !ro {
         kids.push(toned(CHATONLY_OFF, words::OFF_LINE, "attention"));
     }
-    let unknown = c.pick().is_none();
+    let unknown = !ro && c.pick().is_none();
     let g = c.graph();
     let path = c.path();
     let mut turn = 0usize;
@@ -877,6 +968,40 @@ pub fn tree(v: &View) -> Value {
                 ),
             ],
         ));
+    } else if let Some(cut) = c.read_cut() {
+        // Read from a newer file: how the turn was cut, with no Retry (nothing is sent from here).
+        let p = format!("t{turn}");
+        let part = path
+            .last()
+            .is_some_and(|n| g.get(*n).is_some_and(|x| x.role == Role::Assistant));
+        let text = match cut {
+            Cut::Off => words::CUT_OFF_RO.to_string(),
+            Cut::Silence(n) => words::silence_ro(n),
+            Cut::Stopped if part => words::STOPPED.to_string(),
+            Cut::Stopped => words::STOPPED_EMPTY.to_string(),
+            Cut::Restart if part => words::RESTART_RO.to_string(),
+            Cut::Restart => words::RESTART_EMPTY_RO.to_string(),
+        };
+        kids.push(with_children(
+            node("column", format!("{p}-incomplete-box"), json!({})),
+            vec![toned(format!("{p}-incomplete"), text, "attention")],
+        ));
+    } else if ro
+        && path
+            .last()
+            .is_some_and(|n| g.get(*n).is_some_and(|x| x.role == Role::User))
+    {
+        // Read from a newer file: the last message is the user's and there is no reply and no
+        // kept cut (the turn failed, or was open when the newer Hideout closed).
+        let p = format!("t{turn}");
+        kids.push(with_children(
+            node("column", format!("{p}-incomplete-box"), json!({})),
+            vec![toned(
+                format!("{p}-incomplete"),
+                words::NO_REPLY_RO,
+                "attention",
+            )],
+        ));
     } else if c.open_turn().is_some() {
         let p = format!("t{turn}");
         let part = path
@@ -922,7 +1047,7 @@ pub fn tree(v: &View) -> Value {
         ),
         // Never "Ready" when it may not be: held, unreadable Saving, after a failure or a cut.
         None => {
-            let can_send = v.on && !unknown && c.failed.is_none() && c.open_turn().is_none();
+            let can_send = !ro && v.on && !unknown && c.failed.is_none() && c.open_turn().is_none();
             (
                 if can_send {
                     words::WAITING.to_string()
@@ -938,23 +1063,27 @@ pub fn tree(v: &View) -> Value {
         STATUS,
         json!({"label": model, "value": status, "tone": tone, "live": true}),
     ));
-    kids.push(toned(CONTEXT, context_words(c.context()), "off"));
-    if unknown {
-        kids.push(toned(SAVING_UNKNOWN, words::UNKNOWN, "attention"));
-    } else if v.intro && c.saving_off().is_none() {
-        kids.extend(intro_rows(STATUS));
+    // Held for a read-only conversation: the meter (no reading is not "0"), the first-run line
+    // and Saving (no value is shown, never a guessed "Saved").
+    if !ro {
+        kids.push(toned(CONTEXT, context_words(c.context()), "off"));
+        if unknown {
+            kids.push(toned(SAVING_UNKNOWN, words::UNKNOWN, "attention"));
+        } else if v.intro && c.saving_off().is_none() {
+            kids.extend(intro_rows(STATUS));
+        }
+        kids.extend(saving_rows(
+            c.pick(),
+            c.saving_off().is_some(),
+            c.said.as_ref(),
+        ));
     }
-    kids.extend(saving_rows(
-        c.pick(),
-        c.saving_off().is_some(),
-        c.said.as_ref(),
-    ));
     let mut composer =
         json!({"label": "Message", "multiline": true, "home": true, "activity": true});
     // (L3e e2) A copy that can be sent in says once what the model reads, until the first message
     // is sent there (worked out from the data, so it survives a restart).
     if let Some(of) = &c.copy {
-        if v.on && !unknown && !c.said_here() {
+        if !ro && v.on && !unknown && !c.said_here() {
             kids.push(toned(
                 COPY_CONTINUE,
                 words::copy_continue(&model, of.gaps),
@@ -962,7 +1091,9 @@ pub fn tree(v: &View) -> Value {
             ));
         }
     }
-    if !v.on {
+    if ro {
+        composer["hint"] = json!(words::NEWER_HINT);
+    } else if !v.on {
         composer["hint"] = json!(words::OFF_HINT);
     } else if unknown {
         composer["hint"] = json!(words::UNKNOWN_HINT);
@@ -980,6 +1111,23 @@ pub fn tree(v: &View) -> Value {
     with_children(
         node("column", "conversation", json!({"follow_end": true})),
         kids,
+    )
+}
+
+/// (#2151 item 5) The page of a newer Hideout's conversation that can't be shown: its title and
+/// one line that says why and what to do.
+pub fn refused_tree(folder: &str, why: PageWhy) -> Value {
+    let folder = visible::one_line(&crate::page::folder_name(std::path::Path::new(folder)));
+    let text = match why {
+        PageWhy::Parts => words::PAGE_CANT,
+        PageWhy::Busy => words::UNREADABLE_NOW,
+    };
+    with_children(
+        node("column", "conversation", json!({})),
+        vec![
+            label("wb-title", words::title(&folder)),
+            toned(NEWER_CANT_ID, text, "attention"),
+        ],
     )
 }
 
@@ -1153,6 +1301,33 @@ mod tests {
             v.push(drive(c, true));
             v.push(drive(c, false));
         }
+        // (#2151 item 5) Reading what a newer Hideout saved.
+        for w in [
+            READ_ONLY_HELP,
+            UNREADABLE_NOW,
+            ROW_NOTE_RO,
+            ROW_COPY_RO,
+            NEWER_LINE,
+            NEWER_HINT,
+            PAGE_CANT,
+            REFUSE_SEND,
+            REFUSE_DELETE,
+            REFUSE_COPY,
+            LEFT_OUT,
+            CUT_OFF_RO,
+            SWITCH_NOTE_NEWER,
+            LEFT_OUT_LINKS,
+            NO_REPLY_RO,
+            RESTART_RO,
+            RESTART_EMPTY_RO,
+        ] {
+            v.push(w.to_string());
+        }
+        v.push(owed_newer(1));
+        v.push(owed_newer(3));
+        v.push(silence_ro(30));
+        v.push(copy_unavailable_ro("hello", true));
+        v.push(copy_unavailable_ro("hello", false));
         for (u, s) in [
             (640, Some(262_144)),
             (42_000, Some(262_144)),
@@ -1194,6 +1369,77 @@ mod tests {
                 assert!(!low.contains(banned), "{banned:?} in {w:?}");
             }
         }
+    }
+
+    /// (#2151 item 5) The plan's words, one for one, and a refusal that fits a refusal line.
+    #[test]
+    fn the_read_only_words_are_the_plans_and_the_refusals_fit() {
+        assert_eq!(words::NEWER_HINT, "Update Hideout to send here.");
+        assert_eq!(
+            words::REFUSE_SEND,
+            "Saved by a newer Hideout. Update it to send."
+        );
+        assert_eq!(
+            words::REFUSE_DELETE,
+            "Saved by a newer Hideout. Update it to delete this."
+        );
+        for r in [words::REFUSE_SEND, words::REFUSE_DELETE, words::REFUSE_COPY] {
+            assert!(r.len() <= 64, "{} bytes: {r}", r.len());
+        }
+        // Every refusal says what to do next.
+        for r in [words::REFUSE_SEND, words::REFUSE_DELETE, words::REFUSE_COPY] {
+            assert!(r.contains("Update"), "{r}");
+        }
+        assert!(words::READ_ONLY_HELP.ends_with("Update Hideout to use them again."));
+        assert!(words::UNREADABLE_NOW.contains("close it, then restart this one."));
+        assert!(words::NEWER_LINE.ends_with("Update Hideout to send in it or delete it."));
+        assert!(words::PAGE_CANT.contains("Nothing was changed. Update Hideout to read it."));
+        // No Retry is offered by a line that has no Retry.
+        for w in [words::CUT_OFF_RO.to_string(), words::silence_ro(30)] {
+            assert!(!w.contains("Retry"), "{w}");
+            assert!(w.ends_with("The part above is kept."), "{w}");
+        }
+    }
+
+    #[test]
+    fn the_read_only_rows_have_their_tones_and_unique_ids() {
+        use crate::layer::NewerFacts;
+        let facts = NewerFacts {
+            owed: 2,
+            left_out: 1,
+            links_left_out: 1,
+        };
+        for h in [
+            Health::Ok,
+            Health::Newer,
+            Health::ReadOnly,
+            Health::NewerUnreadable,
+            Health::Broken,
+        ] {
+            let rows = switch_rows_with(true, h, facts);
+            let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+            let mut u = ids.clone();
+            u.sort();
+            u.dedup();
+            assert_eq!(ids.len(), u.len(), "{h:?}: {ids:?}");
+            // What is owed and left out is said only where it can be read.
+            assert_eq!(ids.contains(&SWITCH_OWED), h == Health::ReadOnly, "{h:?}");
+            assert_eq!(ids.contains(&SWITCH_LEFT), h == Health::ReadOnly, "{h:?}");
+        }
+        let rows = switch_rows_with(true, Health::ReadOnly, facts);
+        let tone = |id: &str| {
+            rows.iter().find(|r| r["id"] == id).unwrap()["props"]["tone"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(tone(SWITCH_HELP), "attention");
+        assert_eq!(tone(SWITCH_OWED), "off");
+        assert_eq!(tone(SWITCH_LEFT), "off");
+        // A Hideout that can't read the file says so, and is never "Saved" or "ready".
+        let busy = switch_rows(true, Health::NewerUnreadable);
+        assert_eq!(busy[1]["props"]["text"], words::UNREADABLE_NOW);
+        assert_eq!(busy[1]["props"]["tone"], "attention");
     }
 
     #[test]
@@ -1437,17 +1683,50 @@ mod tests {
         for (health, line) in [
             (Health::Newer, words::NEWER),
             (Health::Broken, words::BROKEN),
+            (Health::ReadOnly, words::READ_ONLY_HELP),
+            (Health::NewerUnreadable, words::UNREADABLE_NOW),
         ] {
             for on in [true, false] {
                 let rows = switch_rows(on, health);
-                assert_eq!(rows.len(), 3);
+                assert_eq!(rows.len(), 3, "{health:?}");
                 assert_eq!(rows[1]["props"]["text"], line);
                 assert_eq!(rows[1]["props"]["tone"], "attention");
+                // The note under it never says older versions hide these while the file is a
+                // newer Hideout's, which the help line above it contradicts.
+                let note = rows[2]["props"]["text"].as_str().unwrap();
+                let newer = !matches!(health, Health::Broken);
+                assert_eq!(
+                    note.contains("Older versions"),
+                    !newer,
+                    "{health:?}: {note}"
+                );
             }
         }
         assert!(!words::NEWER.contains("read them here"));
         assert!(words::NEWER.ends_with("Update Hideout to use them."));
         assert!(words::BROKEN.ends_with("Restart Hideout to try again."));
+        assert!(words::UNREADABLE_NOW.ends_with("If this stays, update Hideout."));
+        assert!(words::READ_ONLY_HELP.ends_with("Update Hideout to use them again."));
+    }
+
+    #[test]
+    fn the_new_lines_say_what_to_do_and_the_refusals_fit() {
+        for w in [
+            words::NO_REPLY_RO,
+            words::RESTART_RO,
+            words::RESTART_EMPTY_RO,
+        ] {
+            assert!(!w.contains("Retry"), "{w}");
+        }
+        assert_eq!(
+            words::NO_REPLY_RO,
+            "This message has no reply here. Update Hideout to ask again."
+        );
+        assert_eq!(words::REFUSE_COPY.len(), 52);
+        assert!(!words::REFUSE_COPY.contains("Saved by"));
+        // A copy press that is refused with words for a conversation page says "newer Hideout".
+        let line = words::copy_unavailable_ro("hello", true);
+        assert!(line.ends_with("If this stays, update Hideout."));
     }
 
     #[test]

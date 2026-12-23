@@ -386,6 +386,37 @@ pub fn ask_with_copy(title: &str, folder: &str, engine: &str) -> String {
     ask_for(title, folder, engine, true)
 }
 
+/// (#2151 item 5) [`ask`] when the chat-only copies can't be read now (a newer Hideout's file
+/// that is refused or busy, or one that is broken): a copy this PC can't see may exist, so the
+/// question says that a copy, if there is one, stays. Within the hub's 240 bytes, the title cut
+/// first so the sentences after it never are.
+pub fn ask_maybe_copy(title: &str, folder: &str, engine: &str) -> String {
+    let words = |t: &str, f: &str| {
+        format!(
+            "Delete \"{t}\" forever? Its messages and {engine}'s own copy of it are removed \
+             from this PC. Files {engine} changed in {f} stay as they are. A chat-only copy, if it has one, stays."
+        )
+    };
+    let (mut t, mut f) = (title.chars().count(), folder.chars().count());
+    loop {
+        let s = words(&cut(title, t), &cut(folder, f));
+        if s.len() <= ASK_BYTES {
+            return s;
+        }
+        if t > ASK_KEEP {
+            t -= 1;
+        } else if f > ASK_KEEP {
+            f -= 1;
+        } else {
+            let mut end = ASK_BYTES - '…'.len_utf8();
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            return format!("{}…", &s[..end]);
+        }
+    }
+}
+
 fn ask_for(title: &str, folder: &str, engine: &str, copy: bool) -> String {
     let words = |t: &str, f: &str| {
         if copy {
@@ -1044,6 +1075,30 @@ mod tests {
         let wide = ask(&"Grüße".repeat(12), &"日本語のフォルダ".repeat(8), "Claude");
         assert!(wide.len() <= ASK_BYTES, "{} bytes: {wide}", wide.len());
         assert!(wide.ends_with(" stay as they are."), "{wide}");
+    }
+
+    #[test]
+    fn a_question_that_may_have_an_unseen_copy_says_so_and_fits() {
+        let q = ask_maybe_copy("Hello", "fox den", "Claude");
+        assert!(
+            q.ends_with(" A chat-only copy, if it has one, stays."),
+            "{q}"
+        );
+        assert!(q.len() <= ASK_BYTES, "{} bytes: {q}", q.len());
+        // A long title is cut first, and the sentence that says what stays is never cut.
+        let title = format!("{}…", "a".repeat(59));
+        let long = ask_maybe_copy(&title, &"keyboard-firmware-".repeat(5), "Claude");
+        assert!(long.len() <= ASK_BYTES, "{} bytes: {long}", long.len());
+        assert!(
+            long.ends_with(" A chat-only copy, if it has one, stays."),
+            "{long}"
+        );
+        let wide = ask_maybe_copy(&"Grüße".repeat(12), &"日本語のフォルダ".repeat(8), "Claude");
+        assert!(wide.len() <= ASK_BYTES, "{} bytes: {wide}", wide.len());
+        assert!(
+            wide.ends_with(" A chat-only copy, if it has one, stays."),
+            "{wide}"
+        );
     }
 
     #[test]

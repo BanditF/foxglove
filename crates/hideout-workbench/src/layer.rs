@@ -26,6 +26,7 @@ use hideout_acp::model::Failure;
 use hideout_converse::convo::{Conversation as Convo, Delivery, Recorder};
 use hideout_converse::graph::{Graph, NodeId, Role};
 use hideout_converse::openai::{self, Incomplete, StreamEvent, Turn};
+use hideout_converse::reader::{ReadError, ReadOnlyConversation, Reader};
 use hideout_converse::scope::{ResolvedScope, Scope};
 use hideout_converse::store::{ConvMeta, StoreError, DB_FILE};
 
@@ -197,8 +198,15 @@ impl Cant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Ok,
-    /// Written by a newer Hideout: not opened, not changed.
+    /// Written by a newer Hideout, and it says this build may not read it (or it can't be shown
+    /// at all): not opened, not changed.
     Newer,
+    /// (#2151 item 5) Written by a newer Hideout that allows older ones to read it: the
+    /// conversations are listed and opened to read, and nothing in the file is ever written.
+    ReadOnly,
+    /// (#2151 item 5) Written by a newer Hideout and can't be read right now (another program has
+    /// it open): nothing is shown, and nothing was changed.
+    NewerUnreadable,
     /// Couldn't be read now.
     Broken,
 }
@@ -503,6 +511,9 @@ pub struct Chat {
     /// How the last unfinished turn ended, as kept.
     pub end: Option<(NodeId, Saved)>,
     convo: Option<Convo>,
+    /// (#2151 item 5) A conversation read from a file a newer Hideout saved: it has no record to
+    /// append to (`convo` is None), so nothing can be written through it.
+    ro: Option<ReadOnlyConversation>,
     pub run: Option<Run>,
     /// The last request failed before a word came: Retry sends it again.
     pub failed: Option<Failure>,
@@ -542,24 +553,117 @@ pub struct CopyOf {
 }
 
 impl Chat {
+    /// (#2151 item 5) A conversation as a newer file holds it, to be read and nothing more.
+    fn read_only_of(
+        meta: &ConvMeta,
+        ro: ReadOnlyConversation,
+        link: Option<&hideout_converse::import::Link>,
+    ) -> Chat {
+        let pin = Pin::parse(meta.model.as_deref().unwrap_or_default());
+        let reply_models: BTreeMap<NodeId, String> = ro
+            .graph()
+            .nodes()
+            .iter()
+            .filter(|n| n.role == Role::Assistant)
+            .map(|n| {
+                let m = pin.replies.get(&n.id).unwrap_or(&pin.model);
+                (n.id, m.clone())
+            })
+            .collect();
+        let imported = match (link.is_some(), pin.imported) {
+            (false, _) => 0,
+            (true, Some(n)) => n,
+            (true, None) => ro.graph().len() as u64,
+        };
+        Chat {
+            id: meta.id.clone(),
+            folder: meta.folder.clone().unwrap_or_default(),
+            title: meta.title.clone(),
+            model: pin.model.clone(),
+            created: meta.created_at.max(0) as u64 * 1000,
+            last_active: meta.updated_at.max(0) as u64 * 1000,
+            role: pin.role.clone(),
+            pinned: pin.model.clone(),
+            reply_models,
+            end: pin.end,
+            convo: None,
+            ro: Some(ro),
+            run: None,
+            failed: None,
+            cut: None,
+            off: None,
+            window: None,
+            reading: None,
+            no_reading: false,
+            said: None,
+            titled: true,
+            copy: link.map(|l| CopyOf {
+                legacy_id: l.legacy_id.clone(),
+                at: l.at,
+                gaps: l.gaps,
+            }),
+            imported,
+            count_kept: pin.imported,
+            failed_now: false,
+        }
+    }
+
     fn convo(&self) -> &Convo {
         self.convo.as_ref().expect("a chat always holds its record")
     }
 
     pub fn graph(&self) -> &Graph {
-        self.convo().graph()
+        match &self.ro {
+            Some(r) => r.graph(),
+            None => self.convo().graph(),
+        }
+    }
+
+    /// (#2151 item 5) Whether it was read from a file a newer Hideout saved: it can be read here
+    /// and nothing more.
+    pub fn read_only(&self) -> bool {
+        self.ro.is_some()
+    }
+
+    /// (#2151 item 5) How a read-only conversation's last turn was cut, as the file kept it (a
+    /// turn that was open with nothing kept says nothing here: sent records are not read). The
+    /// cut belongs to the last message of the user's on the page.
+    pub fn read_cut(&self) -> Option<Cut> {
+        self.ro.as_ref()?;
+        let (n, Saved::Cut(cut)) = self.end.as_ref()? else {
+            return None;
+        };
+        let g = self.graph();
+        let last = self
+            .path()
+            .into_iter()
+            .rev()
+            .find(|id| g.get(*id).is_some_and(|x| x.role == Role::User))?;
+        (*n == last).then_some(*cut)
     }
 
     /// The unknown-outcome guard's records (#2117, L4), as the store kept them: open, stopped
     /// and cleared guards. Inert data: reading it starts nothing, and nothing in a chat-only
     /// conversation (no tools until L8) writes it yet; the legacy import (L3e) will.
     pub fn guards(&self) -> &hideout_converse::guard::GuardLog {
-        self.convo().guards()
+        match &self.ro {
+            // Not read from a newer file: an empty log that nothing opens or clears.
+            Some(_) => {
+                static NONE: std::sync::OnceLock<hideout_converse::guard::GuardLog> =
+                    std::sync::OnceLock::new();
+                NONE.get_or_init(Default::default)
+            }
+            None => self.convo().guards(),
+        }
     }
 
     /// How it is saved. None: the stored way can't be read (kept as it is).
     pub fn pick(&self) -> Option<Pick> {
-        match self.convo().scope() {
+        let scope = match &self.ro {
+            Some(r) => r.scope(),
+            None => self.convo().scope(),
+        };
+        match scope {
             ResolvedScope::Known(s) => Some(Pick::of(*s)),
             ResolvedScope::Unresolved(_) => None,
         }
@@ -567,7 +671,7 @@ impl Chat {
 
     /// Whether it is kept on the drive (Private and unreadable ones are not).
     pub fn stored(&self) -> bool {
-        self.convo().is_durable()
+        self.ro.is_some() || self.convo().is_durable()
     }
 
     /// Saving stopped working for it, and why (an unsaved Saved or History only conversation).
@@ -613,6 +717,10 @@ impl Chat {
 
     /// Whether the model finished the reply to user message `user`.
     pub fn confirmed(&self, user: NodeId) -> bool {
+        if self.ro.is_some() {
+            // Sent records are not read from a newer file: nothing is "confirmed" or "unfinished".
+            return false;
+        }
         self.convo()
             .sent()
             .iter()
@@ -620,6 +728,9 @@ impl Chat {
     }
 
     fn sent_for(&self, user: NodeId) -> Option<&hideout_converse::convo::SentRecord> {
+        if self.ro.is_some() {
+            return None;
+        }
         self.convo().sent().iter().find(|r| r.turn == user)
     }
 
@@ -627,7 +738,8 @@ impl Chat {
     pub fn incomplete_reply(&self, node: NodeId) -> bool {
         let g = self.graph();
         let Some(n) = g.get(node) else { return false };
-        !self.is_history(node)
+        self.ro.is_none()
+            && !self.is_history(node)
             && n.role == Role::Assistant
             && n.parent.is_some_and(|p| !self.confirmed(p))
     }
@@ -1015,6 +1127,34 @@ pub struct Layer {
     links: Vec<hideout_converse::import::Link>,
     /// (L3e) Owed copies whose tombstone couldn't be written: their retry writes it first.
     unmarked: std::collections::BTreeSet<String>,
+    /// (#2151 item 5) Read-only: the deleted conversations a newer Hideout still owes a clean-up,
+    /// and the conversations and copies the file holds that this build can't show.
+    ro_owed: usize,
+    ro_left_out: usize,
+    /// Copies' links in the file that couldn't be read: such a copy shows as an ordinary one.
+    ro_links_left_out: usize,
+    /// (#2151 item 5) Read-only: the conversations whose page can't be shown, and why.
+    ro_refused: BTreeMap<String, PageWhy>,
+}
+
+/// Why a read-only conversation's page can't be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageWhy {
+    /// Parts of it this build can't show (a newer kind of message, a column it doesn't know).
+    Parts,
+    /// The file can't be read right now.
+    Busy,
+}
+
+/// (#2151 item 5) What a file saved by a newer Hideout says beyond its conversations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NewerFacts {
+    /// Conversations deleted in the newer Hideout whose saved messages are still in the file.
+    pub owed: usize,
+    /// Conversations in the file that this build can't show.
+    pub left_out: usize,
+    /// Copies whose link to their original can't be read: each is drawn as an ordinary one.
+    pub links_left_out: usize,
 }
 
 /// A deleted conversation whose saved messages are still on this PC.
@@ -1124,6 +1264,10 @@ impl Layer {
             drive: None,
             links: Vec::new(),
             unmarked: Default::default(),
+            ro_owed: 0,
+            ro_left_out: 0,
+            ro_links_left_out: 0,
+            ro_refused: BTreeMap::new(),
         }
     }
 
@@ -1187,17 +1331,145 @@ impl Layer {
                     }
                 }
             }
-            Err(StoreError::NewerSchema { .. }) => {
-                self.metas.clear();
-                self.links.clear();
-                self.health = Health::Newer;
-            }
+            Err(StoreError::NewerSchema { .. }) => self.read_newer(),
             Err(e) => {
                 log::warn!("workbench: the chat-only conversations couldn't be read: {e}");
+                // The version peek can fail on a held log before it can say "newer". The main
+                // file's own version row may still say so (versions only go up): then it is a
+                // newer Hideout's file that can't be read right now, not a broken one.
+                if Reader::new(&self.dir).main_file_newer() {
+                    self.read_newer();
+                    return;
+                }
                 self.metas.clear();
                 self.links.clear();
                 self.health = Health::Broken;
             }
+        }
+    }
+
+    /// (#2151 item 5) The file was saved by a newer Hideout: read it with the read-only reader
+    /// (it never writes, migrates, checkpoints or purges), when the file says older builds may.
+    fn read_newer(&mut self) {
+        self.metas.clear();
+        self.links.clear();
+        self.ro_owed = 0;
+        self.ro_left_out = 0;
+        self.ro_links_left_out = 0;
+        let held = |e: &ReadError| {
+            if e.saved_by_newer() {
+                Health::Newer
+            } else if matches!(e, ReadError::Unreadable(_)) {
+                Health::NewerUnreadable
+            } else {
+                Health::Broken
+            }
+        };
+        let reader = Reader::new(&self.dir);
+        let access = match reader.access() {
+            Ok(Some(a)) => a,
+            Ok(None) => {
+                self.health = Health::Broken;
+                return;
+            }
+            Err(e) => {
+                log::warn!("workbench: a newer chat-only file couldn't be read: {e}");
+                self.health = held(&e);
+                return;
+            }
+        };
+        if !access.newer {
+            self.health = Health::Broken;
+            return;
+        }
+        // A floor above ours (or none), or a table this build can't read: saved by a newer
+        // Hideout and not shown, as before.
+        if access.refused || access.shape.is_some() {
+            self.health = Health::Newer;
+            return;
+        }
+        // One read transaction for all three: what is owed is never also listed, and a link never
+        // names a copy that isn't there.
+        let snap = match reader.snapshot() {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                self.health = Health::Broken;
+                return;
+            }
+            Err(e) => {
+                log::warn!("workbench: a newer chat-only file couldn't be read: {e}");
+                self.health = held(&e);
+                return;
+            }
+        };
+        self.ro_left_out = snap.list.left_out;
+        self.ro_links_left_out = snap.links.left_out;
+        self.ro_owed = snap.owed.len();
+        self.metas = snap.list.rows.into_iter().map(|r| r.meta).collect();
+        self.links = snap.links.links;
+        self.health = Health::ReadOnly;
+    }
+
+    /// (#2151 item 5) The file is a newer Hideout's and is read here, never written.
+    pub fn is_read_only(&self) -> bool {
+        self.health == Health::ReadOnly
+    }
+
+    /// (#2151 item 5) What the newer file says beyond its conversations (Engines names it).
+    pub fn newer_facts(&self) -> NewerFacts {
+        NewerFacts {
+            owed: self.ro_owed,
+            left_out: self.ro_left_out,
+            links_left_out: self.ro_links_left_out,
+        }
+    }
+
+    /// (#2151 item 5) Why read-only conversation `id` has no page to show, when it has none.
+    pub fn page_refused(&self, id: &str) -> Option<PageWhy> {
+        self.ro_refused.get(id).copied()
+    }
+
+    /// (#2151 item 5) The copies' links can't be read now (the file is a newer Hideout's and
+    /// refused or busy, or broken): an original may have a copy nobody can see.
+    pub fn links_unread(&self) -> bool {
+        matches!(
+            self.health,
+            Health::Newer | Health::NewerUnreadable | Health::Broken
+        ) || (self.health == Health::ReadOnly && self.ro_links_left_out > 0)
+    }
+
+    /// (#2151 item 5) Reads a newer Hideout's file again (a page was opened). An answer that is
+    /// not "readable" (the file is locked just now) leaves what was shown as it was: a lock that
+    /// passes never takes a list away.
+    pub fn refresh_read_only(&mut self) {
+        if !self.is_read_only() {
+            return;
+        }
+        let keep = (
+            self.metas.clone(),
+            self.links.clone(),
+            self.ro_owed,
+            self.ro_left_out,
+            self.ro_links_left_out,
+        );
+        self.read();
+        if self.health != Health::ReadOnly {
+            (
+                self.metas,
+                self.links,
+                self.ro_owed,
+                self.ro_left_out,
+                self.ro_links_left_out,
+            ) = keep;
+            self.health = Health::ReadOnly;
+        }
+    }
+
+    /// (#2151 item 5) A read-only page is read again when it is opened.
+    pub fn reload(&mut self, id: &str) {
+        if self.is_read_only() {
+            self.chats.remove(id);
+            self.ro_refused.remove(id);
         }
     }
 
@@ -1251,6 +1523,7 @@ impl Layer {
                     last_active: m.updated_at.max(0) as u64 * 1000,
                     private: false,
                     copy: self.links.iter().any(|l| l.conversation_id == m.id),
+                    read_only: self.is_read_only(),
                 });
             }
         }
@@ -1264,6 +1537,9 @@ impl Layer {
 
     /// Opens a stored conversation into memory.
     pub fn open(&mut self, id: &str) -> Result<&Chat, StoreError> {
+        if self.is_read_only() {
+            return self.open_read_only(id);
+        }
         if !self.chats.contains_key(id) {
             let Some(meta) = self.metas.iter().find(|m| m.id == id).cloned() else {
                 return Err(StoreError::Corrupt("no such conversation".into()));
@@ -1303,6 +1579,7 @@ impl Layer {
                 reply_models,
                 end: pin.end,
                 convo: Some(convo),
+                ro: None,
                 run: None,
                 failed: None,
                 cut: None,
@@ -1333,6 +1610,45 @@ impl Layer {
                 }
             }
             self.chats.insert(id.to_string(), chat);
+        }
+        Ok(&self.chats[id])
+    }
+
+    /// (#2151 item 5) Opens a conversation from a newer Hideout's file, to read. The reader has no
+    /// way to write; the chat built from it holds no record.
+    fn open_read_only(&mut self, id: &str) -> Result<&Chat, StoreError> {
+        if !self.chats.contains_key(id) {
+            let Some(meta) = self.metas.iter().find(|m| m.id == id).cloned() else {
+                return Err(StoreError::Corrupt("no such conversation".into()));
+            };
+            match Reader::new(&self.dir).open(id) {
+                Ok(Some(ro)) => {
+                    self.ro_refused.remove(id);
+                    let link = self.links.iter().find(|l| l.conversation_id == id).cloned();
+                    self.chats
+                        .insert(id.to_string(), Chat::read_only_of(&meta, ro, link.as_ref()));
+                }
+                Ok(None) => {
+                    // Deleted (or never there) since the list was read: it is not shown again.
+                    self.metas.retain(|m| m.id != id);
+                    return Err(StoreError::Corrupt("no such conversation".into()));
+                }
+                Err(e) => {
+                    log::warn!("workbench: a newer chat-only conversation can't be shown: {e}");
+                    // Only what is in the file itself (a part, a column, a floor) is "parts this
+                    // version can't show"; a lock, an I/O or a database error is "can't be read
+                    // right now".
+                    let why = match e {
+                        ReadError::Page(_)
+                        | ReadError::Shape { .. }
+                        | ReadError::Refused { .. }
+                        | ReadError::Foreign => PageWhy::Parts,
+                        _ => PageWhy::Busy,
+                    };
+                    self.ro_refused.insert(id.to_string(), why);
+                    return Err(StoreError::Corrupt("can't be shown".into()));
+                }
+            }
         }
         Ok(&self.chats[id])
     }
@@ -1376,6 +1692,7 @@ impl Layer {
             reply_models: BTreeMap::new(),
             end: None,
             convo: Some(convo),
+            ro: None,
             run: None,
             failed: None,
             cut: None,
@@ -1460,6 +1777,9 @@ impl Layer {
     /// crash in between leaves a listed conversation that can be opened and deleted, never an
     /// unlisted one; a first message that is not taken leaves nothing behind.
     pub fn begin(&mut self, id: &str, text: &str, now_ms: u64) -> Result<Plan, StoreError> {
+        if self.chats.get(id).is_some_and(Chat::read_only) {
+            return Err(StoreError::Corrupt("saved by a newer Hideout".into()));
+        }
         let fresh = self.chats.get(id).is_some_and(|c| !c.titled);
         let r = self.begin_inner(id, text, now_ms);
         if r.is_err() && fresh {
@@ -1819,6 +2139,12 @@ impl Layer {
             short: "It's gone.",
             long: "It's gone.",
         })?;
+        if c.read_only() {
+            return Err(Refused {
+                short: crate::layer_page::words::REFUSE_SEND,
+                long: crate::layer_page::words::NEWER_LINE,
+            });
+        }
         if c.running() {
             return Err(Refused {
                 short: crate::layer_page::words::SAVING_RUNNING,
@@ -1894,6 +2220,10 @@ impl Layer {
     /// (off the loop thread) and hands back to [`Layer::purged`].
     pub fn delete_begin(&mut self, id: &str) -> Begun {
         self.ensure_read();
+        // (#2151 item 5) A newer Hideout's file is never written: nothing here deletes from it.
+        if self.is_read_only() {
+            return Begun::Failed;
+        }
         if !self.has(id) {
             return Begun::Unknown;
         }
@@ -2019,6 +2349,9 @@ impl Layer {
     /// The purge a Try again runs (off the loop thread), handed back to [`Layer::purged`]. None:
     /// nothing is owed under `id`, or its purge is already running.
     pub fn retry_begin(&mut self, id: &str) -> Option<Purge> {
+        if self.is_read_only() {
+            return None;
+        }
         let o = self.owed.iter().find(|o| o.id == id)?;
         if !self.purging.insert(id.to_string()) {
             return None;
@@ -2057,6 +2390,9 @@ impl Layer {
     /// deleted now (the mark can't be written, or the list can't be read) is never dropped
     /// silently and never listed as a normal one: it is owed, with Try again.
     pub fn forget_begin(&mut self, id: &str, title: &str) -> Option<Purge> {
+        if self.is_read_only() {
+            return None;
+        }
         let mut first = self.delete_begin(id);
         if matches!(first, Begun::Unknown) {
             // A failed read left the list empty: read it again before saying it isn't there.
@@ -2299,6 +2635,8 @@ pub struct Row {
     pub private: bool,
     /// (L3e) A copy of a legacy conversation.
     pub copy: bool,
+    /// (#2151 item 5) Saved by a newer Hideout: read here, never changed or deleted.
+    pub read_only: bool,
 }
 
 impl Row {
@@ -2310,6 +2648,7 @@ impl Row {
             last_active: c.last_active,
             private: c.is_private(),
             copy: c.copy.is_some(),
+            read_only: c.read_only(),
         }
     }
 }

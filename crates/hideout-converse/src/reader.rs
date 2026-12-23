@@ -274,6 +274,14 @@ pub struct ReadLinks {
     pub left_out: usize,
 }
 
+/// What [`Reader::snapshot`] read, in one transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Snapshot {
+    pub list: ReadList,
+    pub links: ReadLinks,
+    pub owed: Vec<String>,
+}
+
 /// One conversation's page, read-only. It is not a [`crate::convo::Conversation`] and cannot
 /// become one: nothing here can be appended to, re-scoped or sent from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -507,130 +515,64 @@ impl Reader {
         })
     }
 
+    /// The list, the copies' links and the clean-ups owed, all from ONE read transaction: a
+    /// conversation in the list is never also owed, and a link never names a copy that isn't
+    /// there, because nothing can change between the three reads. `Ok(None)`: no database.
+    pub fn snapshot(&self) -> Result<Option<Snapshot>, ReadError> {
+        self.read(|conn| {
+            Ok(Snapshot {
+                list: list_in(conn)?,
+                links: links_in(conn)?,
+                owed: owed_in(conn)?,
+            })
+        })
+    }
+
+    /// Whether the main file's own version row says it was saved by a newer build, read as it
+    /// lies (`immutable=1`: no lock, no log, no file made). For a caller that could not read
+    /// the file the usual way (a held log) and wants to know whether it is a newer build's file.
+    /// Any trouble reading is `false`.
+    pub fn main_file_newer(&self) -> bool {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if crate::store::file_len(&self.file).unwrap_or(0) == 0 {
+            return false;
+        }
+        let uri = crate::store::sqlite_uri(&self.file, "immutable=1");
+        let Ok(conn) = Connection::open_with_flags(uri, flags) else {
+            return false;
+        };
+        let Ok(true) = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table'
+                            AND name = 'schema_version')",
+            [],
+            |r| r.get::<_, bool>(0),
+        ) else {
+            return false;
+        };
+        read_state(&conn).is_ok_and(|(v, floor)| {
+            v.unwrap_or(0) > SCHEMA_VERSION || floor.unwrap_or(0) > SCHEMA_VERSION
+        })
+    }
+
     /// The live conversations, newest change first. Tombstoned ones (also those the newer build
     /// still owes a clean-up, and those tombstoned only in the log) are not in it.
     pub fn list(&self) -> Result<ReadList, ReadError> {
-        Ok(self
-            .read(|conn| {
-                let total: i64 = conn.query_row(
-                    "SELECT count(*) FROM conv_meta m WHERE NOT EXISTS
-                         (SELECT 1 FROM tombstones t WHERE t.conversation_id = m.conversation_id)",
-                    [],
-                    |r| r.get(0),
-                )?;
-                let mut stmt = conn.prepare(
-                    "SELECT m.conversation_id, m.title, m.folder, m.model, m.created_at,
-                            m.updated_at, c.scope,
-                            (SELECT count(*) FROM events e
-                              WHERE e.conversation_id = m.conversation_id AND e.kind = 'node'),
-                            (SELECT i.legacy_id FROM imports i
-                              WHERE i.conversation_id = m.conversation_id)
-                     FROM conv_meta m LEFT JOIN conversations c ON c.id = m.conversation_id
-                     WHERE NOT EXISTS
-                         (SELECT 1 FROM tombstones t WHERE t.conversation_id = m.conversation_id)
-                     ORDER BY m.updated_at DESC, m.conversation_id
-                     LIMIT ?1",
-                )?;
-                let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
-                let mut out = Vec::new();
-                while let Some(r) = rows.next()? {
-                    // A row whose values don't read as this build's types is left out and counted.
-                    let row = (|| -> rusqlite::Result<ReadRow> {
-                        Ok(ReadRow {
-                            meta: ConvMeta {
-                                id: r.get(0)?,
-                                title: r.get(1)?,
-                                folder: r.get(2)?,
-                                model: r.get(3)?,
-                                created_at: r.get(4)?,
-                                updated_at: r.get(5)?,
-                            },
-                            scope: ResolvedScope::from_stored(&r.get::<_, String>(6)?),
-                            nodes: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
-                            copy_of: r.get(8)?,
-                        })
-                    })();
-                    if let Ok(row) = row {
-                        out.push(row);
-                    }
-                }
-                let left_out = usize::try_from(total)
-                    .unwrap_or(0)
-                    .saturating_sub(out.len());
-                Ok(ReadList {
-                    rows: out,
-                    left_out,
-                })
-            })?
-            .unwrap_or_default())
+        Ok(self.read(list_in)?.unwrap_or_default())
     }
 
     /// The copies made so far, as links (those whose copy was deleted are not in it). A link
     /// whose values don't read, or past the cap, is counted in `left_out`; a count too big for a
     /// `u32` is kept as `u32::MAX`.
     pub fn links(&self) -> Result<ReadLinks, ReadError> {
-        Ok(self
-            .read(|conn| {
-                let total: i64 = conn.query_row(
-                    "SELECT count(*) FROM imports i WHERE NOT EXISTS
-                         (SELECT 1 FROM tombstones t WHERE t.conversation_id = i.conversation_id)",
-                    [],
-                    |r| r.get(0),
-                )?;
-                let mut stmt = conn.prepare(
-                    "SELECT legacy_id, conversation_id, at, gaps FROM imports i
-                     WHERE NOT EXISTS
-                         (SELECT 1 FROM tombstones t WHERE t.conversation_id = i.conversation_id)
-                     ORDER BY at, legacy_id LIMIT ?1",
-                )?;
-                let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
-                let mut out = Vec::new();
-                while let Some(r) = rows.next()? {
-                    let link = (|| -> rusqlite::Result<Link> {
-                        Ok(Link {
-                            legacy_id: r.get(0)?,
-                            conversation_id: r.get(1)?,
-                            at: r.get(2)?,
-                            gaps: u32::try_from(r.get::<_, i64>(3)?.max(0)).unwrap_or(u32::MAX),
-                        })
-                    })();
-                    if let Ok(l) = link {
-                        out.push(l);
-                    }
-                }
-                let left_out = usize::try_from(total)
-                    .unwrap_or(0)
-                    .saturating_sub(out.len());
-                Ok(ReadLinks {
-                    links: out,
-                    left_out,
-                })
-            })?
-            .unwrap_or_default())
+        Ok(self.read(links_in)?.unwrap_or_default())
     }
 
     /// The ids deleted (tombstoned) whose rows are still in the file: a clean-up the writing build
     /// still owes. Ids only; nothing is purged here. At most [`MAX_LIST_ROWS`], sorted.
     pub fn owed(&self) -> Result<Vec<String>, ReadError> {
-        Ok(self
-            .read(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT conversation_id FROM tombstones t WHERE
-                        EXISTS (SELECT 1 FROM conversations WHERE id = t.conversation_id)
-                     OR EXISTS (SELECT 1 FROM events WHERE conversation_id = t.conversation_id)
-                     OR EXISTS (SELECT 1 FROM conv_meta WHERE conversation_id = t.conversation_id)
-                     ORDER BY conversation_id LIMIT ?1",
-                )?;
-                let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
-                let mut out = Vec::new();
-                while let Some(r) = rows.next()? {
-                    if let Ok(id) = r.get::<_, String>(0) {
-                        out.push(id);
-                    }
-                }
-                Ok(out)
-            })?
-            .unwrap_or_default())
+        Ok(self.read(owed_in)?.unwrap_or_default())
     }
 
     /// One conversation's messages and scope, read-only, as a [`ReadOnlyConversation`] (a type that
@@ -639,6 +581,113 @@ impl Reader {
     pub fn open(&self, id: &str) -> Result<Option<ReadOnlyConversation>, ReadError> {
         Ok(self.read(|conn| open_page(conn, id))?.flatten())
     }
+}
+
+fn list_in(conn: &Connection) -> Result<ReadList, ReadError> {
+    let total: i64 = conn.query_row(
+        "SELECT count(*) FROM conv_meta m WHERE NOT EXISTS
+                 (SELECT 1 FROM tombstones t WHERE t.conversation_id = m.conversation_id)",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT m.conversation_id, m.title, m.folder, m.model, m.created_at,
+                    m.updated_at, c.scope,
+                    (SELECT count(*) FROM events e
+                      WHERE e.conversation_id = m.conversation_id AND e.kind = 'node'),
+                    (SELECT i.legacy_id FROM imports i
+                      WHERE i.conversation_id = m.conversation_id)
+             FROM conv_meta m LEFT JOIN conversations c ON c.id = m.conversation_id
+             WHERE NOT EXISTS
+                 (SELECT 1 FROM tombstones t WHERE t.conversation_id = m.conversation_id)
+             ORDER BY m.updated_at DESC, m.conversation_id
+             LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        // A row whose values don't read as this build's types is left out and counted.
+        let row = (|| -> rusqlite::Result<ReadRow> {
+            Ok(ReadRow {
+                meta: ConvMeta {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    folder: r.get(2)?,
+                    model: r.get(3)?,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                },
+                scope: ResolvedScope::from_stored(&r.get::<_, String>(6)?),
+                nodes: usize::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
+                copy_of: r.get(8)?,
+            })
+        })();
+        if let Ok(row) = row {
+            out.push(row);
+        }
+    }
+    let left_out = usize::try_from(total)
+        .unwrap_or(0)
+        .saturating_sub(out.len());
+    Ok(ReadList {
+        rows: out,
+        left_out,
+    })
+}
+
+fn links_in(conn: &Connection) -> Result<ReadLinks, ReadError> {
+    let total: i64 = conn.query_row(
+        "SELECT count(*) FROM imports i WHERE NOT EXISTS
+                 (SELECT 1 FROM tombstones t WHERE t.conversation_id = i.conversation_id)",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT legacy_id, conversation_id, at, gaps FROM imports i
+             WHERE NOT EXISTS
+                 (SELECT 1 FROM tombstones t WHERE t.conversation_id = i.conversation_id)
+             ORDER BY at, legacy_id LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let link = (|| -> rusqlite::Result<Link> {
+            Ok(Link {
+                legacy_id: r.get(0)?,
+                conversation_id: r.get(1)?,
+                at: r.get(2)?,
+                gaps: u32::try_from(r.get::<_, i64>(3)?.max(0)).unwrap_or(u32::MAX),
+            })
+        })();
+        if let Ok(l) = link {
+            out.push(l);
+        }
+    }
+    let left_out = usize::try_from(total)
+        .unwrap_or(0)
+        .saturating_sub(out.len());
+    Ok(ReadLinks {
+        links: out,
+        left_out,
+    })
+}
+
+fn owed_in(conn: &Connection) -> Result<Vec<String>, ReadError> {
+    let mut stmt = conn.prepare(
+        "SELECT conversation_id FROM tombstones t WHERE
+                EXISTS (SELECT 1 FROM conversations WHERE id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM events WHERE conversation_id = t.conversation_id)
+             OR EXISTS (SELECT 1 FROM conv_meta WHERE conversation_id = t.conversation_id)
+             ORDER BY conversation_id LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([MAX_LIST_ROWS as i64])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        if let Ok(id) = r.get::<_, String>(0) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// How much of the file's own say is checked before a read runs.
@@ -1174,6 +1223,28 @@ mod tests {
         fs::copy(dir.join(DB_FILE), bare.join(DB_FILE)).unwrap();
         assert_eq!(Reader::new(&bare).list().unwrap().rows.len(), 3);
         clean(&bare);
+        clean(&dir);
+    }
+
+    #[test]
+    fn one_snapshot_is_the_list_the_links_and_the_owed_together() {
+        let mut fx = Fixture::newer("snapshot");
+        fx.main_sql = "INSERT INTO tombstones (conversation_id, at) VALUES ('a', 5);";
+        let dir = fx.build();
+        let before = snap(&dir);
+        let r = Reader::new(&dir);
+        let s = r.snapshot().unwrap().unwrap();
+        assert_eq!(s.list, r.list().unwrap());
+        assert_eq!(s.links, r.links().unwrap());
+        assert_eq!(s.owed, r.owed().unwrap());
+        // What is owed is not in the list.
+        for id in &s.owed {
+            assert!(s.list.rows.iter().all(|x| &x.meta.id != id), "{id}");
+        }
+        assert!(before == snap(&dir));
+        let none = scratch("snapshot-none");
+        assert!(Reader::new(&none).snapshot().unwrap().is_none());
+        assert!(!none.exists());
         clean(&dir);
     }
 
