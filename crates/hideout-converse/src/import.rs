@@ -399,6 +399,45 @@ pub fn clear_links_for_tests(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Tests of other crates: runs `sql` in the database in `dir` (a file this build made), then folds
+/// the log in and closes it, so a test can make a file that looks saved by a newer build (a higher
+/// version row, a floor, a column or a table this build doesn't know).
+#[doc(hidden)]
+pub fn run_sql_for_tests(dir: &Path, sql: &str) -> Result<(), StoreError> {
+    let store = Store::open(dir)?;
+    let c = store.connection();
+    c.execute_batch(sql)?;
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
+}
+
+/// Tests of other crates: builds the database in `src` with `main_sql` (in the main file) and
+/// copies it to `dest` as a crash would leave it: `hot_sql` runs last and lives only in the
+/// unfinished `-wal` (the files are copied while the database is still open, so nothing folds the
+/// log in).
+#[doc(hidden)]
+pub fn hot_log_copy_for_tests(
+    src: &Path,
+    dest: &Path,
+    main_sql: &str,
+    hot_sql: &str,
+) -> Result<(), StoreError> {
+    let store = Store::open(src)?;
+    let c = store.connection();
+    c.execute_batch(main_sql)?;
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    c.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))?;
+    c.execute_batch(hot_sql)?;
+    std::fs::create_dir_all(dest)?;
+    for suffix in ["", "-wal", "-shm"] {
+        let name = format!("{DB_FILE}{suffix}");
+        if src.join(&name).exists() {
+            std::fs::copy(src.join(&name), dest.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

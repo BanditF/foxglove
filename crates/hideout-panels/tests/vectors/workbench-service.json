@@ -1148,6 +1148,462 @@
           ]
         }
       ]
+    },
+    "page_chat_read_only": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-count",
+          "props": {
+            "text": "3 conversations."
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Open one from the list, or press New conversation."
+          }
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "Chat-only conversations on this PC were saved by a newer version of Hideout. You can read them here, but not send in them, change them or delete them, and new conversations work as before, with files and commands. Update Hideout to use them again.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-owed",
+              "props": {
+                "text": "A chat-only conversation deleted in a newer version of Hideout still has saved messages on this PC. Update Hideout to finish removing them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-left",
+              "props": {
+                "text": "Some chat-only conversations can't be shown by this version of Hideout. Update Hideout to see them.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "page_chat_unreadable": {
+      "type": "column",
+      "id": "workbench",
+      "props": {},
+      "children": [
+        {
+          "type": "markdown",
+          "id": "wb-heading",
+          "props": {
+            "text": "# Workbench"
+          }
+        },
+        {
+          "type": "label",
+          "id": "wb-lead",
+          "props": {
+            "text": "Start a conversation with Claude about a folder on this PC."
+          }
+        },
+        {
+          "type": "row",
+          "id": "wb-new-row",
+          "props": {},
+          "children": [
+            {
+              "type": "button",
+              "id": "wb-new",
+              "props": {
+                "label": "New conversation",
+                "new": true
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-engines",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-engines-title",
+              "props": {
+                "text": "## Engines"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-local",
+              "props": {
+                "label": "Claude on this PC",
+                "value": "Not checked yet. Press Test.",
+                "tone": "off",
+                "live": true
+              }
+            },
+            {
+              "type": "row",
+              "id": "wb-engine-buttons",
+              "props": {},
+              "children": [
+                {
+                  "type": "button",
+                  "id": "wb-engine-test",
+                  "props": {
+                    "label": "Test",
+                    "focus_after": "wb-engine-local"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "toggle",
+              "id": "wb-engine-chatonly",
+              "props": {
+                "label": "Chat-only conversations on this PC (preview)",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-help",
+              "props": {
+                "text": "Chat-only conversations on this PC were saved by a newer version of Hideout, and they can't be read right now. If a newer Hideout is still open, close it, then restart this one.",
+                "tone": "attention"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-chatonly-note",
+              "props": {
+                "text": "Changes apply to the next new conversation. Older versions of Hideout don't show chat-only conversations or copies; they're back when you update. The originals are never changed.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-engine-key",
+              "props": {
+                "label": "Claude with your API key",
+                "value": "Checking…",
+                "tone": "active",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-engine-key-note",
+              "props": {
+                "text": "Conversations with Claude with your API key send your messages, and the files and command output Claude reads, to Anthropic. Anthropic charges your account for each reply; the conversation shows the cost so far. Conversations with Claude on this PC stay on this PC.",
+                "tone": "off"
+              }
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "id": "wb-lc",
+          "props": {},
+          "children": [
+            {
+              "type": "markdown",
+              "id": "wb-lc-title",
+              "props": {
+                "text": "## Long conversations"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-summarize",
+              "props": {
+                "label": "Summarize automatically when the conversation gets long",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-summarize-note",
+              "props": {
+                "text": "Near the limit, Claude writes a short summary of the earlier messages and carries on. Every message stays in the conversation here.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "value",
+              "id": "wb-lc-history",
+              "props": {
+                "label": "Full history",
+                "value": "Kept on this PC",
+                "tone": "neutral",
+                "live": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-history-note",
+              "props": {
+                "text": "Summarizing only changes what Claude keeps in mind. Every message stays here until you delete the conversation.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "toggle",
+              "id": "wb-lc-search",
+              "props": {
+                "label": "Let the app search the files in each conversation's folder",
+                "value": true
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-search-note",
+              "props": {
+                "text": "Claude can search a conversation's folder by what the text means. The search runs on this PC's processor, never the graphics card. What it finds is part of the conversation: it stays on this PC with Claude on this PC, and goes to Anthropic with Claude with your API key.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-files",
+              "props": {
+                "label": "Most files in a folder",
+                "options": [
+                  "5,000",
+                  "20,000",
+                  "50,000",
+                  "100,000"
+                ],
+                "value": "20,000"
+              }
+            },
+            {
+              "type": "choice",
+              "id": "wb-lc-max-text",
+              "props": {
+                "label": "Most text in a folder",
+                "options": [
+                  "50 MB",
+                  "200 MB",
+                  "500 MB"
+                ],
+                "value": "200 MB"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-limits-note",
+              "props": {
+                "text": "A folder over either limit isn't searched. Higher limits take longer to read the first time and use more memory.",
+                "tone": "off"
+              }
+            },
+            {
+              "type": "label",
+              "id": "wb-lc-applies",
+              "props": {
+                "text": "Changes apply to new conversations, and to open ones the next time Claude starts in them.",
+                "tone": "off"
+              }
+            }
+          ]
+        }
+      ]
     }
   },
   "lists": {
@@ -1242,6 +1698,46 @@
                 "ask": "Delete \"Sort the seed list by sowing month and add a column for whe…\" forever? Its messages and Claude's own copy of it are removed from this PC. Files Claude changed in garden plan stay as they are.",
                 "confirm": "Delete forever"
               }
+            }
+          ],
+          "new": "New conversation here"
+        }
+      ]
+    },
+    "list_read_only": {
+      "panel": "workbench",
+      "new": "New conversation",
+      "groups": [
+        {
+          "id": "f-af9a0b61c660dd70",
+          "title": "fox-den",
+          "note": "C:\\dev\\fox-den",
+          "rows": [
+            {
+              "id": "a0000000000000000000000000000001",
+              "title": "Why does the left half stop typing?",
+              "mark": "none",
+              "said": "Chat only · read only"
+            },
+            {
+              "id": "a0000000000000000000000000000004",
+              "title": "Add a battery dimming step",
+              "mark": "none",
+              "said": "Chat only · read only"
+            }
+          ],
+          "new": "New conversation here"
+        },
+        {
+          "id": "f-402e5a7eb40b66f2",
+          "title": "garden plan",
+          "note": "D:\\notes\\garden plan",
+          "rows": [
+            {
+              "id": "a0000000000000000000000000000002",
+              "title": "Sort the seed list",
+              "mark": "none",
+              "said": "Chat only · read only"
             }
           ],
           "new": "New conversation here"
@@ -1445,6 +1941,215 @@
                 }
               }
             ]
+          }
+        ]
+      }
+    },
+    "read_only_page": {
+      "child": "a0000000000000000000000000000001",
+      "title": "Why does the left half stop typing?",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Chat on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: Qwen 27B"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-newer-line",
+            "props": {
+              "text": "This conversation was saved by a newer version of Hideout, so you can only read it here. Update Hideout to send in it or delete it.",
+              "tone": "attention"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Why does the left half stop typing after a flash?"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Qwen 27B"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-0",
+            "props": {
+              "text": "The half lost its pairing. Press reset twice."
+            }
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Qwen 27B",
+              "value": "",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Update Hideout to send here."
+            }
+          }
+        ]
+      }
+    },
+    "read_only_cut": {
+      "child": "a0000000000000000000000000000004",
+      "title": "Add a battery dimming step",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {
+          "follow_end": true
+        },
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "fox-den · Chat on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-model",
+            "props": {
+              "text": "Model: Qwen 27B"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-newer-line",
+            "props": {
+              "text": "This conversation was saved by a newer version of Hideout, so you can only read it here. Update Hideout to send in it or delete it.",
+              "tone": "attention"
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-who",
+            "props": {
+              "text": "You"
+            }
+          },
+          {
+            "type": "text",
+            "id": "t0-you",
+            "props": {
+              "text": "Add a battery dimming step for the right half."
+            }
+          },
+          {
+            "type": "label",
+            "id": "t0-engine",
+            "props": {
+              "text": "Qwen 27B"
+            }
+          },
+          {
+            "type": "markdown",
+            "id": "t0-0",
+            "props": {
+              "text": "A dimming step needs a"
+            }
+          },
+          {
+            "type": "column",
+            "id": "t0-incomplete-box",
+            "props": {},
+            "children": [
+              {
+                "type": "label",
+                "id": "t0-incomplete",
+                "props": {
+                  "text": "This reply stopped before it finished, because the model on this PC stopped answering. The part above is kept.",
+                  "tone": "attention"
+                }
+              }
+            ]
+          },
+          {
+            "type": "value",
+            "id": "wb-state",
+            "props": {
+              "label": "Qwen 27B",
+              "value": "",
+              "tone": "off",
+              "live": true
+            }
+          },
+          {
+            "type": "text_input",
+            "id": "wb-composer",
+            "props": {
+              "label": "Message",
+              "multiline": true,
+              "home": true,
+              "activity": true,
+              "hint": "Update Hideout to send here."
+            }
+          }
+        ]
+      }
+    },
+    "read_only_cant": {
+      "child": "a0000000000000000000000000000002",
+      "title": "Sort the seed list",
+      "tree": {
+        "type": "column",
+        "id": "conversation",
+        "props": {},
+        "children": [
+          {
+            "type": "label",
+            "id": "wb-title",
+            "props": {
+              "text": "garden plan · Chat on this PC"
+            }
+          },
+          {
+            "type": "label",
+            "id": "wb-newer-cant",
+            "props": {
+              "text": "This conversation has parts this version of Hideout can't show, so it isn't opened here. Nothing was changed. Update Hideout to read it.",
+              "tone": "attention"
+            }
           }
         ]
       }

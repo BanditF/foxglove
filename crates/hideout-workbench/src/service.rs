@@ -1739,9 +1739,10 @@ impl Service {
         // (W3-4a) The API-key block: after the local rows, before Long conversations.
         if let Some(rows) = engines["children"].as_array_mut() {
             // (#2123 L3d) The chat-only switch, right under the memory row.
-            rows.extend(crate::layer_page::switch_rows(
+            rows.extend(crate::layer_page::switch_rows_with(
                 self.chat_only_on(),
                 self.layer.health(),
+                self.layer.newer_facts(),
             ));
             rows.extend(self.key.rows());
             // (G4f) The picture and video maker: the last row of the section.
@@ -2183,6 +2184,9 @@ impl Service {
             label: words::DELETE.into(),
             ask: if has_copy {
                 delete::ask_with_copy(title, &folder, &self.engine.short)
+            } else if self.layer.links_unread() {
+                // (#2151 item 5) The copies' links can't be read: a copy may exist that isn't seen.
+                delete::ask_maybe_copy(title, &folder, &self.engine.short)
             } else {
                 delete::ask(title, &folder, &self.engine.short)
             },
@@ -2918,6 +2922,11 @@ impl Service {
                     .store_words()
                     .unwrap_or_else(|| words::NOT_SAVED.into()),
             ));
+        }
+        // (#2151 item 5) A conversation a newer Hideout saved is read here and never sent in: a
+        // press that arrives anyway wakes no model and writes nothing.
+        if self.store.get(id).is_none() && self.layer.is_read_only() && self.layer.has(id) {
+            return Err(refused(crate::layer_page::words::REFUSE_SEND));
         }
         // (A3 S2b) Send during warm-up waits for it; Send with nothing warm starts it.
         // A Send on a running engine only counts as input: its model is checked, and loaded

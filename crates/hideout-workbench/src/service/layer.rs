@@ -120,6 +120,21 @@ impl Service {
         let draft = self.drafts.contains_key(id);
         let chat = self.layer.has(id);
         let node = event.node.as_str();
+        // (#2151 item 5) A conversation a newer Hideout saved: every control it had is held. A
+        // press that arrives anyway changes nothing and says so (the page line says the rest).
+        if chat && !draft && self.layer.is_read_only() {
+            let retry = node
+                .strip_prefix('t')
+                .and_then(|r| r.strip_suffix("-retry"))
+                .is_some_and(|t| t.parse::<usize>().is_ok());
+            return match (node, event.kind.as_str()) {
+                (page::SAVING, "change")
+                | (page::INTRO_CHANGE | page::INTRO_GOT_IT, "click")
+                | ("wb-stop", "click") => Some(Err(refused(lw::REFUSE_SEND))),
+                (_, "click") if retry => Some(Err(refused(lw::REFUSE_SEND))),
+                _ => None,
+            };
+        }
         match (node, event.kind.as_str()) {
             (page::SAVING, "change") if draft => Some(self.draft_saving(id, &event.value)),
             (page::SAVING, "change") if chat => {
@@ -186,6 +201,9 @@ impl Service {
 
     /// Send on a chat-only conversation.
     pub(super) fn layer_submit(&mut self, id: &str, text: &str) -> Result<Value, RpcError> {
+        if self.layer.is_read_only() {
+            return Err(refused(lw::REFUSE_SEND));
+        }
         if self.layer.open(id).is_err() {
             return Err(refused(words::CANT_READ));
         }
@@ -217,6 +235,9 @@ impl Service {
     }
 
     fn layer_retry(&mut self, id: &str) -> Result<Value, RpcError> {
+        if self.layer.is_read_only() {
+            return Err(refused(lw::REFUSE_SEND));
+        }
         if !self.chat_only_on() {
             return Err(refused(lw::OFF_HINT));
         }
@@ -397,7 +418,35 @@ impl Service {
 
     /// `ui.child.open` of a chat-only conversation.
     pub(super) fn layer_open(&mut self, id: &str) -> Result<ChildOpened, RpcError> {
+        // (#2151 item 5) A newer Hideout's conversation is read again each time its page opens.
+        self.layer.reload(id);
         if self.layer.open(id).is_err() {
+            if let Some(why) = self.layer.page_refused(id) {
+                let folder = self
+                    .layer
+                    .rows()
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.folder)
+                    .unwrap_or_default();
+                let title = self
+                    .layer
+                    .rows()
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .map_or(String::new(), |r| {
+                        shown(r.title.lines().next().unwrap_or_default(), TITLE_CHARS)
+                    });
+                return Ok(ChildOpened {
+                    child: None,
+                    title: if title.is_empty() {
+                        words::NEW.into()
+                    } else {
+                        title
+                    },
+                    tree: page::refused_tree(&folder, why),
+                });
+            }
             return Err(gone());
         }
         self.visible.insert(id.to_string());
@@ -421,6 +470,18 @@ impl Service {
                 t
             }
         };
+        if r.read_only {
+            // (#2151 item 5) No trash can: nothing here deletes from a newer Hideout's file.
+            let mut row = self.row(&r.id, title, None);
+            if row.said.is_none() {
+                row.said = Some(if r.copy {
+                    lw::ROW_COPY_RO.to_string()
+                } else {
+                    lw::ROW_NOTE_RO.to_string()
+                });
+            }
+            return row;
+        }
         let (ask, confirm) = if r.copy {
             (
                 lw::ask_delete_copy(&title),
@@ -456,6 +517,10 @@ impl Service {
     /// tombstone first, so it leaves the list at once, then the purge, off this thread, with the
     /// plan's progress line until it ends.
     pub(super) fn layer_delete(&mut self, id: &str) -> Result<Value, RpcError> {
+        // (#2151 item 5) A newer Hideout's file is never written: the press changes nothing.
+        if self.layer.is_read_only() {
+            return Err(refused(lw::REFUSE_DELETE));
+        }
         let title = self.layer_title_any(id);
         self.layer.ensure_read();
         // Its original's page doesn't keep saying it was copied.
@@ -584,6 +649,9 @@ impl Service {
     /// Try again, on a conversation deleted whose saved messages are still on this PC: the purge
     /// runs off this thread and the line says "Removing…" until it ends.
     pub(super) fn layer_try_again(&mut self, node: &str) -> Result<Value, RpcError> {
+        if self.layer.is_read_only() {
+            return Err(refused(lw::REFUSE_DELETE));
+        }
         let Some(id) = page::owed_of(node).map(str::to_string) else {
             return Err(RpcError::new(code::UNSUPPORTED, "no such control"));
         };
@@ -596,6 +664,10 @@ impl Service {
 
     /// The Workbench page's lines for saved messages still owed a purge.
     pub(super) fn layer_lines(&self) -> Vec<Value> {
+        // (#2151 item 5) What a newer Hideout still owes is named on Engines, with no button.
+        if self.layer.is_read_only() {
+            return Vec::new();
+        }
         // A copy that goes quietly is not listed as owed while its purge runs.
         let owed: Vec<layer::Owed> = self
             .layer
@@ -786,6 +858,16 @@ impl Service {
             self.copy_draw(id);
             return Ok(json!({}));
         }
+        // (#2151 item 5) A newer Hideout's file can only be read: no copy is made into it.
+        if matches!(
+            self.layer.health(),
+            layer::Health::ReadOnly | layer::Health::NewerUnreadable
+        ) {
+            let busy = self.layer.health() == layer::Health::NewerUnreadable;
+            self.copy_said(id, Some((lw::copy_unavailable_ro(&title, busy), ATTENTION)));
+            self.copy_draw(id);
+            return Err(refused(lw::REFUSE_COPY));
+        }
         if !self.copy_can(id) {
             return Err(refused(crate::long::STALE));
         }
@@ -916,6 +998,8 @@ impl Service {
         self.layer.ensure_read();
         let said = match self.layer.health() {
             Health::Newer => Some(lw::copy_unavailable(title, true)),
+            Health::ReadOnly => Some(lw::copy_unavailable_ro(title, false)),
+            Health::NewerUnreadable => Some(lw::copy_unavailable_ro(title, true)),
             Health::Broken => Some(lw::copy_unavailable(title, false)),
             Health::Ok => None,
         };
