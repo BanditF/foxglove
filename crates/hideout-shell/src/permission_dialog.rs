@@ -1233,7 +1233,7 @@ impl PermDialog {
             return None;
         }
         let name = &self.name;
-        if self.no_switches().any(|i| i.info) {
+        if self.no_switches().all(|i| i.info) {
             return Some(turn_these_off(name));
         }
         Some(match self.switches().count() {
@@ -1365,15 +1365,19 @@ impl PermDialog {
         self.no_switches().next().is_some()
     }
 
-    /// There are boxes and nothing in them counts: the button says "Allow none", and nothing
-    /// at all is then recorded as allowed.
+    /// There are boxes and nothing counts, with no information row (which Allow records as
+    /// allowed): the button says "Allow none", and nothing at all is then recorded as allowed.
     pub fn allow_none(&self) -> bool {
         self.switches().next().is_some() && self.count() == 0
     }
 
-    /// How many Allow would grant.
+    /// How many Allow would record as allowed: the counted boxes, and the network items shown
+    /// as information, which Allow records as allowed (#2062).
     pub fn count(&self) -> usize {
-        self.items.iter().filter(|i| i.counts()).count()
+        self.items
+            .iter()
+            .filter(|i| i.counts() || (i.allowable && i.info))
+            .count()
     }
 
     /// "Allow 9", "Allow and start" when Allow also starts the app, or "Allow none" with
@@ -1829,6 +1833,15 @@ impl Section {
         i.word == ItemWord::Waits && self.info_held.network_info(&i.raw, i.answered)
     }
 
+    /// The group a row is listed under: an information row is not Sensitive (#2062).
+    pub fn group_of(&self, i: &SectionItem) -> Group {
+        if self.info(i) {
+            Group::MakeChanges
+        } else {
+            i.group
+        }
+    }
+
     /// How the app runs now counts over how it would start next (#1529): `held` as it runs.
     pub fn run_as(&mut self, now: hideout_supervisor::instances::RunMode) {
         self.held = self.held.as_run(now);
@@ -1893,7 +1906,12 @@ impl Section {
 
     /// A row's accessible name: its group, line and state, then the line under it.
     pub fn row_said(&self, i: &SectionItem) -> String {
-        let mut s = format!("{}: {}, {}", i.group.heading(), i.line, i.word.word());
+        let mut s = format!(
+            "{}: {}, {}",
+            self.group_of(i).heading(),
+            i.line,
+            i.word.word()
+        );
         if let Some(line) = self.row_line(i) {
             s.push_str(&format!(". {line}"));
         }
@@ -1902,7 +1920,7 @@ impl Section {
 
     /// The group's accessible name ("Make changes when an app asks, 4 items").
     pub fn group_said(&self, g: Group) -> String {
-        let n = self.items.iter().filter(|i| i.group == g).count();
+        let n = self.items.iter().filter(|i| self.group_of(i) == g).count();
         format!("{}, {n} item{}", g.heading(), if n == 1 { "" } else { "s" })
     }
 }
@@ -4353,7 +4371,8 @@ mod tests {
             d.set_checked("key.events", true);
             d.set_checked(NET, true);
             assert!(!d.items.iter().find(|i| i.raw == NET).unwrap().checked);
-            assert_eq!(d.count(), 0);
+            // Allow records the row as allowed, and counts it.
+            assert_eq!(d.count(), 1);
         }
     }
 
@@ -4365,12 +4384,27 @@ mod tests {
         let a = d.allowed();
         assert_eq!(a.chosen, [NET]);
         assert!(a.declined.is_empty());
-        // With a box that is left empty the button says "Allow none": nothing is allowed.
+        // With a box left empty the row is still recorded, so the button promises it: never
+        // "Allow none" while an information row is shown.
         let mut d = info_dialog(Held::Off, &[NET, "key.events"], &[]);
-        assert!(d.allow_none());
+        assert!(!d.allow_none());
+        assert_eq!(d.allow_label(), "Allow 1");
         let a = d.allowed();
-        assert!(a.chosen.is_empty());
-        assert_eq!(a.declined, [NET, "key.events"]);
+        assert_eq!(a.chosen, [NET]);
+        assert_eq!(a.declined, ["key.events"]);
+        // The mixed list: an information row and an unchecked AI-question box.
+        let d2 = info_dialog(Held::Off, &[NET, "ai.ask:x"], &[]);
+        assert_eq!(d2.allow_label(), "Allow 1");
+        let a = d2.allowed();
+        assert_eq!(
+            (a.chosen, a.declined),
+            (vec![NET.to_string()], vec!["ai.ask:x".to_string()])
+        );
+        // Without an information row the box left empty still reads "Allow none".
+        let d2 = info_dialog(Held::Off, &["key.events", "ai.ask:x"], &[]);
+        assert_eq!(d2.allow_label(), "Allow none");
+        let d2 = info_dialog(Held::Contained, &[NET], &[]);
+        assert_eq!(d2.allow_label(), "Allow none");
         // A counted item next to it: both go through.
         d.set_checked("key.events", true);
         d.items.iter_mut().for_each(|i| i.confirmed = true);
@@ -4480,6 +4514,13 @@ mod tests {
             .capability_line()
             .unwrap()
             .contains("connect to other computers"));
+        // With another item that has no switch, the old line stands.
+        let mut d = held_dialog(Held::Off, &[NET, "ui.window"]);
+        d.items.drain(..d.items.len() - 2);
+        d.items[0].info = true;
+        d.items[1].sensitive = false;
+        let line = d.turn_off_line().unwrap();
+        assert!(!line.contains("these"), "{line}");
         // A list with only an item that has no switch keeps its own line.
         let mut d = held_dialog(Held::Off, &["ui.window"]);
         d.items.drain(..d.items.len() - 1);

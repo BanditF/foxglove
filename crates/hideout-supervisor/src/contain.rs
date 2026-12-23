@@ -238,7 +238,7 @@ impl Held {
         }
     }
 
-    /// Whether the network item `raw` (`net.connect:` of one exact host and one fixed port, or
+    /// Whether the network item `raw` (`net.connect:` of one exact host and one fixed non-zero port, or
     /// `net.listen:`) is information, not a switch (#2062): the app runs as an ordinary
     /// program, which uses the network on its own whatever is chosen, and nothing was ever
     /// answered for it. `answered`: the app has a saved
@@ -253,8 +253,8 @@ impl Held {
                 // that keeps its box.
                 Ok(Capability::Kept(Permission::NetConnect {
                     host,
-                    port: Some(_),
-                })) => !host.contains('*'),
+                    port: Some(port),
+                })) => port != 0 && !host.contains('*'),
                 Ok(Capability::Kept(Permission::NetListenUdp(_) | Permission::NetListenTcp(_))) => {
                     true
                 }
@@ -412,6 +412,7 @@ mod tests {
             "net.connect:*.example.com:*",
             "net.connect:*.example.com:443",
             "net.connect:example.com:*",
+            "net.connect:example.com:0",
             "net.connect:example.com",
         ] {
             for h in [Held::Off, Held::Outside] {

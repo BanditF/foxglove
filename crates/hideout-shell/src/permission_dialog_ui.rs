@@ -1190,7 +1190,7 @@ pub fn section_ui(
             .default_open(open)
             .show(ui, |ui| {
                 for g in Group::ALL {
-                    let items: Vec<_> = s.items.iter().filter(|i| i.group == g).collect();
+                    let items: Vec<_> = s.items.iter().filter(|i| s.group_of(i) == g).collect();
                     if items.is_empty() {
                         continue;
                     }

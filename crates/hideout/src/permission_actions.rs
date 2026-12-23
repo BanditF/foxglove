@@ -762,13 +762,6 @@ fn asked_pending(v: &View) -> Vec<&hideout_registry::permission::Item> {
     items
 }
 
-/// Whether the dialog shows the asked item `raw` as information, with no box (#2062): a network
-/// item nobody answered, for an app that runs as an ordinary program (`held`: as it runs now).
-fn shown_as_info(v: &View, held: Held, raw: &str) -> bool {
-    let kept = v.listing.items.iter().any(|i| i.raw == raw && i.kept);
-    held.network_info(raw, answered(v, raw, kept))
-}
-
 /// Whether the app has a saved answer that keeps the switch of the network item `raw` (#2062):
 /// one for the item itself, or any saved network answer at all (a decline survives an update
 /// that words the address another way, and the item may be the same one). `kept`: the item is
@@ -780,15 +773,15 @@ fn answered(v: &View, raw: &str, kept: bool) -> bool {
         || v.granted.iter().any(|g| g.raw == raw || net(&g.raw))
 }
 
-/// The app's list can be allowed and has no box at all (#1534, #2062). `held`: how the app runs.
-fn nothing_to_switch(v: &View, held: Held) -> bool {
+/// The app's list can be allowed and has no box at all (#1534).
+fn nothing_to_switch(v: &View) -> bool {
     let mut asked = v
         .listing
         .items
         .iter()
         .filter(|i| i.state == ItemState::Asked)
         .peekable();
-    asked.peek().is_some() && asked.all(|i| !has_switch(&i.raw) || shown_as_info(v, held, &i.raw))
+    asked.peek().is_some() && asked.all(|i| !has_switch(&i.raw))
 }
 
 /// Whether the newest program change the grant kept was a dev-folder rebuild (rebuild R6): the
@@ -896,14 +889,6 @@ struct Entry {
     contains: bool,
     /// How the app ran when the view was read (#1534).
     runs: RunMode,
-}
-
-impl Entry {
-    /// How the app runs by the setting and what it is allowed alone (#1529, #2062): how it
-    /// happens to run now never makes a network item information.
-    fn held(&self) -> Held {
-        Held::of(self.contains, &granted_raws(&self.view))
-    }
 }
 
 /// The dialog, header lines and Permissions sections of the Modules page.
@@ -1963,7 +1948,7 @@ impl PermUi {
                 &e.view.listing.name,
                 Some((q.items.len(), "")),
             );
-            if nothing_to_switch(&e.view, e.held()) {
+            if nothing_to_switch(&e.view) {
                 h.body = QUEUED_NO_SWITCH_BODY.into();
             }
             match perm_header_ui(ui, t, &h) {
@@ -2037,8 +2022,7 @@ impl PermUi {
                 let cli = if matches!(k, HeaderKind::More | HeaderKind::MoreBuild) {
                     let all = asked_pending(&e.view);
                     let mut p = all.clone();
-                    let held = e.held();
-                    p.retain(|i| has_switch(&i.raw) && !shown_as_info(&e.view, held, &i.raw));
+                    p.retain(|i| has_switch(&i.raw));
                     if p.is_empty() {
                         let body = if k == HeaderKind::More {
                             update_no_switch_body

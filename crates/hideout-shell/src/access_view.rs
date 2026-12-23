@@ -197,7 +197,8 @@ pub struct AccessRow {
     pub open: Option<Open>,
     /// For a live stream: what it carries.
     pub stream: Option<Stream>,
-    /// A network item shown as information (#2062): "No switch", no button.
+    /// A network item shown as information (#2062): it keeps its word ("Waits for your OK") and
+    /// its Change… button, with the information line under it.
     pub info: bool,
 }
 

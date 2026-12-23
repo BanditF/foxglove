@@ -711,8 +711,9 @@ stops.
 A connection to one named host and port that you have never answered shows, for an app that
 runs as an ordinary program, as plain information with no box: "Uses the network. Hideout doesn't
 limit a program's own network use. Allow also lets it connect here through Hideout; you can turn
-that off later in Apps." Allow records it as allowed, and in Apps it has a switch. If you turned a
-network connection off before, every network item of that app keeps its box, and so does any
+that off later in Apps." Allow records it as allowed (it counts in "Allow N", so the button never says "Allow none" while
+such a row is shown), and in Apps it has a switch. If you turned a
+network connection off or on before, every network item of that app keeps its box, and so does any
 wide ask (a host such as \*.example.com, or any port).
 
 If an update puts the app in a new folder, or

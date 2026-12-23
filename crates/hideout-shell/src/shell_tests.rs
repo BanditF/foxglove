@@ -7964,7 +7964,7 @@ fn a_network_item_never_answered_reads_the_information_line_on_both_pages() {
     assert_eq!(
         s.row_said(info),
         format!(
-            "Sensitive: Connect to api.example.com on port 443, {}. {NETWORK_INFO}",
+            "Make changes when an app asks: Connect to api.example.com on port 443, {}. {NETWORK_INFO}",
             ItemWord::Waits.word()
         )
     );
@@ -8017,11 +8017,12 @@ fn a_network_item_never_answered_reads_the_information_line_on_both_pages() {
     );
 }
 
-/// #2062, for review (`HIDEOUT_REVIEW_DIR`, files `ux-2062-now-*.png` and
-/// `ux-2062-proposed-*.png`): the permission dialog, an app's Permissions section and the Access
-/// page, both themes. "now" is how a waiting network item reads today (a box, "I understand",
-/// "Not limited"); "proposed" is the information row, with a saved-decline row that keeps its
-/// switch next to it. Drawn off-screen: no window.
+/// #2062, for review (`HIDEOUT_REVIEW_DIR`, files `ux-2062-now-*.png`, `ux-2062-proposed-*.png`
+/// and `ux-2062-saved-decline-*.png`): the permission dialog, an app's Permissions section and
+/// the Access page, both themes. "now" is how a waiting network item reads today (a box, "I
+/// understand", "Not limited"); "proposed" is the information row next to boxes that are not
+/// network items; "saved-decline" is an app with a saved network answer, where every network row
+/// is a box. Only states the code can produce. Drawn off-screen: no window.
 #[test]
 fn renders_the_network_information_surfaces_for_review() {
     use crate::access_view::{access_ui, group};
@@ -8030,40 +8031,80 @@ fn renders_the_network_information_surfaces_for_review() {
     use hideout_supervisor::contain::Held;
     const NEW: &str = "net.connect:api.anthropic.com:443";
     const SAVED: &str = "net.connect:127.0.0.1:4455";
-    for proposed in [false, true] {
-        let tag = if proposed { "proposed" } else { "now" };
+    let line = |raw: &str| match raw {
+        NEW => "Connect to api.anthropic.com on port 443",
+        SAVED => "Connect to 127.0.0.1 on port 4455",
+        "audio.inputs.mute" => "Mute your microphone",
+        _ => "Read and write your files",
+    };
+    // (tag, rows as the section shows them, information rows on, any saved network answer)
+    type Rows = [(&'static str, ItemWord); 3];
+    let cases: [(&str, Rows, bool, bool); 3] = [
+        (
+            "now",
+            [
+                (NEW, ItemWord::Waits),
+                ("audio.inputs.mute", ItemWord::Allowed),
+                ("files", ItemWord::Allowed),
+            ],
+            false,
+            false,
+        ),
+        (
+            "proposed",
+            [
+                (NEW, ItemWord::Waits),
+                ("audio.inputs.mute", ItemWord::Allowed),
+                ("files", ItemWord::Allowed),
+            ],
+            true,
+            false,
+        ),
+        (
+            "saved-decline",
+            [
+                (NEW, ItemWord::Off),
+                (SAVED, ItemWord::Off),
+                ("files", ItemWord::Allowed),
+            ],
+            true,
+            true,
+        ),
+    ];
+    for (tag, rows, info_on, saved) in cases {
         for (dark, theme, mode) in [
             (true, ThemeChoice::Dark, "dark"),
             (false, ThemeChoice::Light, "light"),
         ] {
             let t = crate::theme::tokens(dark);
-            // The dialog.
-            let it = |raw: &str, line: &str| ListItem {
-                stream: None,
-                raw: raw.into(),
-                line: line.into(),
-                group: Group::Sensitive,
-                allowable: true,
-                sensitive: true,
-                reason: None,
-                checked: false,
-                confirmed: false,
-                new: raw == NEW,
-                before: false,
-                asked: false,
-                kept: false,
-                info: false,
-            };
+            // The dialog: what is still unanswered, as boxes or as the information row.
+            let net = |raw: &str| raw.starts_with("net.");
             let mut d = keep_test_dialog(0, None);
             d.name = "Workbench".into();
             d.reach.held = Held::Off;
-            let mut a = it(NEW, "Connect to api.anthropic.com on port 443");
-            a.info = proposed && Held::Off.network_info(NEW, false);
-            d.items = vec![
-                a,
-                it(SAVED, "Connect to 127.0.0.1 on port 4455"),
-                it("files", "Read and write your files"),
-            ];
+            d.items = rows
+                .iter()
+                .map(|(raw, _)| ListItem {
+                    stream: None,
+                    raw: (*raw).into(),
+                    line: line(raw).into(),
+                    group: if net(raw) {
+                        Group::Sensitive
+                    } else {
+                        Group::MakeChanges
+                    },
+                    allowable: true,
+                    sensitive: net(raw),
+                    reason: None,
+                    checked: false,
+                    confirmed: false,
+                    new: *raw == NEW && !saved,
+                    before: false,
+                    asked: false,
+                    kept: false,
+                    info: info_on && Held::Off.network_info(raw, saved),
+                })
+                .collect();
             let Some(run) = short_run(&mut d, dark, 1.0, (760, 1000), vec![Vec::new(); 6]) else {
                 eprintln!("no system font; render test skipped");
                 return;
@@ -8076,30 +8117,24 @@ fn renders_the_network_information_surfaces_for_review() {
             );
 
             // The app's Permissions section and the Access page.
-            let rows = [
-                (
-                    NEW,
-                    "Connect to api.anthropic.com on port 443",
-                    Group::Sensitive,
-                    ItemWord::Waits,
-                ),
-                (
-                    SAVED,
-                    "Connect to 127.0.0.1 on port 4455",
-                    Group::Sensitive,
-                    ItemWord::Off,
-                ),
-                (
-                    "files",
-                    "Read and write your files",
-                    Group::MakeChanges,
-                    ItemWord::Allowed,
-                ),
-            ];
-            let mut s = alpha_section(&rows, Held::Off);
+            let section_rows: Vec<_> = rows
+                .iter()
+                .map(|(raw, word)| {
+                    let group = if net(raw) {
+                        Group::Sensitive
+                    } else {
+                        Group::MakeChanges
+                    };
+                    (*raw, line(raw), group, *word)
+                })
+                .collect();
+            let mut s = alpha_section(&section_rows, Held::Off);
             s.name = "Workbench".into();
-            s.items[0].answered = !proposed;
-            let Some(rgba) = rasterise_in(theme, 900, 620, Vec::new(), |c| {
+            s.info_held = if info_on { Held::Off } else { Held::Unsaid };
+            for i in &mut s.items {
+                i.answered = saved;
+            }
+            let Some(rgba) = rasterise_in(theme, 900, 520, Vec::new(), |c| {
                 egui::CentralPanel::default().show(c, |ui| {
                     section_ui(ui, &t, &s, true);
                 });
@@ -8107,7 +8142,7 @@ fn renders_the_network_information_surfaces_for_review() {
                 eprintln!("no system font; render test skipped");
                 return;
             };
-            save_png(&format!("ux-2062-{tag}-section-{mode}.png"), 900, 620, rgba);
+            save_png(&format!("ux-2062-{tag}-section-{mode}.png"), 900, 520, rgba);
             let groups = group(&[s]);
             if let Some(rgba) = rasterise_in(theme, 900, 700, Vec::new(), |c| {
                 egui::CentralPanel::default().show(c, |ui| {

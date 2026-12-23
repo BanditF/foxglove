@@ -4357,3 +4357,42 @@ fn the_other_network_rows_keep_their_switch() {
     s.run_as(hideout_supervisor::instances::RunMode::Contained);
     assert!(s.info(row(&s, NET)));
 }
+
+/// #2062: an update (or a new build) that asks only for a network item nobody answered still
+/// gets the ordinary header: Allow records the item and it has a switch afterwards, so the
+/// header never says there is nothing to turn on or off for it.
+#[test]
+fn a_header_for_a_network_info_item_never_says_there_is_nothing_to_switch() {
+    for (tag, build) in [("net-hdr-update", false), ("net-hdr-build", true)] {
+        let mut f = updated_with_more(tag, &[NET]);
+        let e = &mut f.ui.entries[0];
+        e.enabled = true;
+        if build {
+            e.view
+                .bound
+                .as_mut()
+                .unwrap()
+                .attested
+                .last_mut()
+                .unwrap()
+                .by = hideout_registry::dev_folder::DEV_ATTESTED_BY.into();
+        }
+        let want = if build {
+            HeaderKind::MoreBuild
+        } else {
+            HeaderKind::More
+        };
+        assert_eq!(header_kind(&e.view, true, true), Some(want), "{tag}");
+        let drawn = drawn_top(&mut f);
+        assert!(
+            drawn.iter().any(|l| l.contains("Vulpes")),
+            "{tag}: header drawn: {drawn:?}"
+        );
+        assert!(
+            !drawn
+                .iter()
+                .any(|l| l.contains("nothing to turn on or off")),
+            "{tag}: {drawn:?}"
+        );
+    }
+}
