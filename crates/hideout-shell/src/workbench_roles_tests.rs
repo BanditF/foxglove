@@ -101,7 +101,11 @@ fn the_choice_and_its_note_are_on_screen_and_the_busy_words_are_whole() {
     assert!(!b.says("one of these at a time"));
     let b = shown("conv_quick_header", TALL);
     assert!(b.says("Model: acme/quick-mini"), "{:?}", b.said());
-    assert!(!b.says("Memory"), "no Memory choice: {:?}", b.said());
+    assert!(
+        !b.says("Context size"),
+        "no Context size choice: {:?}",
+        b.said()
+    );
 }
 
 fn draw_narrow(name: &str, b: &mut Bench) -> bool {
