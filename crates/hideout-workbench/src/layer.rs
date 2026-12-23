@@ -744,6 +744,25 @@ impl Chat {
             && n.parent.is_some_and(|p| !self.confirmed(p))
     }
 
+    /// (#2167) A read-only page whose last message is a reply that the newer file never marks as
+    /// ended: its user message was sent and has no `provider_confirmed` record. The reply may
+    /// still be written by a newer Hideout, or it was cut with no end saved. None for a finished
+    /// reply, for a message with no sent record (copied history, or nothing known), for a page
+    /// that ends on the user's message, and for anything not read-only.
+    pub fn unended_reply(&self) -> Option<NodeId> {
+        let ro = self.ro.as_ref()?;
+        let g = ro.graph();
+        let last = *self.path().last()?;
+        let n = g.get(last)?;
+        let user = n.parent?;
+        let user_is_user = g.get(user).is_some_and(|u| u.role == Role::User);
+        (n.role == Role::Assistant
+            && user_is_user
+            && !self.is_history(last)
+            && ro.unconfirmed_turns()?.contains(&user))
+        .then_some(last)
+    }
+
     /// (L3e e2) Whether `node` was copied in from the original: history, not something this
     /// conversation said.
     pub fn is_history(&self, node: NodeId) -> bool {

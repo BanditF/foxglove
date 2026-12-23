@@ -1271,3 +1271,95 @@ fn a_corrupt_page_says_parts_this_version_cant_show_not_close_it_and_restart() {
     assert_eq!(text_of(find(&t, "wb-newer-cant").unwrap()), lw::PAGE_CANT);
     assert_ne!(lw::PAGE_CANT, lw::UNREADABLE_NOW);
 }
+
+// ---------------------------------------------------------------------------------------------
+// #2167 item 1: a reply the newer file never marks as ended.
+
+/// Conversations for the unended-reply line: f (reply, sent, never confirmed), g (reply, sent and
+/// confirmed), h (user message sent, no reply), i (like f, with a kept cut), k (reply, no sent
+/// record at all), m (two turns: the first confirmed, the second not).
+fn unended_sql() -> String {
+    let (f, g, h, i, k, m) = (cid(6), cid(7), cid(8), cid(10), cid(11), cid(12));
+    format!(
+        "INSERT INTO conversations VALUES ('{f}', 'standard'), ('{g}', 'standard'),
+             ('{h}', 'standard'), ('{i}', 'standard'), ('{k}', 'standard'), ('{m}', 'standard');
+         INSERT INTO conv_meta (conversation_id, title, folder, model, created_at, updated_at) VALUES
+             ('{f}', 'Unended', NULL, 'Qwen 27B', 60, 80),
+             ('{g}', 'Finished', NULL, 'Qwen 27B', 61, 79),
+             ('{h}', 'Asked', NULL, 'Qwen 27B', 62, 78),
+             ('{i}', 'Cut and unended', NULL, 'Qwen 27B' || char(31) || char(31) || '0:off', 63, 77),
+             ('{k}', 'No record', NULL, 'Qwen 27B', 64, 76),
+             ('{m}', 'Two turns', NULL, 'Qwen 27B', 65, 75);
+         INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body) VALUES
+             ('{f}', 'node', 0, NULL, 'user', 'q f'), ('{f}', 'node', 1, 0, 'assistant', 'part f'),
+             ('{g}', 'node', 0, NULL, 'user', 'q g'), ('{g}', 'node', 1, 0, 'assistant', 'whole g'),
+             ('{h}', 'node', 0, NULL, 'user', 'q h'),
+             ('{i}', 'node', 0, NULL, 'user', 'q i'), ('{i}', 'node', 1, 0, 'assistant', 'part i'),
+             ('{k}', 'node', 0, NULL, 'user', 'q k'), ('{k}', 'node', 1, 0, 'assistant', 'part k'),
+             ('{m}', 'node', 0, NULL, 'user', 'q m0'), ('{m}', 'node', 1, 0, 'assistant', 'a m0'),
+             ('{m}', 'node', 2, 1, 'user', 'q m1'), ('{m}', 'node', 3, 2, 'assistant', 'part m1');
+         INSERT INTO sent_turns (seq, conversation_id, turn_node, record_version) VALUES
+             (101, '{f}', 0, 1), (102, '{g}', 0, 1), (103, '{h}', 0, 1), (104, '{i}', 0, 1),
+             (105, '{m}', 0, 1), (106, '{m}', 2, 1);
+         INSERT INTO sent_delivery (sent_seq, delivery) VALUES
+             (101, 'hub_sent'), (102, 'hub_sent'), (102, 'provider_confirmed'),
+             (103, 'hub_sent'), (104, 'hub_sent'),
+             (105, 'hub_sent'), (105, 'provider_confirmed'), (106, 'hub_sent');"
+    )
+}
+
+#[test]
+fn a_reply_the_newer_file_never_ended_says_a_newer_hideout_may_still_be_writing_it() {
+    let w = world("unended", true);
+    let orig = entry(&w, 1, "Hello");
+    legacy(&w, std::slice::from_ref(&orig));
+    build(&w, &orig.id, &unended_sql());
+    let before = snap(&w.layer_dir());
+    let mut a = app(&w);
+    assert_eq!(a.layer().health(), Health::ReadOnly);
+
+    assert_eq!(
+        lw::UNENDED_RO,
+        "A newer Hideout may still be writing this reply."
+    );
+    // Unended tail: the line, once, under the reply, attention, not live, no Retry.
+    let t = page(&mut a, &cid(6));
+    assert_unique_ids(&t);
+    assert_words(&t, true);
+    assert_eq!(text_of(find(&t, "t0-unended").unwrap()), lw::UNENDED_RO);
+    assert_eq!(tone_of(&t, "t0-unended"), "attention");
+    assert!(find(&t, "t0-unended").unwrap()["props"]
+        .get("live")
+        .is_none_or(|v| v == &json!(false)));
+    assert_eq!(ids_with(&t, "unended"), ["t0-unended", "t0-unended-box"]);
+    assert!(ids_with(&t, "incomplete").is_empty());
+    assert!(ids_with(&t, "retry").is_empty());
+    assert!(find(&t, "wb-composer").unwrap()["props"]
+        .get("send")
+        .is_none());
+
+    // A finished conversation, in the file and in the base fixture: no line.
+    for n in [7u8, 1, 2] {
+        let t = page(&mut a, &cid(n));
+        assert!(ids_with(&t, "unended").is_empty(), "{n}");
+        assert!(ids_with(&t, "incomplete").is_empty(), "{n}");
+    }
+    // A reply with no sent record at all is not known to be unended: no line.
+    assert!(ids_with(&page(&mut a, &cid(11)), "unended").is_empty());
+    // The user's message with no reply keeps its own line, and only that one.
+    let t = page(&mut a, &cid(8));
+    assert_eq!(text_of(find(&t, "t0-incomplete").unwrap()), lw::NO_REPLY_RO);
+    assert!(ids_with(&t, "unended").is_empty());
+    // A reply with a kept cut keeps the cut line, and never gets a second one.
+    let t = page(&mut a, &cid(10));
+    assert_eq!(text_of(find(&t, "t0-incomplete").unwrap()), lw::CUT_OFF_RO);
+    assert!(ids_with(&t, "unended").is_empty());
+    // Two turns: only the last one's line, under the last message.
+    let t = page(&mut a, &cid(12));
+    assert_unique_ids(&t);
+    assert_eq!(ids_with(&t, "unended"), ["t1-unended", "t1-unended-box"]);
+
+    drop(a);
+    same_but_shm(&before, &snap(&w.layer_dir()));
+    assert_eq!(before, snap(&w.layer_dir()), "no byte, no time, no file");
+}

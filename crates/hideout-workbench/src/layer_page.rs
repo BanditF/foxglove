@@ -82,6 +82,8 @@ pub mod words {
     /// newer Hideout may still be answering, or it may have failed).
     pub const NO_REPLY_RO: &str =
         "This message has no reply here yet. If it stays that way, update Hideout to ask again.";
+    /// (#2167) The last message is a reply the newer file never marks as ended.
+    pub const UNENDED_RO: &str = "A newer Hideout may still be writing this reply.";
     pub const RESTART_RO: &str = "Hideout closed before this reply finished. The part above is kept and nothing was sent again.";
     pub const RESTART_EMPTY_RO: &str =
         "Hideout closed before this reply finished. Nothing was sent again.";
@@ -1009,6 +1011,18 @@ pub fn tree(v: &View) -> Value {
                 "attention",
             )],
         ));
+    } else if c.unended_reply().is_some() {
+        // Read from a newer file: the last reply has no end saved (still being written, or cut
+        // with no end kept). One line, under the last message, not live; no Retry.
+        let p = format!("t{turn}");
+        kids.push(with_children(
+            node("column", format!("{p}-unended-box"), json!({})),
+            vec![toned(
+                format!("{p}-unended"),
+                words::UNENDED_RO,
+                "attention",
+            )],
+        ));
     } else if c.open_turn().is_some() {
         let p = format!("t{turn}");
         let part = path
@@ -1326,6 +1340,7 @@ mod tests {
             SWITCH_NOTE_BROKEN,
             LEFT_OUT_LINKS,
             NO_REPLY_RO,
+            UNENDED_RO,
             RESTART_RO,
             RESTART_EMPTY_RO,
         ] {
@@ -1741,6 +1756,11 @@ mod tests {
             "This message has no reply here yet. If it stays that way, update Hideout to ask again."
         );
         assert!(words::NO_REPLY_RO.len() <= 100);
+        assert_eq!(
+            words::UNENDED_RO,
+            "A newer Hideout may still be writing this reply."
+        );
+        assert!(words::UNENDED_RO.len() <= 100 && !words::UNENDED_RO.contains("Retry"));
         assert_eq!(words::REFUSE_COPY.len(), 52);
         assert!(!words::REFUSE_COPY.contains("Saved by"));
         // A copy press that is refused with words for a conversation page says "newer Hideout".
