@@ -10,7 +10,22 @@ use std::path::{Path, PathBuf};
 /// The database file's name inside the caller's directory.
 pub const DB_FILE: &str = "conversations.sqlite3";
 /// The schema version this build writes and understands.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
+/// The oldest schema whose builds may read a file this build wrote (#2151 item 5). A file whose
+/// floor is above [`SCHEMA_VERSION`] is refused as newer even when its version is not. Builds
+/// before v6 do not know the column and ignore it.
+pub const READ_FLOOR: i64 = 6;
+/// The read floor each schema version writes (`None` before the column existed). Every migration
+/// must add a row here, so each decides its floor; the table test fails until it does.
+#[cfg(test)]
+const READ_FLOORS: [(i64, Option<i64>); 6] = [
+    (1, None),
+    (2, None),
+    (3, None),
+    (4, None),
+    (5, None),
+    (6, Some(READ_FLOOR)),
+];
 
 /// Migration 1 -> 2 (L1): conversation tables. Additive only; events and sent records are
 /// append-only (triggers refuse UPDATE and DELETE; `wipe` removes the files instead).
@@ -193,6 +208,9 @@ CREATE TRIGGER imports_not_tombstoned BEFORE INSERT ON imports
     WHEN EXISTS (SELECT 1 FROM tombstones WHERE conversation_id = NEW.conversation_id)
     BEGIN SELECT RAISE(ABORT, 'conversation was deleted'); END;
 ";
+/// Migration 5 -> 6 (#2151 item 5): the read floor. Additive only: one nullable column, filled in
+/// the same transaction (by `open`) with [`READ_FLOOR`].
+const MIGRATION_V6: &str = "ALTER TABLE schema_version ADD COLUMN read_floor INTEGER;";
 /// Sidecar suffixes SQLite may leave beside the database (WAL mode and rollback journal).
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
@@ -326,14 +344,113 @@ fn read_version(conn: &Connection) -> Result<Option<i64>, StoreError> {
     }
 }
 
-fn refuse_newer(found: Option<i64>) -> Result<(), StoreError> {
-    match found {
-        Some(v) if v > SCHEMA_VERSION => Err(StoreError::NewerSchema {
-            found: v,
-            supported: SCHEMA_VERSION,
-        }),
-        _ => Ok(()),
+/// The read floor the file records, `None` when the column (v6) or the row is not there.
+fn read_floor(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    let has_col: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('schema_version') WHERE name = 'read_floor')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_col {
+        return Ok(None);
     }
+    Ok(conn
+        .query_row(
+            "SELECT read_floor FROM schema_version WHERE id = 1",
+            [],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The version and floor the file records (see [`read_version`], [`read_floor`]).
+fn read_state(conn: &Connection) -> Result<(Option<i64>, Option<i64>), StoreError> {
+    let v = read_version(conn)?;
+    let f = if v.is_some() { read_floor(conn)? } else { None };
+    Ok((v, f))
+}
+
+fn refuse_newer(state: (Option<i64>, Option<i64>)) -> Result<(), StoreError> {
+    let (found, floor) = state;
+    let newest = found.unwrap_or(0).max(floor.unwrap_or(0));
+    if newest > SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema {
+            found: newest,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+/// `file:` URI for a path with the characters SQLite reads as URI syntax escaped.
+fn sqlite_uri(path: &Path, query: &str) -> String {
+    let mut p = path.to_string_lossy().replace('\\', "/");
+    if !p.starts_with('/') {
+        p.insert(0, '/');
+    }
+    let mut out = String::from("file://");
+    for ch in p.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3f"),
+            ' ' => out.push_str("%20"),
+            c => out.push(c),
+        }
+    }
+    out.push('?');
+    out.push_str(query);
+    out
+}
+
+fn file_len(p: &Path) -> Option<u64> {
+    fs::metadata(p).ok().map(|m| m.len())
+}
+
+fn sidecar(base: &Path, suffix: &str) -> PathBuf {
+    let mut p = base.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Look at the file's version and floor without ever opening it read-write (so no recovery, no
+/// checkpoint, no deleted `-wal`, no migration can happen). `Ok((None, None))` for a missing or
+/// empty file. A clean file (no `-wal` data, no `-journal`) is read `immutable=1`: SQLite takes no
+/// lock and creates no sidecar. A file with an unfinished `-wal` is read `mode=ro`, so the log's
+/// commits are seen; SQLite may rebuild its `-shm` index, but the main file and the log are not
+/// written (a read-only connection never checkpoints or removes the log).
+fn peek_state(file: &Path) -> Result<(Option<i64>, Option<i64>), StoreError> {
+    if file_len(file).unwrap_or(0) == 0 {
+        return Ok((None, None));
+    }
+    let wal = sidecar(file, "-wal");
+    let journal = sidecar(file, "-journal");
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let clean = file_len(&wal).unwrap_or(0) == 0 && file_len(&journal).unwrap_or(0) == 0;
+    if clean {
+        let stamp = fs::metadata(file)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
+        let conn = Connection::open_with_flags(sqlite_uri(file, "immutable=1"), flags)?;
+        let state = read_state(&conn);
+        drop(conn);
+        // A writer may have started meanwhile: only trust the immutable read if nothing moved.
+        let still_clean = file_len(&wal).unwrap_or(0) == 0
+            && file_len(&journal).unwrap_or(0) == 0
+            && fs::metadata(file)
+                .ok()
+                .map(|m| (m.len(), m.modified().ok()))
+                == stamp;
+        if still_clean {
+            return state;
+        }
+    }
+    let conn = Connection::open_with_flags(sqlite_uri(file, "mode=ro"), flags)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    read_state(&conn)
 }
 
 impl Store {
@@ -343,9 +460,13 @@ impl Store {
     /// the table is created and filled in one immediate transaction (a concurrent open waits).
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
         fs::create_dir_all(dir)?;
-        let conn = Connection::open(dir.join(DB_FILE))?;
+        let file = dir.join(DB_FILE);
+        // Never open a file read-write before its version is known: a newer file (or one left
+        // with an unfinished log) must not be recovered, checkpointed or migrated by us.
+        refuse_newer(peek_state(&file)?)?;
+        let conn = Connection::open(&file)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        refuse_newer(read_version(&conn)?)?;
+        refuse_newer(read_state(&conn)?)?;
         ensure_wal(&conn)?;
         // Per connection, so each is set on every open. synchronous stays at SQLite's default
         // (FULL), which is durable; WAL plus FULL fsyncs each commit. secure_delete zeroes
@@ -359,8 +480,9 @@ impl Store {
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
         // Re-read inside the lock: another process may have created or upgraded it meanwhile.
-        let found = read_version(&tx)?;
-        refuse_newer(found)?;
+        let state = read_state(&tx)?;
+        refuse_newer(state)?;
+        let found = state.0;
         let mut version = found.unwrap_or(0);
         if version < 1 {
             tx.execute_batch(
@@ -390,6 +512,13 @@ impl Store {
         if version < 5 {
             tx.execute_batch(MIGRATION_V5)?;
             tx.execute("UPDATE schema_version SET version = 5 WHERE id = 1", [])?;
+        }
+        if version < 6 {
+            tx.execute_batch(MIGRATION_V6)?;
+            tx.execute(
+                "UPDATE schema_version SET version = 6, read_floor = ?1 WHERE id = 1",
+                [READ_FLOOR],
+            )?;
         }
         tx.commit()?;
         let store = Store {
@@ -886,6 +1015,294 @@ mod tests {
             .unwrap();
         assert_eq!(n, 0);
         drop(ro);
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file a newer build left after a crash: version `version` (and `floor`, when given) in the
+    /// main file, then more rows that live only in an unfinished `-wal`. The files are copied while
+    /// the writer still holds the database open, so the copy has a hot log and nothing folded it
+    /// into the main file.
+    fn newer_file_with_hot_wal(name: &str, version: i64, floor: Option<i64>) -> PathBuf {
+        let src = scratch(&format!("{name}-src"));
+        let dir = scratch(name);
+        let s = Store::open(&src).unwrap();
+        s.connection()
+            .execute("UPDATE schema_version SET version = ?1", [version])
+            .unwrap();
+        if let Some(f) = floor {
+            s.connection()
+                .execute("UPDATE schema_version SET read_floor = ?1", [f])
+                .unwrap();
+        }
+        s.checkpoint_for_test();
+        s.connection()
+            .query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))
+            .unwrap();
+        s.connection()
+            .execute_batch(
+                "INSERT INTO conversations VALUES ('later', 'standard');
+                 INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                     VALUES ('later', 'node', 0, NULL, 'user', 'zq-hot-wal-marker');",
+            )
+            .unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            fs::copy(
+                src.join(format!("{DB_FILE}{suffix}")),
+                dir.join(format!("{DB_FILE}{suffix}")),
+            )
+            .unwrap();
+        }
+        drop(s);
+        let _ = wipe_files(&src);
+        let _ = fs::remove_dir_all(&src);
+        dir
+    }
+
+    /// Every file in the directory with its bytes, by name.
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        names(dir)
+            .into_iter()
+            .map(|n| {
+                let b = fs::read(dir.join(&n)).unwrap();
+                (n, b)
+            })
+            .collect()
+    }
+
+    fn bytes_of<'a>(snap: &'a [(String, Vec<u8>)], suffix: &str) -> &'a [u8] {
+        let want = format!("{DB_FILE}{suffix}");
+        &snap.iter().find(|(n, _)| *n == want).unwrap().1
+    }
+
+    #[test]
+    fn refused_open_with_hot_wal_changes_no_byte() {
+        let dir = newer_file_with_hot_wal("newer-hot-wal", 99, None);
+        let before = snapshot(&dir);
+        // Positive control: the log has the unfinished rows, the main file does not.
+        assert!(bytes_of(&before, "-wal").len() > 4096);
+        assert!(contains(bytes_of(&before, "-wal"), b"zq-hot-wal-marker"));
+        assert!(!contains(bytes_of(&before, ""), b"zq-hot-wal-marker"));
+        match Store::open(&dir) {
+            Err(StoreError::NewerSchema {
+                found: 99,
+                supported,
+            }) => {
+                assert_eq!(supported, SCHEMA_VERSION)
+            }
+            other => panic!("expected NewerSchema, got {:?}", other.map(|_| ())),
+        }
+        let after = snapshot(&dir);
+        assert_eq!(
+            before.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            after.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            "a file was created or deleted"
+        );
+        assert!(
+            bytes_of(&before, "") == bytes_of(&after, ""),
+            "main file changed"
+        );
+        assert!(
+            bytes_of(&before, "-wal") == bytes_of(&after, "-wal"),
+            "-wal changed"
+        );
+        // SQLite may rebuild its wal-index (-shm: page numbers and checksums, no text) to read
+        // the log; it must hold no message text.
+        assert!(!contains(bytes_of(&after, "-shm"), b"zq-hot-wal-marker"));
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refused_open_of_a_clean_file_creates_no_sidecar() {
+        let dir = scratch("newer-clean");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute("UPDATE schema_version SET version = 99", [])
+            .unwrap();
+        s.checkpoint_for_test();
+        drop(s);
+        // The last connection removed the sidecars; keep only the main file.
+        assert_eq!(names(&dir), vec![DB_FILE.to_string()]);
+        let before = snapshot(&dir);
+        assert!(matches!(
+            Store::open(&dir),
+            Err(StoreError::NewerSchema { found: 99, .. })
+        ));
+        assert!(before == snapshot(&dir));
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_with_space_hash_and_percent_opens_read_only() {
+        let base = scratch("newer-odd-path");
+        let dir = base.join("a b#c%d");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute("UPDATE schema_version SET version = 99", [])
+            .unwrap();
+        s.checkpoint_for_test();
+        drop(s);
+        assert!(matches!(
+            Store::open(&dir),
+            Err(StoreError::NewerSchema { found: 99, .. })
+        ));
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_uri_escapes_what_sqlite_reads_as_syntax() {
+        let u = sqlite_uri(Path::new("C:\\x y\\a#b%c?d\\f.db"), "mode=ro");
+        assert_eq!(u, "file:///C:/x%20y/a%23b%25c%3fd/f.db?mode=ro");
+        assert_eq!(
+            sqlite_uri(Path::new("/tmp/a b"), "immutable=1"),
+            "file:///tmp/a%20b?immutable=1"
+        );
+    }
+
+    #[test]
+    fn a_missing_short_or_garbage_file_behaves_as_before() {
+        // Missing: a new store is made. Garbage: the SQLite error, file untouched.
+        let dir = scratch("garbage");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(DB_FILE),
+            b"this is not a database at all, just some text",
+        )
+        .unwrap();
+        let before = snapshot(&dir);
+        assert!(matches!(Store::open(&dir), Err(StoreError::Sqlite(_))));
+        assert!(before == snapshot(&dir));
+        fs::write(dir.join(DB_FILE), b"").unwrap();
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_floor_decided_for_every_version() {
+        // Every schema version has a decided floor (None before the column existed), the table is
+        // contiguous, and this build writes the floor its own row says.
+        assert_eq!(READ_FLOORS.len() as i64, SCHEMA_VERSION);
+        for (i, (v, floor)) in READ_FLOORS.iter().enumerate() {
+            assert_eq!(*v, i as i64 + 1);
+            if let Some(f) = floor {
+                assert!(*f <= *v && *f >= 1, "floor {f} of version {v}");
+            }
+        }
+        assert_eq!(READ_FLOORS[SCHEMA_VERSION as usize - 1].1, Some(READ_FLOOR));
+        assert!(READ_FLOORS[..5].iter().all(|(_, f)| f.is_none()));
+    }
+
+    #[test]
+    fn v5_to_v6_adds_the_floor_and_keeps_every_row() {
+        let dir = scratch("v5-to-v6");
+        fs::create_dir_all(&dir).unwrap();
+        {
+            let c = Connection::open(dir.join(DB_FILE)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+                 INSERT INTO schema_version VALUES (1, 2);",
+            )
+            .unwrap();
+            c.execute_batch(MIGRATION_V2).unwrap();
+            c.execute_batch(MIGRATION_V3).unwrap();
+            c.execute_batch(MIGRATION_V4).unwrap();
+            c.execute_batch(MIGRATION_V5).unwrap();
+            c.execute_batch(
+                "UPDATE schema_version SET version = 5;
+                 INSERT INTO conversations VALUES ('c', 'standard');
+                 INSERT INTO events (conversation_id, kind, node_id, parent_id, role, body)
+                     VALUES ('c', 'node', 0, NULL, 'user', 'kept-v5-row');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 6);
+        let (v, f): (i64, i64) = s
+            .connection()
+            .query_row(
+                "SELECT version, read_floor FROM schema_version WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((v, f), (SCHEMA_VERSION, READ_FLOOR));
+        let body: String = s
+            .connection()
+            .query_row("SELECT body FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(body, "kept-v5-row");
+        // An older build's query (version only, by name) is unaffected by the new column.
+        let old: i64 = s
+            .connection()
+            .query_row("SELECT version FROM schema_version WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(old, SCHEMA_VERSION);
+        // Opening again changes nothing (the floor is not rewritten).
+        drop(s);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        s.wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_floor_above_this_build_is_refused_even_with_our_version() {
+        let dir = scratch("floor-above");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute(
+                "UPDATE schema_version SET read_floor = ?1",
+                [SCHEMA_VERSION + 1],
+            )
+            .unwrap();
+        s.checkpoint_for_test();
+        drop(s);
+        let before = snapshot(&dir);
+        match Store::open(&dir) {
+            Err(StoreError::NewerSchema { found, supported }) => {
+                assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+            }
+            other => panic!("expected NewerSchema, got {:?}", other.map(|_| ())),
+        }
+        assert!(before == snapshot(&dir));
+        wipe_files(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_floor_at_or_below_this_build_does_not_refuse() {
+        let dir = scratch("floor-ok");
+        let s = Store::open(&dir).unwrap();
+        s.connection()
+            .execute(
+                "UPDATE schema_version SET read_floor = ?1",
+                [SCHEMA_VERSION],
+            )
+            .unwrap();
+        drop(s);
+        Store::open(&dir).unwrap().wipe().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hot_wal_with_a_floor_above_ours_is_refused_and_left_alone() {
+        let dir = newer_file_with_hot_wal("floor-hot", SCHEMA_VERSION, Some(SCHEMA_VERSION + 3));
+        let before = snapshot(&dir);
+        assert!(matches!(
+            Store::open(&dir),
+            Err(StoreError::NewerSchema { .. })
+        ));
+        let after = snapshot(&dir);
+        assert!(bytes_of(&before, "") == bytes_of(&after, ""));
+        assert!(bytes_of(&before, "-wal") == bytes_of(&after, "-wal"));
         wipe_files(&dir).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
