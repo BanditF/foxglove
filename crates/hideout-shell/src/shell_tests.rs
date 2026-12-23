@@ -3271,7 +3271,7 @@ fn renders_the_access_page_for_review() {
         can_change: true,
         note: None,
         held: Held::Off,
-        change_apart: false,
+        info_held: hideout_supervisor::contain::Held::Unsaid,
     };
     let sections = [
         section(
@@ -3515,7 +3515,7 @@ fn renders_the_not_limited_states_for_review() {
             can_change: true,
             note: None,
             held,
-            change_apart: false,
+            info_held: hideout_supervisor::contain::Held::Unsaid,
         }
     };
     for (dark, tag) in [(true, "dark"), (false, "light")] {
@@ -4080,7 +4080,7 @@ fn renders_the_permission_dialog_for_review() {
         keep: None,
         note: crate::permission_dialog::status_note("Foxglove", &section_items()),
         held: hideout_supervisor::contain::Held::Off,
-        change_apart: false,
+        info_held: hideout_supervisor::contain::Held::Unsaid,
     };
     for (dark, name) in [(true, "dark"), (false, "light")] {
         let t = crate::theme::tokens(dark);
@@ -4317,7 +4317,7 @@ fn renders_the_grants_more_header_for_review() {
             keep: None,
             note: None,
             held: hideout_supervisor::contain::Held::Off,
-            change_apart: false,
+            info_held: hideout_supervisor::contain::Held::Unsaid,
         }
     };
     let page =
@@ -7533,7 +7533,7 @@ fn alpha_section(
         can_change: true,
         note: None,
         held,
-        change_apart: false,
+        info_held: held,
     }
 }
 
@@ -7891,13 +7891,18 @@ fn a_network_item_never_answered_is_information_in_the_dialog() {
     let texts = drawn_texts(&out);
     let has = |l: &str| texts.iter().any(|x| x == l);
     for line in [
-        "No switch, 1 item",
         "Connect to api.example.com on port 443",
         "New",
         NETWORK_INFO,
+        &crate::permission_dialog::turn_these_off(&d.name),
     ] {
         assert!(has(line), "{line} in {texts:?}");
     }
+    // It has a switch in Apps after Allow: it is not listed under "No switch".
+    assert!(
+        !texts.iter().any(|x| x.starts_with("No switch")),
+        "{texts:?}"
+    );
     // The row that keeps its box is marked as before, not as information.
     assert!(has(NOT_LIMITED_ITEM), "{texts:?}");
     assert!(
@@ -7928,12 +7933,13 @@ fn a_network_item_never_answered_is_information_in_the_dialog() {
     }
 }
 
-/// #2062: on the app's page and the Access page the information row reads "No switch" with
-/// nothing to press; a saved decline (Off) keeps its word and its button; counts leave it out.
+/// #2062: on the app's page and the Access page a network item nobody answered keeps its word
+/// (it waits for an Allow) with the information line under it and no "No switch"; a saved
+/// decline keeps Off and its button; it is left out of the Sensitive and "not limited" counts.
 #[test]
-fn a_network_item_never_answered_reads_no_switch_with_no_button_on_both_pages() {
+fn a_network_item_never_answered_reads_the_information_line_on_both_pages() {
     use crate::access_view::{access_ui, group};
-    use crate::permission_dialog::{Group, ItemWord, CHANGE, NETWORK_INFO, TURN_ALL_OFF};
+    use crate::permission_dialog::{Group, ItemWord, NETWORK_INFO};
     use crate::permission_dialog_ui::section_ui;
     use hideout_supervisor::contain::Held;
     let t = crate::theme::tokens(true);
@@ -7952,64 +7958,49 @@ fn a_network_item_never_answered_reads_no_switch_with_no_button_on_both_pages() 
             ItemWord::Off,
         ),
     ];
-    let mut s = alpha_section(&rows, Held::Off);
-    // A row that is Off can be turned on again: the rows that don't wait say so.
-    s.change_apart = true;
-    s.settle();
-    assert!(s.can_change, "the declined rows can still be changed");
+    let s = alpha_section(&rows, Held::Off);
     let info = &s.items[1];
     assert!(s.info(info) && !s.info(&s.items[2]) && !s.info(&s.items[0]));
-    assert_eq!(s.word(info), ItemWord::NoSwitch);
-    assert_eq!(s.counts_text(), "0 allowed, 1 with no switch");
     assert_eq!(
         s.row_said(info),
-        format!("Sensitive: Connect to api.example.com on port 443, No switch. {NETWORK_INFO}")
+        format!(
+            "Sensitive: Connect to api.example.com on port 443, {}. {NETWORK_INFO}",
+            ItemWord::Waits.word()
+        )
     );
-    // The page: no button for the information row, a Change for the rest.
+    assert!(!s.row_said(info).contains("No switch"));
+    assert_eq!(s.counts_text(), "0 allowed");
     let out = read_panel(|ui| {
         section_ui(ui, &t, &s, true);
     });
     let texts = drawn_texts(&out);
-    let has = |l: &str| texts.iter().any(|x| x == l);
-    assert!(has(&s.row_said(info)), "{texts:?}");
-    assert!(has(NETWORK_INFO), "{texts:?}");
-    assert!(
-        has("Alpha \u{b7} Permissions, 0 allowed, 1 with no switch"),
-        "{texts:?}"
-    );
-    assert_eq!(
-        focusable_names(&out),
-        vec![CHANGE.to_string(), "Show each permission".to_string()]
-    );
-    // Nothing else to change: the information row alone gives no Change.
-    let mut alone = alpha_section(&rows[1..2], Held::Off);
-    alone.settle();
-    assert!(!alone.can_change);
-    let out = read_panel(|ui| {
-        section_ui(ui, &t, &alone, true);
-    });
-    assert_eq!(focusable_names(&out), ["Show each permission"]);
-    assert!(!focusable_names(&out).iter().any(|n| n == TURN_ALL_OFF));
-    // An app that is contained, or couldn't be checked: the row keeps its word.
+    assert!(texts.iter().any(|x| *x == s.row_said(info)), "{texts:?}");
+    assert!(texts.iter().any(|x| x == NETWORK_INFO), "{texts:?}");
+    assert!(!texts.iter().any(|x| x.contains("No switch")), "{texts:?}");
+    // How it runs now never decides it: the grants alone do.
+    let mut s = alpha_section(&rows, Held::Off);
+    s.held = Held::Contained;
+    assert!(s.info(&s.items[1]));
+    let mut s = alpha_section(&rows, Held::Contained);
+    s.held = Held::Outside;
+    assert!(!s.info(&s.items[1]));
     for held in [Held::Contained, Held::Unchecked, Held::Unsaid] {
-        let mut s = alpha_section(&rows[1..2], held);
-        s.settle();
-        assert!(!s.info(&s.items[0]), "{held:?}");
-        assert_eq!(s.word(&s.items[0]), ItemWord::Waits, "{held:?}");
-        assert!(s.can_change, "{held:?}");
+        let s = alpha_section(&rows, held);
+        assert!(!s.info(&s.items[1]), "{held:?}");
     }
 
     // The Access page.
     let groups = group(&[alpha_section(&rows, Held::Off)]);
     let rows_drawn: Vec<_> = groups.iter().flat_map(|g| g.rows.iter()).collect();
     let row = rows_drawn.iter().find(|r| r.info).unwrap();
-    assert_eq!(row.word, ItemWord::NoSwitch);
+    assert_eq!(row.word, ItemWord::Waits);
     assert!(!row.sensitive && row.open.is_none());
     assert!(row.said(groups[0].thing).ends_with(NETWORK_INFO));
     let out = read_panel(|ui| {
         access_ui(ui, &t, &groups, None, None, false);
     });
     let texts = drawn_texts(&out);
+    assert!(!texts.iter().any(|x| x.contains("No switch")), "{texts:?}");
     for g in &groups {
         for r in &g.rows {
             assert!(
@@ -8023,10 +8014,6 @@ fn a_network_item_never_answered_reads_no_switch_with_no_button_on_both_pages() 
     assert!(
         names.iter().any(|n| n.contains("127.0.0.1")),
         "the saved decline keeps its button: {names:?}"
-    );
-    assert!(
-        !names.iter().any(|n| n.contains("api.example.com")),
-        "no button for the information row: {names:?}"
     );
 }
 
@@ -8112,7 +8099,6 @@ fn renders_the_network_information_surfaces_for_review() {
             let mut s = alpha_section(&rows, Held::Off);
             s.name = "Workbench".into();
             s.items[0].answered = !proposed;
-            s.settle();
             let Some(rgba) = rasterise_in(theme, 900, 620, Vec::new(), |c| {
                 egui::CentralPanel::default().show(c, |ui| {
                     section_ui(ui, &t, &s, true);

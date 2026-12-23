@@ -839,43 +839,53 @@ fn list_ui(ui: &mut egui::Ui, t: &Tokens, d: &mut PermDialog, ids: &mut Vec<egui
     }
 }
 
-/// The items with no switch (#1534): plain text, no box, nothing in the Tab order.
+/// The items with no switch (#1534): plain text, no box, nothing in the Tab order. A network
+/// item that Allow records as allowed (#2062) is drawn below them as a plain row of its own: it
+/// has a switch in Apps afterwards, so it is not under "No switch".
 fn no_switch_ui(ui: &mut egui::Ui, t: &Tokens, d: &PermDialog) {
-    let n = d.no_switches().count();
-    if n == 0 {
-        return;
-    }
+    let n = d.no_switches().filter(|i| !i.info).count();
     let held = d.held();
-    let said = format!("{NO_SWITCH}, {n} item{}", if n == 1 { "" } else { "s" });
-    let grp = ui.vertical(|ui| {
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(NO_SWITCH).strong().color(c(t.text)));
-        ui.label(fine(ui, NO_SWITCH_LINE).color(c(t.text_muted)));
-        for item in d.no_switches() {
-            ui.horizontal(|ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.label(egui::RichText::new(&item.line).color(c(t.text)));
-                if item.new {
-                    ui.label(fine(ui, "New").strong().color(c(t.attention)));
-                }
-                if item.kept {
-                    ui.label(
-                        fine(ui, crate::permission_dialog::EARLIER_MARK).color(c(t.text_muted)),
-                    );
-                }
-            });
-            if item.info {
-                // Information, not a warning: muted, no icon (#2062).
-                ui.add(egui::Label::new(fine(ui, NETWORK_INFO).color(c(t.text_muted))).wrap());
-            } else if let Some(why) = held.open(&item.raw) {
-                ui.label(fine(ui, item_mark(why)).color(c(t.text_muted)));
+    let row = |ui: &mut egui::Ui, item: &crate::permission_dialog::ListItem| {
+        ui.horizontal(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.label(egui::RichText::new(&item.line).color(c(t.text)));
+            if item.new {
+                ui.label(fine(ui, "New").strong().color(c(t.attention)));
             }
+            if item.kept {
+                ui.label(fine(ui, crate::permission_dialog::EARLIER_MARK).color(c(t.text_muted)));
+            }
+        });
+        if item.info {
+            // Information, not a warning: muted, no icon (#2062).
+            ui.add(egui::Label::new(fine(ui, NETWORK_INFO).color(c(t.text_muted))).wrap());
+        } else if let Some(why) = held.open(&item.raw) {
+            ui.label(fine(ui, item_mark(why)).color(c(t.text_muted)));
         }
-    });
-    ui.ctx().accesskit_node_builder(grp.response.id, |n| {
-        n.set_role(egui::accesskit::Role::Group);
-        n.set_label(said);
-    });
+    };
+    if n > 0 {
+        let said = format!("{NO_SWITCH}, {n} item{}", if n == 1 { "" } else { "s" });
+        let grp = ui.vertical(|ui| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(NO_SWITCH).strong().color(c(t.text)));
+            ui.label(fine(ui, NO_SWITCH_LINE).color(c(t.text_muted)));
+            for item in d.no_switches().filter(|i| !i.info) {
+                row(ui, item);
+            }
+        });
+        ui.ctx().accesskit_node_builder(grp.response.id, |n| {
+            n.set_role(egui::accesskit::Role::Group);
+            n.set_label(said);
+        });
+    }
+    if d.no_switches().any(|i| i.info) {
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            for item in d.no_switches().filter(|i| i.info) {
+                row(ui, item);
+            }
+        });
+    }
 }
 
 /// The limits line, the binding lines (which say whether the Allow carries to new builds) and
@@ -1208,9 +1218,9 @@ pub fn section_ui(
                                 let l = line_cell(ui, t, line_w, &i.line, mark.as_deref());
                                 cell(ui, STATE_W, |ui| {
                                     ui.label(
-                                        egui::RichText::new(s.word(i).word())
+                                        egui::RichText::new(i.word.word())
                                             .strong()
-                                            .color(word_colour(t, s.word(i))),
+                                            .color(word_colour(t, i.word)),
                                     )
                                 });
                                 let said = s.row_said(i);

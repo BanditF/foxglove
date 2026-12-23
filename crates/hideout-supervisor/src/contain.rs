@@ -238,16 +238,28 @@ impl Held {
         }
     }
 
-    /// Whether the network item `raw` (`net.connect:` or `net.listen:`) is information, not a
-    /// switch (#2062): the app runs as an ordinary program, which uses the network on its own
-    /// whatever is chosen, and nothing was ever answered for it. `answered`: the app has a saved
+    /// Whether the network item `raw` (`net.connect:` of one exact host and one fixed port, or
+    /// `net.listen:`) is information, not a switch (#2062): the app runs as an ordinary
+    /// program, which uses the network on its own whatever is chosen, and nothing was ever
+    /// answered for it. `answered`: the app has a saved
     /// decline, allow or earlier choice for this item. An answered item keeps its switch, so a
     /// saved decline (which the hub's own network calls still obey) can always be undone. Bare
     /// `net` and rows that couldn't be checked keep theirs.
     pub fn network_info(self, raw: &str, answered: bool) -> bool {
         !answered
-            && (raw.starts_with("net.connect:") || raw.starts_with("net.listen:"))
             && matches!(self.open(raw), Some(Open::Own))
+            && match Capability::parse(raw) {
+                // One exact host and one fixed port: a wildcard host or any port is a wide ask
+                // that keeps its box.
+                Ok(Capability::Kept(Permission::NetConnect {
+                    host,
+                    port: Some(_),
+                })) => !host.contains('*'),
+                Ok(Capability::Kept(Permission::NetListenUdp(_) | Permission::NetListenTcp(_))) => {
+                    true
+                }
+                _ => false,
+            }
     }
 
     /// Whether `raw` carries any mark: its switch isn't said to limit it, whether because it
@@ -391,6 +403,18 @@ mod tests {
             Held::Unsaid,
         ] {
             for raw in nets {
+                assert!(!h.network_info(raw, false), "{h:?} {raw}");
+            }
+        }
+        // A wildcard host or any port is a wide ask: it keeps its box.
+        for raw in [
+            "net.connect:*.com:*",
+            "net.connect:*.example.com:*",
+            "net.connect:*.example.com:443",
+            "net.connect:example.com:*",
+            "net.connect:example.com",
+        ] {
+            for h in [Held::Off, Held::Outside] {
                 assert!(!h.network_info(raw, false), "{h:?} {raw}");
             }
         }

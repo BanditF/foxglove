@@ -511,11 +511,15 @@ impl Inventory {
         // A "no" to something an app that never asks may do anyway (offer a channel, write or
         // start on a fact, take the lighting lease) stays also when an update stops asking:
         // forgetting it would let the update do what was turned down (#1534).
-        const KEPT: [&str; 4] = [
+        // A "no" to a network address stays too (#2062): it is still enforced for Hideout's own
+        // network calls, and the dialogs read any saved network answer as "answered".
+        const KEPT: [&str; 6] = [
             "channel.offer:",
             "facts.write:",
             "facts.read:",
             "apps.watch:",
+            "net.connect:",
+            "net.listen:",
         ];
         m.declined_permissions.retain(|d| {
             asked.contains(d) || d == "lighting.lease" || KEPT.iter().any(|k| d.starts_with(k))

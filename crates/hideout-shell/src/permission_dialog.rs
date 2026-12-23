@@ -249,10 +249,16 @@ pub const NOT_LIMITED_ITEM: &str = "Not limited: the app can do this even if you
 /// [`NOT_LIMITED_ITEM`] at the end of the item's accessible name.
 pub const NOT_LIMITED_ITEM_SAID: &str =
     ", not limited: the app can do this even if you don't allow it";
-/// The line under a network item that is information, not a switch (#2062): the app runs as an
-/// ordinary program, and Hideout doesn't limit what such a program does on its own.
-pub const NETWORK_INFO: &str =
-    "Uses the network. Hideout doesn't limit a program's own network use.";
+/// The line under a network item that has no box (#2062): the app runs as an ordinary program,
+/// Hideout doesn't limit what such a program does on its own, and Allow also lets it connect
+/// through Hideout. The one place the words live.
+pub const NETWORK_INFO: &str = "Uses the network. Hideout doesn't limit a program's own network use. Allow also lets it connect here through Hideout; you can turn that off later in Apps.";
+
+/// The last line under a list that holds such an item (#2062): Allow records it as allowed, and
+/// it has a switch in Apps afterwards. The one place the words live.
+pub fn turn_these_off(name: &str) -> String {
+    format!("You can turn these off any time in Apps, {name}.")
+}
 
 /// Under a device item of a contained app that has, or asks for, any device.
 pub const DEVICES_ITEM: &str =
@@ -700,14 +706,6 @@ impl ListItem {
 
     /// [`Self::said`], ending with the not limited line where the item is drawn with it.
     pub fn said_with(&self, held: Held) -> String {
-        if self.info {
-            let new = if self.new { ", new" } else { "" };
-            return format!(
-                "{}: {}{new}. {NETWORK_INFO}",
-                self.group.heading(),
-                self.line
-            );
-        }
         let mut s = self.said();
         if let Some(why) = held.open(&self.raw) {
             s.push_str(item_mark_said(why));
@@ -1235,6 +1233,9 @@ impl PermDialog {
             return None;
         }
         let name = &self.name;
+        if self.no_switches().any(|i| i.info) {
+            return Some(turn_these_off(name));
+        }
         Some(match self.switches().count() {
             0 => format!("You can turn {name} off any time in Apps."),
             1 => format!("You can turn the other item off any time in Apps, {name}."),
@@ -1466,15 +1467,18 @@ impl PermDialog {
             return None;
         }
         let mut phrases: Vec<String> = Vec::new();
-        let asks = |raw: &str| self.switches().any(|i| i.raw == raw);
+        // What Allow lets the app do: the items with a box and the network items it records as
+        // allowed without one (#2062).
+        let listed = || self.items.iter().filter(|i| i.switchable() || i.info);
+        let asks = |raw: &str| listed().any(|i| i.raw == raw);
         match (asks("device.hid:keyboard"), asks("device.hid:lighting")) {
             (true, true) => phrases.push("use your keyboard and PC lights".into()),
             (true, false) => phrases.push("use your keyboard".into()),
             (false, true) => phrases.push("use your PC lights".into()),
             _ => {}
         }
-        let any_net = self.switches().any(|i| i.sensitive && i.raw == "net");
-        for i in self.switches().filter(|i| i.sensitive) {
+        let any_net = listed().any(|i| i.sensitive && i.raw == "net");
+        for i in listed().filter(|i| i.sensitive) {
             if i.raw == "device.hid:keyboard" || i.raw == "device.hid:lighting" {
                 continue;
             }
@@ -1805,49 +1809,29 @@ pub struct Section {
     pub kept_void: Option<String>,
     /// The "Keep my OK after updates in this folder" row; `None` for a module with no app path.
     pub keep: Option<KeepRow>,
-    /// The dialog can still change or answer something: an item Off or waiting. Set by
-    /// [`Section::settle`].
+    /// The dialog can still change or answer something: an item Off or waiting.
     pub can_change: bool,
-    /// [`Self::can_change`] for what doesn't depend on how the app runs: the app changed, or an
-    /// answered item has a switch. A waiting item adds to it unless it is information (#2062).
-    pub change_apart: bool,
     /// A line under the section (a turn-off's consequence, or a failure).
     pub note: Option<String>,
     /// How the app runs (#1529, #1534): which rows are marked not limited or not checked.
     pub held: Held,
+    /// How the app runs by the setting and what it is allowed alone, before how it runs now
+    /// ([`Held::of`]). A network item shows its information line only where this says an
+    /// ordinary program (#2062); how it happens to run now never decides it.
+    pub info_held: Held,
 }
 
 impl Section {
-    /// Whether the row is a network item shown as information (#2062): never answered, and the
-    /// app runs as an ordinary program. It has no switch and no button.
+    /// Whether the row is a network item that never was answered, for an app that is an
+    /// ordinary program by its setting and grants (#2062). It keeps its word (it waits for an
+    /// Allow, which records it as allowed) and shows [`NETWORK_INFO`] under it.
     pub fn info(&self, i: &SectionItem) -> bool {
-        i.word == ItemWord::Waits && self.held.network_info(&i.raw, i.answered)
+        i.word == ItemWord::Waits && self.info_held.network_info(&i.raw, i.answered)
     }
 
-    /// The word the row shows: "No switch" for information, else its own.
-    pub fn word(&self, i: &SectionItem) -> ItemWord {
-        if self.info(i) {
-            ItemWord::NoSwitch
-        } else {
-            i.word
-        }
-    }
-
-    /// Sets [`Self::can_change`] from the rows as they show now. Call it again after `held`
-    /// changes ([`Self::run_as`]).
-    pub fn settle(&mut self) {
-        self.can_change = self.change_apart
-            || self
-                .items
-                .iter()
-                .any(|i| i.word == ItemWord::Waits && !self.info(i));
-    }
-
-    /// How the app runs now counts over how it would start next (#1529): `held` as it runs,
-    /// and the rows that follow from it.
+    /// How the app runs now counts over how it would start next (#1529): `held` as it runs.
     pub fn run_as(&mut self, now: hideout_supervisor::instances::RunMode) {
         self.held = self.held.as_run(now);
-        self.settle();
     }
 
     pub fn allowed(&self) -> usize {
@@ -1865,7 +1849,7 @@ impl Section {
     pub fn no_switch(&self) -> usize {
         self.items
             .iter()
-            .filter(|i| self.word(i) == ItemWord::NoSwitch)
+            .filter(|i| i.word == ItemWord::NoSwitch)
             .count()
     }
 
@@ -1876,7 +1860,7 @@ impl Section {
         let switches = self
             .items
             .iter()
-            .any(|i| i.word != ItemWord::CantBeAllowed && has_switch(&i.raw) && !self.info(i));
+            .any(|i| i.word != ItemWord::CantBeAllowed && has_switch(&i.raw));
         let allowed = (k == 0 || switches).then(|| format!("{} allowed", self.allowed()));
         let none = (k > 0).then(|| format!("{k} with no switch"));
         (allowed, none)
@@ -1909,7 +1893,7 @@ impl Section {
 
     /// A row's accessible name: its group, line and state, then the line under it.
     pub fn row_said(&self, i: &SectionItem) -> String {
-        let mut s = format!("{}: {}, {}", i.group.heading(), i.line, self.word(i).word());
+        let mut s = format!("{}: {}, {}", i.group.heading(), i.line, i.word.word());
         if let Some(line) = self.row_line(i) {
             s.push_str(&format!(". {line}"));
         }
@@ -2440,7 +2424,7 @@ mod tests {
                 can_change: false,
                 note: None,
                 held,
-                change_apart: false,
+                info_held: hideout_supervisor::contain::Held::Unsaid,
             };
             assert_eq!(s.row_line(&s.items[0]).as_deref(), Some(row));
             assert!(s
@@ -4364,12 +4348,6 @@ mod tests {
             assert!(!i.switchable() && i.no_switch() && !i.counts());
             assert_eq!(i.sub_line_with(held).as_deref(), Some(NETWORK_INFO));
             assert_ne!(i.sub_line_with(held).as_deref(), Some(NOT_LIMITED_ITEM));
-            assert!(
-                i.said_with(held).ends_with(NETWORK_INFO),
-                "{}",
-                i.said_with(held)
-            );
-            assert!(!i.said_with(held).contains("checked"));
             // Ticking everything leaves it out of "Allow N".
             let mut d = d;
             d.set_checked("key.events", true);
@@ -4433,6 +4411,15 @@ mod tests {
             assert_eq!(d.no_switches().count(), 0, "{held:?}");
             assert!(d.items.iter().all(|i| !i.info), "{held:?}");
         }
+        // A wildcard host or any port is a wide ask: it keeps its box.
+        let wide = [
+            "net.connect:*.com:*",
+            "net.connect:*.example.com:*",
+            "net.connect:example.com:*",
+        ];
+        let d = info_dialog(Held::Off, &wide, &[]);
+        assert_eq!(d.no_switches().count(), 0);
+        assert_eq!(d.switches().count(), 3);
         let d = info_dialog(
             Held::Off,
             &["net", "files", "net.listen:tcp:127.0.0.1:4455"],
@@ -4448,33 +4435,59 @@ mod tests {
         assert!(d.switches().any(|i| i.raw == "net") && d.switches().any(|i| i.raw == "files"));
     }
 
-    /// #2062: the ruled sentence, and no word of the mechanism.
+    /// #2062: the words of the information row and of the last line under the list, plain and in
+    /// one place each; the capability line still names the network.
     #[test]
-    fn the_network_information_words_are_the_ruled_ones_and_plain() {
+    fn the_network_information_words_are_plain_and_the_last_line_follows() {
         assert_eq!(
             NETWORK_INFO,
-            "Uses the network. Hideout doesn't limit a program's own network use."
+            "Uses the network. Hideout doesn't limit a program's own network use. Allow also lets it connect here through Hideout; you can turn that off later in Apps."
         );
-        let low = NETWORK_INFO.to_lowercase();
-        for word in [
-            "module",
-            "plugin",
-            "hash",
-            "grant",
-            "provider",
-            "runner",
-            "vendor",
-            "token",
-            "sdk",
-            "acp",
-            "hub",
-            "lm studio",
-            "vram",
-            "sandbox",
-            "contain",
-            "microsoft",
-        ] {
-            assert!(!low.contains(word), "{NETWORK_INFO:?} says {word:?}");
+        let line = turn_these_off("Gizmo");
+        assert_eq!(line, "You can turn these off any time in Apps, Gizmo.");
+        for text in [NETWORK_INFO.to_string(), line] {
+            let low = text.to_lowercase();
+            for word in [
+                "module",
+                "plugin",
+                "hash",
+                "grant",
+                "provider",
+                "runner",
+                "vendor",
+                "token",
+                "sdk",
+                "acp",
+                "hub",
+                "lm studio",
+                "vram",
+                "sandbox",
+                "contain",
+                "microsoft",
+            ] {
+                assert!(!low.contains(word), "{text:?} says {word:?}");
+            }
         }
+        // The list with an information row ends with the line that is true for it.
+        let mut d = info_dialog(Held::Off, &[NET], &[]);
+        d.name = "Gizmo".into();
+        assert_eq!(
+            d.turn_off_line().as_deref(),
+            Some("You can turn these off any time in Apps, Gizmo.")
+        );
+        // Allow records the connection, so the capability line still says it.
+        assert!(d
+            .capability_line()
+            .unwrap()
+            .contains("connect to other computers"));
+        // A list with only an item that has no switch keeps its own line.
+        let mut d = held_dialog(Held::Off, &["ui.window"]);
+        d.items.drain(..d.items.len() - 1);
+        d.items[0].sensitive = false;
+        let line = d.turn_off_line().unwrap();
+        assert!(
+            line.contains("any time in Apps") && !line.contains("these"),
+            "{line}"
+        );
     }
 }

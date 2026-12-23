@@ -452,12 +452,10 @@ fn dialog_from(
     // #2062: a network item nobody ever answered is information for a program that runs as an
     // ordinary program. A saved decline, allow or earlier choice (or an item kept from an
     // earlier version) keeps its box, so what the hub still enforces can be undone.
+    // Decided from the setting and the grants alone, never from how the app happens to run now.
+    let by_grants = Held::of(reg.hub.appcontainer(), &granted_raws(v));
     for i in items.iter_mut() {
-        let answered = i.kept
-            || v.declined.contains(&i.raw)
-            || v.last_choice.contains(&i.raw)
-            || v.granted.iter().any(|g| g.raw == i.raw);
-        i.info = i.allowable && reach.held.network_info(&i.raw, answered);
+        i.info = i.allowable && by_grants.network_info(&i.raw, answered(v, &i.raw, i.kept));
     }
     Ok(PermDialog {
         id: id.into(),
@@ -588,15 +586,13 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
             answered: true,
         })
         .collect();
-    let mut change_apart = v.void.is_some();
+    let mut can_change = v.void.is_some();
 
     for i in &v.listing.items {
         let allowable = i.state == ItemState::Asked;
         let waits = v.pending.contains(&i.raw);
         // Nothing for the dialog to do with a saved answer where nothing is switched (#1534).
-        // What waits is added by `Section::settle`: a network item that is information has no
-        // button (#2062).
-        change_apart |= allowable && !waits && has_switch(&i.raw);
+        can_change |= allowable && (waits || has_switch(&i.raw));
         items.push(SectionItem {
             raw: i.raw.clone(),
             line: i.line.clone(),
@@ -615,7 +611,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
                 ItemWord::NoSwitch
             },
             stream: stream(i),
-            answered: !waits || v.last_choice.contains(&i.raw) || v.declined.contains(&i.raw),
+            answered: !waits || answered(v, &i.raw, i.kept),
         });
     }
     if items.is_empty() {
@@ -685,7 +681,7 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         .filter(|b| (b.follow.is_some() || b.keyed.is_some()) && b.void)
         .and_then(|b| void_cause(v).map(|c| keep_void_line(c, &time_words(&b.at))));
     let keep = keep_row(&name, v);
-    let mut section = Section {
+    let section = Section {
         id: id.into(),
         name,
         items,
@@ -693,12 +689,11 @@ pub fn section_for(id: &str, v: &View, contains: bool) -> Option<Section> {
         history,
         kept_void,
         keep,
-        can_change: false,
-        change_apart,
+        can_change,
         note,
         held: Held::of(contains, &granted_raws(v)),
+        info_held: Held::of(contains, &granted_raws(v)),
     };
-    section.settle();
     Some(section)
 }
 
@@ -770,11 +765,19 @@ fn asked_pending(v: &View) -> Vec<&hideout_registry::permission::Item> {
 /// Whether the dialog shows the asked item `raw` as information, with no box (#2062): a network
 /// item nobody answered, for an app that runs as an ordinary program (`held`: as it runs now).
 fn shown_as_info(v: &View, held: Held, raw: &str) -> bool {
-    let answered = v.declined.iter().any(|d| d == raw)
-        || v.last_choice.iter().any(|d| d == raw)
-        || v.granted.iter().any(|g| g.raw == raw)
-        || v.listing.items.iter().any(|i| i.raw == raw && i.kept);
-    held.network_info(raw, answered)
+    let kept = v.listing.items.iter().any(|i| i.raw == raw && i.kept);
+    held.network_info(raw, answered(v, raw, kept))
+}
+
+/// Whether the app has a saved answer that keeps the switch of the network item `raw` (#2062):
+/// one for the item itself, or any saved network answer at all (a decline survives an update
+/// that words the address another way, and the item may be the same one). `kept`: the item is
+/// off from an earlier version.
+fn answered(v: &View, raw: &str, kept: bool) -> bool {
+    let net = |r: &str| r == "net" || r.starts_with("net.connect:") || r.starts_with("net.listen:");
+    kept || v.declined.iter().any(|d| d == raw || net(d))
+        || v.last_choice.iter().any(|d| d == raw || net(d))
+        || v.granted.iter().any(|g| g.raw == raw || net(&g.raw))
 }
 
 /// The app's list can be allowed and has no box at all (#1534, #2062). `held`: how the app runs.
@@ -896,9 +899,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// How the app runs as the page read it (#1529).
+    /// How the app runs by the setting and what it is allowed alone (#1529, #2062): how it
+    /// happens to run now never makes a network item information.
     fn held(&self) -> Held {
-        Held::of(self.contains, &granted_raws(&self.view)).as_run(self.runs)
+        Held::of(self.contains, &granted_raws(&self.view))
     }
 }
 
