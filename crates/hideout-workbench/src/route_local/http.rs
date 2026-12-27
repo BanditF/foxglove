@@ -924,17 +924,27 @@ mod tests {
 
     #[test]
     fn nothing_listening_is_no_answer() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        let r = post_chat_stream(
-            &format!("http://127.0.0.1:{port}"),
-            "{}",
-            quick(),
-            |_| {},
-            &|| true,
-        );
-        assert_eq!(r, Err(StreamError::NoAnswer));
+        // A freed port can be taken again at once by a fake server of a test running in
+        // parallel (Windows hands ports out again quickly), which then answers. So try a few
+        // fresh ports: a real regression fails on every one, a lost race only on some.
+        let mut last = None;
+        for _ in 0..5 {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            drop(l);
+            let r = post_chat_stream(
+                &format!("http://127.0.0.1:{port}"),
+                "{}",
+                quick(),
+                |_| {},
+                &|| true,
+            );
+            if r == Err(StreamError::NoAnswer) {
+                return;
+            }
+            last = Some(r);
+        }
+        panic!("no port gave NoAnswer; last: {last:?}");
     }
 
     #[test]
