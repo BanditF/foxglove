@@ -11,6 +11,11 @@
 # `gh pr merge --squash` (one squash commit per PR), then run clean-worktrees.ps1 -Apply.
 # The local check.ps1 is the only merge gate here; GitHub cloud checks are advisory and are not waited for.
 #
+# The worktree (fox-mm, fox-rm) is a spare checkout this script reuses; it is not created
+# for you. If it is missing, make it once: `git worktree add --detach <WT_ROOT>/fox-mm origin/main`.
+# This PC's Planner merges through the worktrees\_gate\gate-pr.sh pipeline instead (it makes its
+# own worktree per PR); this script stays as the plain fallback.
+#
 # Rules: one job per worktree at a time; fox-mm for main and fox-rm for release/0.1, each
 # with its own CARGO_TARGET_DIR; merge only PRs their author marked "ready to merge".
 set -u
@@ -28,7 +33,11 @@ fi
 WT_ROOT=$(cygpath -u "$WT_ROOT" 2>/dev/null || echo "$WT_ROOT")
 LOGS=${MERGE_PR_LOGS:-$WT_ROOT/.merge-logs}
 mkdir -p "$LOGS"
-cd "$WT_ROOT/$wt" || { echo "no worktree $WT_ROOT/$wt"; exit 1; }
+cd "$WT_ROOT/$wt" || {
+  echo "no worktree $WT_ROOT/$wt"
+  echo "make it once: git worktree add --detach $WT_ROOT/$wt origin/$base"
+  exit 1
+}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$WT_ROOT/target-${wt#fox-}}
 
 br=$(gh pr view "$n" --repo $R --json headRefName --jq .headRefName)
