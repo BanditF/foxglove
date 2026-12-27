@@ -59,6 +59,7 @@ ignore = [
     # AccessKit (#1376): zbus 5 is reached only through accesskit_unix (AT-SPI on Linux), never compiled on Windows.
     # Unmaintained notices (merged into zbus 6); no fixed release for accesskit_unix yet.
     { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19: a message with an unknown header field stalls the D-Bus connection; only via accesskit_unix (Linux AT-SPI), not built on Windows; fix needs zbus 6" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
 ]
