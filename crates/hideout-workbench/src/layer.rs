@@ -526,6 +526,10 @@ pub struct Chat {
     pub reading: Option<u64>,
     /// A reading was asked for and the last reply gave none.
     pub no_reading: bool,
+    /// (#2123) The server read only the first part of the last message (its own count of what
+    /// it read was far below what was sent): the reply is kept and the page says so. This run
+    /// only; a new message or a Retry clears it.
+    pub cut_input: bool,
     /// The last Saving refusal (long form) or result, announced once.
     pub said: Option<(String, bool)>,
     /// The title of the first message is kept in the layer.
@@ -595,6 +599,7 @@ impl Chat {
             window: None,
             reading: None,
             no_reading: false,
+            cut_input: false,
             said: None,
             titled: true,
             copy: link.map(|l| CopyOf {
@@ -890,7 +895,12 @@ pub enum Say {
 #[derive(Debug)]
 pub enum Ended {
     /// The model said why it stopped.
-    Complete { text: String, used: Option<u64> },
+    Complete {
+        text: String,
+        used: Option<u64>,
+        /// (#2123) The server's count of what it read is far below what was sent.
+        cut_input: bool,
+    },
     /// The reply stopped before that. `partial` is what came.
     Cut { partial: String, cut: Cut },
     /// Stop was pressed (or a hold ended it). `partial` is what came.
@@ -901,6 +911,71 @@ pub enum Ended {
 
 /// What the app's loop does with a request's end, as the chat's state changes.
 pub type Tx = Sender<Input>;
+
+/// (#2123) The most bytes of ordinary text that one unit of the model's count can hold.
+/// Everyday text is about 4 bytes to a unit, code and other scripts fewer; 6 leaves room for
+/// text that reads unusually long words.
+const MOST_BYTES_PER_UNIT: u64 = 6;
+/// (#2123) Under this many collapsed bytes no comparison is made: a short message says little.
+const LEAST_BYTES_COMPARED: usize = 2000;
+
+/// (#2123) The bytes of `text` with each run of whitespace, and each run of one repeated
+/// character, counted as one character: what a tokenizer can't squeeze further, so it doesn't
+/// depend on indentation, rules of dashes or the like.
+pub fn collapsed_bytes(text: &str) -> usize {
+    let mut n = 0;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        let same = prev.is_some_and(|p| p == c || (p.is_whitespace() && c.is_whitespace()));
+        if !same {
+            n += c.len_utf8();
+        }
+        prev = Some(c);
+    }
+    n
+}
+
+/// (#2123) The fewest units the model can count in `text`.
+pub fn floor_tokens(text: &str) -> u64 {
+    collapsed_bytes(text) as u64 / MOST_BYTES_PER_UNIT
+}
+
+/// (#2123) Whether the server's count of what it read (`prompt_tokens`) is below the fewest it
+/// could have counted in the last message alone (`last`, its raw text): it read only the first
+/// part. Only that message is measured, never the history (a cache, reasoning stripped from
+/// earlier replies or escapes in the request can't change it). A missing or zero count is never
+/// a cut, and neither is a short message.
+pub fn read_only_a_part(prompt_tokens: u64, last: &str) -> bool {
+    prompt_tokens > 0
+        && collapsed_bytes(last) >= LEAST_BYTES_COMPARED
+        && prompt_tokens < floor_tokens(last)
+}
+
+/// (#2123) The text of the last message the user wrote in what is sent.
+fn last_message(job: &Job) -> &str {
+    job.refs
+        .iter()
+        .rev()
+        .filter_map(|id| job.graph.get(*id))
+        .find(|n| n.role == Role::User)
+        .map_or("", |n| n.text.as_str())
+}
+
+/// (#2123) The window the meter shows and the size the model is loaded with, for one send. The
+/// meter's window is never above what the conversation asked; the loaded size is the server's
+/// fresh reading of the instance the request goes to, else the start's own.
+fn windows_of(
+    p: &crate::route_local::Prepared,
+    memory: Memory,
+    fresh: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let start = p.context_known.then_some(p.context);
+    let load = p.context_known.then_some(p.load);
+    match fresh {
+        Some(f) => (Some(f.min(p.asks(memory))), Some(f)),
+        None => (start, load),
+    }
+}
 
 fn used_of(u: &openai::Usage) -> Option<u64> {
     match (u.total_tokens, u.prompt_tokens, u.completion_tokens) {
@@ -1046,9 +1121,17 @@ fn run(job: &Job, tx: &Tx) {
     if setup.machine.gaming() {
         return end(Ended::Failed(Failure::Gaming));
     }
+    // (#2123) A warm start's numbers are older than this message: the size the model is loaded
+    // with is read once more (another program may have loaded it again, smaller). No reading
+    // keeps what the start had, and is never "fits" or 0.
+    let fresh = job
+        .warm
+        .as_ref()
+        .and_then(|w| w.loaded_context_now(&prepared.model, &prepared.api_id));
+    let (window, loaded) = windows_of(&prepared, job.memory, fresh);
     say(Say::Prepared {
         model: prepared.model.clone(),
-        window: prepared.context_known.then_some(prepared.context),
+        window,
         note: prepared.note.clone(),
         short: prepared
             .short
@@ -1075,6 +1158,14 @@ fn run(job: &Job, tx: &Tx) {
         Ok(b) => b,
         Err(_) => return end(Ended::Failed(Failure::StartProblem)),
     };
+    // (#2123) The last message alone can't fit what the model is loaded with: nothing is sent,
+    // in the words of a server that said so. Measured on its raw text, whitespace and repeats
+    // collapsed, so history (with reasoning left in it) never decides; a floor, never above the
+    // real size. An unknown size never refuses.
+    let newest = last_message(job);
+    if loaded.is_some_and(|w| floor_tokens(newest) > w) {
+        return end(Ended::Failed(Failure::ContextFull));
+    }
     let mut partial = String::new();
     let mut last = Instant::now();
     let result = http::post_chat_stream(
@@ -1096,6 +1187,10 @@ fn run(job: &Job, tx: &Tx) {
         Ok(Some(Turn::Complete { text, usage, .. })) => end(Ended::Complete {
             text,
             used: usage.as_ref().and_then(used_of),
+            cut_input: usage
+                .as_ref()
+                .and_then(|u| u.prompt_tokens)
+                .is_some_and(|p| read_only_a_part(p, newest)),
         }),
         Ok(Some(Turn::Incomplete { partial: p, why })) => {
             let silent = matches!(why, Incomplete::Disconnected)
@@ -1646,6 +1741,7 @@ impl Layer {
                 window: None,
                 reading: None,
                 no_reading: false,
+                cut_input: false,
                 said: None,
                 titled: true,
                 copy: link.map(|l| CopyOf {
@@ -1761,6 +1857,7 @@ impl Layer {
             window: None,
             reading: None,
             no_reading: false,
+            cut_input: false,
             said: None,
             titled: false,
             copy: None,
@@ -1907,6 +2004,7 @@ impl Layer {
             c.failed_now = false;
             c.cut = None;
             c.said = None;
+            c.cut_input = false;
             c.end = None;
         }
         self.save_meta(id);
@@ -1925,6 +2023,7 @@ impl Layer {
             c.failed = None;
             c.failed_now = false;
             c.cut = None;
+            c.cut_input = false;
             c.end = None;
         }
         self.save_meta(id);
@@ -2128,8 +2227,15 @@ impl Layer {
         let Some(user) = user else { return };
         c.last_active = crate::store::now_ms();
         match e {
-            Ended::Complete { text, used } => {
+            Ended::Complete {
+                text,
+                used,
+                cut_input,
+            } => {
                 let used = used.filter(|u| *u > 0);
+                c.cut_input = cut_input;
+                // Said now, in this run: the page announces the line once.
+                c.failed_now = cut_input;
                 c.reading = used;
                 c.no_reading = used.is_none();
                 c.end = None;
@@ -2845,6 +2951,7 @@ mod tests {
             Say::Ended(Ended::Complete {
                 text: text.into(),
                 used: Some(10),
+                cut_input: false,
             }),
         );
     }
@@ -2999,6 +3106,7 @@ mod tests {
             Say::Ended(Ended::Complete {
                 text: "whole".into(),
                 used: Some(5),
+                cut_input: false,
             }),
         );
         let c = l.chat("a1").unwrap();
@@ -3552,6 +3660,7 @@ mod tests {
             Say::Ended(Ended::Complete {
                 text: "whole".into(),
                 used: Some(5),
+                cut_input: false,
             }),
         );
         let c = l.chat("a1").unwrap();
