@@ -522,3 +522,21 @@ fn the_wrong_shapes_are_ui_prop() {
         );
     }
 }
+
+/// (#2123 journey run 2) A lab or screen reader that reads a node's own name, not its
+/// `labelled_by` link, must find the composer's visible "Message" on the field itself, empty or
+/// filled, one line or many.
+#[test]
+fn the_field_carries_its_label_as_its_own_name_empty_or_filled() {
+    let Some(mut page) = Page::new(json!([
+        composer(),
+        {"type": "text_input", "id": "title", "props": {"label": "Title"}}
+    ])) else {
+        return;
+    };
+    assert_eq!(page.node(Role::MultilineTextInput).label(), Some(NAME));
+    assert_eq!(page.node(Role::TextInput).label(), Some("Title"));
+    page.write(SAID);
+    assert_eq!(page.node(Role::MultilineTextInput).label(), Some(NAME));
+    assert!(page.named_by(page.node(Role::MultilineTextInput), NAME));
+}

@@ -2426,7 +2426,12 @@ fn text_input(ui: &mut Ui, n: &Node, p: &Map<String, Value>, label: &str, d: &mu
             set.set(true);
         }
         match named {
-            Some(name) => r.labelled_by(name),
+            Some(name) => {
+                // Also the field's own name (#2123): a reader that does not follow the link
+                // to the label sees an edit field with no name, and an empty one not at all.
+                r.ctx.accesskit_node_builder(r.id, |b| b.set_label(label));
+                r.labelled_by(name)
+            }
             None => r,
         }
     };
