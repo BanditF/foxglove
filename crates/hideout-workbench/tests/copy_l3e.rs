@@ -797,6 +797,8 @@ fn hub_takes(what: &str, tree: &Value) {
     .unwrap();
     hideout_contract::panel::validate(&panel, &hideout_contract::panel::LIMITS)
         .unwrap_or_else(|e| panic!("{what}: the hub would refuse this page: {e}: {tree:#}"));
+    // The hub also refuses a child page that uses a node id twice.
+    assert_unique_ids(tree);
 }
 
 /// Every `opens` of a button on a page, as the child id it names.
