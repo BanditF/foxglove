@@ -33,7 +33,7 @@ fn manifest() -> Module {
 fn stale_manifest() -> Module {
     // The real file's own words, with the hub the old copy declared and without what 1.16 had not
     // got (`stop = "end"` needs 1.17).
-    assert!(MANIFEST.contains("\nhub = \"1.19\""));
+    assert!(MANIFEST.contains("\nhub = \"1.20\""));
     let old = format!(
         "id = \"{M}\"\nname = \"Workbench\"\nversion = \"0.1.0\"\nkind = \"service\"\n\
          family = \"hideout\"\nhub = \"1.16\"\nrun = [\"hideout-workbench.exe\"]\n"
@@ -300,7 +300,7 @@ fn long_page() -> Value {
 
 #[test]
 fn the_workbench_declares_the_hub_that_reads_asks() {
-    assert_eq!(manifest().hub, "1.19");
+    assert_eq!(manifest().hub, "1.20");
 }
 
 /// The picture's buttons sit in a column of their own, so a picture is no card by either rule:

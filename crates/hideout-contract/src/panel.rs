@@ -205,7 +205,8 @@ fn longest_string(v: &serde_json::Value) -> usize {
 /// Whether `opens` is a button target: `page`, `page#<node id>` or `settings` (spec v1.4),
 /// `apps` (the Apps page, at the module's own row) or `panel:<id>` (one of the module's own
 /// `page` panels, spec v1.31), with `#<node id>` for a node in it (spec v1.32), or
-/// `here#<node id>` for a node of the button's own panel (spec v1.35).
+/// `here#<node id>` for a node of the button's own panel (spec v1.35). (`child:<id>`, v1.56, is
+/// told apart by [`child_opens`] and checked with the button: it is for a page panel only.)
 pub fn opens_ok(opens: &str) -> bool {
     let node_ok = |n: &str| !n.is_empty() && n.len() <= 128 && !n.contains('#');
     if let Some(panel) = opens.strip_prefix("panel:") {
@@ -401,7 +402,7 @@ pub fn child_opens(value: &str) -> Option<&str> {
 }
 
 /// Checks the v1.49 `opens` prop of an `image` (§5.2): `child:<id>` on a `page` panel, on an
-/// image with a `hash` (not a stream). Another node type ignores it (a button's `opens` is its own).
+/// image with a `hash` (not a stream). Another node type ignores it (a button's `opens` is checked with the button, v1.56).
 fn check_image_opens(slot: Slot, node: &Node) -> Result<(), String> {
     if node.kind != "image" {
         return Ok(());
@@ -712,10 +713,16 @@ fn check_props(
         }
     }
     if let Some(o) = opens {
-        if !o.as_str().is_some_and(opens_ok) {
+        // (v1.56) `child:<id>`: the child page of the app's own list row, as an image's `opens`
+        // does (v1.49); only on a page panel.
+        if o.as_str().and_then(child_opens).is_some() {
+            if slot != Slot::Page {
+                return bad("opens child:<id> is for a page panel; leave opens out here".into());
+            }
+        } else if !o.as_str().is_some_and(opens_ok) {
             return bad(format!(
-                "opens {o} is not page, page#<node>, here#<node>, settings, apps or \
-                 panel:<id>[#<node>]"
+                "opens {o} is not page, page#<node>, here#<node>, settings, apps, \
+                 panel:<id>[#<node>] or child:<id>"
             ));
         }
     }

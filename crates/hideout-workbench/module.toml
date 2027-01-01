@@ -21,7 +21,9 @@ family = "hideout"
 # `asks: true` (an approval waiting for Allow or Deny), so a picture's Save a copy and Show file, a
 # Retry line and the like are no longer taken for cards by their layout. An older hub reads this
 # file as needing a newer Hideout.
-hub = "1.19"
+# hub 1.20 (contract 1.56): Open copy and Open original on a conversation page are buttons that
+# open the other conversation's page (`opens: "child:<id>"`); an older hub refuses such a page.
+hub = "1.20"
 description = "Conversations with Claude about folders on this PC."
 run = ["hideout-workbench.exe"]
 # (W3-4a, plan w34-ux-plan.md) `secrets` keeps the user's API key for Claude with your API key, in the

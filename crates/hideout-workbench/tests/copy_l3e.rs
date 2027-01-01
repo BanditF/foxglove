@@ -787,6 +787,123 @@ fn a_copy_is_made_once_and_the_original_is_never_changed() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
+/// The page as the hub's own validator takes it (a child page is a `page` panel): the check the
+/// other tests of this file did not make, which let `child:<id>` on a button pass here and fail
+/// on the PC ("This page couldn't be shown").
+fn hub_takes(what: &str, tree: &Value) {
+    let panel: hideout_contract::panel::Panel = serde_json::from_value(
+        json!({"id": "workbench", "slot": "page", "title": "Workbench", "icon": "chat", "tree": tree}),
+    )
+    .unwrap();
+    hideout_contract::panel::validate(&panel, &hideout_contract::panel::LIMITS)
+        .unwrap_or_else(|e| panic!("{what}: the hub would refuse this page: {e}: {tree:#}"));
+}
+
+/// Every `opens` of a button on a page, as the child id it names.
+fn child_links(n: &Value, out: &mut Vec<(String, String)>) {
+    if n["type"] == "button" {
+        if let Some(c) = n["props"]["opens"]
+            .as_str()
+            .and_then(hideout_contract::panel::child_opens)
+        {
+            out.push((n["id"].as_str().unwrap_or_default().into(), c.into()));
+        }
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        child_links(c, out);
+    }
+}
+
+/// (#2123 journey run 1) Every page of the copy journey is one the hub's validator takes, the
+/// pushed one when the copy ends included (a refused page leaves the old one drawn: "Copying ..."
+/// stayed for ever), and Open copy and Open original name rows of the list the app sends.
+#[test]
+fn every_page_of_the_copy_journey_is_taken_by_the_hub_and_its_links_name_listed_rows() {
+    let w = world("hubtakes", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    let legacy_id = e.id.clone();
+    hub_takes("legacy page", &page(&mut a, &legacy_id));
+    ok(&press(&mut a, &legacy_id, "wb-copy"));
+    hub_takes("the confirm", &page(&mut a, &legacy_id));
+    let copying = press_tree(&mut a, &legacy_id, "wb-copy-yes");
+    hub_takes("the progress page", &copying);
+    assert!(text_of(find(&copying, "wb-copy-said").unwrap()).starts_with("Copying"));
+    // The page pushed when the copy ends is the one the hub keeps: it is valid and the progress
+    // line is gone from it.
+    let (said, ended) = await_copy(&mut a, &legacy_id, copying);
+    hub_takes("the page pushed when the copy ended", &ended);
+    assert!(!said.starts_with("Copying"), "{said}");
+    assert!(find(&ended, "wb-copy-open").is_some(), "{ended:#}");
+    let cid = copy_id(&a, &legacy_id);
+    let (original, copy) = (page(&mut a, &legacy_id), page(&mut a, &cid));
+    hub_takes("the original's page", &original);
+    hub_takes("the copy's page", &copy);
+    // The rows of the list the app sends (both are listed, in the folder's group).
+    let listed: Vec<String> = a
+        .children()
+        .groups
+        .into_iter()
+        .flat_map(|g| g.rows.into_iter().map(|r| r.id))
+        .collect();
+    for (tree, node, target) in [
+        (&ended, "wb-copy-open", &cid),
+        (&original, "wb-copy-open", &cid),
+        (&copy, "wb-copy-original", &legacy_id),
+    ] {
+        let mut links = Vec::new();
+        child_links(tree, &mut links);
+        assert!(
+            links.contains(&(node.to_string(), target.clone())),
+            "{node} -> {target}: {links:?}"
+        );
+        for (_, child) in links {
+            assert!(hideout_contract::children::id_ok(&child), "{child}");
+            assert!(listed.contains(&child), "{child} is not a listed row");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// (#2123 journey run 1, bug 2) A chat-only conversation's composer is the same kind of node, with
+/// the same props, as a legacy conversation's: a multiline `text_input` named by its visible
+/// "Message", `send` words, `home` and `activity`; only the hint (the words in the empty field)
+/// may differ. The hub draws every such node as one multiline text field with its Send button
+/// (hideout-panels' send_button.rs), so a missing node in a lab's accessibility dump is the lab's
+/// view, not a different page.
+#[test]
+fn a_chat_only_composer_is_the_legacy_composers_node() {
+    let w = world("composer", true);
+    let e = entry(&w, 1, "Hello", "Qwen 27B");
+    legacy(&w, &[(e.clone(), jsonl(&plain_lines("m")))]);
+    let mut a = app(&w);
+    let old = page(&mut a, &e.id);
+    copy_it(&mut a, &e.id);
+    let cid = copy_id(&a, &e.id);
+    let new = page(&mut a, &cid);
+    for tree in [&old, &new] {
+        hub_takes("composer page", tree);
+    }
+    let (old, new) = (
+        find(&old, "wb-composer").unwrap(),
+        find(&new, "wb-composer").unwrap(),
+    );
+    assert_eq!(old["type"], "text_input");
+    assert_eq!(new["type"], old["type"]);
+    let strip = |n: &Value| {
+        let mut p = n["props"].clone();
+        p.as_object_mut().unwrap().remove("hint");
+        p
+    };
+    assert_eq!(strip(new), strip(old));
+    assert_eq!(new["props"]["label"], "Message");
+    assert_eq!(new["props"]["multiline"], true);
+    assert_eq!(new["props"]["send"], "Send");
+    assert!(new["props"]["hint"].as_str().is_some_and(|h| !h.is_empty()));
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
 fn collect_buttons(n: &Value, out: &mut Vec<String>) {
     if n["type"] == "button" {
         out.push(n["id"].as_str().unwrap_or_default().to_string());
