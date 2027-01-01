@@ -134,8 +134,8 @@ fn the_choice_is_named_by_its_label_and_value_and_sits_between_the_folder_and_th
             "{page}: {:?}",
             b.said()
         );
-        // Tab order: Choose folder, then Runs on, then the message box (the field the hub draws
-        // has no name of its own; Send is off while it is empty, so Tab skips it).
+        // Tab order: Choose folder, then Runs on, then the message box (named by its label since
+        // #2123 journey run 2; Send is off while it is empty, so Tab skips it).
         let stops = tab_stops(&mut b, 12);
         let at = |needle: &str| {
             stops
@@ -146,7 +146,7 @@ fn the_choice_is_named_by_its_label_and_value_and_sits_between_the_folder_and_th
         let (folder, runs) = (at("Choose folder"), at("Runs on"));
         assert!(folder < runs, "{stops:?}");
         assert!(
-            stops[runs + 1..].iter().any(|s| s.is_empty()),
+            stops[runs + 1..].iter().any(|s| s.starts_with("Message")),
             "the message box comes after the choice: {stops:?}"
         );
     }
