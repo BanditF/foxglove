@@ -329,6 +329,11 @@ pub mod words {
         format!("This conversation is too long for {model} to read at once, so your message wasn't answered. It's kept here. {next}")
     }
 
+    /// (#2123) The model answered, but read only the first part of the last message: its window
+    /// was smaller than the message. The reply is kept; the way on is a shorter message in a new
+    /// conversation.
+    pub const READ_ONLY_A_PART: &str = "This reply only read the first part of your message; the rest didn't fit. It's kept here. To use all of it, start a new chat-only conversation with a shorter message.";
+
     pub fn ask_delete_copy(title: &str) -> String {
         fitted(title, |t| {
             format!("Delete the copy \"{t}\" forever? Its messages are removed from this PC. The original it was copied from stays as it is. This can't be undone.")
@@ -1023,6 +1028,18 @@ pub fn tree(v: &View) -> Value {
                 "attention",
             )],
         ));
+    } else if c.cut_input {
+        // (#2123) The reply finished, and the model had read only the first part of the message:
+        // said under the reply, which stays. Nothing to send again, so no Retry.
+        let p = format!("t{turn}");
+        kids.push(with_children(
+            node("column", format!("{p}-cut-input-box"), json!({})),
+            vec![live(toned(
+                format!("{p}-cut-input"),
+                words::READ_ONLY_A_PART,
+                "attention",
+            ))],
+        ));
     } else if c.open_turn().is_some() {
         let p = format!("t{turn}");
         let part = path
@@ -1302,6 +1319,7 @@ mod tests {
         v.push(copy_continue("Qwen 27B", 2));
         v.push(too_long_for_model("Qwen 27B", true));
         v.push(too_long_for_model("Qwen 27B", false));
+        v.push(READ_ONLY_A_PART.to_string());
         v.push(copy_of("22 December 2026", true));
         v.push(copy_of("22 December 2026", false));
         v.push(copied_on("22 December 2026"));

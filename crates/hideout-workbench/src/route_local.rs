@@ -948,6 +948,22 @@ pub fn listed(spec: &ListSpec, body: &Value) -> Vec<Listed> {
         .collect()
 }
 
+/// (#2123) The context `model` is loaded with right now: one read of the server's list, for a
+/// request that is about to go out on a warm start whose numbers are minutes old (someone may
+/// have loaded it again with another size). None when the list can't be read, has a shape the
+/// route doesn't know, doesn't show the model loaded, or says no value: a missing reading is
+/// never a size, and never 0.
+pub fn loaded_context_now(spec: &LocalSpec, m: &dyn Machine, model: &str) -> Option<u64> {
+    let body = m
+        .list(LocalSpec::secs(spec.check_s))
+        .filter(|b| LocalRoute::list_ok(&spec.list, b))?;
+    listed(&spec.list, &body)
+        .into_iter()
+        .find(|e| e.id == model && e.loaded)
+        .and_then(|e| e.loaded_context)
+        .filter(|c| *c > 0)
+}
+
 /// A step of the start, for the conversation's status line (plan A3 §4.2 E).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {

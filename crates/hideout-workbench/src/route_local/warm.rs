@@ -1340,6 +1340,13 @@ impl Warm {
         }
     }
 
+    /// (#2123) The context `model` is loaded with now, read once from the server's list (the
+    /// warm start's own number may be older than a reload by another program). None when it
+    /// can't be read: the caller keeps what it had.
+    pub fn loaded_context_now(&self, model: &str) -> Option<u64> {
+        super::loaded_context_now(&self.spec, &*self.machine, model)
+    }
+
     /// (W3-3) The conversation's own start in place of a smaller warm-up load of ours: a start
     /// that may swap it. What it got is the warm-up's state from here (the old load is gone when
     /// it swapped), so everyone sees one model.
