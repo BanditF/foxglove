@@ -60,6 +60,8 @@ ignore = [
     # Unmaintained notices (merged into zbus 6); no fixed release for accesskit_unix yet.
     { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
     { id = "RUSTSEC-2026-0724", reason = "zbus 5.19: a message with an unknown header field stalls the D-Bus connection; only via accesskit_unix (Linux AT-SPI), not built on Windows; fix needs zbus 6" },
+    { id = "RUSTSEC-2026-0740", reason = "zbus 5.19: one D-Bus message can use up memory or end the connection; only via accesskit_unix (Linux-only) in eframe; the fix (zbus 5.19.2) is a crate update that waits for the user's yes" },
+    { id = "RUSTSEC-2026-0741", reason = "zvariant 5.15.1: untrusted data can use up memory or panic; only via zbus/accesskit_unix (Linux-only) in eframe; fixed with zbus 5.19.2, a crate update that waits for the user's yes" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained, only via accesskit_unix (Linux AT-SPI), not built on Windows" },
 ]
