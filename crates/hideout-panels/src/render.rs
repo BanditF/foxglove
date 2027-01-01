@@ -18,7 +18,7 @@ use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use foxglove_plugin::wipe::WipeString;
 use hideout_contract::messages::ActivityKind;
 use hideout_contract::module::Slot;
-use hideout_contract::panel::Node;
+use hideout_contract::panel::{child_opens, Node};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1683,6 +1683,17 @@ fn widget(ui: &mut Ui, n: &Node, d: &mut Draw) {
                 }
                 match (action, opens) {
                     (Some(action), _) => d.go.push(Go::Action { module, action }),
+                    // (v1.56) The app's own child page, as a picture's `opens` does (v1.49): only
+                    // on a page (the hub refuses it elsewhere), and no `click` event is sent.
+                    (None, Some(target)) if child_opens(&target).is_some() => {
+                        if let (true, Some(child)) = (d.page, child_opens(&target)) {
+                            d.go.push(Go::Child {
+                                module,
+                                panel: d.key.panel.clone(),
+                                child: child.to_string(),
+                            });
+                        }
+                    }
                     (None, Some(target)) => match target.strip_prefix("here#") {
                         // The panel's own node (v1.35): the hub shows it; nothing is sent.
                         Some(node) => {

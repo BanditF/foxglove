@@ -57,10 +57,10 @@ class CardAsksVersion(unittest.TestCase):
     """(v1.55, #2076) `asks` on a column is a panel prop: no message or field changes, but the hub
     that reads it is 1.19."""
 
-    def test_the_sdk_names_spec_1_55_and_hub_1_19(self):
+    def test_the_sdk_names_spec_1_56_and_hub_1_20(self):
         from hideout_module import models
 
-        self.assertEqual((models.SPEC, models.HUB), ("1.55", "1.19"))
+        self.assertEqual((models.SPEC, models.HUB), ("1.56", "1.20"))
 
 
 class Transcripts(unittest.TestCase):

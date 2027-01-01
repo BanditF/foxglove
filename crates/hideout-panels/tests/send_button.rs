@@ -253,6 +253,30 @@ fn the_label_names_the_field_and_the_words_name_the_button() {
     assert!(!page.rects.contains_key("title#send"));
 }
 
+/// (#2123 journey run 1) The chat-only conversation page's composer carries the same props as the
+/// legacy page's (label, multiline, home, activity, hint, send), so it is the same node: a
+/// multiline text field named by its visible "Message", with the Send button, also with a long
+/// page of lines above it that pushes it past the bottom of the window. A lab's accessibility
+/// tree that lists only the label and the button is the lab's view, not a missing node.
+#[test]
+fn the_chat_only_composer_is_a_multiline_field_named_by_its_label() {
+    let mut chat_only = composer();
+    chat_only["id"] = json!("wb-composer");
+    chat_only["props"] = json!({"label": NAME, "multiline": true, "home": true, "activity": true,
+        "hint": "Message Qwen 27B", "send": "Send"});
+    let above: Vec<Value> = (0..60)
+        .map(|i| json!({"type": "label", "id": format!("l{i}"), "props": {"text": format!("Line {i}")}}))
+        .chain([chat_only])
+        .collect();
+    let Some(page) = Page::new(json!(above)) else {
+        return;
+    };
+    let field = page.node(Role::MultilineTextInput);
+    assert!(page.named_by(field, NAME));
+    assert_eq!(page.node(Role::Button).label(), Some("Send"));
+    assert!(page.rects.contains_key("wb-composer#field"));
+}
+
 #[test]
 fn the_button_sits_beside_the_field_or_below_when_its_words_are_long() {
     let long = "Send this message to the assistant now";
