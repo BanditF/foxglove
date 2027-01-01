@@ -2259,3 +2259,43 @@ fn a_cut_off_start_that_still_answers_after_its_stop_commands_keeps_its_line() {
     assert_eq!(done, [(format!("{APP}/{SERVICE}"), QuitStop::Failed)]);
     assert_eq!(written(&b)["started"][0]["service"], SERVICE);
 }
+
+/// Journey run 3 (#2123): a hub that runs no local services (a lab hub) still answers
+/// `local.service.start`, after the same checks, with a failed state that says what to do;
+/// it used to answer -32601 "method not found".
+#[test]
+fn a_hub_without_local_services_refuses_a_start_in_words_not_method_not_found() {
+    let dir = scratch::temp_dir();
+    let record = dir.join(RECORD_FILE);
+    let b = bench(ALLOWED, pc(false, true), &record);
+    b.hub.set_services(Arc::new(HostServices {
+        net: None,
+        mic: None,
+        local: None,
+    }));
+    let mut app = Raw::app(&b.hub);
+    let v = app.start(1, SERVICE);
+    assert!(v.get("error").is_none(), "{v}");
+    assert_eq!(v["result"]["state"], "failed", "{v}");
+    assert_eq!(v["result"]["service"], SERVICE, "{v}");
+    assert_eq!(v["result"]["ours"], false, "{v}");
+    assert!(
+        v["result"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("start it yourself"),
+        "{v}"
+    );
+    let v = app.stop(2, SERVICE);
+    assert_eq!(v["result"]["state"], "stopped", "{v}");
+    // The permission check still comes first.
+    let b2 = bench(&[], pc(false, true), &record);
+    b2.hub.set_services(Arc::new(HostServices {
+        net: None,
+        mic: None,
+        local: None,
+    }));
+    let mut app = Raw::app(&b2.hub);
+    assert!(denied(&app.start(1, SERVICE)).contains("needs permission"));
+    assert!(b.pc.lock().unwrap().ran.is_empty());
+}
