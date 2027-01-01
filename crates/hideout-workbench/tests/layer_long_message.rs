@@ -43,6 +43,10 @@ struct Fake {
     context: AtomicU64,
     no_field: Mutex<bool>,
     lists: AtomicUsize,
+    /// Another program's instance of the same model, at this size (0: none).
+    other: AtomicU64,
+    /// The identifier our load was given.
+    ours: Mutex<String>,
 }
 
 impl Fake {
@@ -52,6 +56,8 @@ impl Fake {
             context: AtomicU64::new(context),
             no_field: Mutex::new(false),
             lists: AtomicUsize::new(0),
+            other: AtomicU64::new(0),
+            ours: Mutex::new("m1".into()),
         }
     }
 }
@@ -63,13 +69,19 @@ impl Machine for Fake {
         if c == 0 {
             return None;
         }
+        let ours = self.ours.lock().unwrap().clone();
         let inst = if *self.no_field.lock().unwrap() {
-            json!({"id": "m1"})
+            json!({"id": ours})
         } else {
-            json!({"id": "m1", "config": {"context_length": c}})
+            json!({"id": ours, "config": {"context_length": c}})
         };
+        let mut all = vec![inst];
+        let o = self.other.load(Ordering::SeqCst);
+        if o > 0 {
+            all.insert(0, json!({"id": "other", "config": {"context_length": o}}));
+        }
         let loaded = if *self.loaded.lock().unwrap() {
-            json!([inst])
+            json!(all)
         } else {
             json!([])
         };
@@ -81,6 +93,9 @@ impl Machine for Fake {
     }
     fn run_tool(&self, args: &[String], _: Duration) -> Ran {
         if args.first().map(String::as_str) == Some("load") {
+            if let Some(at) = args.iter().position(|a| a == "--identifier") {
+                *self.ours.lock().unwrap() = args[at + 1].clone();
+            }
             *self.loaded.lock().unwrap() = true;
         }
         Ran::Exited(0)
@@ -414,7 +429,9 @@ fn a_server_that_read_only_the_first_part_is_said_under_the_kept_reply_with_no_r
     let lines = ids_with(&t, "-cut-input");
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = find(&t, &lines[0]).unwrap();
-    assert_eq!(text_of(line), lw::READ_ONLY_A_PART);
+    let model = a.layer().chat(&id).unwrap().model.clone();
+    assert_eq!(text_of(line), lw::read_a_part(&model));
+    assert!(!text_of(line).contains("chat-only conversation with"));
     assert_eq!(line["props"]["tone"], "attention");
     assert_eq!(line["props"]["live"], true);
     // The reply is kept, finished (no unfinished line, no failure), and there is no Retry.
@@ -523,16 +540,76 @@ fn a_size_that_can_t_be_read_never_refuses_and_is_never_zero() {
 }
 
 #[test]
-fn the_sizes_and_the_bound_are_the_ones_written_down() {
-    use hideout_workbench::layer::{floor_tokens, read_only_a_part};
-    assert_eq!(floor_tokens(12_000), 2000);
-    // Under the bound and big enough: a cut. At or over it: not.
-    assert!(read_only_a_part(1900, 12_000));
-    assert!(!read_only_a_part(2000, 12_000));
-    assert!(!read_only_a_part(3000, 12_000));
-    // Everyday text (4 bytes to a unit) is never near it.
-    assert!(!read_only_a_part(3000 + 1, 12_000));
-    // No reading, and short requests, never.
-    assert!(!read_only_a_part(0, 12_000));
-    assert!(!read_only_a_part(1, 1999));
+fn the_bound_is_on_the_last_message_with_whitespace_and_repeats_collapsed() {
+    use hideout_workbench::layer::{collapsed_bytes, floor_tokens, read_only_a_part};
+    assert_eq!(collapsed_bytes("a    b\n\n  c"), 5);
+    assert_eq!(collapsed_bytes("-------"), 1);
+    assert_eq!(collapsed_bytes("\u{4e00}\u{4e01}"), 6);
+    // The run-2 message: over the size of a 2048 window, and a 1900 count is below its floor.
+    let m = long_text(1400);
+    assert!(floor_tokens(&m) > 2048, "{}", floor_tokens(&m));
+    assert!(read_only_a_part(1900, &m));
+    assert!(!read_only_a_part(floor_tokens(&m), &m));
+    assert!(!read_only_a_part(3000, &m));
+    // No reading, and short messages, never.
+    assert!(!read_only_a_part(0, &m));
+    assert!(!read_only_a_part(1, &long_text(100)));
+}
+
+#[test]
+fn history_cache_or_layout_never_make_a_cut() {
+    // A big earlier turn, then a message of about 2.5 KB whose count is low (a cache, or
+    // reasoning stripped from the history): the whole body over 6 bytes a unit would call it a
+    // cut; the last message alone doesn't.
+    let w = world("history", Some(USUAL), 262_144);
+    let mut a = app(&w);
+    let id = say(&mut a, &w, &long_text(1400));
+    *w.server.usage.lock().unwrap() = Some(r#"{"prompt_tokens":1000,"total_tokens":1020}"#);
+    let second = "It reads plainly and goes on. ".repeat(90);
+    assert!(second.len() > 2500);
+    send(&mut a, &id, &second);
+    until(&mut a, "the second reply", |a| idle(a, &id));
+    let t = page(&mut a, &id);
+    assert!(ids_with(&t, "-cut-input").is_empty());
+    assert_eq!(w.server.requests(), 2);
+}
+
+#[test]
+fn a_whitespace_heavy_paste_or_cjk_text_with_a_healthy_count_says_nothing() {
+    // Indented code: thousands of bytes of spaces, and a small count as is right for it.
+    let code = "        if x:\n            y = 1;\n".repeat(300);
+    assert!(code.len() > 8000);
+    // CJK: 3 bytes a character, about a unit a character.
+    let cjk: String = (0..2600u32)
+        .map(|i| char::from_u32(0x4e00 + i).unwrap())
+        .collect();
+    for (name, text, usage) in [
+        (
+            "code",
+            code,
+            r#"{"prompt_tokens":1100,"total_tokens":1200}"#,
+        ),
+        ("cjk", cjk, r#"{"prompt_tokens":2700,"total_tokens":2800}"#),
+    ] {
+        let w = world(name, Some(usage), 262_144);
+        let mut a = app(&w);
+        let id = say(&mut a, &w, &text);
+        assert_eq!(w.server.requests(), 1, "{name}");
+        let t = page(&mut a, &id);
+        assert!(ids_with(&t, "-cut-input").is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn two_instances_the_one_the_request_goes_to_sets_the_window() {
+    // Ours at 262K, another program's at 4096: the long message is not refused and the meter
+    // reads our size.
+    let w = world("two", Some(USUAL), 262_144);
+    let mut a = app(&w);
+    w.machine.other.store(4096, Ordering::SeqCst);
+    let id = say(&mut a, &w, &long_text(2000));
+    assert_eq!(w.server.requests(), 1);
+    let t = page(&mut a, &id);
+    assert!(ids_with(&t, "-failed-words").is_empty());
+    assert!(text_of(find(&t, "wb-context").unwrap()).contains("of 262K"));
 }

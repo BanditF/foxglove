@@ -912,36 +912,67 @@ pub enum Ended {
 /// What the app's loop does with a request's end, as the chat's state changes.
 pub type Tx = Sender<Input>;
 
-/// (#2123) The most bytes of an ordinary request that one unit of the model's count can hold.
+/// (#2123) The most bytes of ordinary text that one unit of the model's count can hold.
 /// Everyday text is about 4 bytes to a unit, code and other scripts fewer; 6 leaves room for
-/// text that reads unusually long words. A request's byte length over this is never more than
-/// the model's own count of it, so it is a floor, not a guess.
+/// text that reads unusually long words.
 const MOST_BYTES_PER_UNIT: u64 = 6;
-/// (#2123) Under this many bytes no comparison is made: a short request says little.
+/// (#2123) Under this many collapsed bytes no comparison is made: a short message says little.
 const LEAST_BYTES_COMPARED: usize = 2000;
 
-/// (#2123) The fewest units the model can count in a request of `bytes`.
-pub fn floor_tokens(bytes: usize) -> u64 {
-    bytes as u64 / MOST_BYTES_PER_UNIT
+/// (#2123) The bytes of `text` with each run of whitespace, and each run of one repeated
+/// character, counted as one character: what a tokenizer can't squeeze further, so it doesn't
+/// depend on indentation, rules of dashes or the like.
+pub fn collapsed_bytes(text: &str) -> usize {
+    let mut n = 0;
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        let same = prev.is_some_and(|p| p == c || (p.is_whitespace() && c.is_whitespace()));
+        if !same {
+            n += c.len_utf8();
+        }
+        prev = Some(c);
+    }
+    n
+}
+
+/// (#2123) The fewest units the model can count in `text`.
+pub fn floor_tokens(text: &str) -> u64 {
+    collapsed_bytes(text) as u64 / MOST_BYTES_PER_UNIT
 }
 
 /// (#2123) Whether the server's count of what it read (`prompt_tokens`) is below the fewest it
-/// could have counted in what was sent: it read only the first part. A missing or zero count is
-/// never a cut, and neither is a short request.
-pub fn read_only_a_part(prompt_tokens: u64, sent_bytes: usize) -> bool {
+/// could have counted in the last message alone (`last`, its raw text): it read only the first
+/// part. Only that message is measured, never the history (a cache, reasoning stripped from
+/// earlier replies or escapes in the request can't change it). A missing or zero count is never
+/// a cut, and neither is a short message.
+pub fn read_only_a_part(prompt_tokens: u64, last: &str) -> bool {
     prompt_tokens > 0
-        && sent_bytes >= LEAST_BYTES_COMPARED
-        && prompt_tokens < floor_tokens(sent_bytes)
+        && collapsed_bytes(last) >= LEAST_BYTES_COMPARED
+        && prompt_tokens < floor_tokens(last)
+}
+
+/// (#2123) The text of the last message the user wrote in what is sent.
+fn last_message(job: &Job) -> &str {
+    job.refs
+        .iter()
+        .rev()
+        .filter_map(|id| job.graph.get(*id))
+        .find(|n| n.role == Role::User)
+        .map_or("", |n| n.text.as_str())
 }
 
 /// (#2123) The window the meter shows and the size the model is loaded with, for one send. The
 /// meter's window is never above what the conversation asked; the loaded size is the server's
-/// fresh reading, else the start's own.
-fn windows_of(p: &crate::route_local::Prepared, fresh: Option<u64>) -> (Option<u64>, Option<u64>) {
+/// fresh reading of the instance the request goes to, else the start's own.
+fn windows_of(
+    p: &crate::route_local::Prepared,
+    memory: Memory,
+    fresh: Option<u64>,
+) -> (Option<u64>, Option<u64>) {
     let start = p.context_known.then_some(p.context);
     let load = p.context_known.then_some(p.load);
     match fresh {
-        Some(f) => (Some(start.map_or(f, |c| c.min(f))), Some(f)),
+        Some(f) => (Some(f.min(p.asks(memory))), Some(f)),
         None => (start, load),
     }
 }
@@ -1096,8 +1127,8 @@ fn run(job: &Job, tx: &Tx) {
     let fresh = job
         .warm
         .as_ref()
-        .and_then(|w| w.loaded_context_now(&prepared.model));
-    let (window, loaded) = windows_of(&prepared, fresh);
+        .and_then(|w| w.loaded_context_now(&prepared.model, &prepared.api_id));
+    let (window, loaded) = windows_of(&prepared, job.memory, fresh);
     say(Say::Prepared {
         model: prepared.model.clone(),
         window,
@@ -1127,13 +1158,14 @@ fn run(job: &Job, tx: &Tx) {
         Ok(b) => b,
         Err(_) => return end(Ended::Failed(Failure::StartProblem)),
     };
-    // (#2123) What is sent can't fit what the model is loaded with: nothing is sent, in the
-    // words of a server that said so. An estimate that is never above the real size; an unknown
-    // size never refuses.
-    if loaded.is_some_and(|w| floor_tokens(body.len()) > w) {
+    // (#2123) The last message alone can't fit what the model is loaded with: nothing is sent,
+    // in the words of a server that said so. Measured on its raw text, whitespace and repeats
+    // collapsed, so history (with reasoning left in it) never decides; a floor, never above the
+    // real size. An unknown size never refuses.
+    let newest = last_message(job);
+    if loaded.is_some_and(|w| floor_tokens(newest) > w) {
         return end(Ended::Failed(Failure::ContextFull));
     }
-    let sent_bytes = body.len();
     let mut partial = String::new();
     let mut last = Instant::now();
     let result = http::post_chat_stream(
@@ -1158,7 +1190,7 @@ fn run(job: &Job, tx: &Tx) {
             cut_input: usage
                 .as_ref()
                 .and_then(|u| u.prompt_tokens)
-                .is_some_and(|p| read_only_a_part(p, sent_bytes)),
+                .is_some_and(|p| read_only_a_part(p, newest)),
         }),
         Ok(Some(Turn::Incomplete { partial: p, why })) => {
             let silent = matches!(why, Incomplete::Disconnected)
@@ -2202,6 +2234,8 @@ impl Layer {
             } => {
                 let used = used.filter(|u| *u > 0);
                 c.cut_input = cut_input;
+                // Said now, in this run: the page announces the line once.
+                c.failed_now = cut_input;
                 c.reading = used;
                 c.no_reading = used.is_none();
                 c.end = None;

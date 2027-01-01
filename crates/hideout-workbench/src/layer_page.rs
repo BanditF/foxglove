@@ -330,9 +330,16 @@ pub mod words {
     }
 
     /// (#2123) The model answered, but read only the first part of the last message: its window
-    /// was smaller than the message. The reply is kept; the way on is a shorter message in a new
-    /// conversation.
-    pub const READ_ONLY_A_PART: &str = "This reply only read the first part of your message; the rest didn't fit. It's kept here. To use all of it, start a new chat-only conversation with a shorter message.";
+    /// was smaller than the message. The reply is kept, and so is the message; the way on is a
+    /// shorter message in a new conversation.
+    pub fn read_a_part(model: &str) -> String {
+        let who = if model.trim().is_empty() {
+            "The model"
+        } else {
+            model
+        };
+        format!("{who} read only the first part of your message; the rest didn't fit, so this reply is about that part. Your message is kept above. To have a message read in full, start a new chat-only conversation and send a shorter one.")
+    }
 
     pub fn ask_delete_copy(title: &str) -> String {
         fitted(title, |t| {
@@ -1034,11 +1041,18 @@ pub fn tree(v: &View) -> Value {
         let p = format!("t{turn}");
         kids.push(with_children(
             node("column", format!("{p}-cut-input-box"), json!({})),
-            vec![live(toned(
-                format!("{p}-cut-input"),
-                words::READ_ONLY_A_PART,
-                "attention",
-            ))],
+            vec![{
+                let line = toned(
+                    format!("{p}-cut-input"),
+                    words::read_a_part(&model),
+                    "attention",
+                );
+                if c.failed_now {
+                    live(line)
+                } else {
+                    line
+                }
+            }],
         ));
     } else if c.open_turn().is_some() {
         let p = format!("t{turn}");
@@ -1319,7 +1333,8 @@ mod tests {
         v.push(copy_continue("Qwen 27B", 2));
         v.push(too_long_for_model("Qwen 27B", true));
         v.push(too_long_for_model("Qwen 27B", false));
-        v.push(READ_ONLY_A_PART.to_string());
+        v.push(read_a_part("Qwen 27B"));
+        v.push(read_a_part(""));
         v.push(copy_of("22 December 2026", true));
         v.push(copy_of("22 December 2026", false));
         v.push(copied_on("22 December 2026"));
