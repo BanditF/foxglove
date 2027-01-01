@@ -25,7 +25,10 @@ pub mod net;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hideout_contract::services::{LOCAL_SERVICE_METHODS, NET_METHODS, SET_MUTE};
+use hideout_contract::services::{
+    LocalServiceState, LocalServiceStatus, LOCAL_SERVICE_METHODS, LOCAL_SERVICE_START, NET_METHODS,
+    SET_MUTE,
+};
 use hideout_router::server::{Hub, Services, Sink};
 use hideout_router::{ConnId, ServiceCall, ServiceError};
 use serde_json::Value;
@@ -47,9 +50,9 @@ impl Services for HostServices {
         if self.mic.is_some() {
             m.push(SET_MUTE);
         }
-        if self.local.is_some() {
-            m.extend_from_slice(LOCAL_SERVICE_METHODS);
-        }
+        // Always served: a hub that runs no local services (a lab hub, #1765) still answers
+        // the call, with a refusal that says so, never "method not found" (journey run 3, #2123).
+        m.extend_from_slice(LOCAL_SERVICE_METHODS);
         m
     }
 
@@ -59,6 +62,32 @@ impl Services for HostServices {
             &self.local,
         ) {
             local.call(call, sink);
+            return;
+        }
+        if LOCAL_SERVICE_METHODS.contains(&call.method.as_str()) {
+            // This hub runs no local services (a lab hub never starts or stops the PC's real
+            // programs). The call was checked already, so say what happened and that the
+            // app should ask the user to start it.
+            let id = call.params["service"]["id"].as_str().unwrap_or_default();
+            let (state, why) = if call.method == LOCAL_SERVICE_START {
+                (
+                    LocalServiceStatus::Failed,
+                    "this Hideout does not start programs for apps; start it yourself",
+                )
+            } else {
+                (
+                    LocalServiceStatus::Stopped,
+                    "this Hideout does not stop programs for apps; nothing was stopped",
+                )
+            };
+            let v = serde_json::to_value(LocalServiceState {
+                service: id.into(),
+                state,
+                ours: false,
+                reason: Some(why.into()),
+            })
+            .expect("serializable");
+            sink.answer(call.call, Ok(v));
             return;
         }
         match (call.method.as_str(), &self.net, &self.mic) {
